@@ -59,7 +59,7 @@ function pageRows(data, limit) {
 
 // Native REST feeds use page numbers. Keep only a digest of visible positions
 // and revisions, and verify the boundary again using the current credentials.
-async function guardedPage(read, page, previous) {
+export async function guardedPage(read, page, previous) {
   const rows = await read(page)
   const fingerprint = rows =>
     createHash('sha256')
@@ -84,7 +84,7 @@ async function guardedPage(read, page, previous) {
   return { rows, boundary: { page, digest } }
 }
 
-function privateGitLabPost(row) {
+export function privateGitLabPost(row) {
   return row.internal === true || row.confidential === true
 }
 

@@ -1,18 +1,10 @@
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import type { RuntimeInteraction } from './runtimeInteractions'
 import { createIssueHumanInteractionSource } from './issueHumanInteractionSource'
 
 /** Account-owned shared inboxes retain only authority confirmed by their current API. */
-export function createRuntimeInteractionInboxState(
-  services: WorkbenchServices | undefined,
-  cached: RuntimeInteraction[]
-) {
-  let cloud = createIssueHumanInteractionSource(services?.issueHumanRequestsApi, 'backend', cached)
-  let local = createIssueHumanInteractionSource(
-    services?.localIssueHumanRequestsApi,
-    'local',
-    cached
-  )
+export function createRuntimeInteractionInboxState(services: WorkbenchServices | undefined) {
+  let cloud = createIssueHumanInteractionSource(services?.issueHumanRequestsApi, 'backend')
+  let local = createIssueHumanInteractionSource(services?.localIssueHumanRequestsApi, 'local')
   let cloudSnapshot = cloud.getSnapshot()
   let localSnapshot = local.getSnapshot()
   const combine = () => {
@@ -47,12 +39,12 @@ export function createRuntimeInteractionInboxState(
     configure(next: WorkbenchServices | undefined) {
       if (cloud.api !== next?.issueHumanRequestsApi) {
         stopCloud?.()
-        cloud = createIssueHumanInteractionSource(next?.issueHumanRequestsApi, 'backend', [])
+        cloud = createIssueHumanInteractionSource(next?.issueHumanRequestsApi, 'backend')
         stopCloud = listeners.size ? cloud.subscribe(publish) : undefined
       }
       if (local.api !== next?.localIssueHumanRequestsApi) {
         stopLocal?.()
-        local = createIssueHumanInteractionSource(next?.localIssueHumanRequestsApi, 'local', [])
+        local = createIssueHumanInteractionSource(next?.localIssueHumanRequestsApi, 'local')
         stopLocal = listeners.size ? local.subscribe(publish) : undefined
       }
       publish()

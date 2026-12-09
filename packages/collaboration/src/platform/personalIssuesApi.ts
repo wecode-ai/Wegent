@@ -47,6 +47,7 @@ export type TaskIssueConversationFile = {
 }
 
 export type TaskIssueShareDraft = {
+  projectPreference?: { read(): string; save(projectId: string): void }
   title: string
   requestId: string
   source: SharedIssueSource
@@ -275,7 +276,7 @@ export function createPersonalIssuesApi<Project>(client: PersonalIssueTransport)
     },
     createShared(
       requestId: string,
-      source: SharedIssueSource,
+      source: SharedIssueSource | undefined,
       issue: IndependentIssueInput,
       files: File[],
       projectId?: string,

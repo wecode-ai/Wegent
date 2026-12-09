@@ -70,6 +70,35 @@ interface InteractionSourceOptions {
   retainedReply: ReturnType<typeof useInteractionDrafts>['retainedReply']
 }
 
+function discoveryTimestamp(value: RuntimeTaskReminderItem['task']['updatedAt']) {
+  return typeof value === 'number' && !Number.isFinite(value) ? null : (value ?? null)
+}
+
+function sameDiscoveryItems(
+  previous: TaskSource['items'] | undefined,
+  next: TaskSource['items'] | undefined
+): boolean {
+  if (previous === next) return true
+  if (!previous || !next || previous.length !== next.length) return false
+  return previous.every((item, index) => {
+    const candidate = next[index]
+    if (item === candidate) return true
+    const turn = item.lifecycle?.turn
+    const candidateTurn = candidate.lifecycle?.turn
+    return (
+      item.key === candidate.key &&
+      (item.task.status ?? null) === (candidate.task.status ?? null) &&
+      (item.lifecycle?.interactionStatus ?? null) ===
+        (candidate.lifecycle?.interactionStatus ?? null) &&
+      (item.task.interactionStatus ?? null) === (candidate.task.interactionStatus ?? null) &&
+      discoveryTimestamp(item.task.updatedAt) === discoveryTimestamp(candidate.task.updatedAt) &&
+      (turn?.id ?? null) === (candidateTurn?.id ?? null) &&
+      (turn?.latestId ?? null) === (candidateTurn?.latestId ?? null) &&
+      (turn?.phase ?? null) === (candidateTurn?.phase ?? null)
+    )
+  })
+}
+
 /** One account owns discovery, acceptance locks, cached questions and notification delivery. */
 export function createRuntimeInteractionsSource(
   accountKey: string,
@@ -77,17 +106,16 @@ export function createRuntimeInteractionsSource(
   initialOptions: InteractionSourceOptions
 ) {
   let context = initialOptions
-  const inbox = createRuntimeInteractionInboxState(context.source?.services, cached)
+  const inbox = createRuntimeInteractionInboxState(context.source?.services)
   let inboxSnapshot = inbox.getSnapshot()
   let issueDiscovery = { ...inboxSnapshot, refresh: inbox.refresh, discover: inbox.discover }
   let stopInbox: (() => void) | undefined
   const cacheKey = `wework.interactions:${accountKey}:pending`
   const acceptancePrefix = `wework.interactions:${accountKey}:accepted:`
   const historyKey = `wework.interactions:${accountKey}:history`
-  const cachedNative = cached.filter(item => !item.sharedRequest)
   let loaded: Record<string, RuntimeInteraction[]> = {}
-  for (const item of cachedNative) (loaded[item.task.key] ??= []).push(item)
-  let inventory: RuntimeTaskReminderItem[] = cachedNative.map(item => item.task)
+  for (const item of cached) (loaded[item.task.key] ??= []).push(item)
+  let inventory: RuntimeTaskReminderItem[] = cached.map(item => item.task)
   let errors: Record<string, string> = {}
   let busy = new Set<string>()
   const inFlight = new Set<string>()
@@ -99,7 +127,6 @@ export function createRuntimeInteractionsSource(
   let reportedOfflineDevices = new Set<string>()
   let loading = false
   let replyNotice: string | null = null
-  let projectCount = { key: historyKey, count: null as number | null }
   let history = readInteractionHistory(historyKey)
   let submitted = new Set(history.filter(item => !item.resolvedIssueQuestion).map(item => item.id))
   const delivered = createStandInRecordStore(`wework.interactions:${accountKey}:delivered`)
@@ -151,12 +178,6 @@ export function createRuntimeInteractionsSource(
     replyNotice = next
     publish()
   }
-  const setProjectCount = (value: SetStateAction<typeof projectCount>) => {
-    const next = update(value, projectCount)
-    if (next === projectCount) return
-    projectCount = next
-    publish()
-  }
   const setHistory = (value: SetStateAction<typeof history>) => {
     const next = update(value, history)
     history = next
@@ -184,12 +205,6 @@ export function createRuntimeInteractionsSource(
     if (next === preferences) return
     preferences = next
     publish()
-  }
-
-  const reportProjectPendingCount = (count: number | null) => {
-    setProjectCount(current =>
-      current.key === historyKey && current.count === count ? current : { key: historyKey, count }
-    )
   }
 
   const registerView = (owner: string, id: string | null) => {
@@ -722,7 +737,7 @@ export function createRuntimeInteractionsSource(
 
   const dismissNotice = () => setNoticeIds(current => current.filter(id => id !== notice?.id))
 
-  const computePending = () =>
+  const computePending = (onPending: (item: RuntimeInteraction) => void) =>
     selectPendingRuntimeInteractions({
       source: context.source,
       inventory,
@@ -733,6 +748,7 @@ export function createRuntimeInteractionsSource(
       issueInteractions: issueDiscovery,
       acceptancePrefix,
       isDismissed,
+      onPending,
     })
   const deliverNotices = () => {
     if (isElectronRuntime() && getDesktopWindowLabel() !== 'main') return
@@ -800,6 +816,31 @@ export function createRuntimeInteractionsSource(
   }
 
   let pending: RuntimeInteraction[] = []
+  let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
+  const commandApprovalKey = (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) =>
+    JSON.stringify([
+      address.deviceId,
+      address.taskId,
+      project?.store,
+      project?.projectId,
+      project?.issueId,
+    ])
+  const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
+    address,
+    project
+  ) =>
+    pendingCommandApprovals.get(commandApprovalKey(address, project)) ??
+    pendingCommandApprovals.get(commandApprovalKey(address))
+  const commandApprovalsChanged = (approvals: ReadonlyMap<string, RuntimeInteraction>) => {
+    for (const [key, item] of approvals) {
+      if (pendingCommandApprovals.get(key) !== item) return true
+    }
+    return false
+  }
+  let pendingCommandApproval = findCommandApproval
   let pendingInputs: unknown[] = []
   let persistedPending: RuntimeInteraction[] | undefined
   let nativeItems: RuntimeInteraction[] = []
@@ -812,7 +853,7 @@ export function createRuntimeInteractionsSource(
   let notificationTimer: ReturnType<typeof setTimeout> | undefined
   let discoveryTimer: ReturnType<typeof setInterval> | undefined
   let stopFocus: (() => void) | undefined
-  let lastSignature: string | undefined
+  let lastDiscoveryItems: TaskSource['items'] | undefined
   let lastApi: typeof successfulReadApi
   let lastResolved: RuntimeInteraction[] | undefined
   let lastTranslation: InteractionSourceOptions['t'] | undefined
@@ -837,8 +878,27 @@ export function createRuntimeInteractionsSource(
     ]
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
-      const next = computePending()
+      const approvals = new Map<string, RuntimeInteraction>()
+      const next = computePending(item => {
+        if (
+          item.answered ||
+          item.cached ||
+          item.replyUnavailable ||
+          item.task.workspace?.available === false ||
+          (item.payload.interactionKind ?? item.payload.interaction_kind) !== 'approval' ||
+          (item.payload.approvalKind ?? item.payload.approval_kind) !== 'command' ||
+          !item.payload.command
+        )
+          return
+        const key = commandApprovalKey(item.task.address, item.project)
+        const first = approvals.get(key)
+        if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
+      })
       if (changed(pending, next)) pending = next
+      if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
+        pendingCommandApprovals = approvals
+        pendingCommandApproval = (address, project) => findCommandApproval(address, project)
+      }
     }
     const nextNativeInputs = [loaded, issueDiscovery.items]
     if (changed(nativeInputs, nextNativeInputs)) {
@@ -846,28 +906,12 @@ export function createRuntimeInteractionsSource(
       nativeItems = [...Object.values(loaded).flat(), ...issueDiscovery.items]
     }
     notice = noticeIds.map(id => pending.find(item => item.id === id)).find(Boolean) ?? null
-    const projectItemsSupported = Boolean(
-      context.source?.services?.projectSpaceApis?.local ||
-      context.source?.services?.projectSpaceApis?.cloud
-    )
-    const nextValueInputs = [
-      pending,
-      projectItemsSupported,
-      projectCount,
-      history,
-      errors,
-      issueDiscovery.errors,
-      busy,
-      loading,
-      notice,
-    ]
+    const nextValueInputs = [pending, history, errors, issueDiscovery.errors, busy, loading, notice]
     if (!value || changed(valueInputs, nextValueInputs)) {
       valueInputs = nextValueInputs
       value = {
         pending,
-        projectItemsSupported,
-        pendingProjectCount: projectCount.key === historyKey ? projectCount.count : null,
-        reportProjectPendingCount,
+        pendingCommandApproval,
         history,
         errors: { ...errors, ...issueDiscovery.errors },
         busy,
@@ -937,19 +981,6 @@ export function createRuntimeInteractionsSource(
       logFocusState()
     }
   }
-  const discoverySignature = () =>
-    JSON.stringify(
-      context.source?.items.map(item => [
-        item.key,
-        item.task.status,
-        item.lifecycle?.interactionStatus,
-        item.task.interactionStatus,
-        item.task.updatedAt,
-        item.lifecycle?.turn.id,
-        item.lifecycle?.turn.latestId,
-        item.lifecycle?.turn.phase,
-      ])
-    )
   const stop = () => {
     nativeReplies.disconnect()
     settlements.disconnect()
@@ -962,7 +993,7 @@ export function createRuntimeInteractionsSource(
     clearTimeout(notificationTimer)
     notificationTimer = undefined
     notificationInputs = []
-    lastSignature = undefined
+    lastDiscoveryItems = undefined
     lastTranslation = undefined
     lastRetainDraft = undefined
   }
@@ -989,15 +1020,16 @@ export function createRuntimeInteractionsSource(
           if (!stopFocus) stopFocus = subscribeMainWindowFocus(setFocused)
           if (!discoveryTimer) discoveryTimer = setInterval(() => void refresh(false), 5000)
           publish()
-          const signature = discoverySignature()
+          const items = context.source?.items
+          const itemsChanged = !sameDiscoveryItems(lastDiscoveryItems, items)
+          lastDiscoveryItems = items
           const api = context.source?.services?.runtimeWorkApi
           if (
-            lastSignature !== signature ||
+            itemsChanged ||
             lastApi !== api ||
             lastTranslation !== context.t ||
             lastRetainDraft !== context.retainDraft
           ) {
-            lastSignature = signature
             lastApi = api
             lastTranslation = context.t
             lastRetainDraft = context.retainDraft

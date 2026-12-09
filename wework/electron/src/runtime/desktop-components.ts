@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import type { ComponentDownloadProgress } from '../host/app-update-progress.js'
 import {
   ComponentUpdateManager,
+  type ComponentCacheUsage,
   type ComponentPaths,
   type ComponentUpdateManagerOptions,
 } from './component-update-manager.js'
@@ -9,6 +10,8 @@ import {
 export interface DesktopComponentUpdateController {
   confirmStartup(): Promise<void>
   rollbackStartup(): Promise<boolean>
+  componentCacheUsage(): Promise<ComponentCacheUsage>
+  pruneCache(): Promise<ComponentCacheUsage>
   stageUpdateForApp(
     appVersion: string,
     channel: string,
@@ -40,6 +43,10 @@ export function bundledComponentDirectory(
       'managed-components'
     )
   )
+}
+
+export function bundledPluginsCacheDirectory(userDataDirectory: string): string {
+  return join(userDataDirectory, 'managed-components', 'packaged', 'bundledPlugins')
 }
 
 export async function prepareDesktopComponents(

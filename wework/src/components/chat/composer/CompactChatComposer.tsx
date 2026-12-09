@@ -1,6 +1,8 @@
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { CloudProject } from '@/api/deliveries'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -21,7 +23,7 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
@@ -98,7 +100,7 @@ interface CompactChatComposerProps {
   workspaceTarget?: WorkspaceTarget | null
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
-  conversationMentionCandidates?: ComposerConversationMentionCandidate[]
+  getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean
   onSelectCloudProject?: (project: CloudProject) => void
@@ -126,6 +128,7 @@ interface CompactChatComposerProps {
   showPauseButton?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -157,7 +160,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       workspaceTarget,
       workspaceFileApi,
       cloudMentionCandidates,
-      conversationMentionCandidates,
+      getConversationMentionCandidates,
       cloudProjectCandidates,
       cloudSpaceEnabled,
       onSelectCloudProject,
@@ -184,7 +187,8 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       isStreaming = false,
       showPauseButton = true,
       onPause,
-      projectPhrases = [],
+      projectPhrases,
+      onSelectQuickPhraseGroup,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -202,7 +206,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
-    const geometry = useElementGeometry([textareaRef])
+    const geometry = useElementGeometry([textareaRef], true, readElementSizeRect)
     const [textState, setTextState] = useState({
       external: value,
       hasText: value.trim().length > 0,
@@ -273,7 +277,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       selectedModel?.displayName ||
       selectedModel?.name ||
       t('workbench.model_picker_title', '选择模型')
-    const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'Command+Enter'
+    const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'mod+Enter'
     const primaryBusyLabel =
       followUpBehavior === 'guide'
         ? t('workbench.guide_current_turn', '引导当前回复')
@@ -303,7 +307,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       onRemoveAttachment(attachment.id)
       window.requestAnimationFrame(() => textareaRef.current?.focus())
     }
-    const handleQuickPhraseSelect = (phrase: QuickPhrase) => {
+    const handleQuickPhraseSelect = useStableEvent((phrase: QuickPhrase) => {
       const activeComposer = fullscreenInputOpen
         ? fullscreenComposerRef.current
         : composerRef.current
@@ -325,7 +329,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
           )
           .catch(cause => setPhraseError(cause instanceof Error ? cause.message : String(cause)))
       }
-    }
+    })
 
     const handleImageChange = (event: ChangeEvent<HTMLInputElement>) => {
       const files = event.target.files
@@ -468,6 +472,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             disabled={disabled}
             projectPhrases={projectPhrases}
             onSelect={handleQuickPhraseSelect}
+            onSelectGroup={onSelectQuickPhraseGroup}
           />
           <div
             data-testid="compact-input-pill"
@@ -499,15 +504,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               workspaceTarget={workspaceTarget}
               workspaceFileApi={workspaceFileApi}
               cloudMentionCandidates={cloudMentionCandidates}
-              conversationMentionCandidates={conversationMentionCandidates}
+              getConversationMentionCandidates={getConversationMentionCandidates}
               cloudProjectCandidates={cloudProjectCandidates}
               cloudSpaceEnabled={cloudSpaceEnabled}
               onSelectCloudProject={onSelectCloudProject}
               className="scrollbar-none max-h-32 min-h-6 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent py-[14px] text-chat leading-5 text-text-primary outline-none placeholder:text-text-muted"
-              skillMenuClassName={[
-                'left-[-1rem]',
-                isStreaming && canSend ? 'right-[-5.75rem]' : 'right-[-3.5rem]',
-              ].join(' ')}
               onListLocalSkills={onListLocalSkills}
               onListLocalApps={onListLocalApps}
               models={models}
@@ -606,7 +607,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                           onSubmit(composerRef.current?.getValue() ?? value, {
                             interruptWhenBusy: true,
                           }),
-                        shortcut: 'Command+Shift+Enter',
+                        shortcut: 'mod+Shift+Enter',
                       },
                     ]}
                   />
@@ -754,12 +755,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                 workspaceTarget={workspaceTarget}
                 workspaceFileApi={workspaceFileApi}
                 cloudMentionCandidates={cloudMentionCandidates}
-                conversationMentionCandidates={conversationMentionCandidates}
+                getConversationMentionCandidates={getConversationMentionCandidates}
                 cloudProjectCandidates={cloudProjectCandidates}
                 cloudSpaceEnabled={cloudSpaceEnabled}
                 onSelectCloudProject={onSelectCloudProject}
                 className="h-full w-full overflow-y-auto rounded-2xl border border-border bg-background px-4 pb-4 pt-14 text-chat text-text-primary outline-none"
-                skillMenuClassName="left-4 right-4 bottom-[calc(100%+0.5rem)]"
                 onListLocalSkills={onListLocalSkills}
                 onListLocalApps={onListLocalApps}
                 models={models}

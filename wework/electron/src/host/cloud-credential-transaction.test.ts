@@ -74,6 +74,23 @@ afterEach(async () => {
 })
 
 describe('native cloud authorization transaction', () => {
+  test('reuses a saved account without changing its protected credentials', async () => {
+    const { root, request } = await fixture()
+    const path = join(protectedCredentialDirectory(root), 'cloud-credentials.json')
+    const before = await readFile(path, 'utf8')
+    const reader = new CloudCredentialService(root, request, protection, true)
+
+    request.mockResolvedValueOnce(json({ access_token: 'active-access', expires_in: 3600 }))
+    await expect(reader.refreshAccessToken(backend, 7)).resolves.toMatchObject({
+      accessToken: 'active-access',
+    })
+    await expect(reader.refreshAccessToken(backend, 8)).rejects.toMatchObject({
+      code: 'cloud_auth_expired',
+    })
+    await expect(reader.clear()).rejects.toThrow('read-only')
+    expect(await readFile(path, 'utf8')).toBe(before)
+  })
+
   test.each([backend, 'https://other.example.com/api'])(
     'retains active credentials while a candidate for %s is staged and discarded',
     async candidateBackend => {

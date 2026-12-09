@@ -35,6 +35,7 @@ export function writeMatrixReport(control, model) {
     protocol: model.protocol,
     requestMode: model.requestMode ?? 'auto',
     modelId: model.modelId,
+    ...(state.runtimeTask ? { runtimeTask: state.runtimeTask } : {}),
     hi: state.hi ?? null,
     defer: state.deferAudit ?? { status: state.progressive ?? 'not-reached' },
     baseline: state.stage,

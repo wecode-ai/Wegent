@@ -24,7 +24,7 @@ pub(crate) fn request_services(app: &AppState) -> RuntimeRequestServices<'_> {
     }
 }
 
-struct AccountProxy;
+pub(crate) struct AccountProxy;
 
 #[async_trait::async_trait]
 impl RuntimeExecutionProxy for AccountProxy {
@@ -60,6 +60,9 @@ fn runtime_work_route_registration_preserves_gateway_ownership() {
             "/api/runtime-work/transcript/search",
             true,
         ),
+        (Method::POST, POST, "/api/runtime-work/goal/get", true),
+        (Method::POST, POST, "/api/runtime-work/goal/set", true),
+        (Method::POST, POST, "/api/runtime-work/goal/clear", true),
         (Method::GET, GET, "/api/runtime-work/im-notifications", true),
         (
             Method::PUT,

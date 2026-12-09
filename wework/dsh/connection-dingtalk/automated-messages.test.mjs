@@ -136,49 +136,47 @@ test('attributed history reads both sides of the exact peer without promoting au
     id: 'peer',
   }
   const query = { since: iso(start), trainingUntil: iso(end), limit: 10 }
+  const rows = [
+    message('peer', { senderOpenDingTalkId: 'peer', sendType: 'user' }),
+    message('owner', { senderOpenDingTalkId: 'own', sendType: 'user' }),
+    message('ai', { senderOpenDingTalkId: 'own', sendType: 'user', messageAiSendFlag: 'DWS' }),
+    message('bot', { senderOpenDingTalkId: 'peer', sendType: 'robot' }),
+    message('legacy', { senderOpenDingTalkId: 'own' }),
+  ].map(row => ({ ...row, openConversationId: 'chat', createTime: iso(start + 10) }))
   let pages = 0
   const ctx = {
     cli: {
       async callTool(_alias, input) {
         switch (input.tool) {
-          case 'listProfiles':
-            return { profiles: [{ profile: 'account', userName: 'Me', userId: 'me' }] }
-          case 'searchUsers':
-            return { result: [{ userId: 'me', openDingTalkId: 'own' }] }
+          case 'getSelf':
+            return { result: [{ orgEmployeeModel: { openDingTalkId: 'own' } }] }
           case 'listDirectConversation':
             assert.equal(input.arguments.peer, 'peer')
             return {
               contractVersion: 'im.message-list.v1',
-              messages: [{ conversationId: 'chat' }],
-              hasMore: false,
+              messages: rows.map(row => ({
+                messageId: row.openMessageId,
+                conversationId: 'chat',
+                createTime: row.createTime,
+              })),
+              hasMore: true,
+              nextPage: {
+                time: input.arguments.time === iso(end) ? iso(end - 100) : iso(end - 200),
+              },
               paginationKnown: true,
               failedCount: 0,
             }
-          case 'searchMessages': {
-            assert.equal(input.arguments.conversationIds, 'chat')
-            assert.equal(input.arguments.senderIds, undefined)
-            const rows = [
-              message('peer', { senderOpenDingTalkId: 'peer', sendType: 'user' }),
-              message('owner', { senderOpenDingTalkId: 'own', sendType: 'user' }),
-              message('ai', {
-                senderOpenDingTalkId: 'own',
-                sendType: 'user',
-                messageAiSendFlag: 'DWS',
-              }),
-              message('bot', { senderOpenDingTalkId: 'peer', sendType: 'robot' }),
-              message('legacy', { senderOpenDingTalkId: 'own' }),
-            ].map(row => ({ ...row, createTime: iso(start + 10) }))
-            const result = page(rows)
+          case 'listMessagesByIds':
+            assert.equal(input.arguments.ids, rows.map(row => row.openMessageId).join(','))
             pages++
-            if (pages === 1) {
-              result.result.hasMore = true
-              result.result.nextCursor = 'page-two'
-            } else {
-              assert.equal(input.arguments.cursor, 'page-two')
-              result.result.conversationMessagesList[0].openConversationId = 'unrelated'
+            return {
+              result: {
+                messages:
+                  pages === 1
+                    ? rows
+                    : [{ ...rows[0], openConversationId: 'unrelated' }, ...rows.slice(1)],
+              },
             }
-            return result
-          }
           default:
             assert.fail('History issued a non-read operation: ' + input.tool)
         }
@@ -221,9 +219,7 @@ test('a mentions-only training grant uses only the native scoped mention read', 
   const ctx = {
     cli: {
       async callTool(_alias, { tool, arguments: args }) {
-        if (tool === 'listProfiles')
-          return { profiles: [{ profile: 'account', userName: 'Me', userId: 'me' }] }
-        if (tool === 'searchUsers') return { result: [{ userId: 'me', openDingTalkId: 'own' }] }
+        if (tool === 'getSelf') return { result: [{ orgEmployeeModel: { openDingTalkId: 'own' } }] }
         assert.equal(tool, 'listMentions')
         assert.equal(args.group, 'chat')
         return page(

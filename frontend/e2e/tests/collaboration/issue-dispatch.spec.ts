@@ -12,7 +12,7 @@ import {
 } from '@playwright/test'
 import { REGULAR_USER, type TestUser } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
-import { webApi } from '../../utils/collaboration-test-support'
+import { waitForIssueDrawerToSettle, webApi } from '../../utils/collaboration-test-support'
 import { addProjectMember, createProjectFixture } from '../../utils/issue-dispatch-test-support'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -122,6 +122,7 @@ test.describe('Issue Dispatch human assignment', () => {
     const fixture = await createProjectFixture(page, suffix, `Human dispatch ${suffix}`)
     const memberId = await addProjectMember(page, REGULAR_USER.username)
     await page.goto(`${fixture.projectPath}/issues/${encodeURIComponent(fixture.issueId)}`)
+    await waitForIssueDrawerToSettle(page)
     await captureEvidence(page, testInfo, '01-issue-before-dispatch')
 
     await page.getByTestId('cloud-todo-detail-assignee').click()
@@ -188,7 +189,9 @@ test.describe('Issue Dispatch human assignment', () => {
       )
       await saveSilently(page, 'cloud-todo-create-confirm')
       expect((await rejectedCreate).status()).toBe(422)
-      await expect(error).toContainText('Issue recipient must be an active user')
+      await expect(error).toContainText(
+        'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.'
+      )
       await expect(page.getByTestId('cloud-todo-title')).toHaveValue(title)
       await expect(page.getByTestId('cloud-todo-detail-description')).toHaveValue(description)
       await expect(page.getByTestId('cloud-todo-create-assignee')).toHaveAttribute(
@@ -230,7 +233,9 @@ test.describe('Issue Dispatch human assignment', () => {
       const rejectedAssignment = page.waitForResponse(isIssuePatch)
       await selectAssigneeSilently(page, memberId)
       expect((await rejectedAssignment).status()).toBe(422)
-      await expect(error).toContainText('Issue recipient must be an active user')
+      await expect(error).toContainText(
+        'The selected assignee is inactive. Choose an active member or ask an administrator to reactivate the account before retrying.'
+      )
       await expect(page.getByTestId('cloud-todo-detail-assignee')).toHaveAttribute(
         'data-value',
         `user:${memberId}`

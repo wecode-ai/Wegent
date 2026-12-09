@@ -328,13 +328,14 @@ class DeliveryService:
                     ),
                     commit=False,
                 )
+        metadata = (
+            delivery.metadata_json if isinstance(delivery.metadata_json, dict) else {}
+        )
         delivery.metadata_json = {
-            **(
-                delivery.metadata_json
-                if isinstance(delivery.metadata_json, dict)
-                else {}
-            ),
+            **metadata,
             "fulfillments": fulfillments,
+            "delivery_correlation_id": metadata.get("delivery_correlation_id")
+            or str(uuid.uuid4()),
         }
         manifest = {
             "version": 2,
@@ -563,7 +564,7 @@ class DeliveryService:
     ) -> Delivery:
         query = db.query(Delivery).filter(Delivery.id == delivery_id)
         if draft:
-            query = query.with_for_update()
+            query = query.populate_existing().with_for_update()
         delivery = query.first()
         if delivery is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Delivery not found")

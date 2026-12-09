@@ -29,7 +29,9 @@ export function useIssueComposerViewport(enabled: boolean) {
       composer.dataset.oversized = String(oversized)
       const style = window.getComputedStyle(composer)
       const inset = style.position === 'sticky' ? footprint : 0
-      viewport.style.scrollPaddingBottom = inset ? `${inset}px` : previous
+      viewport.style.scrollPaddingBottom = inset
+        ? `var(--task-comment-focused-scroll-inset, ${inset}px)`
+        : previous
       for (const question of questions) {
         if (!margins.has(question.element)) {
           margins.set(question.element, {
@@ -41,7 +43,7 @@ export function useIssueComposerViewport(enabled: boolean) {
         // A question releases the overlay on arrival. Cancel its old reservation
         // before browser positioning, without inverting a short target's rectangle.
         if (inset)
-          question.element.style.scrollMarginBottom = `${-Math.min(inset, question.bounds.height)}px`
+          question.element.style.scrollMarginBottom = `var(--task-comment-focused-scroll-inset, ${-Math.min(inset, question.bounds.height)}px)`
         else restoreMargin(question.element, margins.get(question.element)!)
       }
       for (const [element, original] of margins) {
@@ -52,8 +54,12 @@ export function useIssueComposerViewport(enabled: boolean) {
       }
       if (oversized && !wasOversized && wasSticky) {
         const focused = document.activeElement
-        if (focused instanceof HTMLElement && composer.contains(focused))
-          focused.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        // A failed submission can drop focus before the composer leaves its sticky position.
+        const target =
+          focused instanceof HTMLElement && composer.contains(focused)
+            ? focused
+            : composer.querySelector<HTMLElement>('[role="alert"]')
+        target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       }
     }
     const observer = new ResizeObserver(update)

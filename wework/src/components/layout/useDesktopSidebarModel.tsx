@@ -32,8 +32,6 @@ import {
 import { useConfiguredKeybinding } from '@/hooks/useConfiguredKeybinding'
 import { useTranslation } from '@/hooks/useTranslation'
 
-import { isElectronRuntime } from '@/lib/runtime-environment'
-import { getPlatform } from '@/lib/platform'
 import {
   shouldIgnoreWorkbenchShortcut,
   keybindingFromKeyboardEvent,
@@ -42,11 +40,6 @@ import {
 } from '@/lib/keybindings'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 
-import {
-  defaultAppearance,
-  getWorkbenchBackground,
-  useOptionalAppearance,
-} from '@/features/appearance'
 import type { RuntimeTaskPinRequest } from '@/types/api'
 import { RuntimeWorkLoadStatus } from './RuntimeWorkLoadStatus'
 import type { ArchiveRuntimeTaskOptions } from '@/features/workbench/workbenchContextTypes'
@@ -155,9 +148,6 @@ export function useDesktopSidebarModel({
   onPointerLeave,
   onToggleSidebar,
 }: DesktopSidebarProps) {
-  const appearanceContext = useOptionalAppearance()
-  const appearance = appearanceContext?.appearance ?? defaultAppearance
-  const background = getWorkbenchBackground(appearance, appearanceContext?.resolvedMode ?? 'light')
   const nowMs = useSidebarRelativeTimeRefresh()
   const { t } = useTranslation('common')
   const internalResizable = useResizableSidebar({
@@ -167,9 +157,7 @@ export function useDesktopSidebarModel({
   const sidebarWidth = sidebarWidthProp ?? internalResizable.sidebarWidth
   const resizing = resizingProp ?? internalResizable.resizing
   const handleResizeStart = onResizeStartProp ?? internalResizable.handleResizeStart
-  const platform = getPlatform()
   const usesOverlayTitlebar = false
-  const isWindowsDesktop = isElectronRuntime() && platform === 'win'
   const appUpdate = useOptionalAppUpdate()
   const installedReleaseNotes = appUpdate?.installedReleaseNotes ?? null
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled()
@@ -775,8 +763,6 @@ export function useDesktopSidebarModel({
   return {
     nowMs,
     containerTestId,
-    isWindowsDesktop,
-    background,
     collapsed,
     onPointerEnter,
     onPointerLeave,

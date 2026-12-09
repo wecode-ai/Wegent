@@ -72,6 +72,7 @@ export function createDesktopScenario(options) {
     },
     diagnostics() {
       return {
+        participatingIssues: participatingIssues.diagnostics(),
         notifications: notifications.diagnostics(),
         recovery: recovery.diagnostics(),
         automation: automation.diagnostics(),

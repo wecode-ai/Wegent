@@ -293,7 +293,8 @@ REDIS_PID=$!
 
 echo "      Waiting for Redis to be ready..."
 for i in {1..30}; do
-    if redis-cli ping > /dev/null 2>&1; then
+    # redis-cli can exit successfully even when Redis returns LOADING.
+    if redis_reply=$(redis-cli --raw ping 2>/dev/null) && [[ "$redis_reply" == PONG ]]; then
         echo "      Redis is ready (PID: ${REDIS_PID})"
         break
     fi

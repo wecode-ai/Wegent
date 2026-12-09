@@ -31,6 +31,8 @@ the existing `HarnessAppAutoLauncher` flow and opens the workspace tab. Without 
 the link opens `/sites?app_type=smart_app&smartAppId={smartAppId}` with an installation
 prompt and the target app details.
 
+In the Wegent web board, open an Issue and select **Open in Wework**. If the page still has focus after three seconds, it redirects to the Wework download page. After installation, return to the Issue and select the link again.
+
 When the Wework client itself may not be installed, external pages use the web handoff:
 
 ```text

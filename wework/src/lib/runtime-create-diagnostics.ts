@@ -2,6 +2,12 @@ import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 
 const LOG_PREFIX = '[Wework] Runtime task create diagnostic'
 
+export function runtimeSubscriberSources(registration: Error): string[] {
+  return [...(registration.stack ?? '').matchAll(/([^/\s()]+\.js):(\d+):(\d+)/g)]
+    .slice(1, 5)
+    .map(match => `${match[1]}:${match[2]}:${match[3]}`)
+}
+
 function serializeDiagnostic(entry: Record<string, unknown>): string {
   try {
     return JSON.stringify(entry)

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { verifyProjectFieldFocus } from './project-create-focus-indicator.mjs'
 import { inCollaborationSidebar } from './workspace-flows.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 
 /** Reuse the checkpoint's completed real runtime session; no new model turn is needed. */
 export async function verifyLinkExistingTask({
@@ -11,6 +12,7 @@ export async function verifyLinkExistingTask({
   projectId,
   taskId,
   originalIssueId,
+  pickerDeviceId,
   uiTimeoutMs,
 }) {
   const originalBindings = await request(`/api/v1/loop-items/${originalIssueId}/tasks`)
@@ -27,6 +29,7 @@ export async function verifyLinkExistingTask({
   )
   const before = await request(`/api/v1/loop-items/${issue.id}`)
   // The board and personal home must expose the same shared action.
+  await openIssueLinkedTasks(control)
   await control.command('waitFor', '[data-testid="issue-link-existing-task"]', { visible: true })
   await control.command('click', '[data-testid="cloud-todo-detail-close"]')
   await control.command(
@@ -37,10 +40,14 @@ export async function verifyLinkExistingTask({
   const homeIssue = `[data-testid="personal-home-issue-${issue.id}"]`
   await control.command('waitFor', homeIssue, { visible: true })
   await control.command('click', homeIssue)
+  await openIssueLinkedTasks(
+    control,
+    selector => `[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert]) ${selector}`
+  )
   await control.command('waitFor', '[data-testid="issue-link-existing-task"]', { visible: true })
   await control.command('click', '[data-testid="issue-link-existing-task"]')
   await control.command('fill', '[data-testid="issue-existing-task-search"]', { value: taskId })
-  const candidate = `[data-testid="issue-existing-task-picker"] button[data-testid$="-${taskId}"]`
+  const candidate = `[data-testid="issue-existing-task-picker"] button[data-testid="issue-existing-task-${pickerDeviceId}-${taskId}"]`
   await control.command('waitFor', candidate, { visible: true })
   await verifyProjectFieldFocus(control, 'issue-existing-task-search', {
     includeParent: true,
@@ -55,6 +62,7 @@ export async function verifyLinkExistingTask({
   const bindings = await request(`/api/v1/loop-items/${issue.id}/tasks`)
   assert.equal(bindings.length, 1)
   assert.equal(bindings[0].task_id, taskId)
+  assert.equal(bindings[0].device_id, original.device_id)
   assert.equal((await request(`/api/v1/loop-items/${issue.id}`)).status, before.status)
   await control.command('click', '[data-testid="issue-link-existing-task"]')
   await control.command('fill', '[data-testid="issue-existing-task-search"]', { value: taskId })
@@ -68,6 +76,7 @@ export async function verifyLinkExistingTask({
     value: `wework://boards/${projectId}/issues/${issue.id}`,
   })
   await control.command('waitFor', '[data-testid="cloud-todo-execution-task-count"]', { text: '1' })
+  await openIssueLinkedTasks(control)
   await control.command('waitFor', '[data-testid="issue-link-existing-task"]', { visible: true })
   assert.equal(
     (await request(`/api/v1/loop-items/${issue.id}/tasks`)).length,

@@ -13,6 +13,7 @@ from app.api.ws.device_namespace import DeviceNamespace, DeviceRegistrationFinge
 from app.models.kind import Kind
 from app.schemas.device import DeviceRegisterPayload, DeviceType
 from app.services.device.identity import resolve_owned_device_alias
+from app.services.device_service import device_service
 
 
 @pytest.fixture(autouse=True)
@@ -93,12 +94,15 @@ async def test_new_app_identity_registers_with_independent_record_route(
             user_id=test_user.id,
             kind="Device",
             namespace="default",
-            name="app-route",
         )
         .order_by(Kind.id)
         .all()
     )
-    replacement = next(device for device in persisted if device.id != original.id)
+    replacement = next(
+        device
+        for device in persisted
+        if device.json["spec"]["runtimeInstanceId"] == "runtime-other"
+    )
     replacement_route = f"app-record-{replacement.id}"
 
     assert result == {
@@ -107,6 +111,8 @@ async def test_new_app_identity_registers_with_independent_record_route(
         "device_route_id": replacement_route,
     }
     assert len(persisted) == 2
+    assert replacement.name.startswith("app-route-")
+    assert replacement.json["spec"]["deviceId"] == "app-route"
     assert original.json["spec"]["runtimeInstanceId"] == "runtime-original"
     assert replacement.json["spec"]["runtimeInstanceId"] == "runtime-other"
     assert replacement.json["spec"]["runtimeTransferPort"] == 17888
@@ -432,7 +438,7 @@ async def test_legacy_cloud_runtime_matching_returns_migrated_canonical_id(
 
 
 @pytest.mark.asyncio
-async def test_remote_runtime_mismatch_is_not_hidden_by_registration_debounce(
+async def test_remote_runtime_mismatch_registers_a_separate_record(
     test_db,
     test_user,
     monkeypatch,
@@ -497,6 +503,16 @@ async def test_remote_runtime_mismatch_is_not_hidden_by_registration_debounce(
     )
     monkeypatch.setattr(device_namespace, "_db_session", test_db_session)
     monkeypatch.setattr(device_namespace, "run_sync_in_executor", run_inline)
+    save_session, enter_room, set_online = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(namespace, "save_session", save_session)
+    monkeypatch.setattr(namespace, "enter_room", enter_room)
+    monkeypatch.setattr(device_service, "set_device_online", set_online)
+    monkeypatch.setattr(namespace, "_broadcast_device_online", AsyncMock())
+
+    def close_background_task(coro, _description):
+        coro.close()
+
+    monkeypatch.setattr(namespace, "_schedule_background_task", close_background_task)
 
     result = await namespace.on_device_register(
         "remote-runtime-mismatch",
@@ -515,18 +531,22 @@ async def test_remote_runtime_mismatch_is_not_hidden_by_registration_debounce(
             Kind.user_id == test_user.id,
             Kind.kind == "Device",
             Kind.namespace == "default",
-            Kind.name == device_id,
         )
+        .order_by(Kind.id)
         .all()
     )
-    assert result == {
-        "error": (
-            "Registration failed: Runtime instance ID mismatch for persistent "
-            f"remote device {device_id}"
-        )
-    }
-    assert len(persisted_devices) == 1
-    assert (
-        persisted_devices[0].json["spec"]["runtimeInstanceId"]
-        == "runtime-instance-original"
+    replacement = next(
+        row
+        for row in persisted_devices
+        if row.json["spec"]["runtimeInstanceId"] == "runtime-instance-replacement"
     )
+    assert result == {
+        "success": True,
+        "device_id": device_id,
+        "device_route_id": replacement.name,
+    }
+    assert len(persisted_devices) == 2
+    assert replacement.name.startswith(f"{device_id}-")
+    assert replacement.json["spec"]["deviceId"] == device_id
+    original = next(row for row in persisted_devices if row.id == device.id)
+    assert original.json["spec"]["runtimeInstanceId"] == "runtime-instance-original"

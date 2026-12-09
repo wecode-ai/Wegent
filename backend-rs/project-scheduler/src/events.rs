@@ -260,11 +260,6 @@ pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> R
             runs.push(run)
         }
     }
-    if !runs.is_empty()
-        && let Err(error) = state.host.wake_robot().await
-    {
-        tracing::error!(%error,"Project event queue wake failed after commit");
-    }
     Ok(runs)
 }
 

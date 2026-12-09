@@ -1,0 +1,861 @@
+use super::*;
+use crate::runtime_work::local_connector_auth::connection_auth_target;
+
+#[test]
+fn connection_auth_target_accepts_unique_account_auth_only_connectors_and_preserves_guards() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join(".codex-plugin")).unwrap();
+    let path = root.path().join(".codex-plugin/plugin.json");
+    let connector = json!({
+        "slug": "dingtalk",
+        "accountAuth": {
+            "protocolVersion": 1,
+            "credentialType": "oauth2",
+            "adapter": "scripts/account-auth.py"
+        }
+    });
+    fs::write(
+        &path,
+        json!({"name": "dingtalk", "connectors": [connector.clone()]}).to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(
+        connection_auth_target(root.path(), "dingtalk", &json!({"toolId": "dws"})).unwrap(),
+        json!({"pluginKey": "dingtalk", "connectorSlug": "dingtalk"})
+    );
+    assert_eq!(
+        connection_auth_target(
+            root.path(),
+            "dingtalk",
+            &json!({"connectorSlug": "dingtalk"})
+        )
+        .unwrap(),
+        json!({"pluginKey": "dingtalk", "connectorSlug": "dingtalk"})
+    );
+    assert_eq!(
+        connection_auth_target(root.path(), "dingtalk", &json!({"toolId": "unrelated"}))
+            .unwrap_err()
+            .code,
+        "connection_tool_unavailable"
+    );
+    assert_eq!(
+        connection_auth_target(root.path(), "other", &json!({"toolId": "dws"}))
+            .unwrap_err()
+            .code,
+        "connection_dependency_denied"
+    );
+
+    fs::write(
+        &path,
+        json!({"name": "dingtalk", "connectors": [connector.clone(), connector]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        connection_auth_target(root.path(), "dingtalk", &json!({"toolId": "dws"}))
+            .unwrap_err()
+            .code,
+        "connection_tool_unavailable"
+    );
+}
+
+#[test]
+fn strips_dingtalk_profile_flags_and_detects_output_files_without_corrupting_text() {
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let (account, stripped) = strip_dingtalk_profile_arg(&args(&[
+        "chat",
+        "message",
+        "reply",
+        "--text",
+        "--profile keep-me",
+        "--profile",
+        "corp1:user1",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    assert_eq!(account.as_deref(), Some("corp1:user1"));
+    assert_eq!(
+        stripped,
+        args(&[
+            "chat",
+            "message",
+            "reply",
+            "--text",
+            "--profile keep-me",
+            "--format",
+            "json",
+        ])
+    );
+
+    let (account, stripped) = strip_dingtalk_profile_arg(&args(&[
+        "auth",
+        "status",
+        "--profile=corp2:user2",
+        "--format",
+        "json",
+    ]))
+    .unwrap();
+    assert_eq!(account.as_deref(), Some("corp2:user2"));
+    assert_eq!(stripped, args(&["auth", "status", "--format", "json"]));
+
+    assert!(strip_dingtalk_profile_arg(&args(&["auth", "status", "--profile"])).is_err());
+    assert!(strip_dingtalk_profile_arg(&args(&["auth", "status", "--profile="])).is_err());
+    assert!(strip_dingtalk_profile_arg(&args(&[
+        "chat",
+        "search",
+        "--profile",
+        "a:1",
+        "--profile=b:2"
+    ]))
+    .is_err());
+
+    assert!(uses_output_file(&args(&[
+        "chat",
+        "message",
+        "download-media",
+        "--output",
+        "/tmp/a.png"
+    ])));
+    assert!(uses_output_file(&args(&["chat", "--output=/tmp/a.png"])));
+    assert!(uses_output_file(&args(&["chat", "-o", "/tmp/a.png"])));
+    assert!(!uses_output_file(&args(&[
+        "chat",
+        "message",
+        "reply",
+        "--text",
+        "-o literal",
+        "--format",
+        "json"
+    ])));
+}
+
+#[tokio::test]
+async fn dingtalk_account_auth_router_synthesizes_metadata_parses_business_and_handles_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = json!({"name": "dingtalk", "version": "1.2.3", "connectors": []});
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    let no_accounts = |_, _| async { panic!("list_accounts must not be called") };
+
+    let version_from_manifest = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["version", "--format", "json"]),
+        |_| async { panic!("version must not call broker") },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        version_from_manifest,
+        json!({"version": "1.2.3", "componentSource": "managed"})
+    );
+    if let Some((platform, file_name)) = dws_native_platform() {
+        let dir = root.path().join("scripts/native").join(platform);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(file_name),
+            json!({"upstreamVersion": "1.0.58"}).to_string(),
+        )
+        .unwrap();
+        let version_from_native = run_dingtalk_account_auth_with(
+            root.path(),
+            &manifest,
+            "dingtalk",
+            42,
+            &args(&["version", "--format", "json"]),
+            |_| async { panic!("version must not call broker") },
+            no_accounts,
+            || async { None },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            version_from_native,
+            json!({"version": "1.0.58", "componentSource": "managed"})
+        );
+    }
+
+    let auth = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "auth",
+            "status",
+            "--profile",
+            "corp1:user1",
+            "--format",
+            "json",
+        ]),
+        |request: ExecutionRequest| async move {
+            assert_eq!(request.installed_plugin_id, 42);
+            assert_eq!(request.connector_slug, "dingtalk");
+            assert_eq!(request.account_id.as_deref(), Some("corp1:user1"));
+            assert_eq!(request.args, vec!["account-status"]);
+            Ok(r#"{"authenticated":true,"accountId":"corp1:user1"}"#.into())
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        auth,
+        json!({
+            "success": true,
+            "authenticated": true,
+            "token_valid": true,
+            "user_id": "user1",
+            "corp_id": "corp1"
+        })
+    );
+
+    let profiles = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["profile", "list", "--format", "json"]),
+        |request: ExecutionRequest| async move {
+            assert_eq!(request.account_id, None);
+            assert_eq!(request.args, vec!["account-status"]);
+            Ok(r#"{"authenticated":true,"accountId":"corp1:user1"}"#.into())
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        profiles,
+        json!({
+            "currentProfile": "corp1:user1",
+            "profiles": [{
+                "profile": "corp1:user1",
+                "corpId": "corp1",
+                "userId": "user1",
+                "isCurrent": true,
+                "isOrgCurrent": true,
+                "status": "active"
+            }]
+        })
+    );
+
+    let multi_profiles = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["profile", "list", "--format", "json"]),
+        |request: ExecutionRequest| async move {
+            assert_eq!(request.args, vec!["account-status"]);
+            match request.account_id.as_deref() {
+                None => Err(AuthError("plugin_auth_account_selection_required")),
+                Some("corp1:user1") => {
+                    Ok(r#"{"authenticated":true,"accountId":"corp1:user1"}"#.into())
+                }
+                Some("corp2:user2") => {
+                    Ok(r#"{"authenticated":true,"accountId":"corp2:user2"}"#.into())
+                }
+                other => panic!("unexpected account_id: {other:?}"),
+            }
+        },
+        |plugin_id, slug| async move {
+            assert_eq!(plugin_id, 42);
+            assert_eq!(slug, "dingtalk");
+            Ok(vec!["corp2:user2".into(), "corp1:user1".into()])
+        },
+        || async { panic!("multi-account profile list must not fall back to local dws") },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        multi_profiles,
+        json!({
+            "currentProfile": null,
+            "profiles": [
+                {
+                    "profile": "corp1:user1",
+                    "corpId": "corp1",
+                    "userId": "user1",
+                    "isCurrent": false,
+                    "isOrgCurrent": false,
+                    "status": "active"
+                },
+                {
+                    "profile": "corp2:user2",
+                    "corpId": "corp2",
+                    "userId": "user2",
+                    "isCurrent": false,
+                    "isOrgCurrent": false,
+                    "status": "active"
+                }
+            ]
+        })
+    );
+
+    let perm_error = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "chat",
+            "message",
+            "reply",
+            "--profile",
+            "corp1:user1",
+            "--format",
+            "json",
+        ]),
+        |request: ExecutionRequest| async move {
+            assert_eq!(request.account_id.as_deref(), Some("corp1:user1"));
+            assert_eq!(
+                request.args,
+                vec!["chat", "message", "reply", "--format", "json"]
+            );
+            Ok(r#"{"success":false,"code":"PAT_SCOPE_AUTH_REQUIRED","data":{"errorType":"missing_scope"}}"#.into())
+        },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(perm_error.code, "dingtalk_permissions_required");
+
+    let auth_error = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "contact",
+            "user",
+            "get-self",
+            "--profile",
+            "corp1:user1",
+            "--format",
+            "json",
+        ]),
+        |_| async { Ok(r#"{"success":false,"error":{"code":"AUTH_REQUIRED"}}"#.into()) },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(auth_error.code, "connector_auth_required");
+    assert_eq!(
+        auth_error.message,
+        "pluginKey=dingtalk connectorSlug=dingtalk"
+    );
+
+    let selection_error = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["profile", "list", "--format", "json"]),
+        |_| async { Err(AuthError("plugin_auth_account_selection_required")) },
+        |_, _| async { Err(AuthError("plugin_auth_invalid_operation")) },
+        || async { panic!("account selection error must not fall back to local dws") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(selection_error.code, "dingtalk_account_changed");
+    assert_eq!(
+        selection_error.provider_code.as_deref(),
+        Some("plugin_auth_account_selection_required")
+    );
+
+    let cancelled_reply = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "chat",
+            "message",
+            "reply",
+            "--profile",
+            "corp1:user1",
+            "--text",
+            "hello",
+        ]),
+        |_| async { Err(AuthError("plugin_auth_execution_cancelled")) },
+        no_accounts,
+        || async { panic!("cancelled broker reply must never fall back to local dws") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(cancelled_reply.code, "connection_cli_request_failed");
+    assert_eq!(
+        cancelled_reply.provider_code.as_deref(),
+        Some("plugin_auth_execution_cancelled")
+    );
+
+    let unavailable_reply = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "chat",
+            "message",
+            "reply",
+            "--profile",
+            "corp1:user1",
+            "--text",
+            "hello",
+        ]),
+        |_| async { Err(AuthError("plugin_auth_backend_unavailable")) },
+        no_accounts,
+        || async { panic!("backend unavailable reply must not fall back to local dws") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(unavailable_reply.code, "connection_cli_request_unavailable");
+
+    let cloud_status = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["auth", "status", "--format", "json"]),
+        |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cloud_status,
+        json!({
+            "success": true,
+            "authenticated": false,
+            "token_valid": false,
+            "reason": "plugin_auth_device_not_granted"
+        })
+    );
+
+    let cloud_profiles = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["profile", "list", "--format", "json"]),
+        |_| async { Err(AuthError("plugin_auth_device_not_granted")) },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cloud_profiles,
+        json!({"currentProfile": null, "profiles": []})
+    );
+
+    let desktop_fallback = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["profile", "list", "--format", "json"]),
+        |_| async { Err(AuthError("plugin_auth_connection_not_found")) },
+        no_accounts,
+        || async { Some(Ok(json!({"currentProfile": "local:user", "profiles": []}))) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(desktop_fallback["currentProfile"], "local:user");
+
+    let reconnect_err = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&["chat", "search", "--query", "ops", "--format", "json"]),
+        |_| async { Err(AuthError("plugin_auth_reconnect_required")) },
+        no_accounts,
+        || async { panic!("reconnect_required must not fall back to local dws") },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(reconnect_err.code, "connector_auth_required");
+
+    let download_fallback = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "chat",
+            "message",
+            "download-media",
+            "--output",
+            "/tmp/out.png",
+        ]),
+        |_| async { panic!("--output must never be forwarded to dws-account-auth") },
+        no_accounts,
+        || async { Some(Ok(json!({"success": true}))) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(download_fallback, json!({"success": true}));
+
+    let download_cloud_err = run_dingtalk_account_auth_with(
+        root.path(),
+        &manifest,
+        "dingtalk",
+        42,
+        &args(&[
+            "chat",
+            "message",
+            "download-media",
+            "--output",
+            "/tmp/out.png",
+        ]),
+        |_| async { panic!("--output must never be forwarded to dws-account-auth") },
+        no_accounts,
+        || async { None },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(download_cloud_err.code, "connection_cli_request_failed");
+
+    assert_eq!(
+        map_plugin_auth_error(AuthError("plugin_auth_timeout"), "dingtalk", "dingtalk").code,
+        "connection_cli_timeout"
+    );
+    assert_eq!(
+        map_plugin_auth_error(
+            AuthError("plugin_auth_execution_timeout"),
+            "dingtalk",
+            "dingtalk"
+        )
+        .code,
+        "connection_cli_timeout"
+    );
+    assert_eq!(
+        map_plugin_auth_error(
+            AuthError("plugin_auth_output_too_large"),
+            "dingtalk",
+            "dingtalk"
+        )
+        .code,
+        "connection_cli_response_invalid"
+    );
+    assert_eq!(
+        map_plugin_auth_error(
+            AuthError("plugin_auth_execution_failed"),
+            "dingtalk",
+            "dingtalk"
+        )
+        .code,
+        "connection_cli_request_failed"
+    );
+    assert_eq!(
+        map_plugin_auth_error(
+            AuthError("plugin_auth_backend_unavailable"),
+            "dingtalk",
+            "dingtalk"
+        )
+        .code,
+        "connection_cli_request_unavailable"
+    );
+    assert_eq!(
+        map_plugin_auth_error(
+            AuthError("plugin_auth_execution_cancelled"),
+            "dingtalk",
+            "dingtalk"
+        )
+        .code,
+        "connection_cli_request_failed"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate process env and global plugin auth broker.
+async fn broker_integration_supports_multi_account_list_explicit_profile_and_cancel_without_fallback(
+) {
+    use crate::plugin_account_auth::PluginAuthTransport;
+    use std::{
+        pin::Pin,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        time::Duration,
+    };
+
+    let _env_lock = crate::test_env::lock();
+    let _broker_lock = broker::test_lock().lock().await;
+
+    let temp = tempfile::tempdir().unwrap();
+    let executor_home = temp.path().join("executor-home");
+    let codex_home = temp.path().join("codex-home");
+    let workbench = temp.path().join("workbench");
+    let package = executor_home.join("capabilities/store/plugins/dingtalk-42");
+    fs::create_dir_all(package.join(".codex-plugin")).unwrap();
+    fs::create_dir_all(package.join("scripts/wegent_plugin_auth")).unwrap();
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::create_dir_all(workbench.join("shared/plugins")).unwrap();
+
+    let _executor_env =
+        crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _codex_env =
+        crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _workbench_env =
+        crate::test_env::ScalarEnv::set("WEGENT_WORKBENCH_ROOT", workbench.to_str().unwrap());
+
+    let auth_definition = json!({
+        "protocolVersion": 1,
+        "credentialType": "oauth2",
+        "adapter": "scripts/account-auth.py",
+    });
+    fs::write(
+        package.join(".codex-plugin/plugin.json"),
+        json!({
+            "name": "dingtalk",
+            "version": "0.3.6",
+            "connectors": [{
+                "slug": "dingtalk",
+                "accountAuth": auth_definition,
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let sdk_source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/plugin-auth/wegent_plugin_auth");
+    for entry in fs::read_dir(&sdk_source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "py") {
+            fs::copy(
+                entry.path(),
+                package
+                    .join("scripts/wegent_plugin_auth")
+                    .join(entry.file_name()),
+            )
+            .unwrap();
+        }
+    }
+    fs::write(
+        package.join("scripts/account-auth.py"),
+        r#"
+import json, sys
+from wegent_plugin_auth import AccountAuthAdapter
+
+def export():
+    raise RuntimeError("cloud device has no local dws login")
+
+def execute(credential, args):
+    account = credential["account_id"]
+    if args == ["account-status"]:
+        print(json.dumps({"authenticated": True, "accountId": account}))
+        return 0
+    print(json.dumps({"success": True, "account": account, "args": args}))
+    return 0
+
+adapter = AccountAuthAdapter(
+    connector_slug="dingtalk",
+    credential_type="oauth2",
+    export=export,
+    account_id=lambda credential: credential["account_id"],
+    execute=execute,
+    allowed_commands=("account-status", "chat"),
+)
+raise SystemExit(adapter.main(sys.argv[1:]))
+"#,
+    )
+    .unwrap();
+
+    let checksum = format!("sha256:{}", "a".repeat(64));
+    fs::write(
+        executor_home.join("capabilities/manifest-v2.json"),
+        json!({
+            "plugins": {
+                "dingtalk@wework": {
+                    "installed_plugin_id": 42,
+                    "managed": true,
+                    "enabled": true,
+                    "checksum": checksum,
+                    "store_path": package,
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    #[derive(Clone)]
+    struct MultiAccountTransport {
+        checksum: String,
+        auth_definition: Value,
+        hang_execute: Arc<AtomicBool>,
+        execute_started: Arc<tokio::sync::Notify>,
+    }
+
+    impl PluginAuthTransport for MultiAccountTransport {
+        fn exchange<'a>(
+            &'a self,
+            operation: &'a str,
+            payload: Value,
+            _: Duration,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>> {
+            let checksum = self.checksum.clone();
+            let auth_definition = self.auth_definition.clone();
+            let hang = self.hang_execute.load(Ordering::Acquire);
+            let notify = self.execute_started.clone();
+            let op = operation.to_owned();
+            Box::pin(async move {
+                match op.as_str() {
+                    "plugin.auth.accounts" => Ok(json!({
+                        "success": true,
+                        "account_ids": ["corp2:user2", "corp1:user1"],
+                    })),
+                    "plugin.auth.execute" => {
+                        if hang {
+                            notify.notify_one();
+                            return std::future::pending::<Result<Value, String>>().await;
+                        }
+                        let Some(account_id) = payload["account_id"].as_str() else {
+                            return Ok(json!({
+                                "success": false,
+                                "error": "plugin_auth_account_selection_required",
+                            }));
+                        };
+                        let credential = json!({
+                            "access_token": format!("tok-{account_id}"),
+                            "account_id": account_id,
+                        })
+                        .to_string();
+                        Ok(json!({
+                            "success": true,
+                            "package": {
+                                "installed_plugin_id": 42,
+                                "connector_slug": "dingtalk",
+                                "checksum": checksum,
+                                "auth_definition": auth_definition,
+                            },
+                            "credential": credential,
+                        }))
+                    }
+                    _ => Ok(json!({"success": true, "packages": [], "revocations": []})),
+                }
+            })
+        }
+    }
+
+    let hang_execute = Arc::new(AtomicBool::new(false));
+    let execute_started = Arc::new(tokio::sync::Notify::new());
+    let connected = Arc::new(AtomicBool::new(true));
+    let running = broker::start(
+        MultiAccountTransport {
+            checksum,
+            auth_definition,
+            hang_execute: hang_execute.clone(),
+            execute_started: execute_started.clone(),
+        },
+        executor_home.clone(),
+        connected,
+        true,
+    )
+    .await
+    .unwrap();
+
+    let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let listed = super::super::run_connection_tool(
+        &package,
+        "dingtalk",
+        "dingtalk",
+        &args(&["profile", "list", "--format", "json"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed,
+        json!({
+            "currentProfile": null,
+            "profiles": [
+                {
+                    "profile": "corp1:user1",
+                    "corpId": "corp1",
+                    "userId": "user1",
+                    "isCurrent": false,
+                    "isOrgCurrent": false,
+                    "status": "active",
+                },
+                {
+                    "profile": "corp2:user2",
+                    "corpId": "corp2",
+                    "userId": "user2",
+                    "isCurrent": false,
+                    "isOrgCurrent": false,
+                    "status": "active",
+                },
+            ],
+        })
+    );
+
+    let replied = super::super::run_connection_tool(
+        &package,
+        "dingtalk",
+        "dingtalk",
+        &args(&[
+            "chat",
+            "message",
+            "reply",
+            "--profile",
+            "corp2:user2",
+            "--text",
+            "hi",
+            "--format",
+            "json",
+        ]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        replied,
+        json!({
+            "success": true,
+            "account": "corp2:user2",
+            "args": ["chat", "message", "reply", "--text", "hi", "--format", "json"],
+        })
+    );
+
+    hang_execute.store(true, Ordering::Release);
+    let package_clone = package.clone();
+    let inflight = tokio::spawn(async move {
+        super::super::run_connection_tool(
+            &package_clone,
+            "dingtalk",
+            "dingtalk",
+            &args(&[
+                "chat",
+                "message",
+                "reply",
+                "--profile",
+                "corp1:user1",
+                "--text",
+                "once",
+            ]),
+        )
+        .await
+    });
+    execute_started.notified().await;
+    drop(running);
+    let cancelled = inflight.await.unwrap().unwrap_err();
+    assert_eq!(cancelled.code, "connection_cli_request_failed");
+    assert_eq!(
+        cancelled.provider_code.as_deref(),
+        Some("plugin_auth_execution_cancelled")
+    );
+}

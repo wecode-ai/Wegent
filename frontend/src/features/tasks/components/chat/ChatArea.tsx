@@ -8,6 +8,7 @@ import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react'
 import { Command, MessageSquareText, ShieldX, X } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import MessagesArea from '../message/MessagesArea'
+import { OlderTaskHistoryButton } from './OlderTaskHistoryButton'
 import { QuickAccessCards } from './QuickAccessCards'
 import { SloganDisplay } from './SloganDisplay'
 import { ChatInputCard } from '../input/ChatInputCard'
@@ -23,7 +24,11 @@ import { ScrollbarMarkers } from './ScrollbarMarkers'
 import { GuidedQuestions } from '@/features/knowledge/document/components/GuidedQuestions'
 import type { PipelineStageInfo } from '@/apis/tasks'
 import { useChatAreaState } from './useChatAreaState'
-import { useChatStreamHandlers, type SendMessageOptions } from './useChatStreamHandlers'
+import {
+  useChatStreamHandlers,
+  type SendMessageOptions,
+  type SendWithModelOptions,
+} from './useChatStreamHandlers'
 import { taskMentionName } from './MentionAutocomplete'
 import { allBotsHavePredefinedModel, DEFAULT_MODEL_NAME } from '../selector/ModelSelector'
 import { QuoteProvider, SelectionTooltip, useQuote } from '../text-selection'
@@ -31,6 +36,7 @@ import type { Attachment, SubtaskContextBrief, Task, TaskType, Team } from '@/ty
 import type { PipelineContextPassing } from '@/types/api'
 import type { Model } from '../../hooks/useModelSelection'
 import type { ContextItem, ExternalKnowledgeRef, QueueMessageContext } from '@/types/context'
+import { usePlatformTaskContinuation } from '@wegent/collaboration/platform-task-continuation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import { useOptionalTaskSession } from '@/features/tasks/session/TaskSession'
@@ -344,7 +350,13 @@ function ChatAreaContent({
     selectTask,
     accessDenied,
     taskState: sessionTaskState,
+    loadOlderHistory,
   } = useTaskSession()
+  const continuationUrl = usePlatformTaskContinuation(
+    selectedTaskDetail?.id,
+    selectedTaskDetail?.is_group_owner ? selectedTaskDetail.user?.id : null,
+    selectedTaskDetail?.device_id
+  )
   const effectiveTaskId = selectedTask?.id ?? selectedTaskDetail?.id
 
   const taskState =
@@ -1021,18 +1033,16 @@ function ChatAreaContent({
 
   const effectiveShowRepositorySelector = showRepositorySelector && effectiveTaskType === 'code'
 
-  // Compute initial selected skills from task detail (for page refresh recovery)
-  const initialSelectedSkills = useMemo(() => {
-    if (selectedTaskDetail?.requested_skills) {
-      return selectedTaskDetail.requested_skills.map(skill => skill.name)
-    }
-    return []
-  }, [selectedTaskDetail?.requested_skills])
+  const initialSelectedSkills =
+    selectedTaskDetail?.id === effectiveTaskId
+      ? (selectedTaskDetail?.requested_skills ?? undefined)
+      : undefined
 
   // Skill selector state - fetches available skills and manages selection
   const skillSelector = useSkillSelector({
     team: chatState.selectedTeam,
     enabled: true,
+    taskId: effectiveTaskId,
     initialSelectedSkills,
   })
 
@@ -1651,7 +1661,6 @@ function ChatAreaContent({
     }
   }, [pipelineStageInfo?.is_pending_confirmation])
 
-  // Note: Team selection is now handled by useTeamSelection hook in TeamSelector component
   // Model selection is handled by useModelSelection hook in ModelSelector component
 
   // Check if model selection is required
@@ -2257,8 +2266,13 @@ function ChatAreaContent({
   // Callback for child components to send messages with a specific model (for regeneration)
   // Accepts optional existingContexts to preserve attachments/knowledge bases from the original message
   const handleSendMessageWithModelFromChild = useCallback(
-    async (content: string, model: Model, existingContexts?: SubtaskContextBrief[]) => {
-      await handleSendMessageWithModelRef.current(content, model, existingContexts)
+    async (
+      content: string,
+      model: Model,
+      existingContexts?: SubtaskContextBrief[],
+      options?: SendWithModelOptions
+    ) => {
+      await handleSendMessageWithModelRef.current(content, model, existingContexts, options)
     },
     []
   )
@@ -2680,7 +2694,7 @@ function ChatAreaContent({
     teamSkillNames: skillSelector.teamSkillNames,
     preloadedSkillNames: skillSelector.preloadedSkillNames,
     selectedSkillIds: skillSelector.selectedSkills.flatMap(skill =>
-      skill.skill_id === undefined ? [] : [skill.skill_id]
+      skill.skill_id == null ? [] : [skill.skill_id]
     ),
     selectedSkillNames: skillSelector.selectedSkillNames,
     onToggleSkill: skillSelector.toggleSkill,
@@ -2755,6 +2769,16 @@ function ChatAreaContent({
         onPrefillMessage={chatState.setTaskInputMessage}
       />
 
+      {continuationUrl && selectedTaskDetail?.id === effectiveTaskId && (
+        <a
+          href={continuationUrl}
+          data-testid="continue-platform-task-in-wework"
+          className="inline-flex min-h-11 items-center self-end px-3 text-sm text-primary hover:underline"
+        >
+          {t('continue_in_wework')}
+        </a>
+      )}
+
       {/* Pipeline Stage Indicator - shows current stage progress for pipeline mode */}
       {hasMessages && selectedTaskDetail?.id && (
         <PipelineStageIndicator
@@ -2807,6 +2831,16 @@ function ChatAreaContent({
                 : 'w-full max-w-5xl mx-auto px-4 sm:px-6 pt-12'
             }
           >
+            {taskState && !accessDenied && (
+              <OlderTaskHistoryButton
+                key={taskState.taskId}
+                before={taskState.historyBefore}
+                containerRef={scrollContainerRef}
+                load={(before, onBeforeMerge) =>
+                  loadOlderHistory(taskState.taskId, before, onBeforeMerge)
+                }
+              />
+            )}
             <MessagesArea
               selectedTeam={chatState.selectedTeam}
               selectedRepo={chatState.selectedRepo}
@@ -2815,6 +2849,7 @@ function ChatAreaContent({
               onShareButtonRender={onShareButtonRender}
               onSendMessage={handleSendMessageFromChild}
               onSendMessageWithModel={handleSendMessageWithModelFromChild}
+              selectedModel={chatState.selectedModel}
               isGroupChat={selectedTaskDetail?.is_group_chat || false}
               onRetry={handleRetryFromMessagesArea}
               onRetryWithModel={handleRetryWithModelFromMessagesArea}

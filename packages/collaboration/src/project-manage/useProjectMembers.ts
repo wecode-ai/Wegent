@@ -137,9 +137,7 @@ export function useProjectMembers<
   const memberResults = query ? filterMemberSearchResults(searchSnapshot.data ?? [], members) : []
   const memberSearchError =
     searchSnapshot.status === 'error'
-      ? searchSnapshot.error instanceof Error
-        ? searchSnapshot.error.message
-        : host.translate('todo.search_members_failed', '搜索项目成员失败')
+      ? host.translate('todo.search_members_failed', '搜索项目成员失败')
       : undefined
 
   async function refreshMemberState(

@@ -20,20 +20,11 @@ interface PageView {
   selectedId?: string | null
   twoPanes: boolean
   interactions: RuntimeInteractionsValue | null
-  projectCount: number | null
-  refreshProjects(): Promise<void>
 }
 interface PageObservation {
   getSnapshot(): PageState
   subscribe(listener: () => void): () => void
 }
-
-const handoffRevision = (value: RuntimeInteractionsValue | null) =>
-  value?.pending
-    .filter(item => item.sharedRequest)
-    .map(item => `${item.id}:${item.sharedRequest?.version}`)
-    .sort()
-    .join('|') ?? ''
 
 function projectState(state: PageState, view: PageView): PageState {
   let next = state
@@ -64,8 +55,7 @@ function projectState(state: PageState, view: PageView): PageState {
 /** A page owns one selected request lease and the project count it actually displays. */
 export function createRuntimeInteractionsPageState(
   selectedId: string | null | undefined,
-  twoPanes: boolean,
-  initialInteractions: RuntimeInteractionsValue | null
+  twoPanes: boolean
 ) {
   let state: PageState = {
     history: false,
@@ -84,14 +74,7 @@ export function createRuntimeInteractionsPageState(
   let observation: { view: PageView; binding: PageObservation } | undefined
   let generation = 0
   let attached = false
-  let previousHandoff = handoffRevision(initialInteractions)
   let registered: { view: PageView; id: string | null } | undefined
-  let reported:
-    | {
-        callback: NonNullable<RuntimeInteractionsValue['reportProjectPendingCount']>
-        count: number | null
-      }
-    | undefined
   const listeners = new Set<() => void>()
   const synchronize = () => {
     if (!current || !listeners.size) return
@@ -107,15 +90,6 @@ export function createRuntimeInteractionsPageState(
     if (callback && (!registered || registered.id !== state.viewed)) {
       callback(current.owner, state.viewed)
       registered = { view: current, id: state.viewed }
-    }
-    const report = current.interactions?.reportProjectPendingCount
-    if (reported && reported.callback !== report) {
-      reported.callback(null)
-      reported = undefined
-    }
-    if (report && (!reported || reported.count !== current.projectCount)) {
-      report(current.projectCount)
-      reported = { callback: report, count: current.projectCount }
     }
   }
   const change = (patch: Partial<PageState>) => {
@@ -133,15 +107,7 @@ export function createRuntimeInteractionsPageState(
   }
   return {
     observe(view: PageView): PageObservation {
-      const keys: (keyof PageView)[] = [
-        'owner',
-        'active',
-        'selectedId',
-        'twoPanes',
-        'interactions',
-        'projectCount',
-        'refreshProjects',
-      ]
+      const keys: (keyof PageView)[] = ['owner', 'active', 'selectedId', 'twoPanes', 'interactions']
       if (observation && keys.every(key => observation!.view[key] === view[key]))
         return observation.binding
       let base = state
@@ -171,11 +137,6 @@ export function createRuntimeInteractionsPageState(
           )
             void view.interactions?.refresh()
           attached = true
-          const revision = handoffRevision(view.interactions)
-          if (view.active && revision !== previousHandoff) {
-            previousHandoff = revision
-            void view.refreshProjects()
-          }
           return () => {
             listeners.delete(listener)
             queueMicrotask(() => {
@@ -184,8 +145,6 @@ export function createRuntimeInteractionsPageState(
               generation++
               registered?.view.interactions?.registerView(registered.view.owner, null)
               registered = undefined
-              reported?.callback(null)
-              reported = undefined
             })
           }
         },

@@ -1,19 +1,23 @@
-import { SelectField } from '../controls/SelectField'
+import { useContext, useRef } from 'react'
+import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
-import { Tooltip } from '../controls/Tooltip'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
-import { persistIssueDetailFields } from './persistIssueDetailFields'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
+import { IssueDetailMetadata } from './IssueDetailMetadata'
+import { IssueDetailWorkSummary } from './IssueDetailWorkSummary'
 import { IssueHierarchySummary } from './IssueHierarchySummary'
+import { IssueAssigneeSaveError } from './useIssueAssigneeController'
 import {
-  Bot,
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   FileText,
-  History,
-  Eye,
   Link2,
+  LockKeyhole,
+  GitBranch,
+  Pencil,
+  Paperclip,
   Plus,
   Tag,
   Waypoints,
@@ -21,16 +25,16 @@ import {
 } from 'lucide-react'
 import { IssueDetailCollaboratorPicker, IssueStatusHistoryList } from './index'
 import { stripLocalFileUrlsFromClipboardText } from './clipboardText'
-import { IssuePropertyRow as RailProp } from './IssuePropertyRow'
 import { IssueSaveButton } from './IssueSaveButton'
 import { localizeStandardStatusName } from '../i18n'
-import { ExecutionConfigurationNotice } from '../runtime-profile/ExecutionConfigurationNotice'
-import { IssueLinkedTasks, IssueDeliveries } from './IssueExecutionLists'
 import { taskDeviceLabel } from './taskBindingPresentation'
 import { cn, columnDotClasses, memberNameById } from './issueEditorSupport'
+import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
+  const descriptionFiles = useRef<HTMLInputElement>(null)
   const {
     props,
     allItems,
@@ -41,7 +45,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     showAssignee,
     editProps,
     isCreate,
-    canStartWork,
+    createModal,
     editable,
     workspacePanel,
     readFirst,
@@ -53,7 +57,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     editingContent,
     title,
     description,
-    status,
     setTitle,
     setDescription,
     deliveries,
@@ -76,7 +79,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     descriptionExpanded,
     setDescriptionExpanded,
     saveError,
-    setSaveError,
     descriptionDirty,
     savingDescription,
     titleInvalid,
@@ -86,33 +88,20 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     setAssignmentChainOpen,
     setAssignmentChainTrigger,
     detailScrollRef,
-    personalTaskActionRef,
     titleRef,
     descriptionWidget,
     descriptionOverflowing,
     descriptionId,
     repeatedDescriptionHeading,
     descriptionCanExpand,
-    propertiesExpanded,
-    setPropertiesExpanded,
-    propertiesId,
     beginContentEditing,
     allAttachments,
-    visibleAttachments,
     effectiveTasks,
+    visibleAttachments,
     parentItem,
     childItems,
-    displayedTasks,
-    executionChildItems,
-    executionTaskCount,
-    hasExecutionDetails,
-    executionElapsedMinutes,
-    executionElapsedLabel,
     pendingAttachmentRows,
     readPendingAttachment,
-    statusLabel,
-    canManageIssueSecurity,
-    assigneeChanged,
     saveDetails,
     cancelContentEditing,
     removeCollaborator,
@@ -125,12 +114,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     removeAttachment,
     activityView,
     twoColumn,
-    statusSelect,
     assigneeSelect,
     notificationSaveLabels,
     scheduleRangeControl,
-    statusValue,
-    issueSecurityLabel,
     statusChip,
     statusHistoryTrigger,
     priorityChip,
@@ -139,14 +125,61 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     propChips,
     resourceParticipants,
     collaboratorPickerProps,
-    railProps,
     completedChildCount,
-    workspaceProperties,
     fullScreenReadingColumn,
-    personalTaskAction,
+    fullScreenSectionPadding,
     milestonePicker,
   } = model
+  const loadNotice = descriptionLoad?.issueId === item?.id ? descriptionLoad : null
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
+  const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
+  const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
+  const desktopIssueLayout = workspacePanel && props.desktopIssueLayout
+  const coordinationPanel = editProps &&
+    item?.coordination &&
+    (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
+    editorPort.issues.submitRound &&
+    editorPort.issues.decideRound && (
+      <IssueCoordinationActions
+        key={JSON.stringify([item.id, item.coordination.dispatchId, item.coordination.roundId])}
+        issue={item}
+        round={item.coordination}
+        submitRound={editorPort.issues.submitRound}
+        decideRound={editorPort.issues.decideRound}
+        t={t}
+        refresh={async () => editProps.onUpdated(await editorPort.issues.get(item.id))}
+      />
+    )
+  const saveErrorNotice = Boolean(saveError || fieldSaves.error) && (
+    <p
+      role="alert"
+      data-testid="cloud-todo-save-error"
+      className={desktopIssueLayout ? 'desktop-issue-save-error' : 'mt-2 text-xs text-destructive'}
+    >
+      {desktopIssueLayout ? <AlertCircle size={16} aria-hidden="true" /> : null}
+      <span className="flex-1">
+        {saveError ??
+          runnerEnvironmentError(fieldSaves.error, t) ??
+          (fieldSaves.error instanceof IssueAssigneeSaveError
+            ? fieldSaves.error.message
+            : fieldSaves.error instanceof Error &&
+                fieldSaves.error.name === 'RunnerSelectionCancelled'
+              ? t('workbench.runner_selection_cancelled', '已取消执行配置选择')
+              : t('todo.save_issue_failed', '保存任务失败'))}
+      </span>
+      {fieldSaves.canRetry ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="cloud-todo-field-retry"
+          onClick={fieldSaves.retry}
+          className="ml-2 underline"
+        >
+          {t('todo.milestone_retry', '重试')}
+        </ControlButton>
+      ) : null}
+    </p>
+  )
   return (
     <div
       ref={twoColumn ? detailScrollRef : undefined}
@@ -157,7 +190,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           ? 'task-detail-left md:min-h-0'
           : draftForm?.renderParticipants
             ? 'min-w-0'
-            : 'px-14',
+            : isCreate
+              ? fullScreenSectionPadding
+              : 'px-14',
         workspacePanel && 'task-detail-workspace-panel'
       )}
     >
@@ -201,7 +236,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               aria-label={t('todo.issue_title', '任务标题')}
               aria-invalid={titleInvalid || undefined}
               aria-describedby={titleInvalid ? titleErrorId : undefined}
-              autoFocus={isCreate}
+              autoFocus={isCreate && !createModal}
               value={title}
               onChange={event => setTitle(event.target.value)}
               onBlur={() => void saveTitle()}
@@ -221,6 +256,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               placeholder={t('todo.issue_title_placeholder', '目标或事项标题')}
               className={cn(
                 twoColumn ? 'task-detail-title' : 'py-1.5 text-heading-lg',
+                isCreate && 'min-h-0 px-0 md:min-h-0',
                 readFirst && !editingContent && 'task-detail-content-readonly',
                 readFirst && editable && !editingContent && 'task-detail-content-clickable'
               )}
@@ -237,176 +273,10 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </div>
           {workspacePanel && item ? (
-            <section
-              className="task-detail-state-line task-detail-title-state"
-              data-testid="cloud-todo-state-summary"
-              data-status={status}
-              aria-label={t('todo.current_state', '当前状态')}
-            >
-              <dl className="task-detail-property-grid" data-testid="issue-property-grid">
-                <div className="task-detail-property">
-                  <dt>{t('todo.issue_status', '状态')}</dt>
-                  <dd>
-                    <Tooltip
-                      label={t(
-                        'todo.issue_status_help',
-                        '状态：{{value}}。表示 Issue 当前所处的处理阶段。',
-                        { value: statusLabel }
-                      )}
-                      side="bottom"
-                      align="start"
-                    >
-                      <span className="task-detail-state-primary relative">
-                        {statusValue}
-                        {editable ? <ChevronDown aria-hidden="true" size={12} /> : null}
-                        {statusSelect}
-                      </span>
-                    </Tooltip>
-                  </dd>
-                </div>
-                {showAssignee ? (
-                  <div className="task-detail-property">
-                    <dt>{t('todo.assignee', '负责人')}</dt>
-                    <dd className="task-detail-property-assignee">
-                      <span
-                        className="task-detail-state-assignee"
-                        data-testid="cloud-todo-state-assignee"
-                      >
-                        {assigneeSelect}
-                      </span>
-                      {item && !assigneeChanged
-                        ? extensions?.renderAssignmentReceipts?.(item)
-                        : null}
-                    </dd>
-                  </div>
-                ) : null}
-                {milestonePicker ? (
-                  <div className="task-detail-property">
-                    <dt>{t('todo.milestone', '里程碑')}</dt>
-                    <dd>{milestonePicker}</dd>
-                  </div>
-                ) : null}
-                <div className="task-detail-property">
-                  <dt>{t('todo.schedule_range', '时间范围')}</dt>
-                  <dd>{scheduleRangeControl('task-detail-state-due relative', false)}</dd>
-                </div>
-              </dl>
-              <div className="task-detail-primary-metadata" data-testid="issue-primary-metadata">
-                {item.cloud_project_id ? (
-                  <RailProp label={t('todo.project_tags', '标签')} clickable={false} wrapValue>
-                    <span className="task-detail-workspace-tags w-full">{tagControls}</span>
-                  </RailProp>
-                ) : null}
-                {railProps}
-              </div>
-              <div className="task-detail-expanded-properties">
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  className="task-detail-workspace-properties-toggle"
-                  data-testid="cloud-todo-more-properties"
-                  aria-expanded={propertiesExpanded}
-                  aria-controls={propertiesId}
-                  onClick={() => setPropertiesExpanded(current => !current)}
-                >
-                  {t(propertiesExpanded ? 'todo.collapse_properties' : 'todo.expand_properties')}
-                  <ChevronDown
-                    className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
-                    aria-hidden="true"
-                  />
-                </ControlButton>
-                <div
-                  id={propertiesId}
-                  role="region"
-                  aria-label={t('todo.more_properties', '更多信息')}
-                  data-testid="cloud-todo-more-properties-popover"
-                  hidden={!propertiesExpanded}
-                >
-                  {workspaceProperties}
-                </div>
-              </div>
-              <div className="task-detail-property-secondary">
-                {item && project?.project_store === 'backend' && canManageIssueSecurity ? (
-                  <Tooltip
-                    label={t(
-                      'todo.issue_security_help',
-                      '可见范围：{{value}}。控制谁可以查看这个 Issue 的详情。',
-                      { value: issueSecurityLabel }
-                    )}
-                    side="bottom"
-                    align="start"
-                  >
-                    <SelectField<'open' | 'related'>
-                      testId="cloud-issue-security-level"
-                      accessibleLabel={t('todo.issue_security', '任务可见范围')}
-                      appearance="plain"
-                      density="compact"
-                      value={item.security_level ?? 'open'}
-                      options={[
-                        {
-                          value: 'open',
-                          label: t('todo.issue_security_open', '项目可访问者可见'),
-                        },
-                        {
-                          value: 'related',
-                          label: t('todo.issue_security_related', '仅相关人员可见'),
-                        },
-                      ]}
-                      disabled={fieldSaves.pendingFields.has('security')}
-                      triggerContent={
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
-                          <Eye aria-hidden="true" className="shrink-0" size={15} />
-                          <strong>{issueSecurityLabel}</strong>
-                        </span>
-                      }
-                      onChange={async security => {
-                        if (!editProps) return
-                        setSaveError(null)
-                        try {
-                          await fieldSaves.save('security', source =>
-                            persistIssueDetailFields(
-                              source,
-                              { security_level: security },
-                              editorPort.issues
-                            )
-                          )
-                        } catch (cause) {
-                          setSaveError(
-                            cause instanceof Error
-                              ? cause.message
-                              : t('todo.save_issue_failed', '保存任务失败')
-                          )
-                        }
-                      }}
-                    />
-                  </Tooltip>
-                ) : null}
-              </div>
-              {executionElapsedMinutes !== null ? (
-                <span className="task-detail-state-metrics">
-                  {executionElapsedMinutes !== null ? (
-                    <Tooltip
-                      label={t(
-                        'todo.execution_duration_help',
-                        '执行时长：{{duration}}。从本轮执行开始后持续计时。',
-                        { duration: executionElapsedLabel }
-                      )}
-                      side="bottom"
-                    >
-                      <span className="task-detail-state-metric">
-                        <History aria-hidden="true" size={15} />
-                        <strong data-testid="cloud-todo-execution-duration">
-                          {executionElapsedLabel}
-                        </strong>
-                      </span>
-                    </Tooltip>
-                  ) : null}
-                </span>
-              ) : null}
-            </section>
-          ) : (
-            <div>{milestonePicker}</div>
-          )}
+            <IssueDetailMetadata model={model} />
+          ) : !isCreate ? (
+            milestonePicker
+          ) : null}
         </div>
         {!workspacePanel && !draftForm?.propertiesDisclosure ? (
           <div
@@ -424,12 +294,16 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 {tagControls}
               </>
             ) : (
-              propChips
+              <>
+                {propChips}
+                {isCreate ? milestonePicker : null}
+                {showInlineCreateTags ? tagControls : null}
+              </>
             )}
           </div>
         ) : null}
 
-        {!twoColumn && (!draftForm || project) ? (
+        {showStandaloneTags && !showInlineCreateTags ? (
           <div className="mt-2.5 flex items-center gap-2">
             <span className="flex shrink-0 select-none items-center gap-1.5 text-xs text-text-secondary">
               <Tag className="h-3.5 w-3.5" />
@@ -466,9 +340,85 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </div>
         ) : null}
 
+        {desktopIssueLayout && !editable ? (
+          <p className="desktop-issue-readonly">
+            <LockKeyhole size={14} aria-hidden="true" />
+            {t('todo.issue_readonly', '此事项为只读')}
+          </p>
+        ) : null}
+        {desktopIssueLayout && saveErrorNotice}
+        {desktopIssueLayout ? (
+          <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
+        ) : null}
+        {desktopIssueLayout && !isAITableEdit ? (
+          <div className="desktop-issue-section-heading">
+            <h2>{t('todo.issue_description_heading', '描述')}</h2>
+            <div className="flex items-center gap-0.5">
+              {editable && readFirst && !editingContent && !loadNotice?.bodyMissing ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="issue-description-edit"
+                  aria-label={t('todo.edit_description', '编辑描述')}
+                  title={t('todo.edit_description', '编辑描述')}
+                  onClick={() => beginContentEditing('description')}
+                >
+                  <Pencil aria-hidden="true" size={14} />
+                </ControlButton>
+              ) : null}
+              {editable && editorPort.attachments.canUpload !== false ? (
+                <>
+                  <input
+                    ref={descriptionFiles}
+                    type="file"
+                    multiple
+                    hidden
+                    data-testid="issue-description-attachment-input"
+                    onChange={event => {
+                      const files = event.currentTarget.files
+                      if (files?.length) void addAttachments(files)
+                      event.currentTarget.value = ''
+                    }}
+                  />
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="issue-description-add-attachment"
+                    aria-label={t('todo.add_attachment', '添加附件')}
+                    title={t('todo.add_attachment', '添加附件')}
+                    onClick={() => descriptionFiles.current?.click()}
+                    disabled={attachmentBusy}
+                  >
+                    <Paperclip aria-hidden="true" size={14} />
+                  </ControlButton>
+                </>
+              ) : null}
+              {editable && editProps?.onAddChild && childItems.length === 0 ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="issue-hierarchy-add-child"
+                  aria-label={t('todo.parent_board_add_child')}
+                  title={t('todo.parent_board_add_child')}
+                  onClick={editProps.onAddChild}
+                >
+                  <GitBranch aria-hidden="true" size={14} />
+                </ControlButton>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
         {draftForm?.beforeDescription}
         {props.detailActions}
-        {!isAITableEdit ? (
+        {loadNotice ? (
+          <IssueDescriptionLoadNotice
+            className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
+            translate={t}
+            retry={loadNotice.retry}
+            desktop={desktopIssueLayout}
+          />
+        ) : null}
+        {!loadNotice?.bodyMissing && !isAITableEdit ? (
           <div
             onClick={event => {
               if (event.target instanceof Element && event.target.closest('button, a')) {
@@ -477,7 +427,8 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               beginContentEditing('description')
             }}
             className={cn(
-              twoColumn ? 'mt-0' : 'mt-3 min-h-[240px]',
+              !twoColumn && 'mt-3',
+              !twoColumn && !isCreate && 'min-h-[240px]',
               workspacePanel && 'task-detail-workspace-description',
               readFirst && !editingContent && 'task-detail-content-readonly',
               readFirst && editable && !editingContent && 'task-detail-content-clickable'
@@ -489,6 +440,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               data-repeated-heading={repeatedDescriptionHeading || undefined}
               data-overflowing={descriptionOverflowing ? 'true' : 'false'}
               className={cn(
+                isCreate && 'task-detail-create-description',
                 twoColumn && 'task-detail-desc',
                 twoColumn && !editingContent && !descriptionExpanded && 'is-collapsed'
               )}
@@ -536,19 +488,23 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                     void pasteAttachments(files)
                   }}
                   className={cn(
-                    'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
-                    draftForm ? 'min-h-20' : 'min-h-[240px]',
+                    desktopIssueLayout && readFirst && !editingContent
+                      ? 'task-detail-description-readonly desktop-issue-description-preview'
+                      : 'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
+                    !isCreate &&
+                      !(desktopIssueLayout && readFirst && !editingContent) &&
+                      'min-h-[240px]',
                     readFirst && !editingContent && 'task-detail-description-readonly'
                   )}
                 />
               )}
             </div>
             {!readFirst ||
-            (workspacePanel && editable) ||
+            (workspacePanel && !desktopIssueLayout && editable) ||
             editingContent ||
             descriptionCanExpand ||
             descriptionExpanded ? (
-              <div className="task-detail-desc-footer">
+              <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
                 {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
                   <ControlButton
                     variant="unstyled"
@@ -581,7 +537,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 >
                   {t('todo.issue_markdown_hint')}
                 </p>
-                {workspacePanel && editable && !editingContent ? (
+                {workspacePanel && !desktopIssueLayout && editable && !editingContent ? (
                   <span className="task-detail-desc-actions">
                     <ControlButton
                       variant="unstyled"
@@ -633,12 +589,15 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               {draftForm.propertiesDisclosure.label}
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-wrap items-center gap-2 py-2">{propChips}</div>
+              <div className="flex flex-wrap items-center gap-2 py-2">
+                {propChips}
+                {milestonePicker}
+              </div>
             </CollapsiblePanel>
           </CollapsibleRoot>
         ) : null}
         {draftForm?.afterDescription}
-        {item && props.onOpenRelatedIssue ? (
+        {!desktopIssueLayout && item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
             item={item}
             allItems={[
@@ -649,7 +608,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             onAddChild={editable ? editProps?.onAddChild : undefined}
             translate={t}
           />
-        ) : item && parentItem && props.onOpenChildTask ? (
+        ) : !desktopIssueLayout && item && parentItem && props.onOpenChildTask ? (
           <IssueHierarchySummary
             item={item}
             allItems={[parentItem]}
@@ -657,33 +616,11 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             translate={t}
           />
         ) : null}
-        {Boolean(saveError || fieldSaves.error) && (
-          <p
-            role="alert"
-            data-testid="cloud-todo-save-error"
-            className="mt-2 text-xs text-destructive"
-          >
-            {saveError ??
-              runnerEnvironmentError(fieldSaves.error, t) ??
-              (fieldSaves.error instanceof Error
-                ? fieldSaves.error.message
-                : t('todo.save_issue_failed', '保存任务失败'))}
-            {fieldSaves.error ? (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="cloud-todo-field-retry"
-                onClick={fieldSaves.retry}
-                className="ml-2 underline"
-              >
-                {t('todo.milestone_retry', '重试')}
-              </ControlButton>
-            ) : null}
-          </p>
-        )}
+        {!desktopIssueLayout && saveErrorNotice}
         {workspacePanel && item ? (
           <>
             {visibleAttachments.length > 0 ||
+            (desktopIssueLayout && attachmentError) ||
             (editingContent && editorPort.attachments.canUpload !== false) ? (
               <section
                 className="task-detail-context-attachments"
@@ -721,75 +658,11 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               </section>
             ) : null}
 
-            {canStartWork &&
-            !personalTaskAction &&
-            props.defaultAssistant &&
-            !hasExecutionDetails ? (
-              <section
-                className="task-detail-default-assistant"
-                data-testid="cloud-todo-default-assistant"
-              >
-                <span className="task-detail-default-assistant-icon" aria-hidden="true">
-                  <Bot size={18} />
-                </span>
-                <span className="task-detail-default-assistant-copy">
-                  <strong>{props.defaultAssistant.name}</strong>
-                  <small>{props.defaultAssistant.description}</small>
-                  {props.defaultAssistant.capabilitySummary ? (
-                    <span>{props.defaultAssistant.capabilitySummary}</span>
-                  ) : null}
-                </span>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="cloud-todo-start-default-assistant"
-                  onClick={() => props.onCreateTask?.()}
-                >
-                  {t('todo.handoff_to_assistant', '交给{{name}}', {
-                    name: props.defaultAssistant.name,
-                  })}
-                </ControlButton>
-              </section>
-            ) : null}
-
-            <ExecutionConfigurationNotice key={item.id} issue={item} translate={t} />
-            {!isCreate ? (
-              <>
-                <IssueLinkedTasks
-                  key={item.id}
-                  tasks={displayedTasks}
-                  createTaskRef={personalTaskAction ? personalTaskActionRef : undefined}
-                  createTaskLabel={t('todo.create_personal_task', '创建任务')}
-                  childItems={executionChildItems}
-                  statusOptions={statusOptions}
-                  statusDotClasses={columnDotClasses}
-                  taskExecutionStates={props.taskExecutionStates}
-                  deviceNamesById={props.deviceNamesById}
-                  selectedTaskId={props.selectedTaskId}
-                  showCurrentTaskOnly={props.showCurrentTaskOnly}
-                  onCreateTask={
-                    canStartWork || personalTaskAction || executionTaskCount > 0
-                      ? props.onCreateTask
-                      : undefined
-                  }
-                  linkedTaskAction={props.linkedTaskAction?.(effectiveTasks)}
-                  onOpenTaskConversation={props.onOpenTaskConversation}
-                  onOpenChildTask={props.onOpenChildTask}
-                  translate={t}
-                />
-                <IssueDeliveries
-                  key={`deliveries-${item.id}`}
-                  deliveries={deliveries}
-                  getDelivery={editorPort.deliveries.get}
-                  memberName={id => memberNameById(projectMembers, id)}
-                  onOpen={id => void openDelivery(id)}
-                  translate={t}
-                />
-              </>
-            ) : null}
+            {!desktopIssueLayout ? <IssueDetailWorkSummary model={model} /> : null}
           </>
         ) : null}
 
+        {!desktopIssueLayout ? coordinationPanel : null}
         {twoColumn && item && editProps?.project?.task_provider !== 'dingtalk_aitable'
           ? (activityView ?? (
               <section

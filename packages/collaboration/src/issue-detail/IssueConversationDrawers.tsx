@@ -10,6 +10,7 @@ interface IssueConversationDrawersProps {
   children: (close: () => void) => ReactNode
   conversation: ReactNode
   conversationKey?: string
+  openRequestKey?: string | null
   canClose?: () => boolean
   onClose: () => void
   onCloseConversation: () => void
@@ -23,6 +24,7 @@ export function IssueConversationDrawers({
   children,
   conversation,
   conversationKey,
+  openRequestKey,
   canClose,
   onClose,
   onCloseConversation,
@@ -32,10 +34,17 @@ export function IssueConversationDrawers({
   const viewportRef = useRef<HTMLDivElement>(null)
   const closeCommittedRef = useRef(false)
   const [retainedConversation, setRetainedConversation] = useState(conversation)
-  const [dismissing, setDismissing] = useState(false)
+  const [dismissRequest, setDismissRequest] = useState<{ openRequestKey?: string | null } | null>(
+    null
+  )
+  const dismissing = dismissRequest !== null
+  // A new open request can reopen the same mounted drawer during its exit transition.
+  if (dismissRequest && openRequestKey && openRequestKey !== dismissRequest.openRequestKey) {
+    setDismissRequest(null)
+  }
   const hasConversation = Boolean(conversation)
   const requestClose = () => {
-    if (canClose?.() !== false) setDismissing(true)
+    if (canClose?.() !== false) setDismissRequest({ openRequestKey })
   }
   if (conversation && conversation !== retainedConversation) {
     setRetainedConversation(conversation)
@@ -85,6 +94,7 @@ export function IssueConversationDrawers({
     <DialogSurface
       active={!embedded}
       suspended={!active}
+      modal={false}
       initialFocus={() =>
         containerRef.current?.querySelector<HTMLElement>(
           hasConversation
@@ -130,6 +140,7 @@ export function IssueConversationDrawers({
           className="issue-conversation-drawers"
           data-testid="issue-conversation-drawers"
           data-has-conversation={hasConversation}
+          data-retains-conversation={Boolean(retainedConversation)}
           data-dismissing={dismissing}
           inert={dismissing}
         >

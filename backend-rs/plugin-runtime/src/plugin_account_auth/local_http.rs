@@ -648,7 +648,8 @@ fn is_auth_refusal(error: &MysqlError) -> bool {
 fn read_only(operation: &str, data: &Value) -> bool {
     matches!(
         operation,
-        "plugin.auth.execute"
+        "plugin.auth.accounts"
+            | "plugin.auth.execute"
             | "plugin.auth.read"
             | "plugin.auth.prepare"
             | "plugin.auth.transfer.prepare"

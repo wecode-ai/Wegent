@@ -5,11 +5,11 @@ import { loadDesktopCheckpointCatalog } from '../e2e/desktop/checkpoint-catalog.
 
 test('onboarding and original processing dependencies remain in the existing CI profile group', () => {
   const catalog = loadDesktopCheckpointCatalog()
-  assert.ok(catalog.ci.core_segments.includes('stand-in-profile'))
+  assert.ok(catalog.ci.cloud_segments.includes('stand-in-profile'))
   for (const scenario of ['stand-in-processing', 'stand-in-onboarding-skip']) {
     assert.deepEqual(
       catalog.PATH_TARGETS.get(`wework/e2e/desktop/scenarios/${scenario}.scenario.mjs`),
-      ['core:stand-in-profile']
+      ['cloud:stand-in-profile']
     )
   }
 })

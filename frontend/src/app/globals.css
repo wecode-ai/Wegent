@@ -1412,3 +1412,78 @@ button:focus-visible:not(:where(.collaboration-theme, .collaboration-theme *)) {
 .animate-experience-milestone {
   animation: experience-milestone 1.2s ease-in-out;
 }
+
+/* The Wework-hosted cloud app uses the same split workbench layout as native tabs. */
+@media (min-width: 1024px) {
+  html[data-wework-embedded='true'] {
+    --wework-sidebar-background: 244 244 244;
+  }
+
+  html[data-wework-embedded='true'][data-theme='dark'] {
+    --wework-sidebar-background: 33 33 33;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-layout {
+    background: rgb(var(--wework-sidebar-background));
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-sidebar {
+    flex-shrink: 0;
+    padding-left: 0;
+    z-index: auto;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-sidebar .web-task-sidebar {
+    height: 100%;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+
+  html[data-wework-embedded='true'] .web-task-sidebar .task-list-scrollbar {
+    isolation: isolate;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-sidebar .web-task-sidebar-fixed {
+    background: rgb(var(--wework-sidebar-background));
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-sidebar .collaboration-platform-sidebar-surface {
+    background: transparent;
+    border-right: 0;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-main {
+    min-height: 0;
+    overflow: hidden;
+    background: rgb(var(--color-bg-base));
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-resize {
+    right: -14px;
+    width: 18px;
+    background: transparent;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-resize::after {
+    position: absolute;
+    inset: 0 auto 0 4px;
+    width: 1px;
+    content: '';
+    transition: background-color 150ms;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-resize:hover::after {
+    background: rgb(var(--color-primary) / 35%);
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-resize:focus-visible {
+    outline: none;
+  }
+
+  html[data-wework-embedded='true'] .web-workbench-resize:focus-visible::after {
+    width: 2px;
+    background: rgb(var(--color-focus));
+  }
+}

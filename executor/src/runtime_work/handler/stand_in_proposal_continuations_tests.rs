@@ -2,7 +2,14 @@ use super::*;
 
 fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler, StandInMcpIdentity) {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = {
+        let _env = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
+        RuntimeWorkRpcHandler::new("mac", "unused")
+    };
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
@@ -49,6 +56,96 @@ fn im_followup_payload(handler: &RuntimeWorkRpcHandler, task: &str, callback: &s
 }
 
 #[tokio::test]
+async fn first_and_recovered_owner_inputs_can_read_their_delegation_history() {
+    for failed_start in [false, true] {
+        for explicit_command in [None, Some("owner-command")] {
+            let (root, handler, identity) = fixture();
+            let task = &identity.task_id;
+            let mut payload = json!({"taskId":task,"message":"Continue the earlier assignment",
+                "workspacePath":root.path(),"clientUserMessageId":"owner-input",
+                "executionRequest":handler.local_task_link(task).unwrap().runtime_handle["executionRequest"]});
+            if let Some(command) = explicit_command {
+                payload["commandId"] = json!(command);
+            }
+            if failed_start {
+                handler.store.update_task(task, |link| {
+                    link.status = "failed".into();
+                    link.thread_id = None;
+                });
+            } else {
+                handler.store.delete_task(task).unwrap();
+            }
+            handler
+                .dispatch_stand_in_conversation(payload, false)
+                .await
+                .unwrap();
+            let command = handler.turn_scheduler.lock().unwrap().queued_turns[0]
+                .request
+                .extra["runtime_command_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if let Some(expected) = explicit_command {
+                assert_eq!(command, expected);
+            }
+            let history = handler
+                .role_delegation_operation(
+                    &identity,
+                    "list_role_tasks",
+                    &json!({"scope":"conversation"}),
+                    Some(&command),
+                )
+                .await
+                .unwrap();
+            assert_eq!(history["tasks"], json!([]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn generic_creates_and_automatic_or_external_first_inputs_cannot_read_delegation_history() {
+    for kind in ["generic", "activity", "resource-event", "im"] {
+        let (root, handler, identity) = fixture();
+        let task = &identity.task_id;
+        let mut payload = json!({"taskId":task,"message":"Read an assignment",
+            "workspacePath":root.path(),"commandId":"caller-command",
+            "executionRequest":handler.local_task_link(task).unwrap().runtime_handle["executionRequest"]});
+        payload["executionRequest"][OWNER] = json!({"commandId":"caller-command"});
+        handler.store.delete_task(task).unwrap();
+        if kind == "generic" {
+            handler.create_task(payload).await.unwrap();
+        } else {
+            if kind == "resource-event" {
+                let keys = json!(["a".repeat(64)]);
+                let path = root.path().join("conversation-event-subscriptions.sqlite");
+                super::super::control::connection_events::store::transact(&path, |state| {
+                    state["operations"]["source"] = json!({"task_id":task,"operation_id":"caller-command",
+                        "resource_event_keys":keys,"events":[{"id":"source-event"}],"source":{"name":"Review"}});
+                    Ok(())
+                }).unwrap();
+                payload["resourceEventKeys"] = keys;
+            } else if kind == "im" {
+                payload["source"] = json!({"source":"im","callback_id":"test"});
+            }
+            handler
+                .dispatch_stand_in_conversation(payload, kind == "activity")
+                .await
+                .unwrap();
+        }
+        let denied = handler
+            .role_delegation_operation(
+                &identity,
+                "list_role_tasks",
+                &json!({"scope":"conversation"}),
+                Some("caller-command"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "permission_denied", "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn im_followup_queues_while_the_initial_identity_session_is_not_ready() {
     let (_root, handler, identity) = fixture();
     handler
@@ -58,18 +155,11 @@ async fn im_followup_queues_while_the_initial_identity_session_is_not_ready() {
     let mut request = execution_request(&initial).unwrap();
     apply_runtime_payload_metadata(&mut request, &initial);
     handler
-        .queue_turn(SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: identity.task_id.clone(),
-            runtime: "codex".into(),
+        .queue_turn(SpawnTurnRequest::new(
+            identity.task_id.clone(),
+            "codex".into(),
             request,
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        })
+        ))
         .await
         .unwrap();
 
@@ -370,6 +460,100 @@ async fn retrying_the_same_owner_client_message_preserves_its_generation_and_rec
 }
 
 #[tokio::test]
+async fn submitted_interface_rpc_replays_the_owner_command_with_its_original_model() {
+    let (_root, handler, identity) = fixture();
+    handler
+        .startup_recovery_deferred
+        .store(true, Ordering::Release);
+    let task = &identity.task_id;
+    let mut request =
+        handler.local_task_link(task).unwrap().runtime_handle["executionRequest"].clone();
+    let config = json!({"wework_model_kind":"model-interface", "model_id":"local-model:test",
+        "model_provider":"test", "api_key":"original"});
+    request["model_config"] = config.clone();
+    let mut envelope = json!({
+        "method":"runtime.tasks.send",
+        "payload":{"taskId":task,"commandId":"remote-command-first","clientUserMessageId":"owner-input","message":"Continue this work",
+            "executionRequest":request,"queueIfBusy":true},
+        "modelBinding":{"kind":"submitted_interface","actorUserId":7,"deviceId":"mac",
+            "taskId":task,"commandId":"remote-command-first","generatedCommandId":true,"modelConfig":config},
+    });
+    let error = handler
+        .handle_runtime_rpc(envelope.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    let error = handler
+        .handle_socket_runtime_rpc(
+            envelope.clone(),
+            "https://superseded.example".into(),
+            Arc::new(|| false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "permission_denied");
+    let mut invalid = envelope.clone();
+    invalid["payload"]["userMessagePresentation"] = json!({"content":null});
+    invalid["payload"]["executionRequest"]["model_config"]["api_key"] = json!("unused");
+    invalid["modelBinding"]["modelConfig"]["api_key"] = json!("unused");
+    let error = handler
+        .handle_socket_runtime_rpc(invalid, String::new(), Arc::new(|| true))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("explicit message presentation"));
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+            .await
+            .unwrap()["accepted"],
+        true
+    );
+    let owner = handler.current_stand_in_owner_request(task).unwrap();
+    envelope["payload"]["commandId"] = json!("remote-command-retry");
+    envelope["modelBinding"]["commandId"] = json!("remote-command-retry");
+    let replay = handler
+        .handle_socket_runtime_rpc(envelope.clone(), String::new(), Arc::new(|| true))
+        .await
+        .unwrap();
+    assert_eq!(replay["commandId"], owner["commandId"]);
+    assert!(replay["commandId"]
+        .as_str()
+        .unwrap()
+        .starts_with("stand-in-owner-input:"));
+    let mut refreshed_credentials = envelope.clone();
+    refreshed_credentials["payload"]["executionRequest"]["model_config"]["api_key"] =
+        json!("changed");
+    refreshed_credentials["modelBinding"]["modelConfig"]["api_key"] = json!("changed");
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(refreshed_credentials, String::new(), Arc::new(|| true))
+            .await
+            .unwrap(),
+        replay
+    );
+
+    let mut changed_model = envelope;
+    changed_model["payload"]["executionRequest"]["model_config"]["model_id"] =
+        json!("local-model:different");
+    changed_model["modelBinding"]["modelConfig"]["model_id"] = json!("local-model:different");
+    assert_eq!(
+        handler
+            .handle_socket_runtime_rpc(changed_model, String::new(), Arc::new(|| true))
+            .await
+            .unwrap_err()
+            .code,
+        "command_conflict"
+    );
+    assert_eq!(handler.current_stand_in_owner_request(task), Some(owner));
+    let scheduler = handler.turn_scheduler.lock().unwrap();
+    assert_eq!(scheduler.queued_turns.len(), 1);
+    assert_eq!(
+        scheduler.queued_turns[0].request.model_config["api_key"],
+        "original"
+    );
+}
+
+#[tokio::test]
 async fn accepted_proposal_uses_native_queue_and_keeps_owner_across_background_activity() {
     let (_root, handler, identity) = fixture();
     let owner = owner_input(&handler, &identity, "owner-1").await;
@@ -600,6 +784,40 @@ async fn restart_after_queue_acceptance_before_outbox_ack_uses_the_original_rece
 }
 
 #[tokio::test]
+async fn native_subagent_resume_cannot_inherit_a_new_owner_or_parent_turn() {
+    let (_root, handler, identity) = fixture();
+    let task = &identity.task_id;
+    let owner = owner_input(&handler, &identity, "owner").await;
+    handler.record_runtime_turn_id(task, "subtask", "parent-turn", None);
+    let mut payload = json!({
+        "executionRequest": handler.local_task_link(task).unwrap().runtime_handle["executionRequest"],
+        "commandId": format!("{COMMAND_PREFIX}native-thread:parent-turn"),
+    });
+    payload["executionRequest"][EXPECTED] = owner.clone();
+    let mut request = execution_request(&payload).unwrap();
+    apply_runtime_payload_metadata(&mut request, &payload);
+    let mut wake = request.clone();
+    handler
+        .stamp_stand_in_owner_request(task, &mut wake, true, false)
+        .unwrap();
+    assert!(handler.stand_in_owner_request_matches(&wake, task));
+
+    handler.record_runtime_turn_id(task, "subtask", "newer-turn", None);
+    assert!(!handler.stand_in_owner_request_matches(&wake, task));
+    handler.record_runtime_turn_id(task, "subtask", "parent-turn", None);
+
+    owner_input(&handler, &identity, "replacement-owner").await;
+    assert!(!handler.stand_in_owner_request_matches(&wake, task));
+    assert_eq!(
+        handler
+            .stamp_stand_in_owner_request(task, &mut request, true, false)
+            .unwrap_err()
+            .code,
+        "owner_request_changed"
+    );
+}
+
+#[tokio::test]
 async fn immediate_owner_admission_survives_crash_before_link_generation_write() {
     let (root, mut handler, identity) = fixture();
     let old = owner_input(&handler, &identity, "old-owner").await;
@@ -615,7 +833,7 @@ async fn immediate_owner_admission_survives_crash_before_link_generation_write()
         &json!({"commandId":"immediate-owner","message":"A new explicit owner request"}),
     );
     handler
-        .stamp_stand_in_owner_request(&identity.task_id, &mut immediate.request, false)
+        .stamp_stand_in_owner_request(&identity.task_id, &mut immediate.request, false, true)
         .unwrap();
     let new_owner = immediate.request.extra[OWNER].clone();
     assert_ne!(new_owner, old);
@@ -656,7 +874,7 @@ fn stamped_replacement(
         &json!({"commandId":"replacement-owner","message":"A replacement owner request"}),
     );
     handler
-        .stamp_stand_in_owner_request(&identity.task_id, &mut turn.request, false)
+        .stamp_stand_in_owner_request(&identity.task_id, &mut turn.request, false, true)
         .unwrap();
     turn
 }
@@ -866,4 +1084,120 @@ async fn cancelling_journal_owner_projects_over_an_older_link_without_identity_c
         handler.current_stand_in_owner_request(&identity.task_id),
         Some(cancelled_owner(&next_owner))
     );
+}
+
+#[tokio::test]
+async fn device_transfer_proposals_align_will_continue_promise_with_execution() {
+    let (_root, handler, primary_identity) = fixture();
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut initial = store.personal_stand_in(7, "mac").unwrap();
+    initial["roles"] = json!([{
+        "id": "knowledge",
+        "name": "Knowledge",
+        "prompt": "Organize notes",
+        "enabled": true,
+        "executionDeviceId": "mac",
+        "collaboration": {
+            "enabled": false,
+            "allProjects": false,
+            "projects": [],
+            "excludedProjects": [],
+            "tags": []
+        }
+    }]);
+    let saved = store.save_personal_stand_in(7, "mac", initial).unwrap();
+
+    // 1. Primary assistant moving itself must not promise automatic continuation.
+    owner_input(&handler, &primary_identity, "move-primary").await;
+    let primary_move = handler
+        .propose_stand_in_profile(
+            &primary_identity,
+            &json!({
+                "summary": "Move primary to cloud",
+                "settings": saved,
+                "primaryExecutionDeviceId": "cloud-1",
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(primary_move["willContinueCurrentRequest"], false);
+    assert!(primary_move["continuation"].is_null());
+
+    // 2. Role assistant moving itself must not promise automatic continuation.
+    let role_task_id = "stand-in-chat-7-role-knowledge".to_string();
+    let mut role_actor = handler.local_task_link(&primary_identity.task_id).unwrap();
+    role_actor.local_task_id = role_task_id.clone();
+    role_actor.runtime_handle["origin"]["standInId"] = json!("knowledge");
+    role_actor.runtime_handle["executionRequest"]["origin"] =
+        role_actor.runtime_handle["origin"].clone();
+    role_actor.runtime_handle[OWNER] = Value::Null;
+    role_actor.runtime_handle["executionRequest"][OWNER] = Value::Null;
+    handler.upsert_local_task(role_actor);
+    let mut role_identity = primary_identity.clone();
+    role_identity.role = Some("knowledge".into());
+    role_identity.task_id = role_task_id;
+    owner_input(&handler, &role_identity, "move-self").await;
+    let mut move_role_settings = saved.clone();
+    move_role_settings["roles"][0]["executionDeviceId"] = json!("cloud-1");
+    let role_move = handler
+        .propose_stand_in_profile(
+            &role_identity,
+            &json!({
+                "summary": "Move knowledge role to cloud",
+                "settings": move_role_settings,
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(role_move["willContinueCurrentRequest"], false);
+    assert!(role_move["continuation"].is_null());
+
+    // 3. Primary staying on mac while moving a sub-role keeps automatic continuation
+    //    and delivers it when settled with skip_settings_save=true.
+    let sub_role_move = handler
+        .propose_stand_in_profile(
+            &primary_identity,
+            &json!({
+                "summary": "Move knowledge role to cloud and continue primary request",
+                "settings": move_role_settings,
+                "continueCurrentRequest": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(sub_role_move["willContinueCurrentRequest"], true);
+    assert!(sub_role_move["continuation"].is_object());
+    store
+        .resolve_stand_in_proposal_with_options(
+            7,
+            "mac",
+            sub_role_move["id"].as_str().unwrap(),
+            true,
+            None,
+            None,
+            wegent_local_task_store::store::ProposalResolveOptions {
+                skip_settings_save: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .pending_stand_in_proposal_continuations("mac")
+            .unwrap()
+            .len(),
+        1
+    );
+    let turns_before = handler.turn_scheduler.lock().unwrap().queued_turns.len();
+    handler
+        .flush_stand_in_proposal_continuations()
+        .await
+        .unwrap();
+    assert_eq!(
+        handler.turn_scheduler.lock().unwrap().queued_turns.len(),
+        turns_before + 1
+    );
+    assert!(store
+        .pending_stand_in_proposal_continuations("mac")
+        .unwrap()
+        .is_empty());
 }

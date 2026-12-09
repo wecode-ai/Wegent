@@ -6,7 +6,7 @@
 //! loop item bound to a runtime task.
 //!
 //! Mirrors `app.api.endpoints.deliveries.find_runtime_task_cloud_context`:
-//! `security.get_current_user` (JWT session decode plus the `users` lookup),
+//! `runtime account authentication (user session or personal device API key),
 //! then `loop_item_service.find_cloud_context(db, current_user.id, device_id,
 //! task_id)`, which loads the active `LoopItemTaskBinding`, the bound
 //! `CloudProject`, and (when present) the `LoopItem`. The handler returns a
@@ -20,7 +20,7 @@ use super::http_error::HttpError;
 use super::item_response::{LoopItemResponse, ProjectFacts, response_values};
 use super::loop_repository::{LoopItemRepository, datetime_is_unset};
 use crate::ProjectState;
-use crate::auth::SessionUser;
+use crate::auth::{RuntimeAccount, UserRow};
 use crate::board_snapshot::repository::BoardSnapshotRepository;
 use crate::cloud_projects;
 
@@ -31,7 +31,7 @@ async fn find_runtime_task_cloud_context(
     #[inject(state)] state: &ProjectState,
     device_id: &str,
     task_id: &str,
-    #[auth] current_user: SessionUser,
+    #[auth] current_user: RuntimeAccount,
 ) -> Result<CloudTaskContextBody, HttpError> {
     cloud_context(state, device_id, task_id, &current_user).await
 }
@@ -41,7 +41,7 @@ async fn cloud_context(
     state: &ProjectState,
     device_id: &str,
     task_id: &str,
-    current_user: &SessionUser,
+    current_user: &UserRow,
 ) -> Result<CloudTaskContextBody, HttpError> {
     let repository = LoopItemRepository::new(&state.mysql);
     let binding = repository
@@ -96,7 +96,7 @@ async fn cloud_context(
                     user_reader: state.user_reader.as_ref(),
                 },
                 &item,
-                &current_user.0,
+                current_user,
                 &facts,
                 None,
             )

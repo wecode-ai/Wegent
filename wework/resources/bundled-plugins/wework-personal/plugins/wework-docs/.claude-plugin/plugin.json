@@ -1,5 +1,10 @@
 {
   "name": "wework-docs",
   "version": "0.1.0",
-  "description": "Answers Wework usage, setup, settings, and troubleshooting questions from bundled documentation."
+  "description": "Answers Wework usage, setup, settings, and troubleshooting questions from bundled documentation.",
+  "interface": {
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/icon.png",
+    "brandColor": "#3478F6"
+  }
 }

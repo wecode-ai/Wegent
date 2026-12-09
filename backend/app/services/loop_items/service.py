@@ -316,6 +316,12 @@ class LoopItemService:
             team = context.teams.get(item.assignee_team_id)
             values["assignee_team_name"] = team.name if team else None
         metadata = item.metadata_json if isinstance(item.metadata_json, dict) else {}
+        if can_view_detail and metadata.get("collaboration_group_assignment_key"):
+            from app.services.issue_coordination import coordination_view
+
+            values["coordination"] = coordination_view(
+                db, item, user_id, permissions.execute
+            )
         values["badges"] = issue_badges(metadata) if can_view_detail else []
         participants = metadata.get("resource_participants")
         values["resource_participants"] = (
@@ -1256,7 +1262,28 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        return self.detail_values(db, item, user_id, access)
+        related = (
+            self._related_issue_rows(db, item)
+            if access is not None
+            and not any(
+                source.get("kind") == "issue_invitation" for source in access.sources
+            )
+            else None
+        )
+        return self.detail_values(db, item, user_id, access, related=related)
+
+    @staticmethod
+    def _related_issue_rows(db: Session, item: LoopItem) -> list[LoopItem]:
+        return (
+            db.query(LoopItem)
+            .filter(
+                LoopItem.cloud_project_id == item.cloud_project_id,
+                loop_datetime_is_unset(LoopItem.deleted_at),
+                or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
+            )
+            .order_by(LoopItem.created_at, LoopItem.id)
+            .all()
+        )
 
     def detail_values(
         self,
@@ -1264,21 +1291,22 @@ class LoopItemService:
         item: LoopItem,
         user_id: int,
         access: CloudProjectAccess | None = None,
+        *,
+        related: list[LoopItem] | None = None,
     ) -> dict[str, object]:
-        values = self.response_values(db, item, user_id, access)
+        context = (
+            LoopItemReadContext.load(db, [item, *related], user_id, access)
+            if related
+            else None
+        )
+        values = self.response_values(db, item, user_id, access, read_context=context)
         if values["can_view_detail"]:
-            related = (
-                db.query(LoopItem)
-                .filter(
-                    LoopItem.cloud_project_id == item.cloud_project_id,
-                    loop_datetime_is_unset(LoopItem.deleted_at),
-                    or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
-                )
-                .order_by(LoopItem.created_at, LoopItem.id)
-                .all()
-            )
+            if related is None:
+                related = self._related_issue_rows(db, item)
             if related:
-                context = LoopItemReadContext.load(db, related, user_id, access)
+                context = context or LoopItemReadContext.load(
+                    db, related, user_id, access
+                )
                 values["related_issues"] = [
                     self.response_values(
                         db, relation, user_id, access, read_context=context
@@ -1840,6 +1868,26 @@ class LoopItemService:
         automation_context: dict[str, Any] | None = None,
     ) -> LoopItem:
         item = self._get_item_row(db, item_id, for_update=True)
+        if values.redeliver:
+            if not item.cloud_project_id:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "Redelivery requires a project Issue",
+                )
+            return self.assign(
+                db,
+                project_id=int(item.cloud_project_id),
+                item_id=item_id,
+                user_id=user_id,
+                values=LoopItemAssign(
+                    version=values.version,
+                    assignee_type="user",
+                    assignee_id=str(values.assignee_user_id),
+                    redeliver=True,
+                ),
+                automation_context=automation_context,
+                commit=commit,
+            )
         position_order = None
         if values.position is not None:
             self._require_internal_task_project(
@@ -1901,6 +1949,7 @@ class LoopItemService:
                 "version",
                 "automation_rule_id",
                 "notify_assignee",
+                "redeliver",
                 "runner_selection",
                 "assignee_group_id",
                 "security_level",
@@ -2324,6 +2373,11 @@ class LoopItemService:
         self._require_issue_access(db, item, user_id, allow_no_project=True)
         if item.cloud_project_id or item.version != values.version:
             raise self._issue_version_conflict()
+        if values.redeliver:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Redelivery requires a project Issue",
+            )
         assignee_fields = {
             "assignee_user_id",
             "assignee_agent_id",
@@ -2341,6 +2395,7 @@ class LoopItemService:
                 "due_at",
                 "status",
                 "notify_assignee",
+                "redeliver",
                 "archived",
             }
         ):
@@ -2348,7 +2403,13 @@ class LoopItemService:
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "Unsupported Issue fields"
             )
         updates = values.model_dump(
-            exclude={"version", "notify_assignee", "archived", *assignee_fields},
+            exclude={
+                "version",
+                "notify_assignee",
+                "redeliver",
+                "archived",
+                *assignee_fields,
+            },
             exclude_unset=True,
         )
         for field in ("title", "description", "priority", "status"):
@@ -2859,10 +2920,12 @@ class LoopItemService:
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
                     "User assignee id must be numeric",
                 ) from exc
+            if values.redeliver and previous_assignee_user_id != target_user_id:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Issue assignee changed")
             require_active_issue_user(db, target_user_id)
             from app.services.issue_assignments import issue_assignment_service
 
-            _, assignment_created = issue_assignment_service.record(
+            human_assignment, assignment_created = issue_assignment_service.record(
                 db,
                 project_id=project.id,
                 issue_id=item.id,
@@ -2871,7 +2934,8 @@ class LoopItemService:
                 assigned_by_user_id=user_id,
                 workflow_step=values.workflow_step,
                 notify=values.notify_assignee,
-                trigger=values.trigger,
+                trigger="redelivery" if values.redeliver else values.trigger,
+                redeliver=values.redeliver,
                 comment_id=assignment_comment_id,
                 automation_context=automation_context,
             )
@@ -2888,6 +2952,7 @@ class LoopItemService:
                 str(target_user_id),
                 target.user_name if target else None,
                 automation_context=automation_context,
+                redeliver=values.redeliver,
             )
             cancelled_runs = (
                 self._sync_execution_for_assignment(
@@ -2997,25 +3062,34 @@ class LoopItemService:
                 target_user_id != user_id
                 or automation_context is not None
                 or values.notify_self
+                or values.redeliver
             )
-            and previous_assignee_user_id != target_user_id
+            and (values.redeliver or previous_assignee_user_id != target_user_id)
         ):
             from app.services.collaboration_human_assignments import (
                 notify_direct_human_assignment,
             )
-            from app.services.issue_assignments import issue_assignment_service
 
-            assignment = issue_assignment_service.active(
-                db,
-                issue_id=item.id,
-                member_type="human",
-                member_id=str(target_user_id),
-                workflow_step=values.workflow_step,
-            )
-            if assignment is None:
-                raise RuntimeError(
-                    "Direct human assignment notification has no assignment"
+            # A new root event supersedes prior root events for this recipient.
+            if (
+                assignment_created
+                and values.workflow_step is None
+                and assignment_comment_id is None
+            ):
+                assignment_id = human_assignment.id
+            else:
+                assignment = issue_assignment_service.active(
+                    db,
+                    issue_id=item.id,
+                    member_type="human",
+                    member_id=str(target_user_id),
+                    workflow_step=values.workflow_step,
                 )
+                if assignment is None:
+                    raise RuntimeError(
+                        "Direct human assignment notification has no assignment"
+                    )
+                assignment_id = assignment.id
             human = db.get(User, target_user_id)
             if human is None:
                 raise HTTPException(422, "Assignee does not exist")
@@ -3025,7 +3099,7 @@ class LoopItemService:
                 issue=item,
                 human=human,
                 actor_user_id=user_id,
-                assignment_id=assignment.id,
+                assignment_id=assignment_id,
             )
 
         metadata = advance_content_revision(metadata, actor_user_id=user_id)
@@ -3559,6 +3633,8 @@ class LoopItemService:
         cloud_project_id: int,
         values: LoopItemTaskBind,
         user_id: int,
+        *,
+        commit: bool = True,
     ) -> LoopItemTaskBinding:
         """Associate a runtime Task with a cloud project without choosing a TODO."""
 
@@ -3593,8 +3669,11 @@ class LoopItemService:
                         ),
                         **metadata_updates,
                     }
-                db.commit()
-                db.refresh(active)
+                if commit:
+                    db.commit()
+                    db.refresh(active)
+                else:
+                    db.flush()
                 return active
             active.unlinked_at = self._now()
         binding = LoopItemTaskBinding(
@@ -3611,9 +3690,24 @@ class LoopItemService:
             or None,
         )
         db.add(binding)
-        db.commit()
-        db.refresh(binding)
+        if commit:
+            db.commit()
+            db.refresh(binding)
+        else:
+            db.flush()
         return binding
+
+    def unbind_runtime_task(
+        self,
+        db: Session,
+        *,
+        item_id: str | None,
+        values: LoopItemTaskBind,
+        user_id: int,
+    ) -> None:
+        """Remove a runtime task binding after a failed Backend dispatch."""
+
+        self._unbind_task_bindings(db, values, user_id, item_id=item_id)
 
     def find_cloud_context(
         self,
@@ -3994,6 +4088,7 @@ class LoopItemService:
                     for project_id in ordinary_by_project
                     if project_id
                 ],
+                active_assignments=assignments,
             )
             for project_id, project_items in ordinary_by_project.items():
                 for view in self.response_values_many(
@@ -4204,12 +4299,13 @@ class LoopItemService:
         *,
         automation_context: dict[str, Any] | None = None,
         actor_agent: ProjectChatAgent | None = None,
+        redeliver: bool = False,
     ) -> None:
         """Record who assigned to whom. Run state lives in the execution table."""
 
         history = metadata.get(ASSIGNMENT_HISTORY_KEY)
         history = list(history) if isinstance(history, list) else []
-        action = "assign" if not history else "reassign"
+        action = "reassign" if history or redeliver else "assign"
         if to_id is None:
             action = "unassign"
         now = LoopItemService._now()
@@ -4229,6 +4325,7 @@ class LoopItemService:
                 "to_id": to_id,
                 "to_name": to_name,
                 "action": action,
+                **({"redeliver": True} if redeliver else {}),
                 "at": now.isoformat(),
             }
         )

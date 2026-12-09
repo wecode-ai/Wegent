@@ -10,13 +10,31 @@ import { beforeEach, onTestFinished, test, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   fetchJson: vi.fn(),
   existingVerify: vi.fn(),
+  goalOverloadVerify: vi.fn(),
   notificationCleanup: vi.fn(),
   questionVerify: vi.fn(),
   questionCleanup: vi.fn(),
   questionFilesVerify: vi.fn(),
+  consecutiveQuestionsVerify: vi.fn(),
+  archivedTaskInteractionVerify: vi.fn(),
   proxyStop: vi.fn(),
   existingCleanup: vi.fn(),
   disconnected: false,
+}))
+
+vi.mock('../e2e/desktop/scenarios/goal-overload-recovery.scenario.mjs', () => ({
+  createDesktopScenario: () => ({
+    prepareRemoteEnvironment: async () => {},
+    verifyGoalOverload: state.goalOverloadVerify,
+  }),
+}))
+
+vi.mock('../e2e/desktop/modules/cloud-checkpoint-flows.mjs', () => ({
+  createCloudProjectFixture: async () => ({ projectRowSelector: '[data-testid="cloud-project"]' }),
+}))
+
+vi.mock('../e2e/desktop/modules/cloud-runtime-request.mjs', () => ({
+  withCloudRuntimeRequest: async (_environment, verify) => verify(),
 }))
 
 vi.mock('../e2e/desktop/modules/runtime-notification-reconnect.mjs', () => ({
@@ -40,6 +58,21 @@ vi.mock('../e2e/desktop/modules/cloud-question-attachments.mjs', () => ({
     respond: () => undefined,
     verify: state.questionFilesVerify,
   }),
+}))
+
+vi.mock('../e2e/desktop/modules/cloud-consecutive-questions.mjs', async importOriginal => {
+  const { createCloudConsecutiveQuestions } = await importOriginal()
+  return {
+    createCloudConsecutiveQuestions: (...args) => ({
+      ...createCloudConsecutiveQuestions(...args),
+      verify: state.consecutiveQuestionsVerify,
+    }),
+  }
+})
+
+vi.mock('../e2e/desktop/modules/human-interaction-archived-task.mjs', async importOriginal => ({
+  ...(await importOriginal()),
+  verifyCloudArchivedTaskInteractionCleanup: state.archivedTaskInteractionVerify,
 }))
 
 vi.mock('../e2e/desktop/modules/task-feedback-model-identity.mjs', () => ({
@@ -85,6 +118,19 @@ beforeEach(() => {
     cleanup.mockReset()
   }
   state.disconnected = false
+})
+
+test('enables cloud stream diagnostics without replacing the executor executable', async () => {
+  const scenario = createDesktopScenario({ modelResponseTimeoutMs: 1000, uiTimeoutMs: 1000 })
+  const binary = '/fixture/wegent-executor'
+  const executable = scenario.prepareRemoteExecutor
+    ? await scenario.prepareRemoteExecutor(binary)
+    : binary
+  const appEnvironment = {}
+  await scenario.prepareRemoteEnvironment?.({ appEnvironment })
+
+  assert.equal(executable, binary)
+  assert.equal(appEnvironment.WEGENT_CODEX_STREAM_DEBUG, '1')
 })
 
 test('cleanup releases every owner and preserves each cleanup failure', async () => {
@@ -152,7 +198,7 @@ async function fixture(
   const control = {
     readyCount: 1,
     command: vi.fn(async (command, selector, options) => {
-      if (command === 'navigate') {
+      if (command === 'navigate' && options.value.startsWith('/runtime-tasks?')) {
         const request = Readable.from([
           JSON.stringify({ input: 'WEWORK_E2E_CLOUD_STREAM_RECOVERY' }),
         ])
@@ -206,8 +252,12 @@ test('accepts the completed runtime-work list projection without native executio
   const { scenario, control, cloud } = await fixture({ status: 'done', running: false })
   await scenario.verify(control)
   assert.equal(state.existingVerify.mock.calls.length, 1)
+  assert.equal(state.goalOverloadVerify.mock.calls.length, 1)
+  assert.equal(state.goalOverloadVerify.mock.calls[0][1].executorLogPath, cloud.remoteExecutorLogPath)
   assert.deepEqual(state.questionVerify.mock.calls, [[cloud, control]])
   assert.deepEqual(state.questionFilesVerify.mock.calls, [[cloud, control]])
+  assert.deepEqual(state.consecutiveQuestionsVerify.mock.calls, [[cloud, control]])
+  assert.deepEqual(state.archivedTaskInteractionVerify.mock.calls, [[cloud, control, 1000]])
   assert.equal(cloud.waitForRuntimeTask.mock.calls.length, 1)
   assert.ok(control.command.mock.calls.some(([command]) => command === 'getWorkbenchDebugSnapshot'))
   assert.equal(state.disconnected, false)

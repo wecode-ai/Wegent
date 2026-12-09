@@ -19,8 +19,10 @@ from contextlib import asynccontextmanager
 import uvicorn
 
 from executor_manager.common.redis_factory import RedisClientFactory
+from executor_manager.routers.routers import (
+    app,  # Import the FastAPI app defined in routes.py
+)
 from executor_manager.services.sandbox import get_sandbox_manager
-from routers.routers import app  # Import the FastAPI app defined in routes.py
 
 # Import the shared logger
 from shared.logger import configure_file_logging, setup_logger
@@ -72,7 +74,9 @@ async def lifespan(app):
     # Extract executor binary to Named Volume on startup
     logger.info("Extracting executor binary to Named Volume...")
     try:
-        from executors.docker.binary_extractor import extract_executor_binary
+        from executor_manager.executors.docker.binary_extractor import (
+            extract_executor_binary,
+        )
 
         if extract_executor_binary():
             logger.info("Executor binary extraction completed")

@@ -97,7 +97,7 @@ impl LocalTaskStore {
             params![project_id, limit.saturating_add(1), offset],
             |row| {
                 Ok(ArchivedLoopItem {
-                    item: map_loop_item(&connection, row)?,
+                    item: projections::map_loop_item_fields(row)?,
                     archived_at: row.get(24)?,
                 })
             },
@@ -105,6 +105,10 @@ impl LocalTaskStore {
         let mut items = rows.collect::<Result<Vec<_>, _>>()?;
         let has_more = items.len() > limit;
         items.truncate(limit);
+        crate::task_runtime::runner_history::enrich_tasks(
+            &connection,
+            items.iter_mut().map(|entry| &mut entry.item),
+        )?;
         Ok(ArchivedLoopItemPage {
             items,
             next_cursor: has_more.then(|| offset.saturating_add(limit).to_string()),
@@ -211,7 +215,7 @@ impl LocalTaskStore {
         let siblings = ordering::siblings(&transaction, project_id, input.parent_id.as_deref())?;
         let lane = siblings
             .iter()
-            .filter(|(_, status)| input.status.as_ref().map_or(true, |scope| scope == status))
+            .filter(|(_, status)| input.status.as_ref().is_none_or(|scope| scope == status))
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         let mut seen = HashSet::new();

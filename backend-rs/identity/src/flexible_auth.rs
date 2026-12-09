@@ -174,7 +174,7 @@ pub fn extract_authorization_token(authorization: Option<&str>) -> String {
 }
 
 /// `verify_api_key`: active, unexpired, personal key owned by an active user.
-async fn verify_api_key<M>(
+pub(crate) async fn verify_api_key<M>(
     mysql: &M,
     api_key: &str,
 ) -> Result<Option<UserRow>, brz_mysql::MysqlError>

@@ -1234,10 +1234,12 @@ jobs:
         env:
           VERSION: ${{ needs.prepare-release.outputs.new_version }}
         run: |
+          dws_binary="$RUNNER_TEMP/executor-connection-runtime/dws"
+          bash .github/scripts/prepare-executor-dws-linux-amd64.sh "$dws_binary"
           bash .github/scripts/package-executor-runtime-linux-amd64.sh \
             executor-binaries/wegent-executor-linux-amd64 \
             "$RUNNER_TEMP/executor-connection-runtime/connection-runtime-linux-amd64.tar.gz" \
-            "$VERSION" "$(git rev-parse HEAD)" executor-binaries
+            "$dws_binary" "$VERSION" "$(git rev-parse HEAD)" executor-binaries
 
       - name: Create and push tag
         shell: bash

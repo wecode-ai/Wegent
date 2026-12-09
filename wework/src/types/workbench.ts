@@ -26,6 +26,7 @@ import type {
   ModelOptions,
   ModelType,
   ProjectWithTasks,
+  RuntimeAdditionalContext,
   RuntimeGoalCreateInput,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
@@ -64,6 +65,7 @@ export type RuntimeTranscriptLoader = (
 ) => Promise<RuntimePaneTranscript>
 
 export interface RuntimeTaskComposerCreateOptions {
+  additionalContext?: RuntimeAdditionalContext
   attachments: Attachment[]
   initialGoal?: RuntimeGoalCreateInput
   executionModel: {
@@ -122,6 +124,7 @@ export interface CloudRuntimeState {
 export interface CloudWorkStatus {
   availability: CloudWorkAvailability
   checks: Record<CloudWorkCheckKey, CloudWorkCheckStatus>
+  deviceInventory: CloudWorkCheckStatus
   error: string | null
   updatedAt: string | null
 }

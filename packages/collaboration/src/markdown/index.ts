@@ -12,3 +12,4 @@ export {
   type MarkdownFileOpenOptions,
 } from "./MarkdownServices";
 export { extractAssistantFileCitations } from "./assistantAnnotations";
+export { extractMarkdownImages } from './assistantMarkdownImages'

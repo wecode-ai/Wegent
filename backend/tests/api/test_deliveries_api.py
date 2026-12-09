@@ -941,6 +941,9 @@ def test_delivery_flow_creates_immutable_snapshot(
     )
     assert draft_response.status_code == 201
     delivery_id = draft_response.json()["id"]
+    assert "delivery_correlation_id" not in (
+        test_db.get(Delivery, delivery_id).metadata_json or {}
+    )
 
     asset_response = test_client.post(
         f"/api/v1/deliveries/{delivery_id}/assets",
@@ -958,6 +961,9 @@ def test_delivery_flow_creates_immutable_snapshot(
     )
     assert finalized.status_code == 200
     assert finalized.json()["status"] == "delivered"
+    correlation_id = finalized.json()["delivery_correlation_id"]
+    assert uuid.UUID(correlation_id).version == 4
+    assert correlation_id != delivery_id
     assert any(key.endswith("manifest.json") for key in delivery_storage.objects)
     assert published_events == [(item_id, "delivery_finalized")]
     test_db.expire_all()
@@ -972,6 +978,7 @@ def test_delivery_flow_creates_immutable_snapshot(
         f"/api/v1/deliveries/{delivery_id}", headers=_auth(test_token)
     )
     assert detail.status_code == 200
+    assert detail.json()["delivery_correlation_id"] == correlation_id
     assert detail.json()["markdown"].startswith("# Handoff")
     assert detail.json()["chat"]["scope"] == "conversation"
     assert detail.json()["source_task_snapshot"]["taskId"] == "runtime-task-1"
@@ -1143,6 +1150,7 @@ def test_delivery_response_reads_expired_orm_fields(
     assert response.id == delivery.id
     assert response.loop_item_id == item_id
     assert response.status == "draft"
+    assert response.delivery_correlation_id is None
 
 
 def test_pull_request_delivery_creates_change_request_binding(
@@ -1942,17 +1950,21 @@ def test_binding_task_preserves_started_or_finished_todo_status(
     assert item["version"] == created["version"]
 
 
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_runtime_task_can_narrow_project_context_to_todo(
     test_client: TestClient,
     test_token: str,
+    test_api_key,
     test_db: Session,
     test_user: User,
     delivery_project: CloudProject,
+    use_device_key: bool,
 ) -> None:
     task = {"deviceId": "local-device", "taskId": "project-context-task"}
+    runtime_headers = _auth(test_api_key[0] if use_device_key else test_token)
     project_binding = test_client.post(
         f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert project_binding.status_code == 201
@@ -1972,7 +1984,7 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     ).json()
     todo_binding = test_client.post(
         f"/api/v1/loop-items/{item['id']}/tasks",
-        headers=_auth(test_token),
+        headers=runtime_headers,
         json=task,
     )
     assert todo_binding.status_code == 201
@@ -1982,6 +1994,33 @@ def test_runtime_task_can_narrow_project_context_to_todo(
     )
     assert str(narrowed.cloud_project_id) == str(delivery_project.id)
     assert loop_item.id == item["id"]
+    assert (
+        test_client.request(
+            "DELETE",
+            f"/api/v1/loop-items/{item['id']}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert (
+        test_client.post(
+            f"/api/v1/cloud-projects/{delivery_project.id}/tasks",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 201
+    )
+    assert (
+        test_client.request(
+            "DELETE",
+            "/api/v1/runtime-tasks/cloud-context",
+            headers=runtime_headers,
+            json=task,
+        ).status_code
+        == 204
+    )
+    assert narrowed.unlinked_at is not None
 
 
 def test_delivery_submitter_becomes_collaborator_without_runtime_task(

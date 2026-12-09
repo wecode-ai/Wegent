@@ -6,9 +6,8 @@
  * Desktop connector authorization checkpoint.
  *
  * The conversation hits a connector that needs authorization, the card opens
- * the real provider consent page in an in-app window, the provider redirects to
- * the real backend callback, and the blocked step continues with a single
- * continuation prompt. Nothing but the model service is faked.
+ * the provider consent page in the system browser, the user grants access,
+ * and the real backend callback lets the blocked step continue once.
  */
 
 import assert from 'node:assert/strict'
@@ -26,6 +25,7 @@ import {
   startConnectorOAuthProvider,
 } from '../modules/connector-oauth-provider.mjs'
 import { verifyConnectorAccountSwitch } from '../modules/connector-account-switch.mjs'
+import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { waitForConnectorNativeTurn } from '../modules/connector-native-turn.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
@@ -200,7 +200,6 @@ export async function installAndReconnectExpiredConnector(
 }
 
 export function createDesktopScenario({
-  checkpoint,
   captureScreenshot,
   resultDir,
   uiTimeoutMs,
@@ -210,10 +209,12 @@ export function createDesktopScenario({
   let backend
   let cloudEnvironment
   let provider
+  let externalBrowser
   let connectorAppId = 0
   const modelRequests = []
   const toolRequestDiagnostics = []
   const lazyToolDiagnostics = []
+  let staticReplySent = false
   let lazyReplySent = false
   let replySequence = 0
   let catalogAtResume = null
@@ -237,6 +238,11 @@ export function createDesktopScenario({
 
   return {
     requiresCloudEnvironment: true,
+
+    async prepareApp({ appEnvironment }) {
+      externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
+      Object.assign(appEnvironment, externalBrowser.appEnvironment)
+    },
 
     async prepareCloud(environment) {
       backend = environment
@@ -335,6 +341,7 @@ export function createDesktopScenario({
           )
           diagnostic.responseMode = 'completion'
           writeReply(response, `connector-oauth-tool-${replySequence}`, TOOL_COMPLETION)
+          staticReplySent = true
           return true
         }
         const responseId = `connector-oauth-tool-${replySequence}`
@@ -396,22 +403,8 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
-      if (checkpoint === 'connector-oauth') {
-        assert.equal(
-          await control.command('verifyConnectorAuthorizationIsolation', 'body', {
-            value: provider.url,
-          }),
-          'true'
-        )
-        assert.deepEqual(
-          provider.cookieProbes,
-          [
-            { attempt: '0', cookie: null },
-            { attempt: '1', cookie: null },
-          ],
-          'Concurrent consent windows shared provider cookies'
-        )
-      }
+      await externalBrowser.start()
+      await externalBrowser.navigate(`${provider.url}/browser-session`)
       // Prediction requests also carry the conversation text; keep the model
       // fixture answering only real turns.
       await control.command('setAppPreferences', 'body', {
@@ -451,9 +444,6 @@ export function createDesktopScenario({
         'The blocked conversation must offer the connector authorization card'
       )
 
-      // The card opens the provider inside the app; the provider auto-approves,
-      // so the grant completes without leaving the workbench.
-      //
       // Barrier: hold the local executor's connector sync so the checkpoint
       // proves the continuation waits for the runtime to apply the app list
       // instead of resuming as soon as the cloud catalog is ready.
@@ -463,9 +453,47 @@ export function createDesktopScenario({
           phase: 'before-dispatch',
         }),
       })
+      provider.requireNextConsent()
       await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-authorize"]', {
         timeoutMs: uiTimeoutMs,
       })
+      const firstConsentUrl = await until(
+        () => provider.consentUrl,
+        Boolean,
+        'Connector OAuth did not reuse the system browser provider session',
+        uiTimeoutMs
+      )
+      // Cancel dismisses the card for this turn. A new attempt starts when a
+      // subsequent turn reports that the connector still needs authorization.
+      await control.command('focusMainWindow', 'body')
+      await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-cancel"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="cloud-connector-auth-card"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(provider.tokenRequests, 0, 'Cancelling must not exchange an authorization code')
+      assert.equal(modelRequests.filter(isResumeRequest).length, 0)
+      await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${PROMPT} retry` })
+      await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, {
+        timeoutMs: uiTimeoutMs,
+      })
+      provider.requireNextConsent()
+      await control.command('clickWhenEnabled', '[data-testid="cloud-connector-auth-authorize"]', {
+        timeoutMs: uiTimeoutMs,
+      })
+      const consentUrl = await until(
+        () => provider.consentUrl,
+        url => Boolean(url) && url !== firstConsentUrl,
+        'Connector OAuth did not start a second authorization round after cancellation',
+        uiTimeoutMs
+      )
+      await externalBrowser.waitForPage(consentUrl, 'Allow connector')
+      assert.equal(provider.tokenRequests, 0, 'Opening OAuth must not grant access before consent')
+      assert.equal(modelRequests.filter(isResumeRequest).length, 0)
+      await externalBrowser.click('#approve')
+      await control.command('focusMainWindow', 'body')
       const held = JSON.parse(await control.command('awaitLocalExecutorRequestHold', 'body'))
       localSyncHold = held
       assert.equal(held?.method, 'runtime.connectors.apps.sync')
@@ -528,7 +556,11 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
 
-      assert.equal(provider.authorizeRequests, 1, 'The consent page must load exactly once')
+      assert.equal(
+        provider.authorizeRequests,
+        2,
+        'Each authorization attempt must open consent once'
+      )
       assert.equal(provider.tokenRequests, 1, 'The code exchange must run exactly once')
 
       assert.ok(catalogAtResume, 'The blocked step never resumed')
@@ -616,9 +648,11 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, {
         timeoutMs: uiTimeoutMs,
       })
-      await control.command('waitFor', '[data-testid="message-assistant"]', {
-        text: TOOL_COMPLETION,
-        timeoutMs: uiTimeoutMs,
+      await waitForConnectorNativeTurn(control, {
+        completion: TOOL_COMPLETION,
+        replySent: () => staticReplySent,
+        modelResponseTimeoutMs,
+        uiTimeoutMs,
       })
       assert.deepEqual(provider.toolCalls, [{ name: 'echo', arguments: { value: TOOL_PROMPT } }])
       const completedTask = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
@@ -700,12 +734,48 @@ export function createDesktopScenario({
         api,
         slug: CONNECTOR_OAUTH_SLUG,
         mcpUrl: `${provider.url}/mcp`,
+        authorizeFromSettings: async () => {
+          const authorize = testId(`connector-authorize-${CONNECTOR_OAUTH_SLUG}`)
+          const cancel = testId(`connector-cancel-authorization-${CONNECTOR_OAUTH_SLUG}`)
+          const initialTokenRequests = provider.tokenRequests
+          const startConsent = async previousUrl => {
+            provider.requireNextConsent()
+            await control.command('clickWhenEnabled', authorize, { timeoutMs: uiTimeoutMs })
+            const url = await until(
+              () => provider.consentUrl,
+              current => Boolean(current) && current !== previousUrl,
+              'App connections did not open a new system browser consent page',
+              uiTimeoutMs
+            )
+            await externalBrowser.waitForPage(url, 'Allow connector')
+            return url
+          }
+
+          const cancelledUrl = await startConsent(provider.consentUrl)
+          await control.command('focusMainWindow', 'body')
+          await control.command('clickWhenEnabled', cancel, { timeoutMs: uiTimeoutMs })
+          await control.command('waitFor', cancel, { visible: false, timeoutMs: uiTimeoutMs })
+          await startConsent(cancelledUrl)
+          assert.equal(
+            provider.tokenRequests,
+            initialTokenRequests,
+            'Cancellation and retry must not exchange a code before user consent'
+          )
+          await externalBrowser.click('#approve')
+          await control.command('focusMainWindow', 'body')
+          await control.command('waitFor', testId(`connector-connection-${CONNECTOR_OAUTH_SLUG}`), {
+            text: '已连接',
+            timeoutMs: uiTimeoutMs,
+          })
+          assert.equal(provider.tokenRequests, initialTokenRequests + 1)
+        },
       })
     },
 
     diagnostics() {
       return {
         modelRequests: modelRequests.length,
+        staticReplySent,
         lazyReplySent,
         lazyToolDiagnostics,
         toolRequestDiagnostics:
@@ -724,7 +794,11 @@ export function createDesktopScenario({
     },
 
     async cleanup() {
-      await provider?.close().catch(() => undefined)
+      try {
+        await externalBrowser?.dispose()
+      } finally {
+        await provider?.close()
+      }
     },
   }
 }

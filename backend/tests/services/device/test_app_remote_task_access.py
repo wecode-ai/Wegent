@@ -97,6 +97,7 @@ def test_device_schema_preserves_task_creation_capability():
         "runtime.tasks.cancel",
         "runtime.tasks.goal.get",
         "runtime.tasks.goal.set",
+        "runtime.tasks.goal.clear",
         "runtime.worktrees.capabilities",
         "runtime.worktrees.preflight",
         "runtime.workspace.read",

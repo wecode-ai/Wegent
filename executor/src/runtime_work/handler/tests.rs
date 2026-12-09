@@ -25,6 +25,7 @@ fn connection_mcp_transport_and_discovery_never_resume_persisted_model_turns() {
         "runtime.connections.cli",
         "runtime.connections.host",
         "runtime.connections.catalog",
+        "runtime.connections.readiness",
         "runtime.connections.resources",
         "runtime.connections.observations.collect",
         "runtime.connections.dependencies.inventory",
@@ -96,28 +97,7 @@ mod transcript_turn_status_tests;
 #[path = "async_question_delivery_tests.rs"]
 mod async_question_delivery_tests;
 
-/// Restores one environment variable when a test finishes.
-pub(in crate::runtime_work) struct ScalarEnv {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl ScalarEnv {
-    pub(in crate::runtime_work) fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for ScalarEnv {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
+pub(in crate::runtime_work) use crate::test_env::ScalarEnv;
 #[path = "task_project_move_tests.rs"]
 mod task_project_move_tests;
 
@@ -223,21 +203,14 @@ async fn runtime_capacity_rpc_reports_scheduler_truth() {
             .expect("runtime turn scheduler lock should not be poisoned");
         scheduler.settings = RuntimeSettings::uniform(4);
         scheduler.active_task_ids = HashMap::from([
-            ("active-1".to_owned(), RuntimeTaskKind::Personal),
-            ("active-2".to_owned(), RuntimeTaskKind::Personal),
+            ("active-1".to_owned(), RuntimeTaskKind::Personal.into()),
+            ("active-2".to_owned(), RuntimeTaskKind::Personal.into()),
         ]);
-        scheduler.queued_turns = VecDeque::from([SpawnTurnRequest {
-            task_kind: None,
-            local_task_id: "queued-1".to_owned(),
-            runtime: "codex".to_owned(),
-            request: ExecutionRequest::default(),
-            send_payload: None,
-            direct_thread_id: None,
-            fork_thread_id: None,
-            fork_thread_path: None,
-            resume_thread_id: None,
-            initial_thread_goal: None,
-        }]);
+        scheduler.queued_turns = VecDeque::from([SpawnTurnRequest::new(
+            "queued-1".to_owned(),
+            "codex".to_owned(),
+            ExecutionRequest::default(),
+        )]);
     }
 
     let capacity = handler
@@ -268,7 +241,7 @@ async fn create_task_persists_collaboration_member_runtime_profiles() {
         scheduler.settings = RuntimeSettings::uniform(1);
         scheduler
             .active_task_ids
-            .insert("busy".into(), RuntimeTaskKind::Personal);
+            .insert("busy".into(), RuntimeTaskKind::Personal.into());
     }
     let profiles = json!([{
         "memberIds": ["agent-2"],
@@ -316,18 +289,11 @@ async fn create_task_persists_collaboration_member_runtime_profiles() {
 #[test]
 fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    let mut turn = SpawnTurnRequest {
-        task_kind: None,
-        local_task_id: "task-1".to_owned(),
-        runtime: "codex".to_owned(),
-        request: ExecutionRequest::default(),
-        send_payload: None,
-        direct_thread_id: None,
-        fork_thread_id: None,
-        fork_thread_path: None,
-        resume_thread_id: None,
-        initial_thread_goal: None,
-    };
+    let mut turn = SpawnTurnRequest::new(
+        "task-1".to_owned(),
+        "codex".to_owned(),
+        ExecutionRequest::default(),
+    );
     turn.request.extra.insert(
         "deferred_worktree_source_path".to_owned(),
         Value::String("/tmp/source".to_owned()),
@@ -343,7 +309,10 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
             .expect("preparing turn map lock should not be poisoned")
             .get("task-1"),
         Some(&PreparingTurn {
+            client_user_message_id: None,
             owner_request: None,
+            quota_recheck: None,
+            issue_grant_owner: None,
             cancellation_requested: true
         })
     );
@@ -352,18 +321,11 @@ fn deferred_worktree_preparation_can_be_cancelled_before_runtime_start() {
 #[tokio::test]
 async fn archive_stop_waits_for_worktree_preparation_ack() {
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    let mut turn = SpawnTurnRequest {
-        task_kind: None,
-        local_task_id: "task-1".to_owned(),
-        runtime: "codex".to_owned(),
-        request: ExecutionRequest::default(),
-        send_payload: None,
-        direct_thread_id: None,
-        fork_thread_id: None,
-        fork_thread_path: None,
-        resume_thread_id: None,
-        initial_thread_goal: None,
-    };
+    let mut turn = SpawnTurnRequest::new(
+        "task-1".to_owned(),
+        "codex".to_owned(),
+        ExecutionRequest::default(),
+    );
     turn.request.extra.insert(
         "deferred_worktree_source_path".to_owned(),
         Value::String("/tmp/source".to_owned()),
@@ -420,18 +382,7 @@ async fn cancelled_deferred_worktree_is_removed_before_runtime_start() {
         "deferred_worktree_path".to_owned(),
         Value::String(plan.path.display().to_string()),
     );
-    let turn = SpawnTurnRequest {
-        task_kind: None,
-        local_task_id: "task-1".to_owned(),
-        runtime: "codex".to_owned(),
-        request,
-        send_payload: None,
-        direct_thread_id: None,
-        fork_thread_id: None,
-        fork_thread_path: None,
-        resume_thread_id: None,
-        initial_thread_goal: None,
-    };
+    let turn = SpawnTurnRequest::new("task-1".to_owned(), "codex".to_owned(), request);
     handler.upsert_local_task(RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         plan.path.display().to_string(),
@@ -617,16 +568,23 @@ async fn closed_stopped_channel_does_not_count_as_a_stop_acknowledgement() {
 }
 
 #[tokio::test]
-async fn cancel_timeout_force_settles_task_and_returns_success() {
-    let (handler, root) = isolated_runtime_work_handler("cancel-timeout-force-settle");
+async fn cancel_timeout_defers_same_session_until_execution_exits() {
+    let (handler, root) = isolated_runtime_work_handler("cancel-timeout-keep-slot");
     handler.upsert_local_task(RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
         "/tmp/project".to_owned(),
         "Task".to_owned(),
     ));
-    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let (cancel_tx, mut cancel_rx) = oneshot::channel();
     let (stopped_tx, stopped_rx) = oneshot::channel();
-    handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
+    let first = SpawnTurnRequest::new("task-1".into(), "codex".into(), ExecutionRequest::default());
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .enqueue(first.clone())
+        .is_some());
+    let execution = handler.start_local_task_execution("task-1".to_owned(), cancel_tx, stopped_rx);
 
     let response = handler
         .cancel_task_with_timeout(
@@ -641,17 +599,30 @@ async fn cancel_timeout_force_settles_task_and_returns_success() {
 
     assert_eq!(response["accepted"], true);
     assert_eq!(response["cleanupPending"], true);
-    assert!(!handler.is_active_local_task("task-1"));
-    let task = handler
-        .local_task_link("task-1")
-        .expect("cancelled task should remain stored");
-    assert_eq!(task.status, "cancelled");
-    assert!(!task.running);
-    tokio::time::timeout(Duration::from_secs(1), cancel_rx)
+    assert!(handler.is_current_local_task_execution("task-1", execution));
+    assert!(handler.local_task_link("task-1").unwrap().running);
+    cancel_rx
+        .try_recv()
+        .expect("stop request should reach the worker");
+    handler
+        .submit_continuation(first, super::turns::StandInPermissionSource::SourcePolicy)
         .await
-        .expect("cancel should be sent before forced settlement")
-        .expect("cancel receiver should remain available");
+        .unwrap();
+    assert!(handler.is_queued_local_task("task-1"));
+    assert!(handler
+        .turn_scheduler
+        .lock()
+        .unwrap()
+        .take_available()
+        .is_empty());
+    assert!(handler.is_current_local_task_execution("task-1", execution));
+
+    assert!(handler.settle_cancelled_local_task_execution("task-1", execution));
     drop(stopped_tx);
+    assert!(!handler.local_task_link("task-1").unwrap().running);
+    let ready = handler.turn_scheduler.lock().unwrap().finish("task-1");
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].local_task_id, "task-1");
     let _ = fs::remove_dir_all(root);
 }
 
@@ -941,7 +912,7 @@ async fn automatic_prune_removes_old_archived_worktree_and_preserves_snapshot() 
 
     let batch = handler
         .worktrees
-        .prune_auto_batch(&handler.store.list_task_summaries(true))
+        .prune_auto_batch(&handler.store.list_task_summaries(true), &handler.store)
         .expect("automatic prune batch should succeed");
 
     assert_eq!(batch.removed.len(), 1);
@@ -1098,18 +1069,11 @@ async fn restart_reconciliation_leaves_queued_worktree_idle_without_failure() {
         "deferred_worktree_path".to_owned(),
         Value::String(plan.path.display().to_string()),
     );
-    let interrupted = VecDeque::from([SpawnTurnRequest {
-        task_kind: None,
-        local_task_id: "task-queued".to_owned(),
-        runtime: "codex".to_owned(),
+    let interrupted = VecDeque::from([SpawnTurnRequest::new(
+        "task-queued".to_owned(),
+        "codex".to_owned(),
         request,
-        send_payload: None,
-        direct_thread_id: None,
-        fork_thread_id: None,
-        fork_thread_path: None,
-        resume_thread_id: None,
-        initial_thread_goal: None,
-    }]);
+    )]);
     write_runtime_turn_queue(&queue_path, &interrupted).unwrap();
     handler.store = RuntimeWorkStore::new(index_path);
     assert!(handler.reconcile_worktrees_once().await);
@@ -1184,6 +1148,18 @@ fn finish_test_native_turn(handler: &RuntimeWorkRpcHandler, task_id: &str, threa
             .into(),
         );
     }
+}
+
+pub(super) fn saved_role_team(handler: &RuntimeWorkRpcHandler, id: &str) -> Value {
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let mut settings = store.personal_stand_in(7, &handler.device_id).unwrap();
+    let mut role = crate::test_env::stand_in_role(&handler.device_id);
+    role["id"] = json!(id);
+    settings["roles"] = json!([role]);
+    store
+        .save_personal_stand_in(7, &handler.device_id, settings)
+        .unwrap()["roles"][0]["teamRef"]
+        .clone()
 }
 
 pub(super) fn isolated_runtime_work_handler(label: &str) -> (RuntimeWorkRpcHandler, PathBuf) {
@@ -1305,6 +1281,7 @@ fn keeps_payload_backend_credentials_over_the_snapshot() {
             socket_url: String::new(),
             auth_token: "wg-token".to_owned(),
             authenticated_user_id: None,
+            authenticated_user_name: None,
             runtime_auth_token: String::new(),
         })));
     let handler =
@@ -2196,6 +2173,15 @@ fn finishing_a_goal_request_updates_metadata_without_settling_native_admission()
 
 #[test]
 fn turn_result_persists_goal_status_before_native_execution_settles() {
+    assert_observed_goal_completion(false);
+}
+
+#[test]
+fn turn_result_settles_continuation_when_native_turn_completed_first() {
+    assert_observed_goal_completion(true);
+}
+
+fn assert_observed_goal_completion(native_first: bool) {
     let index_path = temp_runtime_work_index_path("finish-observed-goal");
     let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
     handler.store = RuntimeWorkStore::new(index_path.clone());
@@ -2205,9 +2191,14 @@ fn turn_result_persists_goal_status_before_native_execution_settles() {
         "Task".to_owned(),
     );
     link.goal_status = Some("active".to_owned());
+    link.thread_id = Some("thread-1".to_owned());
     handler.upsert_local_task(link);
     let execution_id = start_test_execution(&handler, "task-1");
 
+    if native_first {
+        finish_test_native_turn(&handler, "task-1", "thread-1");
+        assert!(handler.native_task_holds_capacity("task-1"));
+    }
     handler.handle_turn_result(
         "task-1",
         execution_id,
@@ -2215,7 +2206,7 @@ fn turn_result_persists_goal_status_before_native_execution_settles() {
         Some(&ActiveCodexTurn {
             execution_id,
             thread_id: "thread-1".to_owned(),
-            turn_id: "turn-1".to_owned(),
+            turn_id: "test-native-turn".to_owned(),
         }),
         Ok(crate::agents::CodexAppServerTurn {
             quota_recovery: None,
@@ -2234,9 +2225,11 @@ fn turn_result_persists_goal_status_before_native_execution_settles() {
         }),
     );
 
-    assert!(handler.local_task_link("task-1").unwrap().running);
     assert!(!handler.is_active_local_task("task-1"));
-    finish_test_native_turn(&handler, "task-1", "thread-1");
+    if !native_first {
+        assert!(handler.local_task_link("task-1").unwrap().running);
+        finish_test_native_turn(&handler, "task-1", "thread-1");
+    }
     let task = handler
         .local_task_link("task-1")
         .expect("task should remain stored");
@@ -2966,6 +2959,10 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _workspace = ScalarEnv::set(
+        "WORKSPACE_ROOT",
+        root.path().join("workspace").to_str().unwrap(),
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -3041,27 +3038,38 @@ fn archived_cleanup_failure_preserves_task_and_snapshot_for_retry() {
         });
 }
 
-#[tokio::test]
-async fn archived_delete_falls_back_inline_when_enqueue_fails() {
-    let index_path = temp_runtime_work_index_path("delete-enqueue-fallback");
-    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
-    handler.store = RuntimeWorkStore::new(index_path.clone());
-    let (archived_delete_tx, archived_delete_rx) = mpsc::unbounded_channel();
-    drop(archived_delete_rx);
-    handler.archived_delete_tx = archived_delete_tx;
-    let link = RuntimeTaskLink::new_pending(
-        "task-1".to_owned(),
-        "/tmp/runtime-work-delete-enqueue-fallback".to_owned(),
-        "Task".to_owned(),
+#[test]
+fn archived_delete_falls_back_inline_when_enqueue_fails() {
+    let _lock = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
+    let _workspace = ScalarEnv::set(
+        "WORKSPACE_ROOT",
+        root.path().join("workspace").to_str().unwrap(),
     );
-    handler.upsert_local_task(link.clone());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+            handler.store = RuntimeWorkStore::new(root.path().join("index.json"));
+            let (archived_delete_tx, archived_delete_rx) = mpsc::unbounded_channel();
+            drop(archived_delete_rx);
+            handler.archived_delete_tx = archived_delete_tx;
+            let link = RuntimeTaskLink::new_pending(
+                "task-1".to_owned(),
+                root.path().join("project").to_string_lossy().into_owned(),
+                "Task".to_owned(),
+            );
+            handler.upsert_local_task(link.clone());
 
-    let response = handler.delete_archived_link(link).await;
+            let response = handler.delete_archived_link(link).await;
 
-    assert_eq!(response["deleted"], true);
-    assert_eq!(response["cleanup"]["background"], false);
-    assert!(handler.local_task_link("task-1").is_none());
-    let _ = fs::remove_file(index_path);
+            assert_eq!(response["deleted"], true);
+            assert_eq!(response["cleanup"]["background"], false);
+            assert!(handler.local_task_link("task-1").is_none());
+        });
 }
 
 #[test]
@@ -3622,7 +3630,7 @@ async fn codex_app_server_restart_rpc_returns_success() {
 #[tokio::test]
 async fn codex_app_server_restart_waits_for_process_wide_gate() {
     let handler = RuntimeWorkRpcHandler::new("device-2", "unused-codex-binary");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     let pending_restart = tokio::spawn(async move {
         handler
             .restart_codex_app_server_with_expected_models(json!({"ifIdle": true}), Vec::new())
@@ -3667,7 +3675,7 @@ async fn codex_app_server_restart_requires_confirmation_for_active_turns() {
 #[tokio::test]
 async fn codex_model_discovery_waits_for_app_server_restart() {
     let (handler, root) = isolated_runtime_work_handler("catalog-restart-serialization");
-    let restart_guard = codex_app_server_restart_gate().lock().await;
+    let restart_guard = codex_app_server_restart_gate().write().await;
     {
         let discovery = handler.list_codex_models(json!({"includeHidden": true}));
         tokio::pin!(discovery);
@@ -3708,7 +3716,7 @@ async fn codex_account_switch_waits_for_model_discovery() {
     let home = tempfile::tempdir().unwrap();
     let _home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
     let (handler, root) = isolated_runtime_work_handler("catalog-account-serialization");
-    let discovery_guard = codex_app_server_restart_gate().lock().await;
+    let discovery_guard = codex_app_server_restart_gate().read().await;
     let switching = handler.switch_codex_account(json!({"accountId": "next-account"}));
     tokio::pin!(switching);
     let waiting = tokio::time::timeout(Duration::from_millis(100), &mut switching).await;
@@ -4574,10 +4582,10 @@ fn cached_codex_link_stays_visible_until_provider_thread_is_discovered() {
     link.running = false;
     link.status = "active".to_owned();
 
-    assert!(!is_cached_codex_link_hidden(&link, &HashSet::new()));
+    assert!(!thread_already_listed(&link, &HashSet::new()));
 
     let discovered_thread_ids = HashSet::from(["thread-1".to_owned()]);
-    assert!(is_cached_codex_link_hidden(&link, &discovered_thread_ids));
+    assert!(thread_already_listed(&link, &discovered_thread_ids));
 }
 
 #[cfg(unix)]
@@ -4784,9 +4792,10 @@ fn task_list_keeps_the_persisted_workspace_when_provider_cwd_changes() {
         "turns": [{"status": "completed"}]
     });
 
-    let link = handler
-        .link_from_thread(&provider_thread)
-        .expect("persisted task should produce a task link");
+    let link = handler.link_from_thread(
+        &provider_thread,
+        handler.local_task_by_thread_id("thread-1"),
+    );
 
     assert_eq!(link.workspace_path, "/tmp/task-workspace");
     assert_eq!(
@@ -5264,6 +5273,35 @@ async fn async_question_state_survives_completion_and_clears_on_next_send() {
 }
 
 #[test]
+fn stopping_codex_keeps_async_questions_but_releases_blocking_requests() {
+    let index = temp_runtime_work_index_path("stopped-question");
+    let mut handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
+    handler.store = RuntimeWorkStore::new(index.clone());
+    for (status, expected) in [
+        (
+            INTERACTION_AWAITING_USER_REPLY,
+            Some(INTERACTION_AWAITING_USER_REPLY),
+        ),
+        (INTERACTION_WAITING_FOR_USER_INPUT, None),
+    ] {
+        let mut link = RuntimeTaskLink::new_pending(
+            status.to_owned(),
+            "/tmp/project".to_owned(),
+            "Question".to_owned(),
+        );
+        link.interaction_status = Some(status.to_owned());
+        handler.upsert_local_task(link);
+        let execution = start_test_execution(&handler, status);
+        handler.request_active_turn_stop(status);
+        assert!(handler.settle_cancelled_local_task_execution(status, execution));
+        let stopped = handler.local_task_link(status).unwrap();
+        assert_eq!(stopped.status, "cancelled");
+        assert_eq!(stopped.interaction_status.as_deref(), expected);
+    }
+    let _ = fs::remove_file(index);
+}
+
+#[test]
 fn unsuccessful_execution_clears_pending_async_question() {
     for status in ["failed", "cancelled"] {
         let index_path = temp_runtime_work_index_path(status);
@@ -5732,6 +5770,7 @@ fn local_project_execution_never_inherits_backend_credentials() {
             socket_url: String::new(),
             auth_token: "cloud-token".into(),
             authenticated_user_id: None,
+            authenticated_user_name: None,
             runtime_auth_token: "runtime-token".into(),
         }))),
     );

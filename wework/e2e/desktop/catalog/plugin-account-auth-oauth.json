@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3769,
+      "max": 5654
+    },
+    "mysqlRowsExamined": {
+      "expected": 2084,
+      "max": 3126
+    },
+    "redisCommands": {
+      "expected": 15390,
+      "max": 23085
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 104000,
   "scenario": "./scenarios/plugin-account-auth.scenario.mjs",
   "scenarioOnly": true,

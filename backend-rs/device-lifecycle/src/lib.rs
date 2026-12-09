@@ -25,7 +25,6 @@ pub struct LifecycleServices<'a> {
     pub redis: Option<&'a RedisService>,
     pub socketio_rpc: Option<&'a SocketIoRpc>,
     pub task_store: &'a dyn TaskStore,
-    pub unique_app_device_names: bool,
 }
 
 /// Device events whose local delivery is bound to the gateway's sockets.

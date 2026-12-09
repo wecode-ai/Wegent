@@ -21,6 +21,7 @@ import type {
   SkillRef,
 } from '@/types/api'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
+import { gateRuntimeRequest, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 
@@ -48,6 +49,7 @@ export interface Delivery {
   status: 'draft' | 'delivered'
   created_at: string
   delivered_at: string | null
+  delivery_correlation_id?: string | null
   assets: DeliveryAsset[]
   fulfillments: DeliveryFulfillment[]
 }
@@ -167,6 +169,7 @@ export interface CloudLoopItem {
     to_id: string | null
     to_name?: string | null
     action: 'assign' | 'reassign' | 'unassign'
+    redeliver?: boolean
     at: string
   }>
   status_history?: Array<{
@@ -845,7 +848,21 @@ export function createDeliveryApi(client: HttpClient) {
     },
     getBoardSnapshot(projectId: CloudProjectIdInput): Promise<ProjectBoardSnapshot> {
       // Mutation generations must not wait on the browser cache lock for an older snapshot.
-      return client.get(`/v1/cloud-projects/${projectId}/board-snapshot`, { cache: 'no-store' })
+      const path = `/v1/cloud-projects/${projectId}/board-snapshot`
+      if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+        return gateRuntimeRequest('deliveries.board_snapshot', {
+          project_id: String(projectId),
+        }).then(async () => {
+          const snapshot = await client.get<ProjectBoardSnapshot>(path, { cache: 'no-store' })
+          await gateRuntimeResponse(
+            'deliveries.board_snapshot',
+            { project_id: String(projectId) },
+            true
+          )
+          return snapshot
+        })
+      }
+      return client.get(path, { cache: 'no-store' })
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,
@@ -966,10 +983,16 @@ export function createDeliveryApi(client: HttpClient) {
       return client.get(`/v1/runtime-tasks/loop-item?${query.toString()}`)
     },
     findCloudContextForTask(task: RuntimeTaskAddress): Promise<CloudTaskContext> {
-      const query = new URLSearchParams({ device_id: task.deviceId, task_id: task.taskId })
-      return client.get(`/v1/runtime-tasks/cloud-context?${query.toString()}`, {
+      const params = { device_id: task.deviceId, task_id: task.taskId }
+      const query = new URLSearchParams(params)
+      const response = client.get<CloudTaskContext>(`/v1/runtime-tasks/cloud-context?${query}`, {
         expectedErrorStatuses: [404],
       })
+      if (import.meta.env.MODE !== 'e2e' && import.meta.env.VITE_WEWORK_E2E !== 'true')
+        return response
+      return response.then(context =>
+        gateRuntimeResponse('runtime_tasks.cloud_context', params, context)
+      )
     },
     getMilestonesCacheScope() {
       return client.getCacheScope?.() ?? client
@@ -1046,6 +1069,7 @@ export function createDeliveryApi(client: HttpClient) {
         version: number
         automation_rule_id?: string | null
         notify_assignee?: boolean
+        redeliver?: boolean
         position?: { beforeItemId: string | null }
       }
     ): Promise<CloudLoopItem> {

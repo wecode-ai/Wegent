@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, access, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, access, rm, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { writeCodexConfig } from './desktop-build-flows.mjs'
@@ -33,6 +33,7 @@ export async function createConversationEventDocker({
   const dataVolume = `${volume}-data`
   const containers = []
   const fixture = join(resultDir, 'event-docker')
+  const receiptReader = join(fixture, 'conversation-event-receipt.mjs')
   const environmentPath = join(fixture, 'device.env')
   const ownedVolumes = []
   let current
@@ -94,6 +95,7 @@ export async function createConversationEventDocker({
     hostResultDir = join(mount.Source, relative(mount.Destination, resultDir))
   }
   await mkdir(fixture, { recursive: true })
+  await copyFile(new URL('./conversation-event-receipt.mjs', import.meta.url), receiptReader)
   await docker('image', 'inspect', image, '--format', '{{.Id}}')
   const rawDelivery = await docker('run', '--rm', '--entrypoint', '/bin/cat', image, DELIVERY)
   const delivery = JSON.parse(rawDelivery)
@@ -179,6 +181,23 @@ export async function createConversationEventDocker({
   }
   return {
     nodeExecutable: delivery.nodeExecutable,
+    async readReceipt(taskId, subscriptionKey) {
+      const script = `import { readConversationEventReceipt } from ${JSON.stringify(receiptReader)};
+        console.log(JSON.stringify(readConversationEventReceipt(...process.argv.slice(1)) ?? null));`
+      return JSON.parse(
+        await docker(
+          'exec',
+          current,
+          delivery.nodeExecutable,
+          '--input-type=module',
+          '-e',
+          script,
+          REMOTE_EXECUTOR_HOME,
+          taskId,
+          subscriptionKey
+        )
+      )
+    },
     async captureNativeHistory(threadId, phase) {
       assert.match(threadId, /^[a-f0-9-]+$/)
       assert.ok(['ordinary', 'goal', 'pause'].includes(phase))
@@ -225,6 +244,12 @@ export async function createConversationEventDocker({
         },
         device => device?.status === 'online',
         'The real Docker device must register online',
+        timeoutMs
+      )
+      await waitForValue(
+        () => execute('docker', ['logs', id]),
+        ({ stderr }) => stderr.includes('[wework-coordination] remote worker ready'),
+        'The delivered personal coordination worker must connect to the Docker Executor',
         timeoutMs
       )
       return id

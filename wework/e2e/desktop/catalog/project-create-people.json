@@ -1,9 +1,26 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 472,
+      "max": 708
+    },
+    "mysqlRowsExamined": {
+      "expected": 512,
+      "max": 550
+    },
+    "redisCommands": {
+      "expected": 2865,
+      "max": 4298
+    },
+    "reason": "Two project creations share one workspace and ten existing people. The combined checkpoint scanned 512 rows in Wework E2E runs 47034357406 and 47037682247, compared with 656 in two separate checkpoints in run 47027471717."
+  },
   "order": 28021,
-  "scenario": "./scenarios/project-create-people.scenario.mjs",
+  "scenario": "./scenarios/project-create-people-suite.scenario.mjs",
   "scenarioOnly": true,
   "ci": { "core": { "order": 28021, "shard": 8, "position": 5021 } },
   "paths": [
+    "wework/e2e/desktop/scenarios/project-create-people.scenario.mjs",
     "packages/collaboration/src/project-create/*",
     "packages/collaboration/src/controls/MemberSearchPicker.tsx",
     "packages/collaboration/src/platform/CollaborationPlatformApp.tsx"

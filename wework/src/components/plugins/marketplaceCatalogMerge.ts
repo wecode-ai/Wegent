@@ -3,6 +3,7 @@ import { applyInstalledPluginsToMarketplaceItems } from '@/api/local/codexPlugin
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { isBuiltInMarketplaceId } from '@/features/plugins/marketplaceIdentity'
 import { marketplaceItemMarketplaceId } from './pluginDistribution'
+import { isBundledMarketplacePlugin } from './pluginSourcePresentation'
 import {
   hasLocalCodexMaterialization,
   isWegentManagedStorePlugin,
@@ -168,6 +169,12 @@ export function mergeMarketplaceCatalog(
     const marketplaceId = marketplaceItemMarketplaceId(item)
     if (marketplaceId && !isBuiltInMarketplaceId(marketplaceId)) {
       const key = `local:${marketplaceId.toLowerCase()}:${item.name.toLowerCase()}`
+      const existing = merged.get(key)
+      merged.set(key, existing ? preferLocalMarketplaceItem(existing, item) : item)
+      continue
+    }
+    if (isBundledMarketplacePlugin(item)) {
+      const key = `local-builtin:${marketplaceId}:${item.name.toLowerCase()}`
       const existing = merged.get(key)
       merged.set(key, existing ? preferLocalMarketplaceItem(existing, item) : item)
       continue

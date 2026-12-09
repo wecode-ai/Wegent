@@ -107,6 +107,7 @@ pub(super) fn connection(backend: &FakeBackend) -> Arc<Mutex<Option<ConnectionCo
         socket_url: String::new(),
         auth_token: LOGIN_TOKEN.to_owned(),
         authenticated_user_id: None,
+        authenticated_user_name: None,
         runtime_auth_token: String::new(),
     })))
 }

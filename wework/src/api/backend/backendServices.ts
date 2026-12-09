@@ -1,3 +1,4 @@
+import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import {
@@ -11,11 +12,11 @@ import { createAttachmentApi } from '@/api/attachments'
 import { createDeviceApi } from '@/api/devices'
 import { createDeliveryApi } from '@/api/deliveries'
 import { createExecutorClientFromApis, type ExecutorTransportKind } from '@/api/executorAccess'
-import { createFeedbackApi } from '@/api/feedback'
 import { createGitApi } from '@/api/git'
 import { createHttpClient } from '@/api/http'
 import { createImSessionApi } from '@/api/imSessions'
 import { createModelApi } from '@/api/models'
+import { createPersonalAssistantAccountApi } from '@/api/personalAssistantAccount'
 import { createProjectApi } from '@/api/projects'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
@@ -51,7 +52,6 @@ export const WEWORK_CLIENT_ORIGIN = 'wework'
 
 export interface BackendWorkbenchServicesOptions {
   apiBaseUrl: string
-  feedbackUrl: string
   socketBaseUrl: string
   socketPath: string
   getToken: () => string | null
@@ -65,7 +65,6 @@ export function createBackendWorkbenchServices(
 ): WorkbenchServices {
   const runtimeConfig = getRuntimeConfig()
   const apiBaseUrl = options.apiBaseUrl ?? runtimeConfig.apiBaseUrl
-  const feedbackUrl = options.feedbackUrl ?? runtimeConfig.feedbackUrl
   const socketBaseUrl = options.socketBaseUrl ?? runtimeConfig.socketBaseUrl
   const socketPath = options.socketPath ?? runtimeConfig.socketPath
   const resolveToken = options.getToken ?? getToken
@@ -121,8 +120,10 @@ export function createBackendWorkbenchServices(
       clientOrigin: 'wework',
     })
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
-  const agentResourceApi = createAgentResourceApi(client, deviceId =>
-    composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId)
+  const agentResourceApi = createAgentResourceApi(
+    client,
+    deviceId => composerRuntimeIpc.request('runtime.runner.catalog', {}, deviceId),
+    socketBaseUrl
   )
   let knownDevices: DeviceInfo[] | null = null
   let discoveryRevision = 0
@@ -154,6 +155,18 @@ export function createBackendWorkbenchServices(
     return api
   }
   const listAllRuntimeWork = runtimeWorkApi.listRuntimeWork
+  runtimeWorkApi.openPlatformTask = (
+    deviceId,
+    platformTaskId,
+    expectedApiBaseUrl,
+    expectedUserId
+  ) =>
+    ownerRuntimeApi(deviceId).openPlatformTask(
+      deviceId,
+      platformTaskId,
+      expectedApiBaseUrl,
+      expectedUserId
+    )
   runtimeWorkApi.getRuntimeTask = (address, requestOptions) =>
     ownerRuntimeApi(address.deviceId).getRuntimeTask(address, requestOptions)
   runtimeWorkApi.listRuntimeWork = options =>
@@ -194,7 +207,6 @@ export function createBackendWorkbenchServices(
     deliveryApi,
     sharedWorkspaceApi,
     workspaceRuntimePort,
-    feedbackApi: feedbackUrl ? createFeedbackApi(feedbackUrl) : undefined,
     projectSpaceApis: {
       cloud: deliveryApi,
       defaultLocation: 'cloud',
@@ -215,6 +227,21 @@ export function createBackendWorkbenchServices(
     },
     imSessionApi: createImSessionApi(client),
     runtimeWorkApi,
+    temporaryConnectionApprovalApi: {
+      async list(deviceId, taskId) {
+        const { items } = await composerRuntimeIpc.request<{
+          items: TemporaryConnectionApproval[]
+        }>('runtime.connections.temporary.approval.list', { taskId }, deviceId)
+        return items
+      },
+      resolve: (deviceId, taskId, { approvalId, version, sha256, scope }, approved) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.resolve',
+          { taskId, approvalId, version, sha256, scope, approved },
+          deviceId
+        ),
+    },
+    personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),
       cloudPluginApi

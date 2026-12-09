@@ -68,6 +68,7 @@ dependencies = [
     "chardet>=5.0.0",
     "pillow>=12.0.0",
     "markdown>=3.5.0",
+    "markdown-it-py>=4.0.0",
     "beautifulsoup4>=4.12.0",
     # E2B sandbox
     "e2b==2.9.1",

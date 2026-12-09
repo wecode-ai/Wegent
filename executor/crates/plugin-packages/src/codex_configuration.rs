@@ -1,5 +1,6 @@
 //! Atomic Codex configuration publication and structural diagnostics.
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
+use wegent_filesystem::atomic_file::write_atomic_file;
 
 #[track_caller]
 pub fn replace_config(config_path: &Path, content: String) -> Result<(), String> {
@@ -17,40 +18,10 @@ pub fn replace_config(config_path: &Path, content: String) -> Result<(), String>
         .ok_or_else(|| format!("Codex config has no parent: {}", config_path.display()))?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("failed to create Codex config directory: {error}"))?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("failed to create Codex config temp file: {error}"))?;
-    temporary
-        .write_all(content.as_bytes())
-        .map_err(|error| format!("failed to write Codex config temp file: {error}"))?;
-    if let Ok(metadata) = fs::metadata(config_path) {
-        fs::set_permissions(temporary.path(), metadata.permissions()).map_err(|error| {
-            format!(
-                "failed to preserve Codex config permissions {}: {error}",
-                temporary.path().display()
-            )
-        })?;
-    }
-    #[cfg(unix)]
-    if !config_path.exists() {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o600)).map_err(
-            |error| {
-                format!(
-                    "failed to secure Codex config permissions {}: {error}",
-                    temporary.path().display()
-                )
-            },
-        )?;
-    }
-    temporary
-        .as_file()
-        .sync_all()
-        .map_err(|error| format!("failed to sync Codex config temp file: {error}"))?;
-    temporary.persist(config_path).map_err(|error| {
+    write_atomic_file(config_path, content.as_bytes()).map_err(|error| {
         format!(
-            "failed to replace Codex config {}: {}",
-            config_path.display(),
-            error.error
+            "failed to replace Codex config {}: {error}",
+            config_path.display()
         )
     })?;
     sync_parent_directory(parent)

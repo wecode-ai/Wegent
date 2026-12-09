@@ -12,7 +12,7 @@ use crate::runtime_work::transcript_work::{
     MAX_CONCURRENT_HISTORY_READS, MAX_PENDING_HISTORY_READS,
 };
 
-pub(super) const MAX_CONCURRENT_CONNECTION_READS: usize = 2;
+pub(crate) const MAX_CONCURRENT_CONNECTION_READS: usize = 2;
 pub(super) const MAX_PENDING_CONNECTION_READS: usize = MAX_CONCURRENT_CONNECTION_READS + 8;
 
 pub(super) struct ReadAdmission {

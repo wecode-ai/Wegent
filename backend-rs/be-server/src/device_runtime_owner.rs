@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::auth::{AppAuthenticator, bearer_credential};
 use crate::socketio::auth::{API_KEY_PREFIX, AuthError, Identity, verify_personal_api_key};
 
-struct DeviceApiKeyOwner(Identity);
+pub(crate) struct DeviceApiKeyOwner(pub(crate) Identity);
 
 impl Authenticator<DeviceApiKeyOwner> for AppAuthenticator {
     async fn authenticate<'a>(
@@ -36,19 +36,21 @@ impl Authenticator<DeviceApiKeyOwner> for AppAuthenticator {
     }
 }
 
-fn personal_bearer_key(authorization: Option<&str>) -> Option<&str> {
+pub(crate) fn personal_bearer_key(authorization: Option<&str>) -> Option<&str> {
     bearer_credential(authorization).filter(|token| token.starts_with(API_KEY_PREFIX))
 }
 
 #[derive(Serialize)]
 struct RuntimeOwner {
     id: i64,
+    user_name: String,
 }
 
 #[brz_http_server::get("/api/devices/runtime-owner")]
 async fn read_runtime_owner(#[auth] owner: DeviceApiKeyOwner) -> RuntimeOwner {
     RuntimeOwner {
         id: owner.0.user_id,
+        user_name: owner.0.user_name,
     }
 }
 

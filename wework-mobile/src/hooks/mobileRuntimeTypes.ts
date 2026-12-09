@@ -24,6 +24,7 @@ export interface MobileRuntimeState {
   api: RuntimeApi
   fileTarget: MobileWorkspaceFileTarget | null
   work: RuntimeWorkListResponse
+  taskRunningByKey: ReadonlyMap<string, boolean>
   devices: DeviceInfo[]
   cloudConnected: boolean
   failures: RuntimeFailureAction[]
@@ -51,7 +52,7 @@ export interface MobileRuntimeState {
   listSnapshotReady: boolean
   conversationLoading: boolean
   historyLoaded: boolean
-  hasMoreMessagesBefore: boolean
+  beforeCursor: string | null
   loadingMoreMessagesBefore: boolean
   refreshing: boolean
   sending: boolean

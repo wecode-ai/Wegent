@@ -15,12 +15,10 @@ import {
   getRuntimeConversationTurns,
   subscribeRuntimeConversation,
 } from '@/features/workbench/runtimeConversationCache'
+import { pendingTerminalTranscriptTurn } from '@/features/workbench/runtimeConversationCacheStore'
 import { createAppliedRuntimeGuidanceMessage } from '@/features/workbench/runtimeGuidanceMessages'
 import { deriveRuntimePaneStatus } from '@/features/workbench/runtimePaneStatus'
-import {
-  selectPrivateHistory,
-  type PrivateHistorySource,
-} from '@/features/collaboration-exp/private/privateConversationHistory'
+import { selectPrivateHistory, type PrivateHistorySource } from '@/lib/privateConversationHistory'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 
@@ -68,9 +66,10 @@ interface TemporaryChatSessionSnapshot {
   turns: RuntimeConversationTurn[]
   acceptedSourceMessageIds: string[]
   historyLoading: boolean
-  historyError: string | null
+  historyError: { cause: unknown } | null
   historyBeforeCursor: string | null
   historyLoadingMoreBefore: boolean
+  pendingTerminalTurnId: string | null
   hiddenRequestUserInputIds: ReadonlySet<string>
   queuedMessages: RuntimePaneQueuedMessage[]
 }
@@ -106,6 +105,7 @@ export function createTemporaryChatSession() {
     historyError: null,
     historyBeforeCursor: null,
     historyLoadingMoreBefore: false,
+    pendingTerminalTurnId: null,
     hiddenRequestUserInputIds: new Set(),
     queuedMessages: [],
   }
@@ -208,13 +208,19 @@ export function createTemporaryChatSession() {
     if (!options?.address || !observed()) return
     const messages = getRuntimeConversationMessages(options.address)
     const turns = getRuntimeConversationTurns(options.address)
+    const pendingTerminalTurnId = pendingTerminalTranscriptTurn(
+      options.address,
+      options.lifecycleStore.notificationScope
+    )
     const acceptedMessages = messages.length ? messages : state.messages
-    if (acceptedMessages !== state.messages || turns !== state.turns)
+    const transcriptChanged = acceptedMessages !== state.messages || turns !== state.turns
+    if (transcriptChanged || pendingTerminalTurnId !== state.pendingTerminalTurnId)
       publish({
         ...state,
         messages: acceptedMessages,
         turns,
-        error: messages.length ? null : state.error,
+        pendingTerminalTurnId,
+        error: transcriptChanged && messages.length ? null : state.error,
       })
   }
   async function loadHistory(force = false) {
@@ -233,20 +239,25 @@ export function createTemporaryChatSession() {
     set('historyLoadingMoreBefore', false)
     const version = ++historyGeneration
     loadingMore = false
+    const lifecycleAtLoadStart = requested.lifecycleStore.getTask(address)
     const usageRevision = requested.contextUsageStore.getRevision()
     try {
       const transcript = await requested.loadTranscript(address)
       if (!currentScope(requested) || historyGeneration !== version) return
       requested.contextUsageStore.receiveTranscript(transcript.contextUsage, usageRevision)
       set('historyBeforeCursor', transcript.beforeCursor ?? null)
+      const current = requested.lifecycleStore.getTask(address)
       requested.lifecycleStore.syncTranscript(address, transcript, {
         preserveActiveTurn:
-          requested.lifecycleStore.getTask(address)?.derived.isTurnActive ?? false,
+          current?.derived.isTurnActive === true &&
+          (!lifecycleAtLoadStart?.derived.isTurnActive ||
+            lifecycleAtLoadStart.turn?.id !== current.turn?.id ||
+            lifecycleAtLoadStart.turn?.phase !== current.turn?.phase),
       })
       syncCache()
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set('historyError', { cause: error })
     } finally {
       if (currentScope(requested) && historyGeneration === version) set('historyLoading', false)
     }
@@ -270,7 +281,7 @@ export function createTemporaryChatSession() {
       set('historyError', null)
     } catch (error) {
       if (currentScope(requested) && historyGeneration === version)
-        set('historyError', error instanceof Error ? error.message : String(error))
+        set('historyError', { cause: error })
     } finally {
       if (currentScope(requested) && historyGeneration === version) {
         loadingMore = false
@@ -330,14 +341,15 @@ export function createTemporaryChatSession() {
       })
     )
     set('queuedMessages', requested.queue.getSnapshot())
-    stops.push(
-      requested.lifecycleStore.subscribe(() => {
-        if (isCurrent()) {
-          updateViewed()
-          schedule()
-        }
-      })
-    )
+    if (requested.address)
+      stops.push(
+        requested.lifecycleStore.subscribeTask(requested.address, () => {
+          if (isCurrent()) {
+            updateViewed()
+            schedule()
+          }
+        })
+      )
   }
   function reconcile() {
     if (!options) return
@@ -486,6 +498,7 @@ export function createTemporaryChatSession() {
                         historyBeforeCursor: null,
                         historyError: null,
                         historyLoadingMoreBefore: false,
+                        pendingTerminalTurnId: null,
                         error: null,
                         sending: false,
                         acceptedSourceMessageIds: [],

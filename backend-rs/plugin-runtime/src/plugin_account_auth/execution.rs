@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::BTreeSet;
+
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
 
@@ -8,6 +10,48 @@ use super::connections::{self, AuthFailure};
 use super::credential_cipher::CredentialCipher;
 use super::{native_credential, route};
 use crate::device_identity::DeviceKindRow;
+
+pub(super) async fn accounts_on<T: MysqlTransaction>(
+    transaction: &mut T,
+    user_id: i64,
+    device_id: &str,
+    data: &Value,
+) -> Result<Value, AuthFailure> {
+    let id = data["installed_plugin_id"]
+        .as_i64()
+        .ok_or(AuthFailure::Internal)?;
+    let slug = data["connector_slug"]
+        .as_str()
+        .ok_or(AuthFailure::Internal)?;
+    let (plugin, definition) = connections::plugin(transaction, user_id, id, slug).await?;
+    let binding = route::device_binding_on(transaction, user_id, device_id)
+        .await
+        .map_err(AuthFailure::from_reason)?;
+    let source = connections::source_identity(&plugin.json["spec"]["source"]);
+    let rows = connections::connection_rows(transaction, user_id, &source, slug, None)
+        .await
+        .map_err(|_| AuthFailure::Internal)?;
+    let mut account_ids = BTreeSet::new();
+    for row in rows {
+        let spec = &row.json["spec"];
+        if spec["installedPluginId"] != id
+            || spec["status"] != "connected"
+            || spec["credential"].is_null()
+            || spec["authDefinition"] != definition
+            || spec["deviceGrants"].get(&binding.logical_device_id) != Some(&binding.document)
+        {
+            continue;
+        }
+        if let Some(account_id) = spec["accountId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            account_ids.insert(account_id.to_owned());
+        }
+    }
+    Ok(json!({"success": true, "account_ids": account_ids.into_iter().collect::<Vec<_>>()}))
+}
 
 pub(super) async fn execute_on<T: MysqlTransaction>(
     transaction: &mut T,

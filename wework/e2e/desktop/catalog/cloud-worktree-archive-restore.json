@@ -1,6 +1,26 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 632,
+      "max": 948
+    },
+    "mysqlRowsExamined": {
+      "expected": 249,
+      "max": 374
+    },
+    "redisCommands": {
+      "expected": 6142,
+      "max": 9213
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 145000,
   "cloudOnly": true,
+  "paths": [
+    "wework/e2e/desktop/scenarios/archived-fork-cleanup.scenario.mjs",
+    "wework/e2e/desktop/scenarios/archived-worktree-cleanup.scenario.mjs"
+  ],
   "ci": {
     "cloud": {
       "order": 11000,

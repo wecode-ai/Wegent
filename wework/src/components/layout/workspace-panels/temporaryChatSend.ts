@@ -19,7 +19,8 @@ import {
   removeRuntimeConversationTurn,
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
-import { getErrorMessage } from '@/lib/error-message'
+import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { formatOperationError } from '@/lib/operation-error'
 import { persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
@@ -73,6 +74,7 @@ interface TemporaryChatSendContext extends Pick<
     'attachments' | 'resetAttachments' | 'addExistingAttachment'
   >
   selectedModelFields: ReturnType<typeof selectedModelExecutionFields>
+  temporaryExecutionModel?: ReturnType<typeof selectedModelExecutionFields>
   runtimeContext: TemporaryChatPanelProps['runtimeContext']
   sendQueuedMessageAsGuidance(
     message: RuntimePaneQueuedMessage,
@@ -91,6 +93,7 @@ interface TemporaryChatSendContext extends Pick<
   setGoalDraftActive: Dispatch<SetStateAction<boolean>>
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
+  onValidSubmit?(): void
 }
 
 export async function sendTemporaryChatMessage(
@@ -123,6 +126,7 @@ export async function sendTemporaryChatMessage(
     instanceId,
     sideChatProjectChat,
     selectedModelFields,
+    temporaryExecutionModel,
     runtimeContext,
     sendQueuedMessageAsGuidance,
     sendRuntimePaneMessage,
@@ -166,6 +170,7 @@ export async function sendTemporaryChatMessage(
   if (historySource && !scopedHistory.available) return false
   if (nativeConversation && sessionCommands.nativeSubmissionPending()) return false
   if (!canSendWithCurrentModel()) return false
+  if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
     !standalone && nativeConversation && address ? draft?.beginSubmission : undefined
@@ -203,6 +208,14 @@ export async function sendTemporaryChatMessage(
           tokenBudget: null,
         })
       : undefined
+  const additionalContext = appendConversationMentionContext(
+    draftText,
+    runtimeContext?.additionalContext
+  )
+  const submissionContext = {
+    ...runtimeContext,
+    ...(additionalContext ? { additionalContext } : {}),
+  }
   const queuedMessage: RuntimePaneQueuedMessage = {
     id: `queued-side-chat-${crypto.randomUUID()}`,
     content: message,
@@ -212,7 +225,7 @@ export async function sendTemporaryChatMessage(
     ...(hasImageMarkupComments(currentAttachments) ? { imageMarkupDraftText: draftText } : {}),
     ...selectedModelFields,
     ...sessionStartFields,
-    ...runtimeContext,
+    ...submissionContext,
   }
   if (nativeConversation && address) {
     sessionCommands.setNativeSubmissionPending(true)
@@ -246,7 +259,7 @@ export async function sendTemporaryChatMessage(
         setAcceptedSourceMessageIds(ids => [...ids, queuedMessage.id])
       return true
     } catch (cause) {
-      setError(getErrorMessage(cause, t('workbench.project_chat_send_failed')))
+      setError(formatOperationError(cause, t('workbench.project_chat_send_failed')))
       if (!transactionalDraft) restoreInput()
       restoreAttachments()
       return false
@@ -290,6 +303,7 @@ export async function sendTemporaryChatMessage(
     targetAddress = createTask
       ? await createTask(message, {
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           initialGoal,
           executionModel: selectedModelFields,
           optimisticUserMessage,
@@ -299,7 +313,9 @@ export async function sendTemporaryChatMessage(
       : await createTemporaryRuntimeTask(message, {
           project: currentProject,
           source,
+          executionModel: temporaryExecutionModel,
           attachments: messageAttachments,
+          ...(additionalContext ? { additionalContext } : {}),
           optimisticUserMessage,
           onError: handleError,
           onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
@@ -356,7 +372,7 @@ export async function sendTemporaryChatMessage(
       ...selectedModelFields,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
-      ...runtimeContext,
+      ...submissionContext,
     },
     {
       onError: errorMessage => {

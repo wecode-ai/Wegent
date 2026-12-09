@@ -8,6 +8,35 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn sync_query_matches_python_validation_result() {
+    use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, StatusCode};
+
+    assert_eq!(
+        sync_query(Some("  desktop  "), Ok(false)).unwrap(),
+        "desktop"
+    );
+    let response = sync_query(None, Err("invalid"))
+        .unwrap_err()
+        .into_http_error(&EphemeralBytesArena::new(1024));
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let ResponseBody::Arena(body) = response.body() else {
+        panic!("expected JSON validation response");
+    };
+    let invalid_flag = json!({
+        "type": "bool_parsing", "loc": ["query", "reconcile"],
+        "msg": "Input should be a valid boolean, unable to interpret input", "input": "invalid",
+    });
+    assert_eq!(
+        serde_json::from_slice::<Value>(body.as_ref()).unwrap(),
+        json!({
+            "error_code": 422,
+            "detail": "Request parameter validation failed",
+            "errors": [invalid_flag, {"type":"missing","loc":["query","device_id"],"msg":"Field required","input":null}, invalid_flag],
+        })
+    );
+}
+
 /// The reconcile request-session transaction is read-only and must end by
 /// rolling back, reproducing the source's `db.close()`. The sentinel error
 /// is distinguishable from a real failure only by this exact reason.
@@ -326,5 +355,315 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
     assert_eq!(
         reconciliation_failure_detail(&result),
         "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
+    );
+}
+
+#[test]
+fn preparation_groups_isolate_independent_plugins_and_merge_catalog_duplicates() {
+    let groups = group_preparation_installations(vec![
+        DesiredInstalledKind {
+            id: 78,
+            json: json!({
+                "spec": {
+                    "pluginId": 1,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "desktop-account-auth"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 82,
+            json: json!({
+                "spec": {
+                    "pluginId": 2,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "auth-e2e-independent"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 90,
+            json: json!({
+                "spec": {
+                    "pluginId": 99,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "WeGent",
+                        "pluginKey": "DESKTOP-ACCOUNT-AUTH"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 95,
+            json: json!({
+                "spec": {
+                    "pluginId": "2",
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "renamed-independent"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 99,
+            json: json!({
+                "spec": {
+                    "source": { "type": "local" }
+                }
+            }),
+        },
+    ]);
+    assert_eq!(groups, vec![vec![78, 90], vec![82, 95], vec![99]]);
+}
+
+#[test]
+fn preparation_groups_merge_transitive_bridge_chains_without_quadratic_remapping() {
+    let chain_len = 500_i64;
+    let mut rows = Vec::new();
+    for i in 0..chain_len {
+        rows.push(DesiredInstalledKind {
+            id: i * 2 + 1,
+            json: json!({
+                "spec": {
+                    "pluginId": i + 1,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": format!("key-{i}")
+                    }
+                }
+            }),
+        });
+    }
+    // Bridge each consecutive pair (i, i + 1) by pairing pluginId i+1 with key-(i+1).
+    for i in 0..(chain_len - 1) {
+        rows.push(DesiredInstalledKind {
+            id: i * 2 + 2,
+            json: json!({
+                "spec": {
+                    "pluginId": i + 1,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": format!("key-{}", i + 1)
+                    }
+                }
+            }),
+        });
+    }
+    rows.push(DesiredInstalledKind {
+        id: 10_000,
+        json: json!({
+            "spec": {
+                "pluginId": 99_999,
+                "source": {
+                    "type": "marketplace",
+                    "marketplace": "wegent",
+                    "pluginKey": "isolated"
+                }
+            }
+        }),
+    });
+
+    let groups = group_preparation_installations(rows);
+    let expected_chain: Vec<i64> = (1..(chain_len * 2)).collect();
+    assert_eq!(groups, vec![expected_chain, vec![10_000]]);
+}
+
+#[tokio::test]
+async fn per_plugin_writes_with_shared_device_snapshot_avoid_per_plugin_device_queries() {
+    let capture = crate::sql_test_support::KindQueryCapture::writing();
+    let mut session = &capture;
+    let devices = DeviceIdentitySnapshot::load_for_user_on(&mut session, 3)
+        .await
+        .unwrap();
+
+    for installed_id in [101_i64, 102, 103] {
+        ensure_pending_for_installs(
+            &mut session,
+            3,
+            "legacy-laptop",
+            None,
+            Some(&[installed_id]),
+            Some(&devices),
+        )
+        .await
+        .unwrap();
+    }
+
+    let versioned_snapshot = json!({
+        "mode": "replace",
+        "skills": [],
+        "mcps": [],
+        "plugins": [
+            {"installed_plugin_id": 101, "name": "alpha"},
+            {"installed_plugin_id": 102, "name": "beta"},
+            {"installed_plugin_id": 103, "name": "gamma"},
+        ],
+        "plugin_sync": {"version": 2, "generation": 7, "complete": true},
+    });
+    let mut versioned_result = SyncResult::from_ack(
+        "legacy-laptop",
+        &json!({
+            "success": true,
+            "plugin_sync": {"version": 2, "generation": 7, "complete": true},
+            "plugins": [
+                {"id": 101, "status": "synced"},
+                {"id": 102, "status": "synced"},
+                {"id": 103, "status": "synced"},
+            ],
+        }),
+    );
+    versioned_result.desired_plugin_snapshot = Some(versioned_snapshot);
+    for installed_id in [101_i64, 102, 103] {
+        crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs_with_devices(
+            &mut session,
+            3,
+            &versioned_result,
+            None,
+            Some(&[installed_id]),
+            Some(&devices),
+        )
+        .await
+        .unwrap();
+    }
+
+    let legacy_snapshot = json!({
+        "mode": "replace",
+        "skills": [],
+        "mcps": [],
+        "plugins": [
+            {"installed_plugin_id": 101, "name": "alpha"},
+            {"installed_plugin_id": 102, "name": "beta"},
+            {"installed_plugin_id": 103, "name": "gamma"},
+        ],
+    });
+    let mut legacy_result = SyncResult::failure("legacy-laptop", None, "device rejected sync");
+    legacy_result.desired_plugin_snapshot = Some(legacy_snapshot);
+    for installed_id in [101_i64, 102, 103] {
+        crate::plugins_installed::record_sync_result::record_device_sync_result_for_installs_with_devices(
+            &mut session,
+            3,
+            &legacy_result,
+            None,
+            Some(&[installed_id]),
+            Some(&devices),
+        )
+        .await
+        .unwrap();
+    }
+
+    let queries = capture.queries();
+    let device_queries = queries
+        .iter()
+        .filter(|query| query.sql.contains("kinds.kind = 'Device'"))
+        .count();
+    assert_eq!(
+        device_queries, 1,
+        "only the single preloaded DeviceIdentitySnapshot query should read Device kinds: {queries:#?}"
+    );
+    for query in queries
+        .iter()
+        .filter(|query| query.sql.contains("FROM plugin_device_installations"))
+    {
+        assert!(
+            query.sql.contains("installed_kind_id IN ("),
+            "per-plugin device row reads must be scoped by installed_kind_id: {query:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn shared_device_snapshot_reconciles_alias_rows_without_querying_devices() {
+    use crate::device_identity::DeviceKindRow;
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let devices =
+        DeviceIdentitySnapshot::from_devices_by_user(std::collections::HashMap::from([(
+            7_i64,
+            vec![DeviceKindRow {
+                id: 42,
+                name: "desktop".into(),
+                json: json!({"spec": {"deviceType": "app", "deviceId": "legacy-alias"}}),
+            }],
+        )]));
+
+    let fixture = MysqlRows::start_results(move |sql| {
+        assert!(
+            !sql.contains("kinds.kind = 'Device'"),
+            "reconciling alias rows with a shared snapshot must not query Device kinds: {sql}"
+        );
+        if sql.starts_with("UPDATE ") {
+            return (Vec::new(), Vec::new());
+        }
+        assert!(sql.contains("FROM plugin_device_installations"));
+        let row = vec![
+            ("plugin_device_installations_id", Cell::I64(11)),
+            (
+                "plugin_device_installations_installed_kind_id",
+                Cell::I64(101),
+            ),
+            ("plugin_device_installations_user_id", Cell::I64(7)),
+            (
+                "plugin_device_installations_device_id",
+                Cell::Text("legacy-alias".into()),
+            ),
+            (
+                "plugin_device_installations_desired_release_id",
+                Cell::I64(5),
+            ),
+            (
+                "plugin_device_installations_actual_release_id",
+                Cell::I64(5),
+            ),
+            (
+                "plugin_device_installations_state",
+                Cell::Text("installed".into()),
+            ),
+            (
+                "plugin_device_installations_error_code",
+                Cell::Text(String::new()),
+            ),
+            (
+                "plugin_device_installations_error_message",
+                Cell::Text(String::new()),
+            ),
+            ("plugin_device_installations_attempt_count", Cell::I64(0)),
+            ("plugin_device_installations_last_sync_at", Cell::DateTime),
+            ("plugin_device_installations_updated_at", Cell::DateTime),
+        ];
+        (row.clone(), vec![row])
+    })
+    .await;
+
+    let retained =
+        wegent_plugin_store::reconcile_plugin_device_rows_for_installs_with_snapshot_on::<
+            _,
+            PluginDeviceInstallationRow,
+        >(&mut &fixture.mysql, 7, None, Some(&[101]), Some(&devices))
+        .await
+        .unwrap();
+    assert_eq!(retained.len(), 1);
+    let queries = fixture.queries();
+    assert!(
+        queries
+            .iter()
+            .any(|sql| sql.starts_with("UPDATE plugin_device_installations SET device_id=?")),
+        "legacy alias row should be rewritten to canonical app-record-42: {queries:#?}"
+    );
+    assert!(
+        !queries
+            .iter()
+            .any(|sql| sql.contains("kinds.kind = 'Device'")),
+        "no Device kind query should be executed: {queries:#?}"
     );
 }

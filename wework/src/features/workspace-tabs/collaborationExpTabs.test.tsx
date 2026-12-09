@@ -4,7 +4,7 @@ import { navigateTo } from '@/lib/navigation'
 import {
   COLLABORATION_EXP_PATH,
   COLLABORATION_EXP_TAB_ID,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+} from '../../../dsh/ui-collaboration-exp/routing'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import { RoutingHarness } from './workspaceTabsTestHarness'
 import { labels } from './workspaceTabsTestLabels'
@@ -102,6 +102,32 @@ describe('collaboration experiment workspace tab', () => {
     expect(
       current.tabs.filter(tab => tab.contentRoute.startsWith(COLLABORATION_EXP_PATH))
     ).toHaveLength(1)
+  })
+
+  test('restores a pinned collaboration tab that last displayed the old assistant', () => {
+    const task = createWorkspaceTab('task', experimentLabels, { id: 'task', fixed: true })
+    const collaboration = createWorkspaceTab('auxiliary', experimentLabels, {
+      contentRoute: '/collaboration-exp?view=assistant&assistantTaskId=old&search=release',
+      fixed: true,
+    })
+    let current!: WorkspaceTabsContextValue
+    render(
+      <RoutingHarness
+        labels={experimentLabels}
+        fixedTabs={[task, collaboration]}
+        onContextValue={value => {
+          current = value
+        }}
+      />
+    )
+
+    act(() => current.selectTab(COLLABORATION_EXP_TAB_ID))
+    expect(current.activeTab.contentRoute).toBe('/collaboration-exp?search=release')
+    act(() => navigateTo('/collaboration-exp?view=assistant&profileId=role-1'))
+    expect(current.activeTab.contentRoute).toBe('/stand-in?profileId=role-1')
+    expect(current.tabs.find(tab => tab.id === COLLABORATION_EXP_TAB_ID)?.contentRoute).toBe(
+      '/collaboration-exp?search=release'
+    )
   })
 
   test.each([true, false])(

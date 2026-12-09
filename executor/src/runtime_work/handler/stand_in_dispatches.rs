@@ -1,6 +1,7 @@
 //! Reconcile accepted dispatch intent with current authority and actual local work.
 use super::stand_in::settings_error;
 use super::*;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
 fn retryable_dispatch_error(error: &AppIpcError) -> bool {
     matches!(
@@ -110,7 +111,10 @@ impl RuntimeWorkRpcHandler {
     async fn flush_stand_in_dispatches_at(&self, now: i64) -> Result<(), AppIpcError> {
         let gate = self.task_send_gate("stand-in-dispatch-reconciliation");
         let _guard = gate.lock().await;
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for (id, intent) in store
             .pending_stand_in_dispatches()
             .map_err(settings_error)?
@@ -197,7 +201,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(());
             }
             let mut config = store
-                .stand_in_settings(project, user, role)
+                .stand_in_settings(project, "cloud", user, role)
                 .map_err(settings_error)?;
             config["projectId"] = intent["projectId"].clone();
             config["projectStore"] = json!("cloud");
@@ -221,6 +225,7 @@ impl RuntimeWorkRpcHandler {
                 intent["userId"].as_i64().unwrap_or_default(),
                 project,
                 intent["issueId"].as_str().unwrap_or_default(),
+                IssueIntakeTrigger::Assignment,
             )
             .await?
             .into_iter()

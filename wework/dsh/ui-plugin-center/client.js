@@ -51,6 +51,20 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'wework'],
       apply(ctx) {
+        ctx.slots.inject('wework.settings.page', () =>
+          ctx.wework.contributions.register(ctx, 'wework.settings.page', {
+            id: 'plugins',
+            path: '/settings/plugins',
+            icon: 'package',
+            labelKey: 'settings_nav_plugins',
+            label: '插件',
+            category: 'integrations',
+            categoryLabelKey: 'settings_category_integrations',
+            categoryLabel: '集成',
+            order: 112,
+            module: 'plugins/wework-ui-plugins-settings.js',
+          })
+        )
         ctx.slots.inject('wework.action', () =>
           ctx.wework.contributions.register(ctx, 'wework.action', {
             id: 'plugin-center.open',

@@ -1,3 +1,4 @@
+import type { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createContext, useContext } from 'react'
 import type { InteractionSource, RuntimeInteraction } from './runtimeInteractions'
 import type { ValidatedIssueResolution } from './issueHumanInteractions'
@@ -21,8 +22,12 @@ export interface InteractionHistory {
 export interface RuntimeInteractionsValue {
   projectItemsSupported?: boolean
   pendingProjectCount?: number | null
-  reportProjectPendingCount?: (count: number | null) => void
+  projectIssues?: ReturnType<typeof usePendingProjectIssues>
   pending: RuntimeInteraction[]
+  pendingCommandApproval?: (
+    address: RuntimeInteraction['task']['address'],
+    project?: RuntimeInteraction['project']
+  ) => RuntimeInteraction | undefined
   history: InteractionHistory[]
   errors: Record<string, string>
   drafts: Record<string, string>
@@ -56,6 +61,9 @@ export interface InteractionReplyDraft {
 }
 
 export const RuntimeInteractionsContext = createContext<RuntimeInteractionsValue | null>(null)
+export const PendingInteractionCountContext = createContext(0)
+export const PendingCommandApprovalContext =
+  createContext<RuntimeInteractionsValue['pendingCommandApproval']>(undefined)
 
 export function useRuntimeInteractions() {
   return useContext(RuntimeInteractionsContext)

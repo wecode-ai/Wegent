@@ -69,7 +69,11 @@ export function createSmartAppCatalogStore() {
     listeners.forEach(listener => listener())
   }
   const errorMessage = (error: unknown, t: SmartAppTranslate) =>
-    getSmartAppErrorMessage(error, t('workbench.smart_apps_load_failed', '智能工作台加载失败。'), t)
+    getSmartAppErrorMessage(
+      error,
+      t('workbench.smart_apps_load_failed', '无法加载智能工作台，请检查连接后重试。'),
+      t
+    )
   const refreshLocal = async (owner: CatalogOwner, t: SmartAppTranslate) => {
     if (!isActive(owner)) return
     const request = ++localRequest

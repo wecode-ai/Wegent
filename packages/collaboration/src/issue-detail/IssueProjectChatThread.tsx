@@ -51,6 +51,7 @@ export function IssueProjectChatThread({
   send,
   translate,
   executions,
+  platformTaskBindings,
   onOpenExecution,
   onStopExecution,
   stoppingMessageId,
@@ -60,6 +61,7 @@ export function IssueProjectChatThread({
   upload,
   remove,
   members,
+  memberNames,
   agents,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>
@@ -70,8 +72,10 @@ export function IssueProjectChatThread({
   onChildComment?(text: string, requestId: string, sourceMessageId: string): Promise<void>
   send(text: string, replyToMessageId: string, mentions?: ProjectChatMention[]): Promise<unknown>
   members?: CollaborationMember[]
+  memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
+  platformTaskBindings?: ComponentProps<typeof IssueChatMessage>['platformTaskBindings']
   executions: CollaborationExecution[]
   taskSummaryForMessage?(message: ProjectChatMessage): ExecutionTaskSummary | undefined
   singleExecutionForMessage?(message: ProjectChatMessage): boolean
@@ -91,7 +95,8 @@ export function IssueProjectChatThread({
     const target = messageRuntimeExecutionTarget(message, execution)
     const singleExecution = singleExecutionForMessage?.(target?.activityMessage ?? message) ?? false
     const dispatchRole =
-      message.sender.type === 'agent' && message.metadata.dispatch_role === 'manager'
+      message.metadata.dispatch_role === 'manager' &&
+      (message.sender.type === 'agent' || message.metadata.activity_type === 'manager_assignment')
         ? 'manager'
         : message.sender.type === 'agent'
           ? 'member'
@@ -101,8 +106,9 @@ export function IssueProjectChatThread({
         <ActivityMessage
           key={message.messageId}
           message={target?.activityMessage ?? message}
-          members={members}
+          memberNames={memberNames}
           singleExecution={singleExecution}
+          platformTaskBindings={platformTaskBindings}
           persistedStatus={execution?.display_state}
           mine={false}
           compact

@@ -253,13 +253,15 @@ async def test_cancel_during_chunk_delivery_cannot_emit_buffered_completion() ->
                 dispatcher._dispatch_sse(request, target, emitter)
             )
             try:
-                await asyncio.wait_for(delivery_started.wait(), timeout=2)
+                await asyncio.wait_for(delivery_started.wait(), _TEST_TIMEOUT_SECONDS)
                 session.register_stream.return_value.set()
-                await asyncio.wait_for(cancellation_observed.wait(), timeout=2)
+                await asyncio.wait_for(
+                    cancellation_observed.wait(), _TEST_TIMEOUT_SECONDS
+                )
                 assert not cancellation_consumed.is_set()
                 assert not task.done()
                 release_delivery.set()
-                await asyncio.wait_for(asyncio.shield(task), timeout=2)
+                await asyncio.wait_for(asyncio.shield(task), _TEST_TIMEOUT_SECONDS)
             finally:
                 release_delivery.set()
                 task.cancel()

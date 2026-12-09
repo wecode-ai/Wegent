@@ -57,12 +57,21 @@ if name == "curl":
 if name == "sleep":
     time.sleep(0.01)
     sys.exit(0)
-if name == "redis-cli" or name == "mysqladmin":
-    if name == "redis-cli" and args[:1] == ["shutdown"]:
+if name == "redis-cli":
+    if args[-1:] == ["ping"]:
+        pings = log.read_text().count('"event": "redis-ping"') if log.exists() else 0
+        reply = "PONG"
+        if os.environ["TEST_MODE"] == "shutdown" and pings < 2:
+            reply = "LOADING Redis is loading the dataset in memory"
+        record({"event": "redis-ping", "reply": reply})
+        print(reply)
+    elif args[:1] == ["shutdown"]:
         for line in log.read_text().splitlines():
             event = json.loads(line)
             if event.get("service") == "redis-server" and event["event"] == "start":
                 os.kill(event["pid"], signal.SIGTERM)
+    sys.exit(0)
+if name == "mysqladmin":
     sys.exit(0)
 if name == "alembic":
     record({"event": "migration"})
@@ -212,12 +221,24 @@ def check_startup(mode: str) -> None:
                 events = [
                     json.loads(line) for line in events_path.read_text().splitlines()
                 ]
+                migration_index = events.index({"event": "migration"})
+                if mode == "shutdown":
+                    replies = [
+                        event["reply"]
+                        for event in events[:migration_index]
+                        if event["event"] == "redis-ping"
+                    ]
+                    assert replies == [
+                        "LOADING Redis is loading the dataset in memory",
+                        "LOADING Redis is loading the dataset in memory",
+                        "PONG",
+                    ], f"Expected Redis to return PONG before migration, got {replies}"
                 starts = [event for event in events if event["event"] == "start"]
                 runtime = next(
                     (event for event in starts if event["service"] == "runtime"), None
                 )
                 assert runtime, "Standalone must start Knowledge Runtime"
-                assert events.index({"event": "migration"}) < events.index(runtime)
+                assert migration_index < events.index(runtime)
                 assert runtime["database"].endswith("/task_manager")
                 assert runtime["token"] == "test-internal-token"
                 assert runtime["runtime_url"] == "http://127.0.0.1:8200"

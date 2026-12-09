@@ -1,0 +1,745 @@
+<!doctype html>
+<html lang="zh-CN" data-expires-at="__EXPIRES_AT__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>图片服务设置 · Image service settings</title>
+    <style nonce="__NONCE__">
+      :root {
+        color-scheme: light dark;
+        --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --font-code: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --text-xs: 12px;
+        --text-sm: 13px;
+        --text-base: 14px;
+        --text-lg: 16px;
+        --heading-sm: 18px;
+        --heading-md: 20px;
+        --color-bg: #f9f9f9;
+        --color-surface: #ffffff;
+        --color-field: #ffffff;
+        --color-quiet: #f3f3f3;
+        --color-border: #e5e5e5;
+        --color-field-border: #909090;
+        --color-text: #1a1c1f;
+        --color-secondary: #606368;
+        --color-focus: #2563eb;
+        --color-primary: #212121;
+        --color-on-primary: #ffffff;
+        --color-error: #b3261e;
+        --color-error-bg: #fff2f0;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --color-bg: #0d0d0d;
+          --color-surface: #181818;
+          --color-field: #212121;
+          --color-quiet: #282828;
+          --color-border: #363636;
+          --color-field-border: #777777;
+          --color-text: #f3f3f3;
+          --color-secondary: #b3b3b3;
+          --color-focus: #339cff;
+          --color-primary: #f3f3f3;
+          --color-on-primary: #181818;
+          --color-error: #ffb4ab;
+          --color-error-bg: #351d1b;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-padding-block: 24px 180px;
+      }
+      body {
+        margin: 0;
+        background: var(--color-bg);
+        color: var(--color-text);
+        font-family: var(--font-ui);
+        font-size: var(--text-base);
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      .page {
+        width: min(1040px, calc(100% - 48px));
+        margin: 40px auto 0;
+        padding-bottom: 180px;
+      }
+      .page-header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 28px;
+      }
+      .app-icon {
+        width: 44px;
+        height: 44px;
+        flex: none;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: var(--heading-md);
+        font-weight: 500;
+        line-height: 1.4;
+      }
+      .subtitle {
+        margin-top: 4px;
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      .local-badge {
+        margin-left: auto;
+        padding: 4px 10px;
+        border: 1px solid var(--color-border);
+        border-radius: 100px;
+        color: var(--color-secondary);
+        font-size: var(--text-xs);
+        white-space: nowrap;
+      }
+      .panel {
+        min-width: 0;
+        border: 1px solid var(--color-border);
+        border-radius: 16px;
+        background: var(--color-surface);
+      }
+      .provider-bar {
+        display: flex;
+        align-items: end;
+        gap: 12px;
+        padding: 20px 24px;
+        margin-bottom: 24px;
+      }
+      .provider-picker {
+        flex: 1;
+        min-width: 0;
+      }
+      .provider-picker select {
+        max-width: 420px;
+      }
+      .settings-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 256px;
+        gap: 24px;
+      }
+      .main-column {
+        display: grid;
+        align-content: start;
+        gap: 20px;
+        min-width: 0;
+      }
+      .section {
+        padding: 24px;
+      }
+      .section-header {
+        margin-bottom: 20px;
+      }
+      h2 {
+        font-size: var(--text-lg);
+        font-weight: 500;
+      }
+      .section-description {
+        margin-top: 4px;
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      .field-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 20px 16px;
+      }
+      .field {
+        min-width: 0;
+      }
+      .field-wide {
+        grid-column: 1 / -1;
+      }
+      label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+      }
+      .label-meta {
+        margin-left: 6px;
+        color: var(--color-secondary);
+        font-size: var(--text-xs);
+        font-weight: 400;
+      }
+      input,
+      select,
+      textarea {
+        width: 100%;
+        min-height: 40px;
+        border: 1px solid var(--color-field-border);
+        border-radius: 8px;
+        padding: 9px 12px;
+        background: var(--color-field);
+        color: var(--color-text);
+        font: inherit;
+      }
+      input,
+      select {
+        line-height: 20px;
+      }
+      select {
+        padding-right: 28px;
+      }
+      option,
+      optgroup {
+        background: var(--color-field);
+        color: var(--color-text);
+      }
+      option:disabled {
+        color: var(--color-secondary);
+      }
+      input::placeholder,
+      textarea::placeholder {
+        color: var(--color-secondary);
+        opacity: 1;
+      }
+      textarea {
+        display: block;
+        min-height: 128px;
+        resize: vertical;
+        font-family: var(--font-code);
+        font-size: var(--text-sm);
+        line-height: 1.6;
+        tab-size: 2;
+      }
+      [aria-invalid='true'] {
+        border-color: var(--color-error);
+      }
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible,
+      button:focus-visible,
+      summary:focus-visible {
+        outline: 2px solid var(--color-focus);
+        outline-offset: 3px;
+      }
+      .field-help {
+        display: block;
+        margin-top: 8px;
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      .stack {
+        display: grid;
+        gap: 20px;
+      }
+      #key-section {
+        min-width: 0;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        flex: none;
+        min-height: 40px;
+        padding: 9px 16px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: var(--color-quiet);
+        color: var(--color-text);
+        font: inherit;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--color-field-border);
+      }
+      button.primary {
+        background: var(--color-primary);
+        color: var(--color-on-primary);
+      }
+      button.ghost {
+        background: transparent;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: wait;
+      }
+      .add-icon {
+        font-size: var(--text-lg);
+        font-weight: 400;
+        line-height: 1;
+      }
+      summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 64px;
+        padding: 18px 24px;
+        border-radius: 12px;
+        font-weight: 500;
+        list-style: none;
+        cursor: pointer;
+      }
+      summary::-webkit-details-marker {
+        display: none;
+      }
+      summary::after {
+        content: '';
+        width: 7px;
+        height: 7px;
+        margin-right: 2px;
+        border-right: 1.5px solid var(--color-secondary);
+        border-bottom: 1.5px solid var(--color-secondary);
+        transform: rotate(45deg);
+        flex: none;
+      }
+      details[open] summary::after {
+        transform: rotate(225deg);
+      }
+      summary:hover {
+        background: var(--color-quiet);
+      }
+      .details-body {
+        padding: 0 24px 24px;
+      }
+      .details-help {
+        margin-bottom: 20px;
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      .sidebar {
+        min-width: 0;
+      }
+      .sidebar-content {
+        position: sticky;
+        top: 24px;
+        display: grid;
+        gap: 24px;
+      }
+      .default-panel {
+        padding: 20px;
+      }
+      .default-panel h2 {
+        margin-bottom: 16px;
+      }
+      .local-note {
+        padding: 0 4px;
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      .local-note h2 {
+        margin-bottom: 12px;
+        color: var(--color-text);
+        font-size: var(--text-base);
+      }
+      .local-note p + p {
+        margin-top: 12px;
+      }
+      .config-file {
+        margin-top: 20px;
+        padding-top: 16px;
+        border-top: 1px solid var(--color-border);
+      }
+      .config-file span {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+      }
+      code {
+        font-family: var(--font-code);
+        font-size: var(--text-xs);
+        overflow-wrap: anywhere;
+      }
+      .action-bar {
+        position: fixed;
+        z-index: 1;
+        inset: auto 0 0;
+        border-top: 1px solid var(--color-border);
+        background: var(--color-surface);
+      }
+      .action-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 24px;
+        width: min(1040px, calc(100% - 48px));
+        min-height: 88px;
+        margin: 0 auto;
+        padding: 16px 0 max(16px, env(safe-area-inset-bottom));
+      }
+      .feedback {
+        min-width: 0;
+      }
+      .action-hint {
+        color: var(--color-secondary);
+        font-size: var(--text-sm);
+      }
+      #message {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font-size: var(--text-sm);
+      }
+      #message:not(:empty) {
+        margin-top: 4px;
+      }
+      #message.error {
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--color-error-bg);
+        color: var(--color-error);
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: none;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 1023px) {
+        .settings-grid {
+          grid-template-columns: minmax(0, 1fr) 224px;
+          gap: 20px;
+        }
+        .section {
+          padding: 20px;
+        }
+      }
+      @media (max-width: 767px) {
+        html {
+          scroll-padding-bottom: 240px;
+        }
+        .page {
+          width: calc(100% - 32px);
+          margin-top: 24px;
+          padding-bottom: 240px;
+        }
+        .page-header {
+          gap: 12px;
+          margin-bottom: 24px;
+        }
+        h1 {
+          font-size: var(--heading-sm);
+        }
+        .local-badge {
+          display: none;
+        }
+        .provider-bar {
+          padding: 16px;
+          align-items: stretch;
+          flex-direction: column;
+        }
+        .provider-picker select {
+          max-width: none;
+        }
+        .provider-bar button {
+          align-self: flex-start;
+        }
+        .settings-grid {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 24px;
+        }
+        .field-grid {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 20px;
+        }
+        .section {
+          padding: 20px 16px;
+        }
+        .section-header {
+          margin-bottom: 20px;
+        }
+        summary {
+          min-height: 60px;
+          padding: 16px;
+        }
+        .details-body {
+          padding: 0 16px 20px;
+        }
+        .sidebar-content {
+          position: static;
+          gap: 20px;
+        }
+        .default-panel {
+          padding: 20px 16px;
+        }
+        input,
+        select,
+        button {
+          min-height: 44px;
+        }
+        .action-inner {
+          width: calc(100% - 32px);
+          flex-direction: column;
+          align-items: stretch;
+          gap: 12px;
+        }
+        .actions {
+          display: grid;
+          grid-template-columns: 1fr 1fr 1fr;
+          gap: 8px;
+        }
+        .actions button {
+          padding-inline: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <header class="page-header">
+        <svg class="app-icon" viewBox="0 0 256 256" aria-hidden="true">
+          <!-- Image-plus icon: ISC License, Copyright (c) 2026 Lucide Icons and Contributors.
+          Permission to use, copy, modify, and/or distribute this software for any purpose
+          with or without fee is hereby granted, provided that the above copyright notice
+          and this permission notice appear in all copies.
+          THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+          REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+          AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+          INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+          LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+          OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+          PERFORMANCE OF THIS SOFTWARE. -->
+          <rect width="256" height="256" rx="56" fill="#7c3aed" />
+          <svg
+            x="56"
+            y="56"
+            width="144"
+            height="144"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#fff"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M16 5h6M19 2v6M21 11.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5" />
+            <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+            <circle cx="9" cy="9" r="2" />
+          </svg>
+        </svg>
+        <div>
+          <h1>图片服务设置</h1>
+          <p class="subtitle">连接图片服务，让生成和编辑使用你的默认配置。</p>
+        </div>
+        <span class="local-badge">仅保存在本机</span>
+      </header>
+      <section class="provider-bar panel" aria-label="选择图片服务">
+        <div class="provider-picker">
+          <label for="profiles">当前服务 <span class="label-meta">Provider</span></label>
+          <select id="profiles" data-testid="image-provider-profiles"></select>
+        </div>
+        <button id="new" type="button" data-testid="image-provider-new">
+          <span class="add-icon" aria-hidden="true">+</span>新增服务
+        </button>
+      </section>
+      <form id="form" autocomplete="off">
+        <div class="settings-grid">
+          <main class="main-column">
+            <section class="section panel" aria-labelledby="connection-heading">
+              <div class="section-header">
+                <h2 id="connection-heading">连接</h2>
+                <p class="section-description">填写服务提供方的接口信息。</p>
+              </div>
+              <div class="field-grid">
+                <div class="field">
+                  <label for="id">服务 ID <span class="label-meta">ID</span></label>
+                  <input
+                    id="id"
+                    required
+                    maxlength="128"
+                    placeholder="例如：my-images"
+                    data-testid="image-provider-id"
+                  />
+                </div>
+                <div class="field">
+                  <label for="adapter">接口类型 <span class="label-meta">Adapter</span></label>
+                  <select id="adapter" data-testid="image-provider-adapter">
+                    <option value="openai-images">OpenAI Images</option>
+                    <option value="seedream">Seedream（仅图片）</option>
+                    <option value="json">自定义 JSON API</option>
+                  </select>
+                </div>
+                <div class="field field-wide">
+                  <label for="model">模型 <span class="label-meta">Model</span></label>
+                  <input
+                    id="model"
+                    required
+                    placeholder="服务支持的图片模型名称"
+                    data-testid="image-provider-model"
+                  />
+                </div>
+                <div class="field field-wide">
+                  <label for="base">接口地址 <span class="label-meta">Base URL</span></label>
+                  <input
+                    id="base"
+                    type="url"
+                    required
+                    spellcheck="false"
+                    placeholder="https://api.example.com/v1"
+                    data-testid="image-provider-base"
+                  />
+                </div>
+              </div>
+            </section>
+            <section class="section panel" aria-labelledby="authentication-heading">
+              <div class="section-header">
+                <h2 id="authentication-heading">认证</h2>
+                <p class="section-description">按服务要求选择 API Key 或自定义请求头。</p>
+              </div>
+              <div class="stack">
+                <div class="field">
+                  <label for="auth">认证方式 <span class="label-meta">Authentication</span></label>
+                  <select id="auth" data-testid="image-provider-auth">
+                    <option value="bearer">API Key（Bearer）</option>
+                    <option value="none">不使用 Bearer Key / Custom headers</option>
+                  </select>
+                </div>
+                <div id="key-section">
+                  <label for="key">API Key</label>
+                  <input
+                    id="key"
+                    type="password"
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    aria-describedby="credential-hint"
+                    data-testid="image-provider-key"
+                  />
+                  <small id="credential-hint" class="field-help"
+                    >留空保留此服务已有的凭据配置。</small
+                  >
+                </div>
+              </div>
+            </section>
+            <section class="section panel" aria-labelledby="defaults-heading">
+              <div class="section-header">
+                <h2 id="defaults-heading">默认生图参数</h2>
+                <p id="defaults-hint" class="section-description">
+                  作为每次生成的默认值；对话中仍可指定其他参数。
+                </p>
+              </div>
+              <label for="defaults">参数 <span class="label-meta">Defaults JSON</span></label>
+              <textarea
+                id="defaults"
+                spellcheck="false"
+                aria-describedby="defaults-hint"
+                data-testid="image-provider-defaults"
+              >
+{}</textarea
+              >
+            </section>
+            <details class="panel">
+              <summary data-testid="image-provider-headers-toggle">高级：网关请求头</summary>
+              <div class="details-body">
+                <p id="headers-hint" class="details-help">
+                  已保存的普通请求头和环境变量名会回显，可直接修改；环境变量实际值和密钥不回显。
+                  含认证信息的请求头整组隐藏，留空保留。输入 JSON 会替换该组设置；输入 {}
+                  清空。密钥使用上方密码框，或通过环境变量绑定传入。任务用户名可绑定
+                  WEGENT_SKILL_USER_NAME，或使用 {{user.name}}
+                  占位符。保存时允许暂缺任务身份；实际生图时必须由当前任务提供。
+                </p>
+                <div class="stack">
+                  <div class="field">
+                    <label for="headers"
+                      >附加请求头 <span class="label-meta">Headers JSON</span></label
+                    >
+                    <textarea
+                      id="headers"
+                      data-testid="image-provider-headers"
+                      spellcheck="false"
+                      placeholder='{"X-Client": "my-client"}'
+                      aria-describedby="headers-hint"
+                    ></textarea>
+                  </div>
+                  <div class="field">
+                    <label for="header-env"
+                      >请求头环境变量绑定
+                      <span class="label-meta">Header environment JSON</span></label
+                    >
+                    <textarea
+                      id="header-env"
+                      data-testid="image-provider-header-env"
+                      spellcheck="false"
+                      placeholder='{"X-Project": "IMAGE_PROJECT"}'
+                      aria-describedby="headers-hint"
+                    ></textarea>
+                  </div>
+                </div>
+              </div>
+            </details>
+            <details id="mapping-section" class="panel" hidden>
+              <summary data-testid="image-provider-mapping-toggle">高级：JSON 接口映射</summary>
+              <div class="details-body">
+                <p id="mapping-hint" class="details-help">
+                  可填写 generate/edit 的 {path, body}，以及 response 的 {items, b64,
+                  url}。不要把凭据写入映射。
+                </p>
+                <textarea
+                  id="mapping"
+                  spellcheck="false"
+                  aria-label="JSON API mapping"
+                  aria-describedby="mapping-hint"
+                  data-testid="image-provider-mapping"
+                ></textarea>
+              </div>
+            </details>
+          </main>
+          <aside class="sidebar" aria-label="默认服务与本机存储">
+            <div class="sidebar-content">
+              <section class="default-panel panel" aria-labelledby="default-heading">
+                <h2 id="default-heading">默认服务</h2>
+                <label for="default"
+                  >对话使用 <span class="label-meta">Default provider</span></label
+                >
+                <select
+                  id="default"
+                  aria-describedby="default-hint"
+                  data-testid="image-provider-default"
+                ></select>
+                <small id="default-hint" class="field-help"
+                  >未指定服务时，使用此服务生成和编辑图片。</small
+                >
+              </section>
+              <section class="local-note" aria-labelledby="local-heading">
+                <h2 id="local-heading">配置留在你的设备上</h2>
+                <p>可保存多个服务。编辑或新增一个服务，不会覆盖其他服务。</p>
+                <p>
+                  API Key
+                  保存在独立凭据文件中，不会进入聊天、模型、插件包或页面响应；此页不会读取或显示已有
+                  Key。
+                </p>
+                <p>窗口有效期为 5 分钟。先保存服务，再点击“完成设置”返回 Wework。</p>
+                <div class="config-file">
+                  <span>本机配置文件</span>
+                  <code id="config-path"></code>
+                </div>
+              </section>
+            </div>
+          </aside>
+        </div>
+        <footer class="action-bar">
+          <div class="action-inner">
+            <div class="feedback">
+              <p class="action-hint">保存服务后，点击“完成设置”返回 Wework。</p>
+              <p id="message" role="status" aria-live="polite"></p>
+            </div>
+            <div class="actions">
+              <button id="cancel" class="ghost" type="button" data-testid="image-provider-cancel">
+                关闭
+              </button>
+              <button id="finish" type="button" data-testid="image-provider-finish">
+                完成设置
+              </button>
+              <button id="save" class="primary" type="submit" data-testid="image-provider-save">
+                保存服务
+              </button>
+            </div>
+          </div>
+        </footer>
+      </form>
+    </div>
+    <script type="module" nonce="__NONCE__" src="/settings-client.mjs"></script>
+  </body>
+</html>

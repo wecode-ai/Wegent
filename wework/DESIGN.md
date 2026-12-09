@@ -50,8 +50,29 @@ Use this decision order:
 5. A new local pattern only when the previous sources cannot express the need.
 
 Codex is the visual and interaction baseline. WCAG and native platform rules
-remain normative constraints; Apple HIG, Material, and Fluent are not alternate
-visual directions for Wework.
+remain normative constraints.
+
+### 1.1 Apple Human Interface Guidelines
+
+When designing or changing a Wework frontend feature, consult the relevant
+[Apple Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/)
+topics and use them to resolve concrete questions about layout, navigation,
+controls, feedback, or accessibility. Apply the guidance to the feature's
+platform and workflow using Wework's Codex visual and interaction baseline. The
+decision order above governs how the guidance applies.
+
+- **Clarity.** Use readable text, descriptive labels, and a clear visual
+  hierarchy so people can recognize the current state and available actions.
+- **Content priority.** Give the user's work and primary action prominence.
+  Keep supporting controls secondary and show them where they are useful.
+- **Spatial hierarchy.** Use layout, layering, and purposeful transitions to
+  communicate where people are and how views, panels, and dialogs relate.
+- **Consistency and feedback.** Reuse familiar controls and interaction patterns.
+  Show progress, completion, and errors at the point of interaction. Offer a
+  recovery action when one is available.
+- **Accessibility.** Design for keyboard navigation, visible focus, screen
+  readers, readable text at larger sizes, and sufficient contrast. Pair color
+  with text, icons, or another indicator when conveying status.
 
 ## 2. Product character
 
@@ -442,9 +463,12 @@ may reveal on hover/focus but must remain keyboard accessible.
   navigation rows. They use a `48px` minimum height so the title and `12px–14px`
   source metadata remain readable.
 - Hover and active states use subtle neutral surface changes, not colored fills.
-- Running-task indicators use the same neutral `16px` spinner in every state.
-  An active goal is distinguished by a small centered dot; do not replace the
-  neutral status with a larger or saturated target glyph.
+- Trailing task status icons use a neutral `16px` footprint. Running tasks
+  show a four-dot chase, active goals add a pulsing center dot, and event
+  waiting uses three fixed points with a clockwise chase. The indicators share
+  a 24-frame cycle and pause offscreen, in a hidden window, or with reduced
+  motion enabled. Keep the queue position readable beside the queue glyph
+  and reserve emphasis for statuses that need user attention.
 - Keep the sidebar base surface stable when the application window gains or
   loses focus. Window focus must not darken the task or work-items sidebar.
 - Sortable sidebar rows must keep the sortable container separate from the
@@ -480,7 +504,9 @@ may reveal on hover/focus but must remain keyboard accessible.
 - Search has one visible sidebar entry: the icon beside the product title. Do
   not duplicate Search as a primary-navigation list row.
 - Secondary row actions can appear on hover/focus but must not steal the row's
-  primary click and must have a keyboard path.
+  primary click and must have a keyboard path. While task actions are visible,
+  hide the trailing status and metadata in place. Restore them when the pointer
+  and keyboard focus leave the row.
 - Overflowing sidebar lists use a quiet theme-aware `6px` overlay thumb inside an
   `8px` drag target inset `3px` from the sidebar edge. Show it while the pointer
   is anywhere in the sidebar, a sidebar control has visible keyboard focus, or
@@ -868,6 +894,10 @@ Dialogs use:
 Opening moves focus into the dialog. Closing restores focus to the trigger when
 it still exists. Escape closes the topmost dismissible dialog. Clicking outside
 must not discard entered data without warning. Do not stack modal dialogs.
+
+A floating drawer closes when the user clicks its exposed backdrop. Route that
+request through the drawer’s existing unsaved-change and pending-operation
+guards. Embedded panes have no backdrop of their own.
 
 ### 6.6 Tooltips
 
@@ -2260,10 +2290,24 @@ implementation and WCAG conflict.
 - 进程浏览器关闭时，进行中的 DOM 快照读取必须随原生窗口或渲染器销毁立即结算，
   返回既有的窗口不存在状态；活窗口的读取错误仍须上抛。执行脚本前注册生命周期
   监听，并在所有结算路径移除监听，不得以超时、重试或等待渲染器响应代替关闭事件。
+- 进程查看器窗口可见时每秒采样，窗口不可见时停止采样（最小化，macOS 上也包括被完全遮挡），回到窗口立即补采；
+  置顶但失焦时继续刷新，便于边操作边观察。
+- 退出的进程变灰并在原父进程下保留 5 秒，运行时长停在退出时刻，不计入分组和顶部汇总；
+  采集失败或采样间隔超过保留时长时不得把进程误报为已退出。
+- 子进程的每一级缩进处画一条贯穿行高的竖向引导线，层级关系不只依赖缩进。
 - Process Explorer snapshots must settle when their native window closes or its
   renderer is destroyed, preserving the existing absent-window result. Register
   lifecycle listeners before executing renderer code, remove them after every
   settlement, and propagate failures from a live window.
+- Sample the process explorer every second while its window is visible, stop
+  sampling while the window is not visible (minimized, and on macOS also fully
+  covered), and read once on return. A
+  pinned window keeps refreshing without focus so it can be watched while working.
+- An exited process fades to grey and stays under its parent for 5 seconds with
+  uptime frozen at exit, excluded from group and header totals. Failed reads and
+  sampling gaps longer than the linger window must not report exits.
+- Draw one full-height vertical guide at every indentation level of a child
+  process, so the hierarchy does not rely on indentation alone.
 
   ```mermaid
   sequenceDiagram
@@ -2288,10 +2332,15 @@ implementation and WCAG conflict.
 
 ## 13. Implementation and review contract
 
-Before adding a component, search `src/components/ui/`,
-`src/components/common/`, and the feature directory. Improve a shared component
-when the recipe is reusable. Do not create a second design system in feature
-code.
+When the same function appears in multiple views, use the same shared control
+in each view. Before adding a component, search `src/components/ui/`,
+`src/components/common/`, and the feature directory. Extend an existing
+shared control if it needs a reusable variant. Do not create a second design
+system in feature code.
+
+Define styles common to multiple controls in a view once at the appropriate
+shared component, container, or view level. Apply the shared rule to all
+affected controls and avoid per-control overrides for those styles.
 
 Use semantic tokens. Literal values are allowed only when defining a token,
 matching a verified one-off Codex recipe, or expressing local data
@@ -2303,6 +2352,8 @@ patch.
 
 For each material UI change, review:
 
+- Do views reuse the same shared control for the same function, and does each
+  view define common control styles in one place?
 - Does it look like Codex rather than a generic SaaS dashboard?
 - Is the normal state grayscale and content-first?
 - Is green/teal absent except for a real success/addition state?

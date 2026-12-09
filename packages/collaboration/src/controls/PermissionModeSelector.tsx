@@ -1,4 +1,5 @@
 import {
+  DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
   DEFAULT_RUNTIME_PERMISSION_MODE,
   RUNTIME_COMMAND_APPROVAL_MODES,
   type RuntimeCommandApprovalMode,
@@ -19,6 +20,7 @@ export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
   value?: RuntimePermissionMode
   commandApproval?: RuntimeCommandApprovalMode
+  defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
   disabled?: boolean
   iconOnly?: boolean
@@ -35,7 +37,8 @@ export type ComposerPermissionControls = Pick<
 export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
-  commandApproval = 'manual',
+  commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  defaultFullAccessCommandApproval = commandApproval,
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
@@ -70,7 +73,10 @@ export function PermissionModeSelector({
   const triggerLabel = iconOnly ? undefined : labels[value]
 
   const choose = (mode: RuntimePermissionMode) => {
-    if (mode === 'full-access' && value !== 'full-access') {
+    if (
+      mode === 'full-access' &&
+      (value !== 'full-access' || defaultFullAccessCommandApproval !== commandApproval)
+    ) {
       setConfirmation('full-access')
       return
     }
@@ -145,7 +151,8 @@ export function PermissionModeSelector({
             onCommandApprovalChange
               ? {
                   labels: approvalLabels,
-                  initial: confirmation === 'automatic' ? 'automatic' : commandApproval,
+                  initial:
+                    confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
                 }
               : undefined
           }

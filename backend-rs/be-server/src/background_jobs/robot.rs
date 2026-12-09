@@ -13,6 +13,8 @@ pub(crate) mod managed_jobs;
 pub(crate) use wegent_project_coordination::project_execution as model;
 #[path = "robot_projection.rs"]
 mod projection;
+#[path = "robot_ready.rs"]
+pub(crate) mod ready;
 #[path = "robot_state.rs"]
 mod state;
 #[path = "robot_wake.rs"]
@@ -43,6 +45,7 @@ use std::{
 };
 
 const JOB: &str = "app.tasks.robot_queue_tasks.scan_robot_queue";
+pub(super) const REFRESH_READY: &str = "robot_queue.refresh_ready";
 
 /// Validate a recorded coordinator command without granting or dispatching work.
 pub(crate) async fn coordination_context(
@@ -78,11 +81,20 @@ pub(crate) async fn prepare_queued_assignments(app: &AppState) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn prepare_and_wake(app: &AppState) -> Result<()> {
-    prepare_queued_assignments(app).await?;
-    wake::notify(app).await?;
-    Ok(())
+/// Publish one execution after its durable enqueue transaction commits.
+pub(crate) async fn wake_after_enqueue(app: &AppState, execution_id: i64) {
+    if app.redis.is_some()
+        && let Err(error) = wake::enqueue(app, execution_id).await
+    {
+        tracing::warn!(%error, "Could not publish queued executions after commit");
+    }
 }
+
+#[cfg(test)]
+pub(crate) async fn refresh_ready_for_test(app: &AppState) -> Result<()> {
+    wake::retry_due(app).await.map(|_| ())
+}
+
 static REQUEUED: AtomicU64 = AtomicU64::new(0);
 static UNKNOWN: AtomicU64 = AtomicU64::new(0);
 static DEPTH: AtomicU64 = AtomicU64::new(0);
@@ -97,23 +109,52 @@ pub(super) fn register(registry: &mut BackgroundJobRegistry, app: Arc<AppState>)
         anyhow::bail!("ROBOT_QUEUE_SCAN_INTERVAL_SECONDS must be finite and positive");
     }
     managed_jobs::register(registry, app.clone(), Duration::from_secs_f64(interval))?;
+    let ready_app = app.clone();
+    registry.register(REFRESH_READY, move |context, _| {
+        let app = ready_app.clone();
+        async move {
+            Ok(with_lock_watchdog(
+                &app.background_jobs,
+                &context,
+                "wegent:lock:refresh_robot_ready",
+                Duration::from_secs(120),
+                async {
+                    let processed = wake::retry_due(&app).await?;
+                    Ok(json!({"status":"ok","processed":processed}))
+                },
+            )
+            .await?
+            .unwrap_or(json!({"status":"skipped","reason":"lock_held_by_another_instance"})))
+        }
+    })?;
+    registry.max_failures(REFRESH_READY, 1)?;
+    registry.fixed_rate(REFRESH_READY, Duration::from_secs_f64(interval), false)?;
+    registry.start_deadline(REFRESH_READY, Duration::from_secs_f64(interval))?;
     registry.register(JOB, move |context, _| {
         let app = app.clone();
         async move {
-            if crate::config::env_or_dotenv("ROBOT_QUEUE_SCHEDULER_ENABLED").is_some_and(|value| {
-                matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "0" | "false" | "no" | "off"
-                )
-            }) {
-                return Ok(json!({"status":"skipped","reason":"scheduler_disabled"}));
-            }
+            let scheduler_disabled = crate::config::env_or_dotenv("ROBOT_QUEUE_SCHEDULER_ENABLED")
+                .is_some_and(|value| {
+                    matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "0" | "false" | "no" | "off"
+                    )
+                });
             Ok(with_lock_watchdog(
                 &app.background_jobs,
                 &context,
                 "wegent:lock:scan_robot_queue",
                 Duration::from_secs(120),
-                scan(&app, &context),
+                async {
+                    if scheduler_disabled {
+                        if !app.background_jobs.is_enabled(REFRESH_READY) {
+                            wake::retry_due(&app).await?;
+                        }
+                        Ok(json!({"status":"skipped","reason":"scheduler_disabled"}))
+                    } else {
+                        scan(&app, &context).await
+                    }
+                },
             )
             .await?
             .unwrap_or(json!({"status":"skipped","reason":"lock_held_by_another_instance"})))
@@ -144,7 +185,9 @@ async fn scan(app: &AppState, context: &JobContext) -> Result<Value> {
     let counts:Count=app.mysql.fetch_one("SELECT COALESCE(SUM(status='queued'),0) AS queued,COALESCE(SUM(status='running'),0) AS running FROM loop_item_executions",()).await?;
     DEPTH.store(counts.queued, Ordering::Relaxed);
     RUNNING.store(counts.running, Ordering::Relaxed);
-    wake::notify(app).await?;
+    if !app.background_jobs.is_enabled(REFRESH_READY) {
+        wake::retry_due(app).await?;
+    }
     Ok(
         json!({"status":"ok","requeued":requeued,"unknown":unknown,"reconciled":0,"stalled":stalled.len()}),
     )

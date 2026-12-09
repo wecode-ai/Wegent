@@ -51,7 +51,9 @@ export function createDesktopScenario(options) {
     reviewApproval: (...args) =>
       ownerTask.state.active
         ? ownerTask.reviewApproval(...args)
-        : story.model.reviewApproval(...args),
+        : recovery.isActive()
+          ? recovery.reviewApproval(...args)
+          : story.model.reviewApproval(...args),
     diagnostics: () => ({ directRecovery: recovery.diagnostics() }),
     async verify(control) {
       await dingtalk.install(control)
@@ -70,10 +72,14 @@ export function createDesktopScenario(options) {
       const declaration = provider.cliReadTools.dingtalk
       assert.deepEqual(Object.keys(declaration.operations).sort(), [
         'authStatus',
+        'componentInfo',
+        'conversationInfo',
         'downloadImage',
+        'getSelf',
         'listConversation',
         'listDirectConversation',
         'listMentions',
+        'listMessagesByIds',
         'listProfiles',
         'listTopicReplies',
         'searchGroups',

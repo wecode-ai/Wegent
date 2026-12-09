@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde_json::{Value, json};
 
 use crate::background_jobs::project::{groups, notifications, store};
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{auth::RuntimeAccount, http_compat::FastApiError, state::AppState};
 
 const FIELD: &str = "projectCoordination";
 const CONFLICT: &str = "project coordination conflict";
@@ -153,32 +153,32 @@ fn transition(
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id")]
 async fn get_project_coordinator_binding(
     #[inject(state)] state: &AppState,
-    #[auth] actor: SessionUser,
+    #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
 ) -> Result<Value, FastApiError> {
     canonical_id(group_id)?;
-    let role = access(state, project_id, actor.0.id).await?;
+    let role = access(state, project_id, actor.id).await?;
     let project = store::get(&state.mysql, "project", project_id)
         .await
         .map_err(crate::cloud_projects::internal_error)?
         .ok_or_else(not_found)?;
     let binding = &project.metadata.0[FIELD][group_id];
     Ok(
-        json!({"binding":binding,"canEnable":can_execute(&role),"canStop":can_execute(&role)&&(can_administer(&role)||binding["userId"]==i64::from(actor.0.id))}),
+        json!({"binding":binding,"canEnable":can_execute(&role),"canStop":can_execute(&role)&&(can_administer(&role)||binding["userId"]==i64::from(actor.id))}),
     )
 }
 
 #[brz_http_server::put("/api/v1/cloud-projects/:project_id/coordinator-bindings/:group_id")]
 async fn set_project_coordinator_binding(
     #[inject(state)] state: &AppState,
-    #[auth] actor: SessionUser,
+    #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
     canonical_id(group_id)?;
-    let role = access(state, project_id, actor.0.id).await?;
+    let role = access(state, project_id, actor.id).await?;
     if !can_execute(&role) {
         return Err(FastApiError::forbidden(
             "Project execution permission is required",
@@ -197,7 +197,7 @@ async fn set_project_coordinator_binding(
             .ok_or_else(|| {
                 FastApiError::detail(StatusCode::BAD_REQUEST, "A running device is required")
             })?;
-        let group = groups::authorize(&state.mysql, project_id, group_id, i64::from(actor.0.id))
+        let group = groups::authorize(&state.mysql, project_id, group_id, i64::from(actor.id))
             .await
             .map_err(group_error)?;
         if group["leader"]["kind"] != "agent" {
@@ -208,7 +208,7 @@ async fn set_project_coordinator_binding(
         }
         crate::device_identity::resolve_runtime_route_identity(
             &state.mysql,
-            i64::from(actor.0.id),
+            i64::from(actor.id),
             submitted,
         )
         .await
@@ -220,15 +220,7 @@ async fn set_project_coordinator_binding(
     } else {
         String::new()
     };
-    persist_binding(
-        &state.mysql,
-        actor.0.id,
-        project_id,
-        group_id,
-        &device,
-        &body,
-    )
-    .await
+    persist_binding(&state.mysql, actor.id, project_id, group_id, &device, &body).await
 }
 
 async fn persist_binding(
@@ -330,20 +322,17 @@ fn owned_bindings_statement(actor: i32) -> String {
 #[brz_http_server::get("/api/v1/me/project-coordinator-bindings")]
 async fn list_own_project_coordinator_bindings(
     #[inject(state)] state: &AppState,
-    #[auth] actor: SessionUser,
+    #[auth] actor: RuntimeAccount,
 ) -> Result<Value, FastApiError> {
     let rows: Vec<OwnedProject> = state
         .mysql
-        .fetch_all(
-            owned_bindings_statement(actor.0.id),
-            (actor.0.id.to_string(),),
-        )
+        .fetch_all(owned_bindings_statement(actor.id), (actor.id.to_string(),))
         .await
         .map_err(crate::cloud_projects::internal_error)?;
     let mut contexts = Vec::new();
     for row in rows {
         for (group, binding) in row.bindings.0.as_object().into_iter().flatten() {
-            if binding["userId"] != i64::from(actor.0.id) || binding["enabled"] != true {
+            if binding["userId"] != i64::from(actor.id) || binding["enabled"] != true {
                 continue;
             }
             contexts.push(json!({"projectId":row.id,"projectStore":"cloud","groupId":group,"binding":binding}));

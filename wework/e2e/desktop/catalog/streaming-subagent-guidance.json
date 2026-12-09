@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 192100,
   "scenario": "./scenarios/streaming-subagent-guidance.scenario.mjs",
   "scenarioOnly": true,
@@ -8,5 +9,6 @@
       "shard": 1,
       "position": 12100
     }
-  }
+  },
+  "paths": ["wework/e2e/desktop/modules/subagent-parent-guidance.mjs"]
 }

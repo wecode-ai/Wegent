@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 159000,
   "scenario": "./scenarios/release-package-startup.scenario.mjs",
   "scenarioOnly": true,

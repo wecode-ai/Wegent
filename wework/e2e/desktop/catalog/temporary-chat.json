@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 182000,
   "scenario": "./scenarios/temporary-chat.scenario.mjs",
   "scenarioOnly": true,

@@ -1,9 +1,16 @@
+import { execFile } from 'node:child_process'
+import { resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { APIRequestContext, expect, Page, test } from '@playwright/test'
 import {
   deleteProviderNativeKnowledgeFixture,
   PROVIDER_NATIVE_MARKERS,
 } from '../../fixtures/provider-native-knowledge'
 import { ProviderNativeKnowledgePage } from '../../pages/tasks/provider-native-knowledge.page'
+import {
+  CONNECTOR_OAUTH_ALLOWED_TOOL,
+  CONNECTOR_OAUTH_TOOL_RESULT,
+} from '../../utils/mock-connector-oauth-provider'
 import {
   authHeaders,
   clearToolScenario,
@@ -14,6 +21,7 @@ import {
   deleteProviderNativeResources,
   extractExternalKnowledgeRefs,
   extractTaskAnswer,
+  getEmptyMcpToolLists,
   getMcpCalls,
   getScenarioModelBodies,
   getTask,
@@ -31,6 +39,7 @@ const TEST_PREFIX = `e2e-provider-state-${Date.now()}-${Math.random().toString(3
 const DINGTALK_D1 = 'DING-D1-NATIVE-2026'
 const READ_DOCUMENT_TOOL = 'wegent_kb_read_document_content'
 const LIST_DOCUMENTS_TOOL = 'wegent_kb_list_documents'
+const execFileAsync = promisify(execFile)
 
 test.describe.configure({ mode: 'serial' })
 
@@ -72,7 +81,7 @@ test.describe('Provider-native binding state and contracts', () => {
     const authorizationLink = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
     await scenario(request, missingPrompt, [
       {
-        responseContent: `当前会话还没有可用的钉钉文档 MCP。请点击 [打开钉钉文档授权](${authorizationLink}) 完成授权。已有个人 MCP 的用户也可以 [打开钉钉文档 MCP 配置弹窗](${modalLink})。`,
+        responseContent: `当前会话还没有可用的钉钉文档 MCP。请点击 [打开钉钉文档授权](${authorizationLink}) 完成授权。没有已发布应用时，也可以 [打开钉钉文档 MCP 配置弹窗](${modalLink})。`,
       },
     ])
     const guidanceTask = await sendCurrentTask(page, request, missingPrompt)
@@ -97,27 +106,34 @@ test.describe('Provider-native binding state and contracts', () => {
     await expect(connectorDialog.getByTestId('connector-oauth-authorize')).toBeEnabled()
     await connectorDialog.getByTestId('connector-oauth-cancel').click()
     await expect(connectorDialog).toBeHidden()
-    // Existing personal MCP configuration remains an independent supported path.
-    await expect(page.getByRole('link', { name: '打开钉钉文档 MCP 配置弹窗' })).toHaveAttribute(
-      'href',
-      modalLink
-    )
+    await test.step('The personal MCP dialog works when the connector is absent', async () => {
+      try {
+        await setDingTalkDocsConnectorState('hide')
+        const entry = page.getByRole('link', { name: '打开钉钉文档 MCP 配置弹窗' })
+        await expect(entry).toHaveAttribute('href', modalLink)
+        const [targetResponse] = await Promise.all([
+          waitForAuthorizationTarget(page, 'docs'),
+          entry.click(),
+        ])
+        expect(await targetResponse.json()).toEqual({ type: 'personal' })
+        const dialog = page.getByRole('dialog')
+        await expect(dialog).toBeVisible()
+        await expect(page.getByTestId('dingtalk-docs-auth-mode-oauth')).toBeVisible()
+        const oauthInput = page.getByTestId('dingtalk-mcp-dialog-url-input')
+        await expect(oauthInput).toBeVisible()
+        await expect(oauthInput).toHaveValue('')
+        await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeDisabled()
+        await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
 
-    await page.getByRole('link', { name: '打开钉钉文档 MCP 配置弹窗' }).click()
-    const dialog = page.getByRole('dialog')
-    await expect(dialog).toBeVisible()
-    await expect(page.getByTestId('dingtalk-docs-auth-mode-oauth')).toBeVisible()
-    const oauthInput = page.getByTestId('dingtalk-mcp-dialog-url-input')
-    await expect(oauthInput).toBeVisible()
-    await expect(oauthInput).toHaveValue('')
-    await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeDisabled()
-    await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
-
-    await oauthInput.fill(`${PROVIDER_NATIVE_MOCK_URL}/oauth/server/docs`)
-    await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeEnabled()
-    await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
-    await page.keyboard.press('Escape')
-    await expect(dialog).toBeHidden()
+        await oauthInput.fill(`${PROVIDER_NATIVE_MOCK_URL}/oauth/server/docs`)
+        await expect(page.getByTestId('dingtalk-docs-oauth-connect')).toBeEnabled()
+        await expect(page.getByTestId('save-dingtalk-mcp-dialog-button')).toBeDisabled()
+        await page.keyboard.press('Escape')
+        await expect(dialog).toBeHidden()
+      } finally {
+        await setDingTalkDocsConnectorState('restore')
+      }
+    })
 
     await configureDingTalkService(request, resources.token, 'docs', true)
     const retryPrompt = makePrompt('012-retry', '输出唯一断言标记。')
@@ -130,6 +146,239 @@ test.describe('Provider-native binding state and contracts', () => {
     await new ProviderNativeKnowledgePage(page).selectDingTalkDocuments(['doc-d1'])
     const retryTask = await sendCurrentTask(page, request, retryPrompt)
     expect(extractTaskAnswer(retryTask)).toBe(DINGTALK_D1)
+  })
+
+  test('shows Connector OAuth when a configured personal DingTalk MCP exposes no tools', async ({
+    page,
+    request,
+  }) => {
+    const prompt = '构建一个测试用的钉钉文档'
+    await configureDingTalkService(request, resources.token, 'docs', true, '/mcp?service=empty')
+    await scenario(request, prompt, [{ responseContent: 'The model must not write this reply.' }])
+
+    const task = await sendCurrentTask(page, request, prompt)
+    expect(await getEmptyMcpToolLists(request)).toBeGreaterThan(0)
+    const action = page.getByRole('link', { name: '授权钉钉文档', exact: true })
+    const href = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
+    expect(extractTaskAnswer(task)).toContain(href)
+    expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+
+    await page.getByTestId('continue-connector-request').click()
+    await expect(
+      page.getByText(
+        /^(?:请先完成所需连接器的授权，再继续本次请求。|Authorize the requested connectors before continuing\.)$/
+      )
+    ).toBeVisible({ timeout: 5_000 })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+    await action.click()
+    await expect(page.getByTestId('connector-oauth-authorize')).toBeEnabled({ timeout: 5_000 })
+  })
+
+  test('offers continuation when the model discovers it needs Connector OAuth', async ({
+    page,
+    request,
+  }) => {
+    const prompt = makePrompt('discovered-oauth', '我需要处理钉钉文档，能帮忙吗？')
+    await configureDingTalkService(
+      request,
+      resources.token,
+      'docs',
+      true,
+      '/unavailable-personal-mcp'
+    )
+    const href = 'wegent://modal/connector-oauth?slug=dingtalk_docs'
+    await scenario(request, prompt, [
+      { toolCalls: [{ toolName: 'load_skill', arguments: { skill_name: 'dingtalk-docs' } }] },
+      { responseContent: `请先[打开钉钉文档授权](${href})。` },
+    ])
+
+    const task = await sendCurrentTask(page, request, prompt)
+    expect(extractTaskAnswer(task)).toContain('connector_auth_required connectorSlug=dingtalk_docs')
+    const action = page.getByRole('link', { name: '打开钉钉文档授权' })
+    await expect(action).toHaveAttribute('href', href, { timeout: 5_000 })
+    await expect(page.getByTestId('continue-connector-request')).toBeVisible({ timeout: 5_000 })
+  })
+
+  test('protocol integration authorizes and continues the original request while preserving a new draft', async ({
+    page,
+    request,
+  }) => {
+    const slug = `${TEST_PREFIX}-resume`
+    const prompt = `Read from ${slug}`
+    const draft = 'Separate unsent draft'
+    const draftFilename = 'connector-unsent.csv'
+    const completion = `Connector request completed: ${slug}`
+    const headers = authHeaders(resources.token)
+    const connector = await request.post(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps`, {
+      headers,
+      data: {
+        slug,
+        name: 'Continuation protocol fixture',
+        transport: 'streamable-http',
+        mcp_url: `${PROVIDER_NATIVE_MOCK_URL}/connector-oauth/mcp`,
+        auth_type: 'oauth2',
+        oauth_scope: 'mcp.read',
+        tool_loading_mode: 'static',
+        tool_allowlist: [CONNECTOR_OAUTH_ALLOWED_TOOL],
+      },
+      timeout: 10_000,
+    })
+    expect(connector.status(), await connector.text()).toBe(201)
+    const { id: connectorId } = (await connector.json()) as { id: number }
+    const knowledge = new ProviderNativeKnowledgePage(page)
+    const attachmentIds: number[] = []
+    let taskId: number | undefined
+    const userTurns = (task: unknown) =>
+      (
+        task as { subtasks: Array<{ role: string; prompt?: string; contexts?: unknown[] }> }
+      ).subtasks.filter(turn => turn.role === 'USER')
+
+    const uploadAttachment = async (filename: string) => {
+      const uploaded = page.waitForResponse(
+        response =>
+          response.request().method() === 'POST' &&
+          new URL(response.url()).pathname === '/api/attachments/upload',
+        { timeout: 10_000 }
+      )
+      await page.locator('input[type="file"][accept*=".csv"]').setInputFiles({
+        name: filename,
+        mimeType: 'text/csv',
+        buffer: Buffer.from('label,value\nfixture,1\n'),
+      })
+      const response = await uploaded
+      expect(response.status(), await response.text()).toBe(200)
+      const body = (await response.json()) as { id: number; status: string }
+      attachmentIds.push(body.id)
+      expect(body.status).toBe('ready')
+      await expect(page.getByTitle(filename, { exact: true })).toBeVisible({
+        timeout: 5_000,
+      })
+      return body.id
+    }
+
+    try {
+      const { knowledgeBase, otherKnowledgeBase, documents } = resources.fixture
+      const originalAttachmentId = await uploadAttachment('connector-original.csv')
+      await knowledge.selectDocuments(knowledgeBase.id, knowledgeBase.name, [documents.a1.id])
+      const originalContexts = [
+        expect.objectContaining({ context_type: 'attachment', id: originalAttachmentId }),
+        expect.objectContaining({
+          context_type: 'knowledge_base',
+          knowledge_id: knowledgeBase.id,
+          document_ids: [documents.a1.id],
+        }),
+      ]
+      const toolName = `${slug}__${CONNECTOR_OAUTH_ALLOWED_TOOL}`
+      await scenario(request, prompt, [
+        toolStep(toolName, { value: prompt }),
+        { responseContent: completion },
+      ])
+      await knowledge.sendMessage(prompt)
+      taskId = await knowledge.waitForTaskId()
+      const continueRequest = page.getByTestId('continue-connector-request')
+      await expect(continueRequest).toBeVisible({ timeout: 15_000 })
+      expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+      const blockedTask = await getTask(request, resources.token, taskId)
+      expect(userTurns(blockedTask)).toEqual([
+        expect.objectContaining({ prompt, contexts: expect.arrayContaining(originalContexts) }),
+      ])
+
+      const input = page.getByTestId('message-input')
+      await input.fill(draft)
+      const draftAttachmentId = await uploadAttachment(draftFilename)
+      await knowledge.selectWholeKnowledgeBase(otherKnowledgeBase.id, otherKnowledgeBase.name)
+      const draftContext = page.getByTitle(otherKnowledgeBase.name, { exact: true })
+      await expect(draftContext).toBeVisible()
+
+      const authorization = page.locator(`a[href="wegent://modal/connector-oauth?slug=${slug}"]`)
+      await authorization.click()
+      const dialog = page.getByTestId('connector-oauth-dialog')
+      const popupPromise = page.waitForEvent('popup', { timeout: 10_000 })
+      await dialog.getByTestId('connector-oauth-authorize').click()
+      const popup = await popupPromise
+      await expect(popup.getByTestId('connector-oauth-result-success')).toBeVisible({
+        timeout: 15_000,
+      })
+      await expect(dialog).toBeHidden({ timeout: 10_000 })
+      await popup.close()
+      expect(await getScenarioModelBodies(request, prompt)).toHaveLength(0)
+
+      await continueRequest.click()
+      await expect(page.getByText(completion, { exact: true })).toBeVisible({ timeout: 25_000 })
+      expect(await knowledge.waitForTaskId()).toBe(taskId)
+      await waitForTaskTerminal(resources.token, taskId, /^COMPLETED$/)
+      const task = await getTask(request, resources.token, taskId)
+      const turns = userTurns(task)
+      expect(turns.map(turn => turn.prompt)).toEqual([prompt, prompt])
+      const continuedContexts = turns.at(-1)?.contexts
+      expect(continuedContexts).toEqual(expect.arrayContaining(originalContexts))
+      expect(continuedContexts).not.toContainEqual(
+        expect.objectContaining({ id: draftAttachmentId })
+      )
+      expect(continuedContexts).not.toContainEqual(
+        expect.objectContaining({ knowledge_id: otherKnowledgeBase.id })
+      )
+      const calls = collectTaskToolCalls(task).filter(call => call.name.endsWith(toolName))
+      expect(calls).toHaveLength(1)
+      expect(calls[0].input).toEqual({ value: prompt })
+      expect(JSON.stringify(calls[0].output)).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+      expect(extractTaskAnswer(task)).toBe(completion)
+      await expect(input).toHaveText(draft)
+      await expect(page.getByTitle(draftFilename, { exact: true })).toBeVisible()
+      await expect(draftContext).toBeVisible()
+    } finally {
+      await request.delete(`${PROVIDER_NATIVE_API_URL}/api/admin/connector-apps/${connectorId}`, {
+        headers,
+      })
+      if (taskId) {
+        await request.delete(`${PROVIDER_NATIVE_API_URL}/api/tasks/${taskId}`, { headers })
+      }
+      for (const id of attachmentIds) {
+        await request.delete(`${PROVIDER_NATIVE_API_URL}/api/attachments/${id}`, { headers })
+      }
+    }
+  })
+
+  test('E2E-A2-029 opens ConnectorApp authorization from historical DingTalk links', async ({
+    page,
+    request,
+  }) => {
+    const links = [
+      { service: 'docs', label: '配置钉钉文档', slug: 'dingtalk_docs' },
+      { service: 'ai_table', label: '配置钉钉 AI 表格', slug: 'dingtalk_aitable' },
+      { service: 'table', label: '配置钉钉表格', slug: 'dingtalk_sheet' },
+    ].map(entry => ({
+      ...entry,
+      href: `wegent://modal/mcp-provider-config?provider=dingtalk&service=${entry.service}`,
+    }))
+    const prompt = makePrompt('029', '输出历史授权入口。')
+    await scenario(request, prompt, [
+      { responseContent: links.map(({ label, href }) => `[${label}](${href})`).join('\n\n') },
+    ])
+    await sendCurrentTask(page, request, prompt)
+
+    const dialog = page.getByTestId('connector-oauth-dialog')
+    for (const { service, label, slug, href } of links) {
+      await test.step(`Resolve ${service} to ${slug}`, async () => {
+        const entry = page.getByRole('link', { name: label, exact: true })
+        await expect(entry).toHaveAttribute('href', href, { timeout: 5_000 })
+        const [targetResponse] = await Promise.all([
+          waitForAuthorizationTarget(page, service),
+          entry.click(),
+        ])
+        expect(await targetResponse.json()).toEqual({ type: 'connector', slug })
+        await expect(dialog.getByTestId('connector-oauth-authorize')).toBeEnabled({
+          timeout: 5_000,
+        })
+        await expect(page.getByTestId('dingtalk-mcp-dialog-url-input')).toBeHidden()
+        await dialog.getByTestId('connector-oauth-cancel').click()
+        await expect(dialog).toBeHidden({ timeout: 5_000 })
+      })
+    }
   })
 
   test('E2E-A2-014 rejects every invalid external reference without mutating the Task', async ({
@@ -490,6 +739,23 @@ test.describe('Provider-native binding state and contracts', () => {
 
 function toolStep(toolName: string, args: Record<string, unknown>) {
   return { toolCalls: [{ toolName, arguments: args }] }
+}
+
+function waitForAuthorizationTarget(page: Page, service: string) {
+  return page.waitForResponse(
+    response =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith(`/dingtalk/services/${service}/authorization`),
+    { timeout: 5_000 }
+  )
+}
+
+async function setDingTalkDocsConnectorState(state: 'hide' | 'restore'): Promise<void> {
+  await execFileAsync(
+    'uv',
+    ['run', '--no-sync', 'python', 'tests/e2e/dingtalk_docs_connector_state.py', state],
+    { cwd: resolve(__dirname, '../../../../backend'), timeout: 5_000 }
+  )
 }
 
 function makePrompt(caseId: string, prompt: string): string {

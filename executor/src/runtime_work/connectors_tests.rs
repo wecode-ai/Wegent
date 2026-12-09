@@ -43,6 +43,7 @@ async fn tools_gateway(response: Value) -> ToolsGateway {
 
 struct ConnectorRuntimeFixture {
     runtime: ConnectorRuntime,
+    _executor_home: crate::test_env::ScalarEnv,
     _environment: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -55,8 +56,14 @@ impl std::ops::Deref for ConnectorRuntimeFixture {
 }
 
 fn isolated_runtime(home: PathBuf, api_base_url: String) -> ConnectorRuntimeFixture {
-    // Keep environment-derived MCP config stable for the fixture's full lifetime.
+    // Keep environment-derived MCP config and gateway auth isolated for the fixture's lifetime.
     let environment = crate::test_env::lock();
+    let executor_home_dir = home.parent().unwrap_or(&home).join("executor-home");
+    fs::create_dir_all(&executor_home_dir).unwrap();
+    let executor_home = crate::test_env::ScalarEnv::set(
+        "WEGENT_EXECUTOR_HOME",
+        executor_home_dir.to_str().unwrap(),
+    );
     fs::create_dir_all(&home).unwrap();
     let config = connector_mcp_server_config(
         &env::current_exe().unwrap(),
@@ -85,6 +92,7 @@ fn isolated_runtime(home: PathBuf, api_base_url: String) -> ConnectorRuntimeFixt
     };
     ConnectorRuntimeFixture {
         runtime,
+        _executor_home: executor_home,
         _environment: environment,
     }
 }
@@ -733,6 +741,43 @@ async fn waiting_skill_activation_does_not_block_token_refresh() {
     drop(token_refresh);
     drop(execution);
     assert_eq!(sync.await.unwrap()["changed"], false);
+}
+
+#[tokio::test]
+async fn clear_revokes_credentials_immediately_and_defers_mcp_config_removal_until_idle() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = isolated_runtime(temp.path().join("codex"), "http://127.0.0.1:1".to_owned());
+    persist_connector_gateway_config(&ConnectorGatewayConfig {
+        api_base_url: "http://127.0.0.1:1".to_owned(),
+        connector_token: "fixture-token".to_owned(),
+        expires_at_ms: now_ms() + 900_000,
+    })
+    .unwrap();
+    assert!(crate::connector_gateway::load_connector_gateway_config().is_ok());
+    let execution = capability_activation::begin_execution().await;
+    let mut clear = Box::pin(runtime.clear(json!({"syncRevision": 1})));
+
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut clear)
+            .await
+            .is_err()
+    );
+    assert_eq!(runtime.status().await.unwrap()["configured"], false);
+    assert!(crate::connector_gateway::load_connector_gateway_config().is_err());
+    // Simulate a newer revision arriving before activation completes; superseded clear must not
+    // touch config.toml via Codex app-server (which would fail on the unused-test-binary fixture).
+    assert!(advance_revision(&runtime.revision, 2));
+    let replacement = ConnectorGatewayConfig {
+        api_base_url: "http://127.0.0.1:1".into(),
+        connector_token: "replacement-fixture-token".into(),
+        expires_at_ms: now_ms() + 900_000,
+    };
+    persist_connector_gateway_config(&replacement).unwrap();
+    *runtime.cloud.write().await = Some(replacement);
+    drop(execution);
+    let result = clear.await.unwrap();
+    assert_eq!(result["stale"], true);
+    assert_eq!(result["changed"], false);
 }
 
 #[tokio::test]

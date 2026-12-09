@@ -12,8 +12,10 @@ import {
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import {
+  clickStandInProfile,
   openStandInDetails,
   openStandInMemory,
   openStandInSettings,
@@ -25,10 +27,50 @@ import {
   REVISED,
 } from '../modules/stand-in-self-learning-model.mjs'
 
+import { NEW_CASE, regressionReply } from '../modules/stand-in-historical-regression.mjs'
+
 const USER = 9001
 const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const testId = name => `[data-testid="${name}"]`
+
+async function verifyLearningModelDismissal(control, timeoutMs) {
+  const panel = testId('stand-in-profile-panel')
+  const backdrop = testId('stand-in-profile-backdrop')
+  const menu = testId('model-selector-menu')
+  const selector = testId('stand-in-learning-model-select')
+  const discard = testId('stand-in-discard')
+  await control.command('waitFor', menu, { visible: true, timeoutMs })
+  const selectedModel = await control.command('getText', selector)
+  const [drawer] = JSON.parse(await control.command('getElementMetrics', panel))
+  const [outside] = JSON.parse(await control.command('getElementMetrics', backdrop))
+  assert.ok(drawer.left > outside.left, 'The settings drawer must expose its backdrop')
+  const point = {
+    x: Math.floor((outside.left + drawer.left) / 2),
+    y: Math.floor((outside.top + outside.bottom) / 2),
+  }
+
+  await withProjectRenderer(async (client, target) => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await client({
+        action: 'command',
+        target,
+        method: 'Input.dispatchMouseEvent',
+        params: { ...point, type, button: 'left', clickCount: 1 },
+      })
+    }
+  })
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
+  await control.command('waitFor', panel, { visible: true, timeoutMs })
+  assert.equal(await control.command('getElementCount', discard, { visible: true }), '0')
+  assert.equal(await control.command('getText', selector), selectedModel)
+
+  await clickStandInProfile()
+  await control.command('waitFor', discard, { visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', testId('stand-in-keep-editing'), { timeoutMs })
+  await control.command('waitFor', discard, { visible: false, timeoutMs })
+  assert.equal(await control.command('getText', selector), selectedModel)
+}
 
 async function verifyLearningReport(control, capture, stage, expected, options = {}) {
   if (options.refresh) {
@@ -65,9 +107,9 @@ function source(name) {
   }
 }
 
-async function publishHistory(root, populated) {
+async function publishHistory(root, populated, demonstrations = DEMONSTRATIONS) {
   const at = Date.now()
-  for (const [suffix, question, answer] of DEMONSTRATIONS) {
+  for (const [suffix, question, answer] of demonstrations) {
     const group = source(suffix).id
     const message = (who, content, time) => ({
       openMessageId: group + '-' + who,
@@ -99,6 +141,32 @@ async function publishHistory(root, populated) {
         },
       })
     )
+    const messages = populated ? [response, inquiry] : []
+    const native = {
+      contractVersion: 'im.message-list.v1',
+      paginationKnown: true,
+      hasMore: false,
+      failedCount: 0,
+      messages: messages.map(row => ({
+        conversationId: group,
+        messageId: row.openMessageId,
+        createTime: row.createTime,
+      })),
+    }
+    const details = {
+      success: true,
+      result: { messages: messages.map(row => ({ ...row, openConversationId: group })) },
+    }
+    for (const [name, data] of [
+      ['native', native],
+      ['details', details],
+    ]) {
+      await writeFile(join(root, group + '.' + name + '.tmp'), JSON.stringify(data))
+      await rename(
+        join(root, group + '.' + name + '.tmp'),
+        join(root, group + '.' + name + '.json')
+      )
+    }
     await rename(join(root, group + '.tmp'), join(root, group + '.json'))
   }
 }
@@ -107,13 +175,13 @@ async function publishHistory(root, populated) {
 export function createDesktopScenario(options) {
   const dingtalk = createStandInDingTalkFixture(options)
   const history = join(options.resultDir, 'training-history')
-  const model = createTrainingModel()
+  let model = createTrainingModel()
   let sequence = 0
   return {
     async prepareApp(context) {
       await dingtalk.prepareApp(context)
       await mkdir(history, { recursive: true })
-      await publishHistory(history, false)
+      await publishHistory(history, false, [...DEMONSTRATIONS, NEW_CASE])
       context.appEnvironment.WEWORK_E2E_DINGTALK_TRAINING_HISTORY = history
     },
     async handleHttp(request, response, url) {
@@ -136,10 +204,18 @@ export function createDesktopScenario(options) {
         timeoutMs: options.workbenchReadyTimeoutMs,
       })
       await dingtalk.install(control)
-      const selected = (await rpc('runtime.runner.catalog', {})).models.find(
-        item => item.runtime === 'codex' && item.is_default
-      )
+      const { models } = await rpc('runtime.runner.catalog', {})
+      const selected = models.find(item => item.runtime === 'codex' && item.is_default)
       assert.ok(selected, 'Expected the configured local test model')
+      const selectedExecutionModel = selected.local_model_id || selected.model_id
+      const learningModel = models.find(
+        item =>
+          item.runtime === 'codex' &&
+          item.provider === selected.provider &&
+          item.model_id !== selected.model_id &&
+          (item.local_model_id || item.model_id) !== selectedExecutionModel
+      )
+      assert.ok(learningModel, 'Expected a learning fixture with a distinct execution model')
       const previous = await profile()
       let arrangement
       try {
@@ -172,7 +248,7 @@ export function createDesktopScenario(options) {
                   excludedProjects: [],
                   tags: [],
                 },
-                connections: DEMONSTRATIONS.map(([name]) => source(name)),
+                connections: [...DEMONSTRATIONS, NEW_CASE].map(([name]) => source(name)),
               },
             ],
           },
@@ -187,12 +263,72 @@ export function createDesktopScenario(options) {
         await control.command('clickWhenEnabled', testId('stand-in-overview-role-' + ROLE))
         await openStandInSettings(control)
         const toggle = testId('stand-in-self-learning-toggle')
+        const learningSelector = testId('stand-in-learning-model-select')
+        const learningReset = testId('stand-in-learning-model-reset')
+        const menu = testId('model-selector-menu')
+        const key = JSON.stringify([
+          learningModel.runtime,
+          learningModel.provider,
+          learningModel.model_id,
+        ])
+        const option = `[data-testid=${JSON.stringify('model-option-' + key)}]`
+        const selectLearningModel = async () => {
+          await control.command('waitFor', learningSelector, {
+            text: '选择模型',
+            timeoutMs: options.uiTimeoutMs,
+          })
+          assert.equal(await control.command('getElementCount', learningReset), '0')
+          await control.command('scrollIntoView', learningSelector)
+          await control.command('clickWhenEnabled', learningSelector, {
+            timeoutMs: options.uiTimeoutMs,
+          })
+          await control.command('waitFor', `${menu}[data-panel="advanced"]`, {
+            visible: true,
+            timeoutMs: options.uiTimeoutMs,
+          })
+          assert.equal((await control.command('getText', learningSelector)).trim(), '选择模型')
+          if ((await control.command('getElementCount', option, { visible: true })) === '0') {
+            await control.command(
+              'clickWhenEnabled',
+              testId('model-group-codex-provider:' + learningModel.provider)
+            )
+          }
+          await control.command('clickWhenEnabled', option, { timeoutMs: options.uiTimeoutMs })
+        }
         await control.command('waitFor', toggle + '[aria-checked="false"]')
         await control.command('clickWhenEnabled', toggle)
+        await selectLearningModel()
+        await verifyLearningModelDismissal(control, options.uiTimeoutMs)
+        await control.command('waitFor', learningReset, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('scrollIntoView', learningReset)
+        await control.command('waitFor', learningReset, {
+          visible: true,
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('clickWhenEnabled', learningReset, {
+          timeoutMs: options.uiTimeoutMs,
+        })
+        await control.command('waitFor', learningReset, {
+          visible: false,
+          timeoutMs: options.uiTimeoutMs,
+        })
+        assert.equal(await control.command('getElementCount', learningReset), '0')
+        await selectLearningModel()
+        if ((await control.command('getElementCount', menu, { visible: true })) !== '0') {
+          await control.command('press', menu, { key: 'Escape' })
+          await control.command('waitFor', menu, {
+            visible: false,
+            timeoutMs: options.uiTimeoutMs,
+          })
+        }
         await control.command('clickWhenEnabled', testId('stand-in-save'))
         await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
         const optedIn = await profile()
         assert.equal(role(optedIn).selfLearningEnabled, true)
+        assert.equal(role(optedIn).selfLearningModel.model.model_id, learningModel.model_id)
+        assert.deepEqual(optedIn.primary.selfLearningModel, base.primary.selfLearningModel)
         assert.deepEqual(role(optedIn).connections, role(base).connections)
         assert.ok(
           role(optedIn).connections.every(connection => connection.policy.automatic === false)
@@ -202,14 +338,14 @@ export function createDesktopScenario(options) {
           options.captureScreenshot,
           '01-empty',
           {
-            status: '还没有完成评测',
+            status: '已采集 0 个独立案例',
             metrics: { iterations: '0', current_score: '暂无', candidate_score: '暂无' },
           },
           { keepOpen: true }
         )
         await control.command('clickWhenEnabled', testId('stand-in-learning-run-now'))
-        await control.command('waitFor', testId('stand-in-learning-run-status'), {
-          text: '当前助理还没有足够的独立案例可供评估',
+        await control.command('waitFor', testId('stand-in-history-review'), {
+          text: 'No recorded cases yet.',
           timeoutMs: 10_000,
         })
         await publishHistory(history, true)
@@ -265,7 +401,7 @@ export function createDesktopScenario(options) {
         )
         assert.equal(finished.status, 'succeeded', JSON.stringify(finished))
         assert.ok(finished.taskId, 'The memory review must retain its original task')
-        model.verify()
+        model.verify(learningModel.local_model_id || learningModel.model_id)
         assert.equal(role(await profile()).prompt, ORIGINAL)
         const quietSince = Date.now()
         await until(
@@ -353,9 +489,9 @@ export function createDesktopScenario(options) {
         for (const period of ['today', 'week']) {
           await control.command('clickWhenEnabled', testId('stand-in-review-' + period))
           await control.command('waitFor', review + ' h4', { text: '我的示范' })
-          for (const [, scene] of DEMONSTRATIONS)
+          for (const [, , expected] of DEMONSTRATIONS)
             await control.command('waitFor', review, {
-              text: 'Ask about onset when handling ' + scene,
+              text: expected,
             })
           assert.equal(await control.command('getElementCount', review + ' li'), '3')
         }
@@ -401,12 +537,53 @@ export function createDesktopScenario(options) {
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
+        await control.command('waitFor', testId('stand-in-learning-current_score'), { text: '0' })
         assert.equal(
           await control.command('getText', testId('stand-in-learning-current_score')),
           '0'
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')
+        // With another owner demonstration, learning must preserve previously validated behavior.
+        model = createTrainingModel([NEW_CASE], regressionReply)
+        await publishHistory(history, true, [NEW_CASE])
+        await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const newCase = await until(
+          async () =>
+            (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
+              row => row.evidence?.trainingCase?.scene === NEW_CASE[1]
+            ),
+          Boolean,
+          'The second review must collect the new demonstration',
+          options.modelResponseTimeoutMs
+        )
+        const report = await until(
+          () =>
+            rpc('runtime.stand_in.proposal.get', {
+              userId: USER,
+              roleId: ROLE,
+              learningReport: true,
+            }),
+          result => result?.iterations === 2,
+          'Evaluate the new format request alongside a historical triage incident',
+          options.modelResponseTimeoutMs
+        )
+        const judged = report.latest.judgments.filter(row => row.round === 'initial')
+        const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
+        assert.ok(
+          judged.some(row => row.caseId === newCase.id && row.verdict === 'candidate_better')
+        )
+        assert.ok(judged.some(row => oldIds.has(row.caseId) && row.verdict === 'baseline_better'))
+        assert.equal(report.latest.status, 'unchanged')
+        assert.equal(
+          await rpc('runtime.stand_in.proposal.get', { userId: USER, roleId: ROLE }),
+          null
+        )
+        assert.equal(role(await profile()).prompt, ORIGINAL)
+        assert.equal(
+          (await rpc('runtime.stand_in.learning.run', { userId: USER, roleId: ROLE })).status,
+          'already_evaluated'
+        )
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

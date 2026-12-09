@@ -119,6 +119,307 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
+async fn remote_issue_admission_rechecks_policy_after_reading_account_permissions() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime = "codex".into();
+        link.runtime_handle = json!({
+            "origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}
+        });
+    });
+    let issue = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&issue, "issue-chat")
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let connection = ConnectionConfig {
+        backend_url: backend_url.clone(),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+    let actor = handler.local_task_link("issue-chat").unwrap();
+    let branch =
+        super::stand_in_role_delegation::delegation_metadata(&actor, "@owner", "@primary").unwrap();
+    let branch_root = branch["root"].as_str().unwrap();
+    let id = super::stand_in_tasks::primary_task_id(7, "issue-chat", "request");
+    let mut intent = json!({
+        "userId":7,"sourceTaskId":"issue-chat","sourceDevice":"mac","sourceRoute":"mac",
+        "targetDevice":"other","backendUrl":backend_url,"roleId":"@primary",
+        "requestId":"request","title":"Review","message":"Work",
+        "roleDelegation":branch,"execution":{"deviceId":"other"}
+    });
+    intent[super::stand_in_role_delegation::ISSUE_GRANT] = handler
+        .issue_delegation_grant(7, "issue-chat", branch_root)
+        .unwrap();
+    store
+        .reserve_stand_in_role_request(&id, 7, branch_root, &intent, 16)
+        .unwrap();
+    let mut request = json!({"userId":7,"taskId":id,"intent":intent});
+    assert_eq!(
+        handler.verify_remote_role_task(&request).await.unwrap()["verified"],
+        true
+    );
+
+    settings["roles"][0]["channelTaskPolicy"] = json!({"issue":{"crossDevice":false}});
+    let path = handler.task_store_path.clone();
+    let account = axum::Router::new().route(
+        "/api/v1/personal-assistant",
+        axum::routing::get(move || {
+            let path = path.clone();
+            let settings = settings.clone();
+            async move {
+                LocalTaskStore::open(path.as_ref())
+                    .unwrap()
+                    .save_personal_stand_in(7, "mac", settings)
+                    .unwrap();
+                axum::Json(json!({
+                    "roleId":"default","taskPermissions":{"permissionMode":"workspace-write"}
+                }))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, account).await.unwrap() });
+    request["resolveTaskPermissions"] = json!(true);
+    let error = handler.verify_remote_role_task(&request).await.unwrap_err();
+    assert_eq!(error.code, "stand_in_busy");
+    assert_eq!(
+        store.read_personal_stand_in(7, "mac").unwrap()["roles"][0]["channelTaskPolicy"]["issue"]
+            ["crossDevice"],
+        false
+    );
+    let error = handler.verify_remote_role_task(&request).await.unwrap_err();
+    assert_eq!(error.code, "issue_channel_cross_device_disabled");
+    request["resolveTaskPermissions"] = json!(false);
+    request["requireIssueCrossDevice"] = json!(false);
+    let proof = handler.verify_remote_role_task(&request).await.unwrap();
+    assert_eq!(proof["verified"], true);
+    assert_eq!(proof["roleGrantAuthorized"], true);
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("requireIssueCrossDevice");
+    server.abort();
+
+    // The source can now deny a new launch, while the destination still owns
+    // an admitted attempt whose first acknowledgement never reached the source.
+    let mut target = RuntimeWorkRpcHandler::new("other", "unused");
+    target.store = RuntimeWorkStore::new(root.path().join("target-runtime.json"));
+    target.task_store_path = Arc::new(root.path().join("target-tasks.sqlite"));
+    *target.verified_connection_owner.lock().unwrap() = Some((
+        super::runtime_owner::connection_owner_key(&connection),
+        Some(7),
+    ));
+    *target.backend_connection.lock().unwrap() = Some(connection);
+    target.upsert_local_task(RuntimeTaskLink {
+        local_task_id: id.clone(),
+        status: "done".into(),
+        runtime_handle: json!({
+            "origin":{"type":"stand_in_task","userId":7,"deviceId":"other",
+                "standInId":"@primary","sourceTaskId":"issue-chat","sourceDeviceId":"mac",
+                "roleDelegation":branch},
+            "executionRequest":{"user_id":7}
+        }),
+        ..Default::default()
+    });
+    let target_store = LocalTaskStore::open(target.task_store_path.as_ref()).unwrap();
+    target_store
+        .reserve_verified_stand_in_role_request(&id, 7, branch_root, &intent, 16, 0)
+        .unwrap();
+    let receipt = target.accept_remote_role_task(&request).await.unwrap();
+    assert_eq!(
+        receipt,
+        json!({"accepted":true,"taskId":id,"deviceId":"other","status":"done",
+            "attempt":0,"alreadyExists":true})
+    );
+    assert_eq!(
+        target_store.stand_in_role_request(&id, 7).unwrap().unwrap()["taskAddress"],
+        json!({"deviceId":"other","taskId":id})
+    );
+}
+
+#[tokio::test]
+async fn issue_delegation_rechecks_current_source_and_lists_enabled_roles() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("specialist");
+    specialist["name"] = json!("Dev Assistant");
+    specialist["prompt"] = json!("Fix code and run tests");
+    specialist["enabled"] = json!(true);
+    specialist["taskPermissions"] =
+        json!({"permissionMode": "full-access", "commandApproval": "ai"});
+    let mut paused = crate::test_env::stand_in_role("mac");
+    paused["id"] = json!("paused-specialist");
+    paused["enabled"] = json!(false);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    settings["roles"].as_array_mut().unwrap().push(paused);
+    let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["askBeforeAct"] = json!(true);
+    origin["trigger"] = json!("assignment");
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,"runtime_command_id":"turn"}});
+    });
+    let actor = handler.local_task_link("issue-chat").unwrap();
+    // Unbound or superseded Issue conversations cannot delegate specialist tasks.
+    assert!(handler
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
+        .await
+        .is_err());
+    let issue_identity = super::stand_in::stand_in_issue_identity(
+        &json!({
+            "userId": 7,
+            "id": origin["standInId"],
+            "projectStore": origin["projectStore"],
+            "projectId": origin["cloudProjectId"],
+        }),
+        &json!({"id": origin["loopItemId"]}),
+    );
+    handler
+        .store
+        .bind_issue_conversation(&issue_identity, "issue-chat")
+        .unwrap();
+    let request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    let listed = handler
+        .role_delegation_operation(&identity, "list_delegate_roles", &json!({}), Some("turn"))
+        .await
+        .unwrap();
+    assert_eq!(listed["roles"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["roles"][0]["id"], "specialist");
+    assert_eq!(
+        listed["roles"][0]["responsibilities"],
+        "Fix code and run tests"
+    );
+    assert!(handler
+        .read_stand_in_conversations(&identity, "read_task", &json!({"taskId":"issue-chat"}))
+        .await
+        .is_err());
+    // Disabled roles cannot be delegated.
+    assert!(handler
+        .role_delegation_operation(
+            &identity,
+            "delegate_role_task",
+            &json!({"roleId":"paused-specialist","requestId":"bad","title":"Fix","message":"Work"}),
+            Some("turn"),
+        )
+        .await
+        .is_err());
+    let issue = handler
+        .validate_issue_delegation_context(&store, &actor, &settings, 7)
+        .await
+        .unwrap();
+    assert_eq!(issue["title"], "Review");
+    let connection = ConnectionConfig {
+        backend_url: "https://example.invalid".into(),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection);
+    let branch = json!({"root":"issue-root","ancestors":["issue-chat"],
+        "roles":["default","@primary"],"rootDevice":"mac"});
+    let child_origin = json!({"type":"stand_in_task","standInId":"@primary","userId":7,
+        "sourceTaskId":"issue-chat","deviceId":"mac","roleDelegation":branch});
+    let mut receipt = json!({"sourceTaskId":"issue-chat","sourceDevice":"mac","targetDevice":"mac",
+        "roleId":"@primary","roleDelegation":branch});
+    receipt[super::stand_in_role_delegation::ISSUE_GRANT] = handler
+        .issue_delegation_grant(7, "issue-chat", "issue-root")
+        .unwrap();
+    store
+        .reserve_stand_in_role_request("child", 7, "issue-root", &receipt, 16)
+        .unwrap();
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "child".into(),
+        runtime_handle: json!({"origin":child_origin,"executionRequest":{
+            "user_id":7,"runtime_command_id":"child-turn","standInDelegation":{
+                "userId":7,"sourceTaskId":"issue-chat","roleDelegation":branch,
+                "roleDirectory":[{"id":"remote","name":"Remote","enabled":true,"executionDeviceId":"other"}]
+            }
+        }}),
+        ..Default::default()
+    });
+    let request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"child","origin":child_origin})).unwrap();
+    let child = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    let find_role = |list: &Value, id: &str| {
+        list["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["id"] == id)
+            .unwrap()["available"]
+            .clone()
+    };
+    let enabled = handler
+        .role_delegation_operation(
+            &child,
+            "list_delegate_roles",
+            &json!({}),
+            Some("child-turn"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(find_role(&enabled, "remote"), true);
+    let mut settings = settings;
+    settings["roles"][0]["channelTaskPolicy"] = json!({"issue":{"crossDevice":false}});
+    let mut disabled_source = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let restricted = handler
+        .role_delegation_operation(
+            &child,
+            "list_delegate_roles",
+            &json!({}),
+            Some("child-turn"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(find_role(&restricted, "remote"), false);
+    assert_eq!(find_role(&restricted, "specialist"), true);
+    let error = handler
+        .role_delegation_operation(
+            &child,
+            "delegate_role_task",
+            &json!({"roleId":"remote","requestId":"remote-ineligible","title":"Fix","message":"Work"}),
+            Some("child-turn"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "issue_channel_cross_device_disabled");
+    let requests = store
+        .role_requests_for_conversation(7, "mac", "issue-chat")
+        .unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "child");
+
+    disabled_source["roles"][0]["enabled"] = json!(false);
+    let disabled_source = store
+        .save_personal_stand_in(7, "mac", disabled_source)
+        .unwrap();
+    assert!(handler
+        .validate_issue_delegation_context(&store, &actor, &disabled_source, 7)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn issue_review_recovers_the_published_reply_and_stops_after_tag_revocation() {
     use crate::task_runtime::personal_stand_in::training_memory_scope;
     let root = tempfile::tempdir().unwrap();

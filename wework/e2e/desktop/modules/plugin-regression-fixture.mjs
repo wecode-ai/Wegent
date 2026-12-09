@@ -58,7 +58,7 @@ export async function pathExists(path) {
 }
 
 export async function openPlugin(control, fixture) {
-  await control.command('click', testId('plugins-button'))
+  await control.command('clickWhenEnabled', testId('plugins-button'), { visible: true })
   await control.command('clickIfPresent', testId('plugin-detail-back-button'))
   await control.command('waitFor', testId('plugins-search-input'))
   await control.command('click', testId('plugins-distribution-tab-all'))
@@ -67,7 +67,14 @@ export async function openPlugin(control, fixture) {
 
 export async function uninstallInUi(control, fixture) {
   await openPlugin(control, fixture)
-  await control.command('click', testId(`plugin-marketplace-actions-${fixture.pluginId}`))
+  // A concurrent automatic update replaces this menu with its progress status.
+  await control.command(
+    'clickWhenEnabled',
+    testId(`plugin-marketplace-actions-${fixture.pluginId}`),
+    {
+      visible: true,
+    }
+  )
   await control.command('click', testId(`plugin-marketplace-uninstall-${fixture.pluginId}`))
   const startedAt = Date.now()
   await control.command('clickWhenEnabled', testId('plugin-uninstall-confirm-button'))

@@ -1,5 +1,21 @@
+import { readSequenceAdmissionMessages } from '@/features/workbench/runtimeMessageSequenceAdmission'
+import type { ComposerMessageSequenceTarget } from './composer/useComposerMessageSequence'
+import * as desktopComposer from './composer/desktopComposerServices'
+import {
+  resolveSequenceStepTransfers,
+  updateStepContent,
+  type ComposerMessageStep,
+} from './composer/composerMessageSequenceStep'
+import { workspacePathReferenceText } from '@wegent/collaboration/composer'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
+import { resolvePluginAssetUrl } from '@/components/plugins/plugin-assets'
+import {
+  consumePluginTrial,
+  pluginTrialInput,
+  queuePluginTrial,
+} from '@/features/plugins/pluginTrial'
 import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -9,6 +25,7 @@ import {
   type RunnerModel,
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
+import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -74,17 +91,20 @@ import type {
   ProjectWorkControls,
 } from './ChatInput'
 import { ChatInput } from './ChatInput'
+import { bindComposerAppsSource } from './composer/composerAppsSnapshot'
 
 function ControlledChatInput({
   onSubmit = vi.fn(),
   projectChat,
   variant,
+  initialValue = '',
 }: {
   onSubmit?: (valueOverride?: string, options?: ChatSubmitOptions) => void
   projectChat?: ProjectChatControls
   variant?: 'compact' | 'desktop'
+  initialValue?: string
 }) {
-  const [value, setValue] = useState('')
+  const [value, setValue] = useState(initialValue)
 
   return (
     <ChatInput
@@ -215,6 +235,176 @@ describe('ChatInput', () => {
     delete window.__WEWORK_RUNTIME_CONFIG__
   })
 
+  test('materializes multiple pending transfers at their original caret positions', async () => {
+    const paths = [
+      { path: '/workspace/first', isDirectory: true },
+      { path: '/workspace/second', isDirectory: true },
+    ]
+    const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
+    const draft: ComposerMessageStep = {
+      id: 'multi-transfer',
+      mode: 'normal',
+      content: 'Read more details',
+      pendingTransfers: paths.map((entry, index) => ({
+        position: { offset: index === 0 ? 4 : 9 },
+        result: Promise.resolve({ referenceEntries: [entry], attachmentFiles: [files[index]] }),
+      })),
+    }
+    const edited = updateStepContent(draft, 'Please ' + draft.content, position => ({
+      offset: position.offset + 7,
+    }))
+    const step = await resolveSequenceStepTransfers({ ...draft, ...edited })
+
+    expect(step.content).toBe(
+      'Please Read ' +
+        workspacePathReferenceText([paths[0]]) +
+        ' more ' +
+        workspacePathReferenceText([paths[1]]) +
+        ' details'
+    )
+    expect(step.files).toEqual(files)
+  })
+
+  test.each(['resolves', 'requires reselection'] as const)(
+    'preserves an admitted message group when a dropped file %s',
+    async outcome => {
+      let rejectTransfer!: (reason: Error) => void
+      let finish!: (value: { referenceEntries: []; attachmentFiles: File[] }) => void
+      const resolveTransfer = vi.spyOn(
+        desktopComposer.desktopComposerTransferServices,
+        'resolveTransfer'
+      )
+      resolveTransfer.mockImplementationOnce(
+        () =>
+          new Promise<{ referenceEntries: []; attachmentFiles: File[] }>((resolve, reject) => {
+            finish = resolve
+            rejectTransfer = reject
+          })
+      )
+      const draftOwner = createScopedDraftStore()
+      const scope = 'dropped-file-group'
+      const file = new File(['details'], 'details.pdf', { type: 'application/pdf' })
+      const existingFile = new File(['existing'], 'existing.txt')
+      const prepare = vi
+        .fn<NonNullable<ComposerMessageSequenceTarget['prepare']>>()
+        .mockImplementation(async batch => batch)
+      const submit = vi
+        .fn<ComposerMessageSequenceTarget['submit']>()
+        .mockImplementation(async (_batch, prepareBatch) => {
+          await prepareBatch()
+          return { deviceId: 'device-1', taskId: 'task-1' }
+        })
+
+      render(
+        <ChatInput
+          value="Read the attached details"
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant="desktop"
+          messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
+        />
+      )
+      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      fireEvent.change(screen.getByTestId('sequence-files-1'), {
+        target: { files: [existingFile] },
+      })
+      fireEvent.drop(screen.getByTestId('sequence-content-1'), {
+        dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+      })
+      fireEvent.click(screen.getByTestId('sequence-submit'))
+
+      expect(resolveTransfer).toHaveBeenCalled()
+      expect(readSequenceAdmissionMessages(draftOwner, scope)).toEqual([
+        expect.objectContaining({ content: 'Read the attached details', status: 'sending' }),
+      ])
+      expect(prepare).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('sequence-content-1')).toBeNull()
+
+      if (outcome === 'requires reselection') {
+        const pickPaths = vi
+          .spyOn(desktopComposer, 'pickComposerWorkspacePaths')
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [] })
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [file] })
+        await act(async () => rejectTransfer(new Error('File is no longer readable')))
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() =>
+          expect(readSequenceAdmissionMessages(draftOwner, scope)[0]?.status).toBe('failed')
+        )
+        expect(prepare).not.toHaveBeenCalled()
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+        pickPaths.mockRestore()
+      } else {
+        await act(async () => finish({ referenceEntries: [], attachmentFiles: [file] }))
+      }
+
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          steps: [expect.objectContaining({ content: 'Read the attached details' })],
+        }),
+        [expect.objectContaining({ files: [existingFile, file] })],
+        undefined
+      )
+      resolveTransfer.mockRestore()
+    }
+  )
+
+  test('preserves the caret when an attachment resolves after reopening its message group', async () => {
+    const file = new File(['details'], 'details.pdf')
+    const entry = { path: '/workspace/details.pdf', isDirectory: false }
+    const result = { referenceEntries: [entry], attachmentFiles: [] }
+    let complete!: (value: typeof result) => void
+    vi.spyOn(
+      desktopComposer.desktopComposerTransferServices,
+      'resolveTransfer'
+    ).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          complete = resolve
+        })
+    )
+
+    render(
+      <ChatInput
+        value="alpha beta"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        messageSequenceTarget={{
+          scope: 'reopened-group',
+          draftOwner: createScopedDraftStore(),
+          prepare: vi.fn(),
+          submit: vi.fn(),
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const editor = screen.getByTestId('sequence-content-1')
+    await waitFor(() => expect(editor).toHaveFocus())
+    const placeCaret = (element: HTMLElement, offset: number) => {
+      const text = element.querySelector('p')!.firstChild!
+      window.getSelection()!.setBaseAndExtent(text, offset, text, offset)
+      fireEvent(document, new Event('selectionchange'))
+    }
+    act(() => placeCaret(editor, 5))
+    fireEvent.drop(editor, {
+      dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+    })
+    fireEvent.click(screen.getByTestId('sequence-return'))
+    expect(editor).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
+    await waitFor(() => expect(reopened).toHaveFocus())
+    act(() => placeCaret(reopened, 2))
+
+    await act(async () => complete(result))
+    expect(reopened.value).toBe('alpha ' + workspacePathReferenceText([entry]) + ' beta')
+    expect(window.getSelection()!.focusNode).toBe(reopened.querySelector('p')!.firstChild)
+    expect(window.getSelection()!.focusOffset).toBe(2)
+  })
+
   test('integrates work-item context and goal into the composer without a separate card', () => {
     const goal: RuntimeGoal = {
       threadId: 'thread-1',
@@ -227,17 +417,20 @@ describe('ChatInput', () => {
       updatedAt: 1780000000000,
     }
 
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        contextHeader={<div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>}
-        goal={goal}
-      />
-    )
+    const props = {
+      value: '',
+      onChange: vi.fn(),
+      onSubmit: vi.fn(),
+      disabled: false,
+      variant: 'desktop' as const,
+      contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} allowContextHeaderCollapse goal={goal} />)
 
     const rail = screen.getByTestId('composer-context-rail')
     const composer = screen.getByTestId('project-chat-composer-form')
@@ -254,6 +447,14 @@ describe('ChatInput', () => {
     expect(rail.compareDocumentPosition(screen.getByTestId('chat-message-input'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
+    rerender(<ChatInput {...props} />)
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
+    rerender(<ChatInput {...props} allowContextHeaderCollapse />)
+    expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
   test('shows pending supervision as task context above the editor', () => {
@@ -435,7 +636,7 @@ describe('ChatInput', () => {
   })
 
   test.each(['desktop', 'compact'] as const)(
-    'keeps the %s composer in send mode while a subagent is running',
+    'keeps the %s composer in send mode when the assistant view hides pause',
     async variant => {
       const onSubmit = vi.fn()
       const props = {
@@ -550,16 +751,25 @@ describe('ChatInput', () => {
     expect(
       screen.getByTestId('send-after-turn-option').querySelector('.lucide-clock-3')
     ).toBeInTheDocument()
+    const shortcutSelector = '[data-slot="menu-shortcut"]'
     const sendAfterTurnOption = screen.getByTestId('send-after-turn-option')
-    expect(sendAfterTurnOption.querySelector('.lucide-corner-down-left')).toBeInTheDocument()
-    expect(
-      screen.getByTestId('guide-current-turn-option').querySelector('.lucide-corner-down-left')
-    ).not.toBeInTheDocument()
-    expect(screen.getByTestId('interrupt-and-send-option')).toHaveTextContent(/⇧|Shift/)
-    expect(
-      within(screen.getByTestId('interrupt-and-send-option')).getByLabelText('Enter')
-    ).toBeInTheDocument()
-    await userEvent.click(screen.getByTestId('interrupt-and-send-option'))
+    const sendAfterTurnShortcuts = sendAfterTurnOption.querySelectorAll(shortcutSelector)
+    expect(sendAfterTurnShortcuts).toHaveLength(1)
+    expect(sendAfterTurnShortcuts[0]).toHaveTextContent(/↩|Enter/)
+    expect(sendAfterTurnOption).toHaveAttribute('aria-keyshortcuts', 'Enter')
+
+    const guideOption = screen.getByTestId('guide-current-turn-option')
+    expect(guideOption.querySelectorAll(shortcutSelector)).toHaveLength(0)
+    expect(guideOption).not.toHaveAttribute('aria-keyshortcuts')
+
+    const interruptOption = screen.getByTestId('interrupt-and-send-option')
+    const interruptShortcuts = interruptOption.querySelectorAll(shortcutSelector)
+    expect(interruptShortcuts).toHaveLength(1)
+    expect(interruptShortcuts[0]).toHaveTextContent(/⌘⇧↩|Ctrl\+Shift\+Enter/)
+    expect(interruptOption.getAttribute('aria-keyshortcuts')).toMatch(
+      /^(Meta|Control)\+Shift\+Enter$/
+    )
+    await userEvent.click(interruptOption)
 
     expect(onSubmit).toHaveBeenCalledWith('立即改方向', { interruptWhenBusy: true })
   })
@@ -2879,7 +3089,7 @@ describe('ChatInput', () => {
     }
   )
 
-  test('shows three common plugin tasks and keeps additional tasks secondary', async () => {
+  test('shows three common plugin tasks and keeps additional tasks secondary', async context => {
     const dismissTrialGuide = vi.fn()
     const onSubmit = vi.fn()
     const trialTemplates = Array.from({ length: 4 }, (_, index) => ({
@@ -2887,19 +3097,33 @@ describe('ChatInput', () => {
       path: `scenario-${index + 1}`,
       description: `Prompt ${index + 1}`,
     }))
+    const iconPath = '/fixture/plugins/documents/assets/icon.svg'
+    const plugin = toInstalledPlugin(
+      { name: 'local-icons', path: '/fixture/marketplace', plugins: [] },
+      {
+        id: 'documents@local-icons',
+        name: 'documents',
+        installed: true,
+        enabled: true,
+        interface: { displayName: 'Documents', logo: iconPath },
+      },
+      null,
+      key => key
+    )
+    expect(queuePluginTrial(plugin)).toBe(true)
+    const trial = consumePluginTrial()!
+    context.onTestFinished(bindComposerAppsSource(() => [trial.app!]))
+    const input = pluginTrialInput({ ...plugin, spec: { ...plugin.spec, interface: null } })!
+    const iconUrl = `/wework/executor/v1/plugin-image?path=${encodeURIComponent(iconPath)}`
 
     render(
       <ControlledChatInput
         variant="desktop"
+        initialValue={input}
         onSubmit={onSubmit}
         projectChat={projectChatControls({
           trialPluginName: 'Documents',
-          trialPluginApp: {
-            id: 'plugin:documents',
-            name: 'Documents',
-            pluginKey: 'documents',
-            logoUrl: 'https://example.com/documents.png',
-          },
+          trialPluginApp: trial.app,
           trialTemplates,
           dismissTrialGuide,
         })}
@@ -2908,10 +3132,25 @@ describe('ChatInput', () => {
 
     expect(screen.getByTestId('plugin-trial-template-strip')).toBeInTheDocument()
     expect(screen.getByText('Documents 可以这样用')).toBeInTheDocument()
-    expect(screen.getByTestId('plugin-trial-plugin-icon').querySelector('img')).toHaveAttribute(
-      'src',
-      'https://example.com/documents.png'
-    )
+    expect([
+      screen.getByTestId('plugin-trial-plugin-icon').querySelector('img')?.getAttribute('src'),
+      screen
+        .getByTestId('composer-plugin-chip-documents')
+        .querySelector('img')
+        ?.getAttribute('src'),
+    ]).toEqual([iconUrl, iconUrl])
+    expect(resolvePluginAssetUrl(iconUrl)).toBe(iconUrl)
+    for (const source of [
+      '/fixture/plugins/documents/icon.svg',
+      '/wework/executor/v1/plugin-image-other?path=icon.svg',
+      '/wework/executor/v1/plugin-image?other=icon.svg',
+      '/wework/executor/v1/plugin-image?path=',
+      '/wework/executor/v1/plugin-image?path=first.svg&path=second.svg',
+    ]) {
+      expect(resolvePluginAssetUrl(source)).toBe(
+        `/wework/executor/v1/plugin-image?path=${encodeURIComponent(source)}`
+      )
+    }
     expect(screen.getByTestId('plugin-trial-recommendation-title')).toHaveTextContent('Scenario 1')
     expect(screen.getAllByTestId('plugin-trial-template-card')).toHaveLength(2)
     expect(screen.queryByText('Scenario 4')).not.toBeInTheDocument()
@@ -2924,12 +3163,12 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByText('Scenario 4'))
     expect(
       (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
-    ).toBe('Prompt 4 ')
+    ).toBe(`${input.trim()} Prompt 4 `)
 
     await userEvent.click(screen.getByTestId('plugin-trial-recommendation-apply'))
     expect(
       (screen.getByTestId('chat-message-input') as HTMLElement & { value: string }).value
-    ).toBe('Prompt 1 ')
+    ).toBe(`${input.trim()} Prompt 1 `)
     expect(onSubmit).not.toHaveBeenCalled()
 
     await userEvent.click(screen.getByTestId('plugin-trial-template-dismiss'))

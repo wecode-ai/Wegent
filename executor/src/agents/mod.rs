@@ -14,23 +14,29 @@ use wegent_claude_harness::claude_options;
 mod codex;
 #[cfg(test)]
 pub(crate) use codex::turn_context_for_test;
-pub(crate) use codex::{codex_error_type, codex_guidance_input};
+pub(crate) use codex::{codex_error_type, codex_guidance_input, CodexTurnConnection};
+pub(crate) use codex::{existing_rollout_path, is_rollout_path, read_rollout_header};
 pub(crate) use codex::{
-    prepare_provider_migration, provider_state_is_current, redact_diagnostic_text,
+    managed_mcp_keeps_native_policy, prepare_provider_migration, provider_state_is_current,
+    redact_diagnostic_text,
 };
 mod completed_file_changes;
 #[cfg(test)]
 pub(crate) use codex::LaunchEnvironment as CodexLaunchEnvironment;
 mod codex_log_db;
 pub use codex::CodexInputAdmission;
+pub(crate) use codex::CodexScopedInputAdmission;
 pub use codex::EventGoalAdmission;
 pub(crate) use codex::ModelActionRegistration;
 pub(crate) const AUTOMATIC_INPUT_WAITING_FOR_HUMAN: &str = "automatic_input_waiting_for_human";
 mod dify;
 pub(crate) use wegent_workspace::environment_setup;
+mod coordinate_dispatch;
 pub(crate) mod git_auth;
 pub(crate) mod git_workspace;
 mod image_validator;
+mod manager_tools;
+pub(crate) mod model_gateway;
 pub(crate) use instance_home::{agent_homes, validate_session};
 pub use wegent_mcp_runtime::interactive_mcp;
 pub(crate) use wegent_native_home::instance_home;
@@ -58,13 +64,13 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
-    codex_notification_requires_user_input, codex_request_inherits_wework_default,
-    codex_runtime_approval_policy, completed_native_codex_turn,
-    configured_inference_model_provider, executor_home,
+    codex_auto_approve_commands, codex_notification_requires_user_input,
+    codex_request_inherits_wework_default, codex_runtime_approval_policy,
+    completed_native_codex_turn, configured_inference_model_provider, executor_home,
     mcp_server_elicitation_request_user_input_params, normalize_reasoning_effort_alias,
     prepare_codex_runtime_notification, reload_skill_configuration, replace_config,
-    same_goal_configuration, select_wework_codex_user_instructions, wework_codex_home,
-    CodexAppToolError, CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
+    restrict_stand_in_approval, same_goal_configuration, select_wework_codex_user_instructions,
+    wework_codex_home, CodexAppToolError, CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE,
     CODEX_READ_ONLY_PERMISSION_PROFILE, CODEX_WORKSPACE_PERMISSION_PROFILE,
 };
 pub use codex::{
@@ -78,16 +84,25 @@ pub use codex::{
 };
 pub use dify::{build_dify_config, saved_dify_task_id, DifyEngine};
 pub use image_validator::ImageValidatorEngine;
+mod shutdown;
+pub use codex::AgentShutdownError;
 pub(crate) use instance_home::{
     task_skills_directory, task_skills_directory_at, TaskSkillsDirectory,
 };
+pub use shutdown::{agent_shutdown_deadline, remaining_shutdown_budget};
 
 /// Terminates every agent process owned by this executor.
 ///
 /// Call this when the executor's owner goes away, so the agents it was driving
-/// cannot outlive it. Returns the number of terminated agents.
-pub async fn terminate_agent_processes() -> usize {
+/// cannot outlive it. Returns the number of confirmed terminations.
+pub async fn terminate_agent_processes() -> Result<usize, AgentShutdownError> {
     codex::terminate_shared_codex_app_servers().await
+}
+
+/// Call after dropping the async runtime so cancelled startups have queued cleanup.
+#[cfg(windows)]
+pub fn confirm_dropped_agent_processes_exited() -> Result<(), String> {
+    codex::confirm_dropped_codex_processes_exited()
 }
 
 const DEFAULT_CLAUDE_CODE_PROCESS_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
@@ -172,6 +187,29 @@ fn stream_process_engine_for(agent_kind: &AgentKind, spec: CommandSpec) -> Strea
     }
 }
 
+fn request_process_engine(
+    request: &ExecutionRequest,
+    kind: &AgentKind,
+    spec: CommandSpec,
+) -> Result<StreamProcessEngine, String> {
+    if crate::task_runtime::mcp::native_project_manager(request)? {
+        manager_tools::check_shell_values(
+            request,
+            spec.args()
+                .iter()
+                .chain(spec.envs().values())
+                .map(String::as_str)
+                .chain(spec.stdin_input()),
+        )?;
+        Ok(stream_process_engine_for(kind, spec).with_manager(
+            std::sync::Arc::new(manager_tools::ManagerTools::new(request)?),
+            std::sync::Arc::new(crate::process_environment::ManagerEnvironment),
+        ))
+    } else {
+        Ok(stream_process_engine_for(kind, spec))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentProcessEngine {
     planner: AgentCommandPlanner,
@@ -185,6 +223,14 @@ impl AgentProcessEngine {
             planner,
             codex_engine,
         }
+    }
+
+    pub(crate) fn with_gateway_connection(
+        mut self,
+        connection: Option<model_gateway::ConnectionSnapshot>,
+    ) -> Self {
+        self.codex_engine = self.codex_engine.with_gateway_connection(connection);
+        self
     }
 }
 
@@ -284,7 +330,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -301,6 +347,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -369,9 +423,13 @@ impl AgentEngine for AgentProcessEngine {
                                 }
                             }
                             drop(capability_lease);
-                            stream_process_engine_for(&agent_kind, spec)
-                                .run(request)
-                                .await
+                            match request_process_engine(&request, &agent_kind, spec) {
+                                Ok(engine) => coordinate_dispatch::summarize(
+                                    engine.run(request).await,
+                                    warnings,
+                                ),
+                                Err(message) => ExecutionOutcome::Failed { message },
+                            }
                         }
                         Err(message) => {
                             let mut failed_fields = fields;
@@ -459,7 +517,7 @@ impl AgentEngine for AgentProcessEngine {
                 AgentKind::Dify => DifyEngine::new().run(request).await,
                 AgentKind::ImageValidator => ImageValidatorEngine.run(request).await,
                 _ => {
-                    let request = if agent_kind == AgentKind::ClaudeCode {
+                    let mut request = if agent_kind == AgentKind::ClaudeCode {
                         let request =
                             runtime_capabilities::prepare_claude_execution_request(request).await;
                         match git_workspace::prepare_git_workspace(request).await {
@@ -476,6 +534,14 @@ impl AgentEngine for AgentProcessEngine {
                         }
                     } else {
                         request
+                    };
+                    let warnings = if agent_kind == AgentKind::ClaudeCode {
+                        match coordinate_dispatch::prepare(&mut request) {
+                            Ok(warnings) => warnings,
+                            Err(message) => return ExecutionOutcome::Failed { message },
+                        }
+                    } else {
+                        Vec::new()
                     };
                     if let Err(message) =
                         environment_setup::prepare_execution_environment(&request).await
@@ -545,14 +611,18 @@ impl AgentEngine for AgentProcessEngine {
                             }
                             drop(capability_lease);
                             let workspace = spec.current_dir().map(PathBuf::from);
-                            let engine = stream_process_engine_for(&agent_kind, spec);
-                            completed_file_changes::capture_completed_file_changes(
+                            let engine = match request_process_engine(&request, &agent_kind, spec) {
+                                Ok(engine) => engine,
+                                Err(message) => return ExecutionOutcome::Failed { message },
+                            };
+                            let outcome = completed_file_changes::capture_completed_file_changes(
                                 &request,
                                 workspace,
                                 &builder,
                                 || engine.run_with_events(request.clone(), sink, builder.clone()),
                             )
-                            .await
+                            .await;
+                            coordinate_dispatch::summarize(outcome, warnings)
                         }
                         Err(message) => {
                             let mut failed_fields = fields;

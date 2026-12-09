@@ -32,7 +32,10 @@ from app.models.project_chat_message import ProjectChatMessage
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.schemas.base_role import BaseRole, has_permission
-from app.schemas.issue_activity_comment import AssistantPublicationSource
+from app.schemas.issue_activity_comment import (
+    AssistantPublicationSource,
+    AutomationPublicationSource,
+)
 from app.schemas.kind import Bot, Shell, Team
 from app.schemas.project_chat import (
     ProjectChatAgentCreate,
@@ -204,7 +207,7 @@ def bot_runtime(row: ProjectChatAgent) -> str:
 
     metadata = row.metadata_json if isinstance(row.metadata_json, dict) else {}
     runtime = metadata.get(BOT_RUNTIME_KEY)
-    if runtime not in {"codex", "claude_code", "wegent"}:
+    if runtime not in {"codex", "claude_code", "wegent", "external"}:
         raise ValueError(f"Project chat agent '{row.id}' has no valid runtime")
     return runtime
 
@@ -297,7 +300,11 @@ def compiled_bot_config(
         )
 
     if config["runtime"] != "wegent":
-        return config
+        if "teamRef" not in (row.metadata_json or {}):
+            return config
+        from app.services.project_agent_teams import project_team_config
+
+        return project_team_config(db, row, config)
 
     team_id = config.get("wegent_team_id")
     if not isinstance(team_id, int):
@@ -767,7 +774,17 @@ class ProjectChatService:
             row.name = request.name
             row.title = request.name
         metadata = dict(row.metadata_json or {})
-        runtime = request.runtime or bot_runtime(row)
+        current_runtime = bot_runtime(row)
+        if current_runtime == "external" and request.model_fields_set - {
+            "version",
+            "name",
+            "status",
+        }:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "External agents use their own connection settings",
+            )
+        runtime = request.runtime or current_runtime
         team_id = (
             request.wegent_team_id
             if "wegent_team_id" in request.model_fields_set
@@ -1026,8 +1043,11 @@ class ProjectChatService:
         user_name: str,
         request: ProjectChatSend,
         assistant_source: AssistantPublicationSource | None = None,
+        automation_source: AutomationPublicationSource | None = None,
         commit: bool = True,
     ) -> ProjectChatWriteResult:
+        if assistant_source is not None and automation_source is not None:
+            raise HTTPException(422, "Issue comment has multiple publication sources")
         project = self._require_scope(
             db,
             user_id=user_id,
@@ -1040,6 +1060,9 @@ class ProjectChatService:
         )
         assistant_source_binding = self._verified_assistant_source(
             db, user_id=user_id, request=request, source=assistant_source
+        )
+        automation_publication = self._automation_publication(
+            db, user_id=user_id, request=request, source=automation_source
         )
         existing = (
             db.query(ProjectChatMessage)
@@ -1066,15 +1089,17 @@ class ProjectChatService:
             )
             if (existing.metadata_json or {}).get(
                 "assistant_publication"
-            ) != expected_publication:
+            ) != expected_publication or (existing.metadata_json or {}).get(
+                "automation_publication"
+            ) != automation_publication:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has another publication source",
                 )
             if (
                 assistant_source_binding is not None
-                and existing.content != request.content
-            ):
+                or automation_publication is not None
+            ) and existing.content != request.content:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
                     "client_message_id has different publication content",
@@ -1092,6 +1117,8 @@ class ProjectChatService:
                 assistant_source_binding,
                 requires_confirmation=assistant_source.requires_confirmation,
             )
+        if automation_publication is not None:
+            metadata["automation_publication"] = automation_publication
         if request.mentions and all(
             mention.type == "user" for mention in request.mentions
         ):
@@ -1147,6 +1174,17 @@ class ProjectChatService:
             item = db.get(LoopItem, request.task_id)
         else:
             item = None
+        if item is not None and project.task_provider == "local":
+            from app.services.project_chat.stand_in_events import enqueue_comment_event
+
+            enqueue_comment_event(
+                db,
+                project_id=request.project_id,
+                issue_id=request.task_id,
+                comment_id=message_id,
+                sender_type="user",
+                metadata=metadata,
+            )
         notify_project_chat_mentions(
             db,
             project=project,
@@ -1205,6 +1243,35 @@ class ProjectChatService:
                 status.HTTP_403_FORBIDDEN, "Assistant publication source is unavailable"
             )
         return binding
+
+    @staticmethod
+    def _automation_publication(
+        db: Session,
+        *,
+        user_id: int,
+        request: ProjectChatSend,
+        source: AutomationPublicationSource | None,
+    ) -> dict | None:
+        if source is None:
+            return None
+        if not request.task_id:
+            raise HTTPException(422, "Automation source requires an Issue")
+        device = resolve_owned_device_alias(
+            db, user_id=user_id, device_id=source.device_id
+        )
+        if device is None:
+            raise HTTPException(403, "Automation publication source is unavailable")
+        # Scope authorization has already run against the target Issue. This
+        # marker classifies an owned-device publication, not a bound task.
+        # The owner-only return address is verified against local Runtime state
+        # by the receiving Executor before any continuation.
+        return {
+            "device_owned": True,
+            "owner_user_id": user_id,
+            "device_record_id": device.id,
+            "device_id": source.device_id,
+            "task_id": source.task_id,
+        }
 
     @staticmethod
     def _assistant_publication(
@@ -3037,7 +3104,11 @@ class ProjectChatService:
             },
             type=row.message_type,
             content=row.content,
-            metadata=row.metadata_json if isinstance(row.metadata_json, dict) else {},
+            metadata={
+                key: value
+                for key, value in metadata.items()
+                if key not in {"submission_result", "request_digest"}
+            },
             trigger_message_id=row.trigger_message_id or None,
             reply_to_message_id=row.reply_to_message_id or None,
             root_message_id=row.thread_root_message_id or None,
@@ -3077,7 +3148,7 @@ class ProjectChatService:
                     else view.type
                 ),
                 "metadata": shared_message_metadata(
-                    row.metadata_json, include_runtime=runtime_shared
+                    view.metadata, include_runtime=runtime_shared
                 ),
                 "runtime_address": view.runtime_address if runtime_shared else None,
                 "trace_state": (

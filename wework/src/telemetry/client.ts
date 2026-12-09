@@ -511,10 +511,9 @@ export function sanitizeAnalyticsProperties<EventName extends AnalyticsEventName
           if (constraint.max != null && value > constraint.max) return acc
         } else if ('pattern' in constraint || 'maxLength' in constraint) {
           if (constraint.enum && !constraint.enum.includes(value as never)) return acc
-          if (typeof value === 'string') {
-            if (constraint.maxLength != null && value.length > constraint.maxLength) return acc
-            if (constraint.pattern && !constraint.pattern.test(value)) return acc
-          }
+          if (typeof value !== 'string') return acc
+          if (constraint.maxLength != null && value.length > constraint.maxLength) return acc
+          if (constraint.pattern && !constraint.pattern.test(value)) return acc
         }
       }
       return { ...acc, [key]: value }

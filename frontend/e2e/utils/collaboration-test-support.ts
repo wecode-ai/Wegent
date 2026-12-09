@@ -4,6 +4,23 @@
 import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import type { CollaborationView } from '@wegent/collaboration'
 
+/** The drawer can be visible while its entry transition still moves pointer targets. */
+export async function waitForIssueDrawerToSettle(page: Page): Promise<void> {
+  const drawer = page.getByTestId('issue-conversation-drawers')
+  await expect(drawer).toBeVisible({ timeout: 5000 })
+  await expect
+    .poll(
+      () =>
+        drawer.evaluate(element =>
+          element
+            .getAnimations()
+            .every(animation => ['finished', 'idle'].includes(animation.playState))
+        ),
+      { message: 'Issue drawer should finish its entry transition', timeout: 5000 }
+    )
+    .toBe(true)
+}
+
 /** Exercise legacy personal grouping only in the owning test context. */
 export async function enableLegacyBoardGrouping(context: BrowserContext): Promise<void> {
   await context.addInitScript(

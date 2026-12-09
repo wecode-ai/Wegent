@@ -3,9 +3,14 @@ import type { RuntimeTaskAddress } from '@/types/api'
 import { retainElectronEmbeddedBrowserView } from './workspace-panels/electronEmbeddedBrowserHost'
 import { markEmbeddedBrowserLabelTransferred } from '@/lib/embedded-browser'
 import type { SetStateAction } from 'react'
-import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
-import { listenEmbeddedBrowserOpenRequests } from '@/lib/embedded-browser'
+import {
+  DEFAULT_EMBEDDED_BROWSER_LABEL,
+  listenEmbeddedBrowserOpenRequests,
+  type EmbeddedBrowserOpenRequest,
+} from '@/lib/embedded-browser'
 import type { WorkbenchPaneWorkspaceState } from './desktopWorkbenchMainHelpers'
+
+const DEFERRED_BROWSER_OPEN_TTL_MS = 20_000
 
 interface WorkspaceSnapshot {
   resourceOwnersByPane: Record<string, string[]>
@@ -15,6 +20,14 @@ interface WorkspaceRouting {
   activePaneKey: string
   runtimePaneKeysKey: string
   resolveBrowserOpenRequestPaneKey(request: EmbeddedBrowserOpenRequest): string | null
+  refreshRuntimeWork?: () => Promise<void>
+}
+
+interface DeferredBrowserOpenRequest {
+  request: EmbeddedBrowserOpenRequest
+  order: number
+  expiresAt: number
+  timer: ReturnType<typeof setTimeout>
 }
 
 /** Own retained pane state and native browser requests for this workbench surface. */
@@ -22,6 +35,9 @@ export function createDesktopWorkbenchWorkspaceSource() {
   let snapshot: WorkspaceSnapshot = { resourceOwnersByPane: {}, pendingBrowserOpenRequests: {} }
   const paneWorkspaceStates = new Map<string, WorkbenchPaneWorkspaceState>()
   const provisionalTransfers = new Map<string, symbol>()
+  const deferredBrowserOpenRequests = new Map<string, DeferredBrowserOpenRequest>()
+  const latestBrowserOpenOrder = new Map<string, number>()
+  let browserOpenOrder = 0
   const paneOwnerListeners = new Set<() => void>()
   const listeners = new Set<() => void>()
   let routing: WorkspaceRouting | null = null
@@ -29,6 +45,8 @@ export function createDesktopWorkbenchWorkspaceSource() {
   let validPaneKeys = new Set<string>()
   let generation = 0
   let bindingGeneration = 0
+  let refreshInFlight = false
+  let refreshQueued = false
   const publish = () => {
     for (const listener of listeners) listener()
   }
@@ -40,6 +58,71 @@ export function createDesktopWorkbenchWorkspaceSource() {
     if (next === snapshot[key]) return
     snapshot = { ...snapshot, [key]: next }
     publish()
+  }
+  function removeDeferredRequest(label: string) {
+    const entry = deferredBrowserOpenRequests.get(label)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    deferredBrowserOpenRequests.delete(label)
+  }
+  function flushDeferredBrowserOpenRequests(deferPublish: boolean) {
+    if (!routing || deferredBrowserOpenRequests.size === 0) return
+    const matched: Array<[string, DeferredBrowserOpenRequest]> = []
+    for (const [label, entry] of deferredBrowserOpenRequests) {
+      if (entry.expiresAt <= Date.now()) {
+        removeDeferredRequest(label)
+        continue
+      }
+      const paneKey = routing.resolveBrowserOpenRequestPaneKey(entry.request)
+      if (!paneKey) continue
+      removeDeferredRequest(label)
+      matched.push([paneKey, entry])
+    }
+    if (matched.length === 0) return
+    const apply = () => {
+      if (!listeners.size) return
+      update('pendingBrowserOpenRequests', current => {
+        const next = { ...current }
+        let changed = false
+        for (const [paneKey, entry] of matched) {
+          if ((latestBrowserOpenOrder.get(paneKey) ?? 0) >= entry.order) continue
+          latestBrowserOpenOrder.set(paneKey, entry.order)
+          next[paneKey] = entry.request
+          changed = true
+        }
+        return changed ? next : current
+      })
+    }
+    if (deferPublish) queueMicrotask(apply)
+    else apply()
+  }
+  function requestRuntimeWorkRefresh() {
+    const refresh = routing?.refreshRuntimeWork
+    if (!refresh) return
+    if (refreshInFlight) {
+      refreshQueued = true
+      return
+    }
+    refreshInFlight = true
+    refreshQueued = false
+    void Promise.resolve(refresh())
+      .catch(error => {
+        console.warn('[Wework] Failed to refresh runtime work for browser open request', error)
+      })
+      .finally(() => {
+        refreshInFlight = false
+        if (!listeners.size) {
+          refreshQueued = false
+          return
+        }
+        flushDeferredBrowserOpenRequests(false)
+        if (refreshQueued && deferredBrowserOpenRequests.size > 0) {
+          refreshQueued = false
+          requestRuntimeWorkRefresh()
+        } else {
+          refreshQueued = false
+        }
+      })
   }
   return {
     readPaneWorkspaceState: (key: string) => paneWorkspaceStates.get(key),
@@ -104,23 +187,48 @@ export function createDesktopWorkbenchWorkspaceSource() {
               if (nextValidKeys.has(key)) continue
               provisionalTransfers.delete(key)
               paneWorkspaceStates.delete(key)
+              latestBrowserOpenOrder.delete(key)
             }
             validPaneKeys = nextValidKeys
           }
           if (
             previousRouting?.runtimePaneKeysKey !== next.runtimePaneKeysKey ||
             previousRouting?.activePaneKey !== next.activePaneKey
-          )
+          ) {
             for (const listener of paneOwnerListeners) listener()
+            flushDeferredBrowserOpenRequests(true)
+          }
           listeners.add(listener)
           generation += 1
           if (!nativeListener) {
             const binding = ++bindingGeneration
             nativeListener = listenEmbeddedBrowserOpenRequests(request => {
               if (!listeners.size || binding !== bindingGeneration) return
+              const requestBaseLabel =
+                request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
               const paneKey = routing?.resolveBrowserOpenRequestPaneKey(request)
-              if (!paneKey) return
-              update('pendingBrowserOpenRequests', current => ({ ...current, [paneKey]: request }))
+              const order = ++browserOpenOrder
+              if (paneKey) {
+                removeDeferredRequest(requestBaseLabel)
+                latestBrowserOpenOrder.set(paneKey, order)
+                update('pendingBrowserOpenRequests', current => ({
+                  ...current,
+                  [paneKey]: request,
+                }))
+                return
+              }
+              if (requestBaseLabel === DEFAULT_EMBEDDED_BROWSER_LABEL) return
+              removeDeferredRequest(requestBaseLabel)
+              deferredBrowserOpenRequests.set(requestBaseLabel, {
+                request,
+                order,
+                expiresAt: Date.now() + DEFERRED_BROWSER_OPEN_TTL_MS,
+                timer: setTimeout(
+                  () => removeDeferredRequest(requestBaseLabel),
+                  DEFERRED_BROWSER_OPEN_TTL_MS
+                ),
+              })
+              requestRuntimeWorkRefresh()
             })
           }
           return () => {
@@ -129,6 +237,8 @@ export function createDesktopWorkbenchWorkspaceSource() {
             queueMicrotask(() => {
               if (listeners.size || generation !== closedGeneration) return
               bindingGeneration += 1
+              for (const label of deferredBrowserOpenRequests.keys()) removeDeferredRequest(label)
+              refreshQueued = false
               const previous = nativeListener
               nativeListener = null
               void previous

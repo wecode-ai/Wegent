@@ -16,7 +16,7 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason } from '../controls/model-selector-types'
+import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
@@ -49,6 +49,7 @@ export interface ComposerToolbarProps {
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -103,6 +104,7 @@ export function ComposerToolbar({
   selectedModel,
   activeModel,
   selectedModelOptions,
+  parallelSelection,
   modelSelectorOpenSignal,
   onModelSelectorOpenChange,
   onSelectModel,
@@ -150,7 +152,7 @@ export function ComposerToolbar({
     t('workbench.model_picker_title', 'Select model')
   const displayedSelectedModel =
     selectedModel ?? (activeModel?.compatibilityDisabled ? activeModel : null)
-  const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'Command+Enter'
+  const primarySendShortcut = sendKey === 'enter' ? 'Enter' : 'mod+Enter'
   const primaryBusyLabel =
     followUpBehavior === 'guide'
       ? t('workbench.guide_current_turn', '引导当前回复')
@@ -269,6 +271,7 @@ export function ComposerToolbar({
               selectedModel: displayedSelectedModel,
               selectedModelOptions: selectedModelOptions,
               nextTurn: isStreaming && modelChangePending,
+              parallelSelection,
               openSignal: modelSelectorOpenSignal,
               onOpenChange: onModelSelectorOpenChange,
               disabled: disabled,
@@ -358,7 +361,7 @@ export function ComposerToolbar({
                     icon: Zap,
                     testId: 'interrupt-and-send-option',
                     onSelect: () => onSubmit({ interruptWhenBusy: true }),
-                    shortcut: 'Command+Shift+Enter',
+                    shortcut: 'mod+Shift+Enter',
                   },
                 ]}
               />

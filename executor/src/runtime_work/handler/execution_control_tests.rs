@@ -12,7 +12,7 @@ async fn reconciled_native_completion_releases_its_retained_capacity_without_a_n
         .lock()
         .unwrap()
         .active_task_ids
-        .insert("task-1".into(), RuntimeTaskKind::Personal);
+        .insert("task-1".into(), RuntimeTaskKind::Personal.into());
     handler.store.update_task("task-1", |link| {
         link.execution_state.as_mut().unwrap().process_generation = Some(0);
     });

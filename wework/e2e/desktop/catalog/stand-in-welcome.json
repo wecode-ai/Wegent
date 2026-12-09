@@ -1,0 +1,34 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3297,
+      "max": 4946
+    },
+    "mysqlRowsExamined": {
+      "expected": 707,
+      "max": 1061
+    },
+    "redisCommands": {
+      "expected": 32793,
+      "max": 49190
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
+  "order": 42550,
+  "scenario": "./scenarios/stand-in-welcome.scenario.mjs",
+  "scenarioOnly": true,
+  "paths": [
+    "wework/src/features/todo/StandInWelcome.tsx",
+    "wework/src/features/todo/standInWelcomeMotion.ts",
+    "wework/src/features/todo/StandInOverviewPage.tsx",
+    "wework/src/features/todo/StandInOnboarding.tsx"
+  ],
+  "ci": {
+    "cloud": {
+      "order": 31550,
+      "shard": 8,
+      "position": 2950
+    }
+  }
+}

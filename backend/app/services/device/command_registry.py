@@ -1476,6 +1476,9 @@ DEFAULT_LOCAL_DEVICE_COMMANDS: dict[str, LocalDeviceCommandDefinition] = {
         command="git status --porcelain"
     ),
     "git_remote_url": LocalDeviceCommandDefinition(command="git remote get-url origin"),
+    "git_push_remote_url": LocalDeviceCommandDefinition(
+        command="git remote get-url --push"
+    ),
     "git_github_cli_status": LocalDeviceCommandDefinition(
         command=git_hosting_cli_status_command("gh"),
         post_processor="json",

@@ -1,5 +1,7 @@
 import type { ProcessingBlock } from "./types";
 
+const durationFormatters = new Map<string, Intl.NumberFormat>();
+
 export function getDurationText(
   blocks: ProcessingBlock[],
   turnStartedAt: number,
@@ -43,12 +45,18 @@ export function formatDuration(durationMs: number, locale = "zh-CN"): string {
     .filter(
       ([value, unit]) => value > 0 || (seconds === 0 && unit === "second"),
     )
-    .map(([value, unit]) =>
-      new Intl.NumberFormat(locale, {
-        style: "unit",
-        unit,
-        unitDisplay: "narrow",
-      }).format(value),
-    )
+    .map(([value, unit]) => {
+      const key = `${locale}:${unit}`;
+      let formatter = durationFormatters.get(key);
+      if (!formatter) {
+        formatter = new Intl.NumberFormat(locale, {
+          style: "unit",
+          unit,
+          unitDisplay: "narrow",
+        });
+        durationFormatters.set(key, formatter);
+      }
+      return formatter.format(value);
+    })
     .join(" ");
 }

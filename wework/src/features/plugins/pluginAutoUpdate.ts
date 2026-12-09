@@ -1,3 +1,4 @@
+import { ApiError } from '@/api/http'
 import { beginOperation } from '@/telemetry/operationBus'
 import type {
   PluginAutoUpdateBatchResponse,
@@ -106,21 +107,37 @@ export async function runPluginAutoUpdate({
   onProgress,
 }: PluginAutoUpdateDependencies): Promise<PluginAutoUpdateResult> {
   const attempt = beginOperation('plugin.auto_update')
+  let syncAttempted = false
   try {
     const result = await runPluginAutoUpdatePass({
       updateBatch,
-      syncPlugin,
+      syncPlugin: id => {
+        syncAttempted = true
+        return syncPlugin(id)
+      },
       readPendingInstalls,
       onProgress,
     })
     if (result.failedCount > 0) attempt.fail('confirm')
-    else if (result.updatedCount > 0 || readPendingInstalls) attempt.succeed()
+    else if (syncAttempted) attempt.succeed()
     else attempt.cancel()
     return result
   } catch (error) {
-    attempt.fail(error instanceof PluginAutoUpdateConfirmationError ? 'confirm' : 'request')
+    attempt.fail(pluginUpdateFailureStage(error))
     throw error
   }
+}
+
+function pluginUpdateFailureStage(error: unknown) {
+  if (error instanceof PluginAutoUpdateConfirmationError) return 'confirm'
+  if (error instanceof ApiError) {
+    if (error.status === 401 || error.status === 403) return 'authorization'
+    if (error.status === 429) return 'rate_limited'
+    if (error.status >= 500 && error.status < 600) return 'server'
+    if (error.status >= 400 && error.status < 500) return 'client_request'
+  }
+  if (error instanceof DOMException && error.name === 'AbortError') return 'aborted'
+  return 'request'
 }
 
 async function runPluginAutoUpdatePass({
@@ -147,7 +164,7 @@ async function runPluginAutoUpdatePass({
       return { updatedCount, failedCount: failures.length, failures }
     }
     if (batch.updated.length === 0) {
-      throw new Error('Plugin auto-update returned no plugin items')
+      throw new PluginAutoUpdateConfirmationError('Plugin auto-update returned no plugin items')
     }
 
     for (const [index, item] of batch.updated.entries()) {

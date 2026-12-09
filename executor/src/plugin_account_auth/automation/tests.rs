@@ -60,7 +60,7 @@ async fn temporary_discovery_failure_keeps_priority_until_the_target_is_resolved
     ]))));
     let logins = Arc::new(PendingLogins::default());
     logins.submit(42, "mail".into());
-    let mut reconciler = Reconciler::new(logins.clone());
+    let mut reconciler = Reconciler::new(logins.clone(), false);
     let actions = Arc::new(Semaphore::new(1));
     let error = reconciler
         .reconcile_logins(
@@ -112,7 +112,7 @@ fn completed_targets_and_failed_registrations_release_only_their_own_reservation
 fn owner_change_discards_old_results_and_preserves_the_new_login() {
     let logins = Arc::new(PendingLogins::default());
     let key = (42, "mail".to_owned());
-    let mut reconciler = Reconciler::new(logins.clone());
+    let mut reconciler = Reconciler::new(logins.clone(), false);
     let error = Err(AuthError("plugin_auth_backend_unavailable"));
     reconciler.record(0, key.clone(), error);
     logins.submit(key.0, key.1.clone());
@@ -556,4 +556,67 @@ async fn unchanged_or_removed_inventory_does_not_rediscover_credentials() {
         .unwrap();
     assert!(reconciler.next_retry().is_none());
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[derive(Clone, Default)]
+struct RecordingTransport(Arc<Mutex<Vec<(String, Value)>>>);
+
+impl LocalBackendTransport for RecordingTransport {
+    fn connect<'a>(&'a self, _: &'a LocalBackendConfig) -> TransportFuture<'a, ()> {
+        panic!("reconciliation uses an established transport")
+    }
+    fn disconnect<'a>(&'a self) -> TransportFuture<'a, ()> {
+        panic!("reconciliation must not disconnect")
+    }
+    fn call<'a>(
+        &'a self,
+        event: &'a str,
+        payload: Value,
+        _: Duration,
+    ) -> TransportFuture<'a, Value> {
+        self.0.lock().unwrap().push((event.to_owned(), payload));
+        Box::pin(async { Ok(json!({"success": true, "packages": []})) })
+    }
+    fn emit<'a>(&'a self, _: &'a str, _: Value) -> TransportFuture<'a, ()> {
+        panic!("reconciliation uses request/reply")
+    }
+    fn on(&self, _: &str, _: EventHandler) {
+        panic!("no subscription")
+    }
+    fn on_close(&self, _: crate::local::backend::ConnectionClosedHandler) {
+        panic!("no subscription")
+    }
+}
+
+#[tokio::test]
+async fn cloud_cold_start_requests_missing_grants_for_empty_inventory_while_local_stays_idle() {
+    let home = tempfile::tempdir().unwrap();
+    let cloud_calls = Arc::new(Mutex::new(Vec::new()));
+    let mut cloud = Reconciler::new(Arc::default(), true);
+    cloud
+        .reconcile(RecordingTransport(cloud_calls.clone()), home.path())
+        .await
+        .unwrap();
+    assert_eq!(
+        *cloud_calls.lock().unwrap(),
+        vec![(
+            "plugin.auth.automatic".to_owned(),
+            json!({"installed_plugin_ids": [], "prepare_only": true}),
+        )]
+    );
+
+    // Inventory-diff reconciliation does not repeat empty-inventory cold-start grants.
+    cloud
+        .reconcile_changes(RecordingTransport(cloud_calls.clone()), home.path())
+        .await
+        .unwrap();
+    assert_eq!(cloud_calls.lock().unwrap().len(), 1);
+
+    let local_calls = Arc::new(Mutex::new(Vec::new()));
+    let mut local = Reconciler::new(Arc::default(), false);
+    local
+        .reconcile(RecordingTransport(local_calls.clone()), home.path())
+        .await
+        .unwrap();
+    assert!(local_calls.lock().unwrap().is_empty());
 }

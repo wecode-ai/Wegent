@@ -110,3 +110,30 @@ async fn local_plugins_batch_preserves_package_free_and_mixed_records() {
         }).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; invoked by Rust CI"]
+async fn registration_snapshot_reads_are_independent_of_installation_count() {
+    with_database(|mysql| async move {
+        seed(&mysql, 20).await;
+        mysql.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active)
+            VALUES (7,'Skill','tool','default',JSON_OBJECT(),true)", ()).await.unwrap();
+        for kind in ["InstalledSkill", "InstalledMCP"] {
+            mysql.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active)
+                SELECT user_id,?,name,namespace,JSON_OBJECT('spec',JSON_OBJECT('skillRef',JSON_OBJECT('name','tool'))),true
+                FROM kinds WHERE kind='InstalledPlugin'", (kind,)).await.unwrap();
+        }
+        let observed = ObservedMysql::new(mysql);
+        for count in [20, 1] {
+            let snapshot = build_desired_capabilities(&observed, 7, "host-1", "replace").await.unwrap();
+            assert_eq!(snapshot["skills"].as_array().unwrap().len(), 1);
+            for field in ["plugins", "mcps"] {
+                assert_eq!(snapshot[field].as_array().unwrap().len(), count);
+            }
+            assert_eq!(observed.take_reads().len(), 7);
+            if count == 20 {
+                observed.mysql.execute("UPDATE kinds SET is_active=false WHERE kind LIKE 'Installed%' AND name<>'plugin-1'", ()).await.unwrap();
+            }
+        }
+    }).await;
+}

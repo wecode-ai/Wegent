@@ -1,5 +1,6 @@
 import type {
   RuntimeGoal,
+  RuntimeSupervisorEventPayload,
   RuntimeTurnUpdatedPayload,
   RuntimeSupervisorState,
   RuntimeTaskTitleUpdatedPayload,
@@ -33,9 +34,21 @@ import {
 } from "./response-api-decoder";
 export {
   createResponseApiStreamState,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from "./response-api-decoder";
 export type { ResponseApiStreamState } from "./response-api-decoder";
+
+const chunkEvents = new Set([
+  "response.output_text.delta",
+  "response.refusal.delta",
+  "response.output_text.done",
+  "response.refusal.done",
+  "response.reasoning_summary_text.delta",
+  "thread/tokenUsage/updated",
+  "thread.tokenUsage.updated",
+]);
+
 export function emitResponseApiEvent(
   handlers: ChatStreamHandlers,
   eventName: string,
@@ -43,9 +56,30 @@ export function emitResponseApiEvent(
   state: ResponseApiStreamState,
   diagnostics?: { isDevelopment?: boolean },
 ): void {
+  if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
+  emitDecodedResponseApiEvent(
+    handlers,
+    eventName,
+    decodeResponseApiPayload(rawPayload),
+    state,
+    diagnostics,
+  );
+}
+
+export function decodeResponseApiPayload(rawPayload: unknown) {
   const payload = asRecord(rawPayload);
-  const base = eventBase(payload);
   const data = eventResult(payload);
+  return { payload, data, base: eventBase(payload, data) };
+}
+
+export function emitDecodedResponseApiEvent(
+  handlers: ChatStreamHandlers,
+  eventName: string,
+  { payload, data, base }: ReturnType<typeof decodeResponseApiPayload>,
+  state: ResponseApiStreamState,
+  diagnostics?: { isDevelopment?: boolean },
+): void {
+  if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
 
   if (
     eventName === "response.created" ||
@@ -83,14 +117,14 @@ export function emitResponseApiEvent(
     eventName === "response.output_text.delta" ||
     eventName === "response.refusal.delta"
   ) {
-    const content = eventContent(payload);
+    const content = eventContent(data);
     if (!content) {
       warnDroppedResponseDelta(eventName, "empty_text_delta", base, data);
       return;
     }
     // Native rendering addresses individual items, unlike whole-response HTTP callbacks.
     const offset =
-      optionalNumberField(data, "block_offset") ?? eventOffset(payload);
+      optionalNumberField(data, "block_offset") ?? eventOffset(payload, data);
     handlers.onChatChunk?.({
       ...base,
       itemId: idField(data, "itemId") ?? idField(data, "item_id"),
@@ -98,7 +132,7 @@ export function emitResponseApiEvent(
       ...(offset !== undefined && {
         offset,
       }),
-      result: eventResult(payload),
+      result: data,
     });
     return;
   }
@@ -138,12 +172,11 @@ export function emitResponseApiEvent(
       warnDroppedResponseDelta(eventName, "empty_reasoning_delta", base, data);
       return;
     }
+    const offset = eventOffset(payload, data);
     handlers.onChatChunk?.({
       ...base,
       content: "",
-      ...(eventOffset(payload) !== undefined && {
-        offset: eventOffset(payload),
-      }),
+      ...(offset !== undefined && { offset }),
       result: { reasoningChunk: content },
     });
     return;
@@ -221,6 +254,14 @@ export function emitResponseApiEvent(
     return;
   }
 
+  if (eventName === "runtime.sequence.updated") {
+    handlers.onRuntimeMessageSequenceChanged?.({
+      ...base,
+      deliveredAttempt: stringField(data, "deliveredAttempt"),
+    });
+    return;
+  }
+
   if (eventName === "runtime.goal.updated") {
     handlers.onRuntimeGoalUpdated?.({
       ...base,
@@ -243,6 +284,9 @@ export function emitResponseApiEvent(
   if (eventName === "runtime.supervisor.updated") {
     handlers.onRuntimeSupervisorUpdated?.({
       ...base,
+      ...(data.task && typeof data.task === "object"
+        ? { task: data.task as RuntimeSupervisorEventPayload["task"] }
+        : {}),
       supervisor: (data.supervisor ?? null) as RuntimeSupervisorState | null,
     });
     return;
@@ -360,12 +404,11 @@ export function emitResponseApiEvent(
 
   if (eventName === "response.completed") {
     state.toolContexts.clear();
+    const offset = eventOffset(payload, data);
     handlers.onChatDone?.({
       ...base,
       task: data.task as RuntimeTurnUpdatedPayload["task"],
-      ...(eventOffset(payload) !== undefined && {
-        offset: eventOffset(payload),
-      }),
+      ...(offset !== undefined && { offset }),
       result: completedResult(data),
     });
     return;

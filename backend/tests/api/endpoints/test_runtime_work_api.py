@@ -272,12 +272,15 @@ def test_create_runtime_task_rejects_team_on_old_request_version(
 
 @pytest.mark.parametrize("new_session", [True, False])
 @pytest.mark.parametrize("team_id", [42, None])
+@pytest.mark.parametrize("use_device_key", [False, True])
 def test_materialize_runtime_task_returns_v2_executor_payload(
     test_client,
     test_token,
     monkeypatch,
     new_session,
     team_id,
+    use_device_key,
+    test_api_key,
 ) -> None:
     from app.api.endpoints import runtime_work
 
@@ -311,7 +314,7 @@ def test_materialize_runtime_task_returns_v2_executor_payload(
 
     response = test_client.post(
         "/api/runtime-work/materialize",
-        headers=_auth_headers(test_token),
+        headers=_auth_headers(test_api_key[0] if use_device_key else test_token),
         json={
             "schemaVersion": 3 if team_id else 2,
             "wegentTeamId": team_id,
@@ -1239,13 +1242,32 @@ def test_runtime_task_im_notification_unsubscribe_endpoint_dispatches_address(
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
+@pytest.mark.parametrize("credential", ["session", "inference", "device"])
 def test_llm_responses_proxy_endpoint_streams_from_provider(
     test_client,
     test_token,
     monkeypatch,
     endpoint,
+    credential,
+    test_user,
+    test_db,
 ):
+    from app.core.security import create_access_token
     from app.services import llm_proxy_service
+    from app.services.api_key_service import create_api_key_for_remote_device
+
+    if credential == "inference":
+        test_token = create_access_token(
+            {"sub": test_user.user_name, "scope": "model:inference", "model_kind_id": 7}
+        )
+        connections = test_client.get(
+            "/api/plugin-connections", headers=_auth_headers(test_token)
+        )
+        assert connections.status_code == 401
+    elif credential == "device":
+        _, test_token = create_api_key_for_remote_device(
+            test_db, test_user.id, test_user.user_name
+        )
 
     async def stream():
         yield b"data: ok\n\n"
@@ -1274,16 +1296,23 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
     proxy_mock.assert_awaited_once()
     call_args = proxy_mock.await_args
     assert call_args.args[0].headers["authorization"] == f"Bearer {test_token}"
-    assert call_args.args[2].id > 0
+    assert call_args.args[2].id == test_user.id
+    assert call_args.kwargs["model_kind_id"] == (
+        7 if credential == "inference" else None
+    )
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
-def test_llm_responses_proxy_endpoint_rejects_missing_authorization(
-    test_client, endpoint
+@pytest.mark.parametrize("token", [None, "wg-unregistered-model-device-key"])
+def test_llm_responses_proxy_endpoint_rejects_invalid_authorization(
+    test_client, endpoint, token
 ):
+    headers = {"content-type": "application/json", "accept": "text/event-stream"}
+    if token is not None:
+        headers.update(_auth_headers(token))
     response = test_client.post(
         f"/api/runtime-work/llm-responses-proxy/{endpoint}",
-        headers={"content-type": "application/json", "accept": "text/event-stream"},
+        headers=headers,
         json={"model": "gpt-4-turbo", "input": "hello"},
     )
 
@@ -1337,3 +1366,155 @@ def test_archive_runtime_task_rejects_non_boolean_cleanup(
     )
     assert response.status_code == 422
     service.assert_not_awaited()
+
+
+def test_runtime_send_device_key_requires_im_question_answer_and_rejects_invalid_key(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    service = AsyncMock(
+        return_value={
+            "accepted": True,
+            "taskId": "task-1",
+            "turnId": "turn-2",
+        }
+    )
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+
+    payload = {
+        "address": {"deviceId": "device-1", "taskId": "task-1"},
+        "message": "Continue",
+    }
+
+    # Device key without imQuestionAnswer is forbidden.
+    forbidden = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(device_key),
+        json=payload,
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["detail"] == "Device keys require an IM question answer"
+    service.assert_not_awaited()
+
+    # Invalid device key returns 401.
+    unauthorized = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers("wg-invalid-device-key"),
+        json={
+            **payload,
+            "imQuestionAnswer": {"replyToken": "tok-1", "questionId": "q-1"},
+        },
+    )
+    assert unauthorized.status_code == 401
+    assert unauthorized.json()["detail"] == "Invalid or expired API key"
+    service.assert_not_awaited()
+
+    # Valid device key with imQuestionAnswer passes through with the key owner's id.
+    allowed = test_client.post(
+        "/api/runtime-work/send",
+        headers=_auth_headers(device_key),
+        json={
+            **payload,
+            "imQuestionAnswer": {"replyToken": "tok-1", "questionId": "q-1"},
+        },
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["accepted"] is True
+    assert service.await_args.kwargs["user_id"] == test_user.id
+    assert (
+        service.await_args.kwargs["request"].im_question_answer.reply_token == "tok-1"
+    )
+    assert service.await_args.kwargs["request"].im_question_answer.question_id == "q-1"
+
+
+def test_runtime_send_requires_a_same_owner_personal_control_task(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+    from app.services.auth.task_token import create_task_token
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    service = AsyncMock(return_value={"accepted": True, "taskId": "task-1"})
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+    payload = {
+        "address": {"deviceId": "device-1", "taskId": "task-1"},
+        "message": "Continue",
+    }
+    for owner, delegated, control, task_id, expected in [
+        (test_user.id, False, True, 0, 200),
+        (test_user.id + 1, False, True, 0, 403),
+        (test_user.id, True, True, 0, 403),
+        (test_user.id, False, True, 123, 403),
+        (test_user.id, False, False, 0, 403),
+    ]:
+        proof = create_task_token(
+            task_id,
+            0,
+            owner,
+            test_user.user_name,
+            project_group_execution=delegated,
+            personal_runtime_control=control,
+        )
+        response = test_client.post(
+            "/api/runtime-work/send",
+            headers={**_auth_headers(device_key), "X-Wework-Control-Task": proof},
+            json=payload,
+        )
+        assert response.status_code == expected
+    service.assert_awaited_once()
+    assert service.await_args.kwargs["user_id"] == test_user.id
+    assert service.await_args.kwargs["via_control_task"] is True
+
+
+def test_devices_online_accepts_valid_device_key_and_rejects_invalid_key(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import devices as devices_endpoint
+    from app.services.api_key_service import create_api_key_for_remote_device
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    online_mock = AsyncMock(
+        return_value=[
+            {
+                "id": 1,
+                "device_id": "cloud-dev-1",
+                "name": "Cloud Device",
+                "status": "online",
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        devices_endpoint.device_service, "get_online_devices", online_mock
+    )
+
+    ok_response = test_client.get(
+        "/api/devices/online",
+        headers=_auth_headers(device_key),
+    )
+    assert ok_response.status_code == 200
+    body = ok_response.json()
+    assert body["total"] == 1
+    assert body["items"][0]["device_id"] == "cloud-dev-1"
+    online_mock.assert_awaited_once()
+    assert online_mock.await_args.args[1] == test_user.id
+
+    bad_response = test_client.get(
+        "/api/devices/online",
+        headers=_auth_headers("wg-invalid-device-key"),
+    )
+    assert bad_response.status_code == 401
+    assert bad_response.json()["detail"] == "Invalid or expired API key"

@@ -92,7 +92,7 @@ async def test_github_oauth_session_persists_encrypted_user_connection(
         user_id=test_user.id,
     )
     state = parse_qs(urlsplit(session.authorize_url).query)["state"][0]
-    message = await ConnectorOAuthService.complete_callback(
+    outcome = await ConnectorOAuthService.complete_callback(
         test_db,
         code="provider-code",
         state_token=state,
@@ -104,7 +104,7 @@ async def test_github_oauth_session_persists_encrypted_user_connection(
         user_id=test_user.id,
     )
 
-    assert message.startswith("Connector is connected")
+    assert outcome == "success"
     assert result.status == "success"
     assert result.connection
     assert result.connection.external_account_name == "octocat"
@@ -230,6 +230,7 @@ async def test_rejected_refresh_drops_the_refresh_token(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A rejected grant must stop looking refreshable and ask for authorization."""
     connection = connector_connection_service.save_oauth_connection(
@@ -252,7 +253,13 @@ async def test_rejected_refresh_drops_the_refresh_token(
                 "400 Bad Request",
                 request=request,
                 response=httpx.Response(
-                    400, request=request, json={"error": "bad_refresh_token"}
+                    400,
+                    request=request,
+                    headers={"x-acs-request-id": "upstream-42"},
+                    json={
+                        "error": "bad_refresh_token",
+                        "error_description": "sensitive-provider-response",
+                    },
                 ),
             )
 
@@ -282,13 +289,21 @@ async def test_rejected_refresh_drops_the_refresh_token(
     assert stored is not None
     assert stored.refresh_token() is None
     assert connector_connection_service.is_usable(stored) is False
+    assert "connector=github upstream_http_status=400" in caplog.text
+    assert "oauth_error_code=bad_refresh_token upstream_request_id=upstream-42" in (
+        caplog.text
+    )
+    assert "revoked-refresh-token" not in caplog.text
+    assert "sensitive-provider-response" not in caplog.text
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wework_desktop", [False, True])
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    wework_desktop: bool,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -363,6 +378,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         test_db,
         slug="weibo-design",
         user_id=test_user.id,
+        wework_desktop=wework_desktop,
     )
     query = parse_qs(urlsplit(session.authorize_url).query)
     assert query["resource"] == ["https://fig.example.test/mcp"]
@@ -389,12 +405,12 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         "_cache_authorized_tools",
         AsyncMock(),
     )
-    message = await ConnectorOAuthService.complete_callback(
+    outcome = await ConnectorOAuthService.complete_callback(
         test_db,
         code="provider-code",
         state_token=query["state"][0],
     )
-    assert message.startswith("Connector is connected")
+    assert outcome == ("wework_desktop_success" if wework_desktop else "success")
 
     refreshed = connector_app_service.get_app_by_slug(test_db, "weibo-design")
     assert refreshed is not None

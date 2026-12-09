@@ -28,7 +28,7 @@ const FIXTURE = 'inbox-command-approval.tmp'
 const TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
 const PAGE = '[data-testid="runtime-interactions-page"]'
 
-export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs, cloudProject }) {
   let active = false
   let releaseCommand
   const commandReady = new Promise(resolve => {
@@ -69,8 +69,12 @@ export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs }
       active = true
       const fixture = join(workspacePath, FIXTURE)
       await writeFile(fixture, 'Isolated approval fixture')
-      await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-      await createSingleRootLocalProject(control, workspacePath, 'Inbox command approval')
+      if (cloudProject) {
+        await control.command('clickWhenEnabled', cloudProject.newChatSelector)
+      } else {
+        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+        await createSingleRootLocalProject(control, workspacePath, 'Inbox command approval')
+      }
       await selectE2EModel(control)
       await control.command('click', '[data-testid="permission-mode-menu-button"]')
       await control.command('click', '[data-testid="permission-mode-workspace-write"]')
@@ -94,6 +98,7 @@ export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs }
         workbenchReadyTimeoutMs
       )
       const { deviceId, taskId } = snapshot.workbench.currentRuntimeTask
+      await cloudProject?.verifyTaskOwner(taskId)
       await control.command('click', TAB)
       await control.command('waitFor', PAGE, { visible: true })
       releaseCommand()
@@ -125,18 +130,21 @@ export function createDesktopScenario({ workspacePath, workbenchReadyTimeoutMs }
         approval?.requestId != null,
         'The completed approval must retain its request identity'
       )
-      const duplicate = JSON.parse(
-        await control.command('answerRuntimeUserInputDirectly', 'body', {
-          value: JSON.stringify({
-            taskId,
-            requestUserInputResponse: {
-              requestId: approval.requestId,
-              interactionScope: approval.interactionScope,
-              answers: { __codex_approval: { answers: ['allow_once'] } },
-            },
-          }),
-        })
-      )
+      const params = {
+        taskId,
+        requestUserInputResponse: {
+          requestId: approval.requestId,
+          interactionScope: approval.interactionScope,
+          answers: { __codex_approval: { answers: ['allow_once'] } },
+        },
+      }
+      const duplicate = cloudProject
+        ? await cloudProject.send(deviceId, params)
+        : JSON.parse(
+            await control.command('answerRuntimeUserInputDirectly', 'body', {
+              value: JSON.stringify(params),
+            })
+          )
       assert.equal(duplicate.success, false, 'A settled approval must not execute again')
       assert.match(duplicate.code, /^(missing|stale|closed)_request_user_input$/)
     },

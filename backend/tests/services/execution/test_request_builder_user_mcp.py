@@ -462,6 +462,72 @@ class TestUserScopedMcpInjection:
         assert "configuration_required" not in skill_data
         assert skill_data["prompt"] == "DingTalk documents use the connector bridge."
 
+    @pytest.mark.parametrize("connected", [False, True])
+    def test_selected_provider_skill_uses_published_connector_alias(
+        self, test_db, test_user, test_admin_user, connected
+    ):
+        from app.schemas.connector import ConnectorAppWrite
+        from app.services.connector_apps import connector_app_service
+        from app.services.connector_connections import connector_connection_service
+        from app.services.execution.connector_guidance import (
+            build_connector_guidance_section,
+        )
+
+        slug = "published-dingtalk-docs"
+        connector_app_service.create_app(
+            test_db,
+            ConnectorAppWrite(
+                slug=slug,
+                name="DingTalk Documents",
+                auth_type="oauth2",
+                mcp_url="https://mcp-gw.dingtalk.com/oauth/server/doc/",
+                tool_loading_mode="lazy",
+            ),
+            test_admin_user,
+        )
+        if connected:
+            connector_connection_service.save_oauth_connection(
+                test_db,
+                slug=slug,
+                user_id=test_user.id,
+                access_token="token",
+                refresh_token=None,
+                token_type="bearer",
+                granted_scopes=[],
+                external_account_name=None,
+                expires_at=None,
+            )
+        skill = SimpleNamespace(
+            id=101,
+            user_id=0,
+            json={
+                "kind": "Skill",
+                "metadata": {"name": "dingtalk-docs", "namespace": "default"},
+                "spec": {"description": "DingTalk documents"},
+            },
+        )
+
+        skill_data = TaskRequestBuilder(test_db)._build_skill_data(
+            skill, user=test_user
+        )
+        TaskRequestBuilder._attach_selected_connector_skill_servers(
+            [skill_data], ["dingtalk-docs"]
+        )
+        assert skill_data["connector_slug"] == slug
+        assert skill_data["connector_available"] is connected
+        if connected:
+            server = skill_data["mcpServers"][f"wegent-connector-{slug}"]
+            assert server["headers"]["X-Connector-App"] == slug
+        else:
+            guidance = build_connector_guidance_section(
+                test_db,
+                test_user,
+                mention="Continue",
+                provider_skills={"dingtalk-docs"},
+            )
+            assert f"wegent://modal/connector-oauth?slug={slug}" in guidance
+            assert "mcpServers" not in skill_data
+
     def test_historical_personal_url_keeps_working_for_connector_managed_skill(
         self, test_db
     ):

@@ -71,6 +71,12 @@ export async function closeExitedProcessOutput(destination) {
   }
 }
 
+export function abortProcessOutput(destination, error) {
+  for (const source of outputs.get(destination)?.sources.keys() ?? []) {
+    source.destroy(error)
+  }
+}
+
 function reportPendingOutput() {
   console.error(
     '[desktop-e2e-process-output]',

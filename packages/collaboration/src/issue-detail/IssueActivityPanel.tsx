@@ -31,6 +31,7 @@ import { useIssueProjectChat } from './useIssueProjectChat'
 import { useCallback, useMemo, useRef } from 'react'
 import { IssueActivityCard, IssueActivityMessage } from './IssueActivityPresentation'
 
+import { isExternalGitProject } from '../workspace-controller/workspaceControllerPaging'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationAgent,
@@ -92,6 +93,29 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const memberNames = useMemo(
+    () =>
+      project?.project_store === 'local'
+        ? new Map(members.map(member => [String(member.user_id), member.user_name]))
+        : undefined,
+    [members, project?.project_store]
+  )
+  const platformTaskBindings = useMemo(
+    () => {
+      const bindings = new Map<number, SharedIssueDetailTaskBinding>()
+      for (const binding of taskBindings) {
+        if (
+          binding.backend_task_id &&
+          binding.loop_item_id === issue.id &&
+          binding.cloud_project_id === issue.cloud_project_id
+        ) {
+          bindings.set(binding.backend_task_id, binding)
+        }
+      }
+      return bindings
+    },
+    [taskBindings, issue.id, issue.cloud_project_id]
+  )
   const latestComments = useRef(comments)
   latestComments.current = comments
   const chat = useIssueProjectChat(api.activity, issue.cloud_project_id, issue.id, issue.version)
@@ -110,15 +134,9 @@ export function IssueActivityPanel({
   const markActivityRead = useCallback(
     async (sequence: number) => {
       if (!api.issues) return
-      try {
-        const updated = await api.issues.markRead(issue.id, sequence, issue.content_revision)
-        onTaskRead(updated)
-      } catch (cause) {
-        onError()
-        throw cause
-      }
+      onTaskRead(await api.issues.markRead(issue.id, sequence, issue.content_revision))
     },
-    [api.issues, issue.id, issue.content_revision, onError, onTaskRead]
+    [api.issues, issue.id, issue.content_revision, onTaskRead]
   )
   const scroll = useIssueActivityScroll({
     messages: chat.messages,
@@ -127,7 +145,8 @@ export function IssueActivityPanel({
     readSequence: issue.activity_read_sequence ?? 0,
     unread: Boolean(issue.is_unread),
     unreadRevision: issue.is_unread ? (issue.content_revision ?? issue.version) : undefined,
-    onReadSequence: api.issues ? markActivityRead : undefined,
+    onReadSequence:
+      api.issues && !(project && isExternalGitProject(project)) ? markActivityRead : undefined,
     cardTestIdPrefix: 'collaboration-chat-card-',
   })
   const threads = useMemo(() => groupIssueTimelineThreads(chat.messages), [chat.messages])
@@ -287,6 +306,7 @@ export function IssueActivityPanel({
                     }
                     send={chat.send}
                     members={members}
+                    memberNames={memberNames}
                     agents={agents}
                     upload={
                       canAttach && api.attachments
@@ -296,6 +316,7 @@ export function IssueActivityPanel({
                     remove={api.attachments ? id => api.attachments!.remove(id) : undefined}
                     translate={translate}
                     executions={executions}
+                    platformTaskBindings={platformTaskBindings}
                     singleExecutionForMessage={message =>
                       isSingleActivityExecution(addressedMessages, message)
                     }

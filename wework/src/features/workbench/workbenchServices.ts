@@ -13,7 +13,6 @@ import {
   type ExecutorTransportKind,
 } from '@/api/executorAccess'
 import { createGitApi } from '@/api/git'
-import { createFeedbackApi } from '@/api/feedback'
 import { createImSessionApi } from '@/api/imSessions'
 import { createBackendWorkbenchServices } from '@/api/backend/backendServices'
 import { createCloudProjectSpaceApi } from '@/api/hybrid/cloudProjectSpaceApi'
@@ -32,7 +31,6 @@ import { createSkillApi } from '@/api/skills'
 import { createTaskApi } from '@/api/tasks'
 import { createTeamApi } from '@/api/teams'
 import { createUserApi } from '@/api/users'
-import { getRuntimeConfig } from '@/config/runtime'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
 import type { RemoteTerminalClientFactory } from '@/lib/remote-terminal-socket'
@@ -93,6 +91,25 @@ export interface LocalProjectMigrationSnapshot {
   migration_fingerprint: string | null
 }
 export type LocalProjectSpaceApi = DeliveryApi & {
+  subscribeMyWorkChanges?(listener: () => void): () => void
+  adoptPersonalTeam?(
+    userId: number,
+    projectId: string,
+    input: import('@wegent/collaboration').PersonalTeamAdoptionInput
+  ): Promise<void>
+  issueCoordination?: {
+    get(
+      userId: number,
+      projectId: string,
+      loopItemId: string
+    ): Promise<import('@wegent/collaboration').IssueCoordination | null>
+    write(
+      action: 'submit' | 'decide',
+      userId: number,
+      projectId: string,
+      input: Record<string, unknown>
+    ): Promise<void>
+  }
   readProjectMigrationSnapshot?(projectId: string): Promise<LocalProjectMigrationSnapshot>
   archiveMigratedProject?(
     projectId: string,
@@ -178,10 +195,14 @@ export interface LocalParticipationIdentity {
 }
 
 export interface WorkbenchServices {
+  temporaryConnectionApprovalApi?: import('@/api/backend/temporaryConnectionApproval').TemporaryConnectionApprovalApi
   localParticipationIdentity?: LocalParticipationIdentity
   issueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi
   localIssueHumanRequestsApi?: import('@/api/issueHumanRequests').IssueHumanRequestsApi
   standInApi?: import('@/api/standIn').StandInExecutorApi
+  personalAssistantAccountApi?: ReturnType<
+    typeof import('@/api/personalAssistantAccount').createPersonalAssistantAccountApi
+  >
   /** Read the current healthy local IPC identity, independently of the device catalog. */
   getLocalRuntimeSidebarIdentity?: () => Promise<LocalRuntimeSidebarIdentity | null>
   agentResourceApi?: ReturnType<typeof createAgentResourceApi>
@@ -220,7 +241,6 @@ export interface WorkbenchServices {
   deliveryApi?: DeliveryApi
   sharedWorkspaceApi?: SharedWorkspaceApi
   workspaceRuntimePort?: WeworkWorkspaceRuntimePort
-  feedbackApi?: ReturnType<typeof createFeedbackApi>
   aitableApi?: AITableApi
   dwsApi?: DwsApi
   externalIssueApi?: ExternalIssueApi
@@ -229,6 +249,12 @@ export interface WorkbenchServices {
   imSessionApi?: ReturnType<typeof createImSessionApi>
   runtimeWorkApi?: ReturnType<typeof createRuntimeWorkApi> &
     Partial<RuntimeBackgroundTerminalsApi & RuntimeMcpAppsApi> & {
+      openPlatformTask?: (
+        deviceId: string,
+        platformTaskId: number,
+        expectedApiBaseUrl: string,
+        expectedUserId: number
+      ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
@@ -322,11 +348,6 @@ interface CloudConnectionServicesSnapshot {
   user?: User
 }
 
-function withConfiguredFeedbackApi(services: WorkbenchServices): WorkbenchServices {
-  const feedbackUrl = getRuntimeConfig().feedbackUrl
-  return feedbackUrl ? { ...services, feedbackApi: createFeedbackApi(feedbackUrl) } : services
-}
-
 export function createExecutorClientForWorkbenchServices(
   services: WorkbenchServices
 ): ExecutorClient {
@@ -362,18 +383,16 @@ export function createDefaultWorkbenchServices(
       ) {
         throw new Error('Connected cloud runtime configuration is incomplete')
       }
-      return withConfiguredFeedbackApi(
-        createHybridWorkbenchServices({
-          backendUrl: cloudConnection.backendUrl,
-          apiBaseUrl: cloudConnection.apiBaseUrl,
-          socketBaseUrl: cloudConnection.socketBaseUrl,
-          socketPath: cloudConnection.socketPath,
-          token: cloudConnection.token,
-          user: cloudConnection.user,
-        })
-      )
+      return createHybridWorkbenchServices({
+        backendUrl: cloudConnection.backendUrl,
+        apiBaseUrl: cloudConnection.apiBaseUrl,
+        socketBaseUrl: cloudConnection.socketBaseUrl,
+        socketPath: cloudConnection.socketPath,
+        token: cloudConnection.token,
+        user: cloudConnection.user,
+      })
     }
-    return withConfiguredFeedbackApi(createLocalAppServices({ user: cloudConnection?.user }))
+    return createLocalAppServices({ user: cloudConnection?.user })
   }
 
   const cloudServices = createBackendWorkbenchServices()

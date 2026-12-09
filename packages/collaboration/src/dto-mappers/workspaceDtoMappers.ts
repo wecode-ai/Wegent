@@ -145,6 +145,9 @@ export function mapWorkspaceDeliveryDto(
       row.created_by_user_id == null && row.createdByUserId == null
         ? null
         : Number(row.created_by_user_id ?? row.createdByUserId),
+    deliveryCorrelationId: nullableString(
+      row.delivery_correlation_id ?? row.deliveryCorrelationId,
+    ),
     issueId: String(row.loop_item_id ?? row.issueId ?? ""),
     status: row.status === "delivered" ? "delivered" : "draft",
     ...(markdown === undefined ? {} : { markdown: String(markdown) }),

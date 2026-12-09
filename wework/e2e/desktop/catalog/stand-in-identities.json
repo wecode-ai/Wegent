@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1193,
+      "max": 1790
+    },
+    "mysqlRowsExamined": {
+      "expected": 378,
+      "max": 567
+    },
+    "redisCommands": {
+      "expected": 11963,
+      "max": 17945
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 42000,
   "scenario": "./scenarios/stand-in-context.scenario.mjs",
   "scenarioOnly": true,
@@ -6,12 +22,14 @@
     "wework/e2e/desktop/scenarios/stand-in-identities.scenario.mjs",
     "executor/src/runtime_work/handler/stand_in_context.rs",
     "wework/e2e/desktop/modules/stand-in-proposal-regression.mjs",
-    "wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs"
+    "wework/e2e/desktop/modules/stand-in-local-device-recovery.mjs",
+    "wework/e2e/desktop/modules/stand-in-saved-prompt.mjs",
+    "executor/src/runtime_work/handler/stand_in_memory.rs"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 31000,
-      "shard": 3,
+      "shard": 2,
       "position": 2000
     }
   }

@@ -43,10 +43,16 @@ export function createConversationEventModel({
   function events(body, phase) {
     const marker = `${MARKER}_${phase}`
     const workflowConflict = phase === 'workflow_conflict'
+    const workflowCompletion = ['workflow', 'workflow_replay'].includes(phase)
+    const reviewFeedback = phase === 'review_feedback'
     const preexistingChecks = phase === 'preexisting_checks'
-    const usesGoal = !['ordinary', 'workflow', 'workflow_conflict', 'preexisting_checks'].includes(
-      phase
-    )
+    const prChecks = preexistingChecks || phase === 'assigned_issue'
+    const usesGoal =
+      !prChecks &&
+      !workflowCompletion &&
+      !workflowConflict &&
+      !reviewFeedback &&
+      phase !== 'ordinary'
     if (phase === 'owner' && modelRequestTexts(body).includes(`${marker}_CONTINUE`)) {
       if (!requestContainsToolOutput(body, `${marker}_complete`)) {
         return selectedToolCall(
@@ -56,6 +62,48 @@ export function createConversationEventModel({
       }
       return [assistantMessage(`${marker}_DONE`)]
     }
+    if (phase === 'timeout') {
+      const userText = modelRequestTexts(body, 'user')
+      const allText = modelRequestTexts(body)
+      const markerText = marker + '_EVENT_RECEIVED'
+      console.info('[desktop-e2e] timeout wake model input', {
+        hasTimeout: userText.includes('"eventType":"connection.wait_timeout"'),
+        hasFreshEvent: allText.includes(markerText),
+        hasFreshUserEvent: userText.includes(markerText),
+        hasRenewal: requestContainsToolOutput(body, marker + '_renew'),
+      })
+    }
+    if (
+      phase === 'timeout' &&
+      !modelRequestTexts(body, 'user').includes(`${marker}_EVENT_RECEIVED`) &&
+      modelRequestTexts(body, 'user').includes('"eventType":"connection.wait_timeout"')
+    ) {
+      const renewId = `${marker}_renew`
+      if (!requestContainsToolOutput(body, renewId)) {
+        return mcpToolRequestEvents(body, {
+          toolName: 'invoke_capability',
+          directToolName: 'mcp__wework_control__invoke_capability',
+          argumentsValue: {
+            name: 'subscribe_connection_events',
+            arguments: {
+              subscription_key: renewId,
+              source: sources[phase],
+              match: { '/topicId': 'release-document' },
+              continuation: `${marker} 检查发布文档变化。`,
+              wait_for_event: true,
+              timeout_seconds: 300,
+            },
+          },
+          searchCallId: `${renewId}_search`,
+          toolCallId: renewId,
+        }).events
+      }
+      const output = readMcpToolOutput(body, renewId)
+      const renewed = findEventFact(output, value => value.subscription)?.subscription
+      assert.equal(renewed?.subscription_key, renewId, output)
+      assert.equal(renewed.status, 'armed')
+      return [assistantMessage(`${marker}_RENEWED`)]
+    }
     if (modelRequestTexts(body).includes(`${marker}_EVENT_RECEIVED`)) {
       const eventInputs = body.input.filter(
         item =>
@@ -64,6 +112,9 @@ export function createConversationEventModel({
       const input = eventInputs.at(-1)
       assert.ok(input, 'The event must be delivered as a user message')
       const goalCompleted = requestContainsToolOutput(body, `${marker}_complete`)
+      if (phase === 'assigned_issue') {
+        assert.equal(eventInputs.length, 1, 'The Issue thread must receive one event message')
+      }
       if (phase === 'human') {
         assert.equal(eventInputs.length, 1, 'The input must contain exactly one event message')
         // The request after update_goal retains the same message ID in its history.
@@ -84,19 +135,26 @@ export function createConversationEventModel({
       )
       assert.equal(
         data.events[0].topicId,
-        preexistingChecks
+        prChecks || reviewFeedback
           ? PREEXISTING_CHECKS_TOPIC
           : workflowConflict
             ? WORKFLOW_CONFLICT_TOPIC
             : 'release-document',
         'Only the selected topic may wake the model'
       )
-      if (preexistingChecks) {
+      if (prChecks) {
         const { external } = data.events[0]
         assert.equal(external.eventType, 'tracked.status')
         assert.equal(external.payload.headRefOid, PREEXISTING_CHECKS_HEAD)
         assert.equal(external.payload.statusCheckRollup.state, 'FAILURE')
-        assert.ok(Date.parse(external.payload.failedAt) < Date.parse(data.sources[0].enabledAfter))
+        if (preexistingChecks)
+          assert.ok(
+            Date.parse(external.payload.failedAt) < Date.parse(data.sources[0].enabledAfter)
+          )
+      }
+      if (reviewFeedback) {
+        assert.equal(data.events[0].external.eventType, 'tracked.review_feedback')
+        assert.equal(data.events[0].external.payload.body, 'Review feedback')
       }
       if (phase === 'workflow') {
         assert.equal(data.events[0].external.payload.id, 44231414768)
@@ -111,13 +169,18 @@ export function createConversationEventModel({
         assert.equal(external.payload.head_sha, 'a'.repeat(40))
         assert.equal(external.url, 'https://github.com/org/repo/pull/17')
       }
-      if (['goal', 'human', 'resumed_goal'].includes(phase) && !goalCompleted) {
+      if (
+        ['goal', 'recovery', 'human', 'resumed_goal', 'timeout'].includes(phase) &&
+        !goalCompleted
+      ) {
         return selectedToolCall(
           `${marker}_complete`,
           selectTool(body, 'update_goal', { status: 'complete' })
         )
       }
       completed.add(phase)
+      if (phase === 'assigned_issue')
+        return [assistantMessage(`${marker}_DONE：已收到 PR 检查结果，在原会话继续处理。`)]
       return [assistantMessage(`${marker}_DONE：已收到文档变化，在原会话继续处理。`)]
     }
     if (
@@ -146,44 +209,60 @@ export function createConversationEventModel({
         {
           subscription_key: marker,
           source: sources[phase],
-          match: preexistingChecks
+          match: reviewFeedback
             ? {
-                '/eventType': 'git.event',
                 '/topicId': PREEXISTING_CHECKS_TOPIC,
-                '/external/eventType': 'tracked.status',
-                '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD,
-                '/external/payload/statusCheckRollup/state': 'FAILURE',
+                $any: [
+                  {
+                    '/external/eventType': 'tracked.status',
+                    '/external/payload/statusCheckRollup/state': 'SUCCESS',
+                    $not: { '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD },
+                  },
+                  { '/external/eventType': 'tracked.review_feedback' },
+                ],
               }
-            : {
-                '/eventType': workflowConflict ? 'git.event' : 'message.received',
-                '/topicId': workflowConflict ? WORKFLOW_CONFLICT_TOPIC : 'release-document',
-                ...(phase === 'workflow'
-                  ? {
-                      '/external/eventType': 'tracked.workflow_run',
-                      '/external/payload/id': 44231414768,
-                      '/external/payload/head_sha': 'a'.repeat(40),
-                      '/external/payload/status': 'completed',
-                      $any: [
-                        { '/external/payload/conclusion': 'success' },
-                        { '/external/payload/conclusion': 'failure' },
-                      ],
-                    }
-                  : workflowConflict
+            : prChecks
+              ? {
+                  '/eventType': 'git.event',
+                  '/topicId': PREEXISTING_CHECKS_TOPIC,
+                  '/external/eventType': 'tracked.status',
+                  '/external/payload/headRefOid': PREEXISTING_CHECKS_HEAD,
+                  '/external/payload/statusCheckRollup/state': 'FAILURE',
+                }
+              : {
+                  '/eventType': workflowConflict ? 'git.event' : 'message.received',
+                  '/topicId': workflowConflict ? WORKFLOW_CONFLICT_TOPIC : 'release-document',
+                  ...(workflowCompletion
                     ? {
+                        '/external/eventType': 'tracked.workflow_run',
                         '/external/payload/id': 44231414768,
                         '/external/payload/head_sha': 'a'.repeat(40),
+                        '/external/payload/status': 'completed',
                         $any: [
-                          {
-                            '/external/eventType': 'tracked.workflow_run',
-                            '/external/payload/status': 'completed',
-                          },
-                          { '/external/eventType': 'tracked.workflow_run_pr_conflict' },
+                          { '/external/payload/conclusion': 'success' },
+                          { '/external/payload/conclusion': 'failure' },
                         ],
                       }
-                    : {}),
-              },
-          continuation: `${marker} 文档有变化，请继续原任务。`,
+                    : workflowConflict
+                      ? {
+                          '/external/payload/id': 44231414768,
+                          '/external/payload/head_sha': 'a'.repeat(40),
+                          $any: [
+                            {
+                              '/external/eventType': 'tracked.workflow_run',
+                              '/external/payload/status': 'completed',
+                            },
+                            { '/external/eventType': 'tracked.workflow_run_pr_conflict' },
+                          ],
+                        }
+                      : {}),
+                },
+          continuation:
+            phase === 'assigned_issue'
+              ? `${marker} PR 检查结果有变化，请继续原任务。`
+              : `${marker} 文档有变化，请继续原任务。`,
           wait_for_event: usesGoal,
+          ...(phase === 'timeout' ? { timeout_seconds: 2 } : {}),
         },
       ],
     ]
@@ -252,9 +331,11 @@ export function createConversationEventModel({
             item.id ===
             (preexistingChecks
               ? 'preexisting-checks-record'
-              : phase === 'human'
-                ? 'long-archive-record'
-                : 'archive-record')
+              : phase === 'recovery'
+                ? 'recovery-record'
+                : ['human', 'workflow_replay'].includes(phase)
+                  ? 'long-archive-record'
+                  : 'archive-record')
         )
         assert.ok(sources[phase])
       }
@@ -273,6 +354,8 @@ export function createConversationEventModel({
         })
       )
     if (phase === 'human') onQuestion(readMcpToolOutput(body, `${marker}_question`))
+    if (phase === 'assigned_issue')
+      return [assistantMessage(`${marker}_WAITING：已订阅 PR 检查，事件到达后会自动继续。`)]
     return [assistantMessage(`${marker}_WAITING：已订阅发布文档变化，事件到达后会自动继续。`)]
   }
 

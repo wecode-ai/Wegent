@@ -14,7 +14,7 @@
 //! branch rebuilds the source's narrower dict from the same subtask/context
 //! primitives. Streaming uses the shared chat storage keys.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use brz_redis::Redis as _;
@@ -30,7 +30,7 @@ use wegent_task_views::task_detail_api::assembly::{
     build_task_detail, extract_display_prompt, sanitize_client_payload,
 };
 use wegent_task_views::task_detail_api::repository::{
-    ContextRow, accessible_task_ids, get_task_owner_for_caller, is_approved_member,
+    ContextRow, accessible_task_ids, get_task_owner_for_caller, is_approved_member, list_contexts,
     list_subtasks_by_task,
 };
 use wegent_task_views::task_detail_api::views::{context_brief, conversation_task_id};
@@ -394,17 +394,27 @@ async fn incremental_subtasks(
         .into_iter()
         .filter(|subtask| subtask.message_id > cursor)
         .collect();
-    let contexts = listing.contexts.unwrap_or_default();
+    let contexts = match listing.contexts {
+        Some(contexts) => contexts,
+        None => {
+            let ids = rows.iter().map(|subtask| subtask.id).collect::<Vec<_>>();
+            list_contexts(&state.mysql, &ids)
+                .await
+                .map_err(|error| error.to_string())?
+        }
+    };
     let accessible = accessible_conversation_tasks(state, user_id, &contexts).await?;
+    let mut contexts_by_subtask = HashMap::<_, Vec<_>>::new();
+    for context in contexts {
+        if conversation_task_id(&context).is_none_or(|id| accessible.contains(&id)) {
+            contexts_by_subtask
+                .entry(context.subtask_contexts_subtask_id)
+                .or_default()
+                .push(context);
+        }
+    }
     let mut output = Vec::with_capacity(rows.len());
     for subtask in rows {
-        let subtask_contexts: Vec<&ContextRow> = contexts
-            .iter()
-            .filter(|context| context.subtask_contexts_subtask_id == subtask.id)
-            .filter(|context| {
-                conversation_task_id(context).is_none_or(|task_id| accessible.contains(&task_id))
-            })
-            .collect();
         let mut document = Map::new();
         document.insert("id".into(), json!(subtask.id));
         document.insert("message_id".into(), json!(subtask.message_id));
@@ -430,7 +440,9 @@ async fn incremental_subtasks(
             "completed_at".into(),
             optional_isoformat(subtask.completed_at),
         );
-        let briefs = subtask_contexts
+        let briefs = contexts_by_subtask
+            .remove(&subtask.id)
+            .unwrap_or_default()
             .iter()
             .map(|context| {
                 let brief = context_brief(context)?;

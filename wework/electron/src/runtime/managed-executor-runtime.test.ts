@@ -1,5 +1,6 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer, type Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -12,6 +13,7 @@ import {
   waitForEndpointAuthentication,
 } from './managed-executor-runtime.js'
 import { temporaryDirectory } from './test-helpers.js'
+import type { RuntimeSupervisor } from './runtime-supervisor.js'
 
 describe('managed executor runtime', () => {
   test.each([false, true])(
@@ -52,39 +54,6 @@ describe('managed executor runtime', () => {
       }
     }
   )
-  test('keeps the runtime available after credential import fails and can import after repair', async () => {
-    const directory = await temporaryDirectory('managed-auth-unavailable-')
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const native = join(directory.path, 'native')
-      const managed = join(directory.path, 'managed')
-      await mkdir(native)
-      const credential = 'synthetic-credential-never-log-or-delete'
-      await writeFile(join(native, 'auth.json'), credential)
-      await writeFile(managed, 'preserve-existing-file')
-      const options = {
-        dataDirectory: directory.path,
-        environment: {
-          VITE_WEWORK_E2E: 'true',
-          WEWORK_E2E_NATIVE_CODEX_HOME: native,
-          WEGENT_CODEX_HOME: managed,
-          WEGENT_EXECUTOR_HOME: directory.path,
-        },
-      }
-      expect(prepareManagedExecutorEnvironment(options).CODEX_HOME).toBe(managed)
-      expect(warning).toHaveBeenCalledOnce()
-      expect(JSON.stringify(warning.mock.calls)).not.toContain(credential)
-      expect(await readFile(managed, 'utf8')).toBe('preserve-existing-file')
-      expect(await readFile(join(native, 'auth.json'), 'utf8')).toBe(credential)
-      await rm(managed)
-      prepareManagedExecutorEnvironment(options)
-      expect(await readFile(join(managed, 'auth.json'), 'utf8')).toBe(credential)
-    } finally {
-      warning.mockRestore()
-      await directory.remove()
-    }
-  })
-
   test('allows Python provisioning before auth operations without extending ordinary requests', () => {
     for (const method of [
       'executor.plugin_auth.migrate',
@@ -97,35 +66,6 @@ describe('managed executor runtime', () => {
     }
     expect(executorRequestTimeoutMs('executor.plugins.local_sync')).toBe(305_000)
     expect(executorRequestTimeoutMs('executor.health')).toBe(75_000)
-  })
-
-  test('binds verification ownership to the native-created auth entry without exposing auth', async () => {
-    const directory = await temporaryDirectory('managed-auth-ownership-')
-    try {
-      const native = join(directory.path, 'native')
-      const managed = join(directory.path, 'managed')
-      await mkdir(native, { recursive: true })
-      await writeFile(join(native, 'auth.json'), 'synthetic-account-not-marker-data')
-      prepareManagedExecutorEnvironment({
-        dataDirectory: directory.path,
-        environment: {
-          VITE_WEWORK_E2E: 'true',
-          WEWORK_E2E_NATIVE_CODEX_HOME: native,
-          WEGENT_CODEX_HOME: managed,
-          WEGENT_EXECUTOR_HOME: directory.path,
-          WEWORK_AI_VERIFY_AUTH_OWNER: 'synthetic-session-owner',
-        },
-      })
-      const text = await readFile(join(managed, '.wework-managed-auth'), 'utf8')
-      const marker = JSON.parse(text)
-      expect(marker.version).toBe(1)
-      expect(marker.ownerId).toBe('synthetic-session-owner')
-      expect(marker.auth.kind).toBe(process.platform === 'win32' ? 'file' : 'symlink')
-      expect(marker.auth.ino).toMatch(/^\d+$/)
-      expect(text).not.toContain('synthetic-account-not-marker-data')
-    } finally {
-      await directory.remove()
-    }
   })
 
   test('reuses the existing executor home by default', () => {
@@ -185,7 +125,7 @@ describe('managed executor runtime', () => {
     ).toBe('/absolute/executor.log')
   })
 
-  test('isolates Codex home and imports auth from the configured user home', async () => {
+  test('isolates Codex home without importing native auth', async () => {
     const directory = await temporaryDirectory('managed-executor-environment-')
     const nativeCodexHome = join(directory.path, 'native-codex')
     const managedCodexHome = join(directory.path, 'managed-codex')
@@ -206,7 +146,9 @@ describe('managed executor runtime', () => {
     expect(environment.CODEX_HOME).toBe(managedCodexHome)
     expect(environment.WEGENT_CODEX_HOME).toBe(managedCodexHome)
     expect(environment.WEGENT_NATIVE_CODEX_HOME).toBe(nativeCodexHome)
-    expect(await readFile(join(managedCodexHome, 'auth.json'), 'utf8')).toBe('{"auth":"native"}\n')
+    await expect(readFile(join(managedCodexHome, 'auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
     await directory.remove()
   })
 
@@ -253,50 +195,6 @@ describe('managed executor runtime', () => {
     expect(
       prepareManagedExecutorEnvironment({ ...options, environment }).WEGENT_NATIVE_CODEX_HOME
     ).toBe(nativeCodexHome)
-    await directory.remove()
-  })
-
-  test('removes an existing native Codex auth link when the subscription is off', async () => {
-    const directory = await temporaryDirectory('managed-executor-disabled-')
-    const nativeCodexHome = join(directory.path, 'native-codex')
-    const managedCodexHome = join(directory.path, 'managed-codex')
-    const nativeAuth = join(nativeCodexHome, 'auth.json')
-    const managedAuth = join(managedCodexHome, 'auth.json')
-    await mkdir(nativeCodexHome, { recursive: true })
-    await writeFile(nativeAuth, '{"auth":"native"}\n')
-    await mkdir(managedCodexHome, { recursive: true })
-    // Simulate a previously-enabled state by creating the symlink ourselves.
-    if (process.platform === 'win32') {
-      await writeFile(managedAuth, '{"auth":"native"}\n')
-    } else {
-      await import('node:fs/promises').then(({ symlink }) =>
-        symlink(nativeAuth, managedAuth, 'file')
-      )
-    }
-    await writeFile(join(managedCodexHome, '.wework-managed-auth'), '')
-
-    prepareManagedExecutorEnvironment({
-      dataDirectory: join(directory.path, 'data'),
-      environment: {
-        VITE_WEWORK_E2E: 'true',
-        WEWORK_E2E_NATIVE_CODEX_HOME: nativeCodexHome,
-        WEGENT_CODEX_HOME: managedCodexHome,
-        WEGENT_EXECUTOR_HOME: join(directory.path, 'executor'),
-        WEWORK_CODEX_SUBSCRIPTION_ENABLED: 'false',
-      },
-    })
-
-    await expect(readFile(managedAuth, 'utf8')).rejects.toMatchObject({
-      code: 'ENOENT',
-    })
-    expect(
-      await import('node:fs/promises').then(({ stat }) =>
-        stat(join(managedCodexHome, '.wework-managed-auth')).then(
-          () => true,
-          () => false
-        )
-      )
-    ).toBe(false)
     await directory.remove()
   })
 
@@ -367,6 +265,44 @@ describe('managed executor runtime', () => {
     }
   })
 
+  test('retries a readiness probe whose connection never acknowledges authentication', async () => {
+    const directory = await temporaryDirectory('managed-endpoint-silent-')
+    const endpoint =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\managed-silent-${process.pid}-${Date.now()}`
+        : join(directory.path, 'executor.sock')
+    const sockets = new Set<Socket>()
+    let connections = 0
+    let firstProbeClosed = false
+    const server = createServer(socket => {
+      const attempt = ++connections
+      sockets.add(socket)
+      socket.once('close', () => {
+        sockets.delete(socket)
+        if (attempt === 1) firstProbeClosed = true
+      })
+      socket.once('data', () => {
+        if (attempt === 1) return
+        socket.end('{"type":"authenticated","ok":true,"protocol_version":1}\n')
+      })
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(endpoint, resolve)
+      })
+      await expect(
+        waitForEndpointAuthentication(endpoint, 'test-token', AbortSignal.timeout(6_000))
+      ).resolves.toBeUndefined()
+      expect(connections).toBe(2)
+      await expect.poll(() => firstProbeClosed).toBe(true)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await directory.remove()
+    }
+  }, 10_000)
+
   test('reports the last endpoint error when readiness times out', async () => {
     const directory = await temporaryDirectory('managed-endpoint-timeout-')
     const endpoint =
@@ -425,12 +361,18 @@ describe('managed executor runtime', () => {
     let directory: Awaited<ReturnType<typeof temporaryDirectory>>
     let ownerConnectionsPath: string
     let identityPath: string
+    let pauseOwnerPath: string
     let runtime: ManagedExecutorRuntime
+    let expectsUnconfirmedExit: boolean
+    let restartedCount = 0
 
     beforeEach(async () => {
+      expectsUnconfirmedExit = false
+      restartedCount = 0
       directory = await temporaryDirectory('managed-executor-restart-')
       ownerConnectionsPath = join(directory.path, 'owner-connections')
       identityPath = join(directory.path, 'executor-identity.json')
+      pauseOwnerPath = join(directory.path, 'pause-owner')
       runtime = new ManagedExecutorRuntime({
         command: process.execPath,
         args: [
@@ -442,6 +384,7 @@ describe('managed executor runtime', () => {
           const endpoint = process.env.WEGENT_APP_IPC_ENDPOINT
           const ownerConnectionsPath = process.argv[1]
           const identityPath = process.argv[2]
+          const pauseOwnerPath = process.argv[3]
           fs.writeFileSync(identityPath, JSON.stringify({
             deviceId: process.env.WEGENT_APP_IPC_DEVICE_ID,
             registrationDeviceId: process.env.DEVICE_ID,
@@ -461,6 +404,8 @@ describe('managed executor runtime', () => {
                 message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN
               if (message.token === process.env.WEGENT_APP_IPC_OWNER_TOKEN) {
                 fs.appendFileSync(ownerConnectionsPath, 'connected\\n')
+                if (fs.existsSync(pauseOwnerPath)) return
+                socket.once('close', () => process.exit(0))
               }
               socket.write(JSON.stringify({
                 type: 'authenticated',
@@ -472,6 +417,7 @@ describe('managed executor runtime', () => {
         `,
           ownerConnectionsPath,
           identityPath,
+          pauseOwnerPath,
         ],
         environment: {
           ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
@@ -484,6 +430,9 @@ describe('managed executor runtime', () => {
         logDirectory: join(directory.path, 'logs'),
         deviceId: 'test-device',
         deviceName: 'Test Device',
+        onRestarted: () => {
+          restartedCount += 1
+        },
       })
 
       await runtime.start()
@@ -492,7 +441,9 @@ describe('managed executor runtime', () => {
     afterEach(async () => {
       // Cleanup must run even when startup or the recovery assertion times out.
       try {
-        await runtime?.stop()
+        if (expectsUnconfirmedExit) {
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+        } else await runtime?.stop()
       } finally {
         await directory?.remove()
       }
@@ -510,6 +461,8 @@ describe('managed executor runtime', () => {
 
       const firstPid = runtime.pid()
       expect(firstPid).not.toBeNull()
+      expect(restartedCount).toBe(0)
+      expectsUnconfirmedExit = process.platform === 'win32'
       process.kill(firstPid!, 'SIGKILL')
 
       await expect
@@ -519,7 +472,237 @@ describe('managed executor runtime', () => {
           { timeout: 5_000 }
         )
         .toBe(2)
+      await expect.poll(() => restartedCount, { timeout: 5_000 }).toBe(1)
     })
+
+    test('stops a restarted executor while owner authentication is still pending', async () => {
+      await writeFile(pauseOwnerPath, '')
+      expectsUnconfirmedExit = process.platform === 'win32'
+      process.kill(runtime.pid()!, 'SIGKILL')
+      await expect
+        .poll(
+          async () =>
+            (await readFile(ownerConnectionsPath, 'utf8')).split('\n').filter(Boolean).length,
+          { timeout: 5_000 }
+        )
+        .toBe(2)
+
+      if (expectsUnconfirmedExit) {
+        await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+      } else await expect(runtime.stop()).resolves.toBeUndefined()
+      expect(runtime.pid()).toBeNull()
+    })
+
+    test.each([false, true])(
+      'retains an abnormal owned Windows exit as unconfirmed after the socket is cleared, restarted: %s',
+      async restarted => {
+        const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+        const exited = once(supervisor, 'exit')
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+        Object.defineProperty(process, 'platform', { value: 'win32' })
+        try {
+          process.kill(runtime.pid()!, 'SIGKILL')
+          await exited
+          expect(runtime.pid()).toBeNull()
+          expectsUnconfirmedExit = true
+          if (restarted) {
+            await expect
+              .poll(
+                async () =>
+                  (await readFile(ownerConnectionsPath, 'utf8')).split('\n').filter(Boolean).length,
+                { timeout: 5_000 }
+              )
+              .toBe(2)
+            await expect
+              .poll(() => supervisor.state(), {
+                timeout: 2_000,
+                message: 'The replacement executor must finish its owner handshake',
+              })
+              .toBe('ready')
+          }
+
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+          await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+        } finally {
+          Object.defineProperty(process, 'platform', platform)
+        }
+      }
+    )
+
+    test('accepts a confirmed zero Windows exit after the owner stream closes', async () => {
+      const managed = runtime as unknown as {
+        process: RuntimeSupervisor
+        ownerSocket: { destroy: () => void }
+      }
+      const exited = once(managed.process, 'exit')
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        managed.ownerSocket.destroy()
+        const [code, signal] = await exited
+        expect([code, signal]).toEqual([0, null])
+        await expect(runtime.stop()).resolves.toBeUndefined()
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+      }
+    })
+
+    test('recovers a timed-out stop only after the exact graceful child exits zero', async () => {
+      const managed = runtime as unknown as {
+        process: RuntimeSupervisor
+        ownerSocket: { destroy: () => void }
+      }
+      const exactChild = managed.process.current()!
+      const owner = managed.ownerSocket
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const stop = vi
+        .spyOn(managed.process, 'stop')
+        .mockRejectedValueOnce(new Error('synthetic shutdown timeout'))
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        expect(exactChild.exitCode).toBeNull()
+        await expect(runtime.stop()).rejects.toThrow('synthetic shutdown timeout')
+        stop.mockRestore()
+        await managed.process.stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+        expect(exactChild.exitCode).toBe(0)
+
+        await expect(runtime.stop()).resolves.toBeUndefined()
+      } finally {
+        stop.mockRestore()
+        Object.defineProperty(process, 'platform', platform)
+        if (managed.process.current()) {
+          await managed.process
+            .stop({ request: () => owner.destroy(), timeoutMs: 2_000 })
+            .catch(() => {})
+        }
+      }
+    })
+  })
+
+  test('rejects shutdown after an actual Windows root exits before owner authentication', async () => {
+    const directory = await temporaryDirectory('managed-before-owner-')
+    const writerPidPath = join(directory.path, 'writer.pid')
+    const writerFile = join(directory.path, 'writer.data')
+    const runtime = new ManagedExecutorRuntime({
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const { spawn } = require('node:child_process')
+        spawn(process.execPath, ['-e',
+          'const fs = require("node:fs"); const held = fs.openSync(process.argv[2], "w"); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => fs.fsyncSync(held), 1000)',
+          process.argv[1], process.argv[2]], { stdio: 'ignore', windowsHide: true })
+        setInterval(() => {}, 1000)
+        `,
+        writerPidPath,
+        writerFile,
+      ],
+      environment: {
+        ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE,
+        VITE_WEWORK_E2E: 'true',
+        WEGENT_EXECUTOR_HOME: join(directory.path, 'executor-home'),
+      },
+      dataDirectory: join(directory.path, 'data'),
+      logDirectory: join(directory.path, 'logs'),
+      deviceId: 'early-writer-test',
+      deviceName: 'Early Writer Test',
+    })
+    const startup = runtime.start().then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    let writerPid: number | undefined
+    let primaryFailure: { error: unknown } | undefined
+    const cleanupErrors: unknown[] = []
+    try {
+      await expect
+        .poll(
+          async () => {
+            try {
+              writerPid = Number(await readFile(writerPidPath, 'utf8'))
+              return writerPid > 0
+            } catch {
+              return false
+            }
+          },
+          { timeout: 3_000 }
+        )
+        .toBe(true)
+      const supervisor = (runtime as unknown as { process: RuntimeSupervisor }).process
+      const exited = once(supervisor, 'exit', { signal: AbortSignal.timeout(2_000) })
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+
+      process.kill(runtime.pid()!, 'SIGKILL')
+      await exited.catch(() => {
+        throw new Error('The managed root did not exit before owner authentication within 2s')
+      })
+      expect(await startup).toBeInstanceOf(Error)
+      expect(process.kill(writerPid!, 0)).toBe(true)
+
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+      await expect(runtime.stop()).rejects.toThrow('shutdown was not confirmed')
+    } catch (error) {
+      primaryFailure = { error }
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop().catch(() => {})
+      if (writerPid) {
+        try {
+          process.kill(writerPid, 'SIGKILL')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') cleanupErrors.push(error)
+        }
+      }
+    }
+    if (writerPid) {
+      await expect
+        .poll(
+          () => {
+            try {
+              process.kill(writerPid!, 0)
+              return true
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+              return false
+            }
+          },
+          { timeout: 2_000, message: 'The native writer must exit during fixture cleanup' }
+        )
+        .toBe(false)
+        .catch(error => {
+          cleanupErrors.push(error)
+        })
+    }
+    await directory.remove().catch(error => {
+      cleanupErrors.push(error)
+    })
+    if (primaryFailure) throw primaryFailure.error
+    expect(cleanupErrors).toEqual([])
+  })
+
+  test('allows shutdown when the Windows executable never spawned', async () => {
+    const directory = await temporaryDirectory('managed-no-process-')
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const runtime = new ManagedExecutorRuntime({
+      command: join(directory.path, 'missing-executor'),
+      args: [],
+      environment: { VITE_WEWORK_E2E: 'true' },
+      dataDirectory: directory.path,
+      logDirectory: directory.path,
+      deviceId: 'missing-process-test',
+      deviceName: 'Missing Process Test',
+    })
+    try {
+      await expect(runtime.start()).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(runtime.stop()).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      await runtime.stop()
+      await directory.remove()
+    }
   })
 
   test('sends authenticated executor requests without a renderer transport', async () => {

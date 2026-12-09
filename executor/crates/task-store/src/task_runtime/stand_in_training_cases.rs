@@ -117,17 +117,18 @@ pub(in super::super) fn local_issue_visible(
     role: &Value,
     source: &Value,
 ) -> Result<bool, TaskRuntimeError> {
-    let tags = role["collaboration"]["tags"]
-        .as_array()
-        .map(|v| json!(v))
-        .unwrap_or_else(|| json!([]));
+    let tags = super::super::personal_stand_in::collaboration_project_tags(
+        role,
+        source["projectId"].as_str().unwrap_or_default(),
+        "local",
+    );
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM loop_items issue JOIN loop_items project ON project.id=issue.cloud_project_id
            WHERE issue.id=?1 AND issue.resource_type='task' AND issue.deleted_at IS NULL
              AND project.id=?2 AND project.resource_type='project' AND project.deleted_at IS NULL
              AND (json_array_length(?3)=0 OR EXISTS(
                  SELECT 1 FROM json_each(?3) wanted JOIN json_each(issue.metadata,'$.tags') tag ON wanted.value=tag.value)))",
-        params![source["id"].as_str(),source["projectId"].as_str(),tags.to_string()], |row| row.get(0))?)
+        params![source["id"].as_str(),source["projectId"].as_str(),tags.as_array().map_or_else(|| "[]".into(), |_| tags.to_string())], |row| row.get(0))?)
 }
 
 impl LocalTaskStore {
@@ -182,7 +183,7 @@ pub(in super::super) fn training_cases_on(
     device: &str,
     role_id: &str,
     evidence: Option<&Value>,
-) -> Result<Vec<Value>, TaskRuntimeError> {
+) -> Result<(Vec<Value>, bool), TaskRuntimeError> {
     let settings = read_personal(connection, user, device)?;
     let role = stand_in_identities(&settings).into_iter().find(|role| {
         role["id"] == role_id
@@ -191,10 +192,15 @@ pub(in super::super) fn training_cases_on(
             && role["selfLearningEnabled"] == true
     });
     let Some(role) = role.filter(|_| settings["lifecycle"]["status"].is_null()) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     let sql = if evidence.is_some() {
-        "SELECT metadata FROM loop_items WHERE id IN (SELECT json_extract(value,'$.id') FROM json_each(?3)) AND resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.evidence.trainingCase.roleId')=?2 ORDER BY updated_at DESC,id"
+        // The supplied evidence is small and has unique IDs. Start from those
+        // IDs so revalidating a replay never scans the user's other memories.
+        "SELECT m.metadata FROM json_each(?3) e CROSS JOIN loop_items m
+         WHERE m.id=json_extract(e.value,'$.id') AND m.resource_type='stand_in_memory'
+         AND json_extract(m.metadata,'$.userId')=?1 AND json_extract(m.metadata,'$.evidence.trainingCase.roleId')=?2
+         ORDER BY m.updated_at DESC,m.id"
     } else {
         "SELECT metadata FROM loop_items WHERE resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.evidence.trainingCase.roleId')=?2 ORDER BY updated_at DESC,id"
     };
@@ -204,17 +210,31 @@ pub(in super::super) fn training_cases_on(
         None => query.query(params![user, role_id])?,
     };
     let mut cases = Vec::new();
+    let mut depends_on_local_issues = false;
     while let Some(row) = rows.next()? {
         let memory: Value = serde_json::from_str(&row.get::<_, String>(0)?)
             .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
         let case = &memory["evidence"]["trainingCase"];
-        if case["kind"] != "observation" && case_visible(connection, &role, &memory) {
-            cases.push(json!({"id":memory["id"],"version":memory["version"],"lesson":memory["content"],
+        if case["kind"] == "observation" {
+            continue;
+        }
+        // Include currently hidden cases: a local issue can become visible again.
+        let source = &case_binding(&memory)["source"];
+        depends_on_local_issues |= source["profile"] == "local"
+            && source["providerId"] == super::super::personal_stand_in::ISSUE_COMMENTS_PROVIDER;
+        if case_visible(connection, &role, &memory) {
+            let lesson = if case["evidenceOnly"] == true {
+                &Value::Null
+            } else {
+                &memory["content"]
+            };
+            cases.push(json!({"id":memory["id"],"version":memory["version"],"lesson":lesson,
+                "createdAt":memory["createdAt"],"replayed":memory["ghostReplayDevice"] == device && memory["ghostReplayVersion"] == memory["version"],
                 "scope":memory["scope"],"group":case["group"],"scene":case["scene"],"expected":case["expected"],
                 "kind":case["kind"],"actual":case["actual"],"expectedAuthor":case["expectedAuthor"]}));
         }
     }
-    Ok(cases)
+    Ok((cases, depends_on_local_issues))
 }
 
 pub(super) fn management_rows(
@@ -282,7 +302,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<Value>, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction()?;
-        training_cases_on(&transaction, user, device, role_id, None)
+        Ok(training_cases_on(&transaction, user, device, role_id, None)?.0)
     }
 }
 

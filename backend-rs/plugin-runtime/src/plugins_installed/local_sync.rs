@@ -3,7 +3,7 @@ use super::{
     desired_capabilities::{build_local_plugins, capability_snapshot, restrict_local_plugin},
     write_coordination::{coordination_error, http_error},
 };
-use crate::{PluginState, auth::SessionUser, http_compat::FastApiError};
+use crate::{PluginState, auth::RuntimeAccount, http_compat::FastApiError};
 use brz_http_server::StatusCode;
 use brz_mysql::{
     FromMysqlRow, MysqlError, MysqlIsolationLevel, MysqlResult, MysqlTransaction,
@@ -79,9 +79,12 @@ fn map_error(error: MysqlError) -> FastApiError {
 #[brz_http_server::post("/api/plugins/local-sync")]
 async fn local_sync(
     #[inject(state)] state: &PluginState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: SyncRequest,
 ) -> Result<Value, FastApiError> {
+    if user.via_device_key && !body.probe_only {
+        return Err(FastApiError::unauthorized("Could not validate credentials"));
+    }
     validate(body.protocol_version, &body.instance_id)?;
     if body.installed_plugin_id.is_some_and(|id| id <= 0) {
         return Err(FastApiError::detail(
@@ -100,16 +103,16 @@ async fn local_sync(
             json!({"enabled":enabled(),"protocolVersion":1,"contractRevision":3,"accountId":i64::from(user.id),"supports":["install","update","uninstall","reconcile"]}),
         );
     }
+    let user_id = i64::from(user.id);
     let mysql = state.mysql.clone();
     let redis = state.redis.clone();
     super::write_coordination::complete_plugin_write(async move {
-        super::plugin_sync_protocol::ensure_sync_state(&mysql, redis.as_ref(), i64::from(user.id))
-            .await?;
+        super::plugin_sync_protocol::ensure_sync_state(&mysql, redis.as_ref(), user_id).await?;
         super::plugin_sync_protocol::retry_sync_write(|| {
             mysql.with_transaction_options(
                 MysqlTransactionOptions::default()
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-                async |tx| local_plan(tx, i64::from(user.id), &body).await,
+                async |tx| local_plan(tx, user_id, &body).await,
             )
         })
         .await

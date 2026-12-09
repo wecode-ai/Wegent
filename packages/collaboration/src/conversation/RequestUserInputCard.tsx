@@ -351,6 +351,7 @@ function RequestUserInputForm({
     question: ReturnType<typeof normalizeQuestions>[number],
     option: RequestUserInputOption
   ) => {
+    if (isDisabled || !onSubmit) return
     const nextAnswers = {
       ...selectedAnswers,
       [question.id]: option.value ?? '',
@@ -515,7 +516,7 @@ function RequestUserInputForm({
                           key={`${question.id}-${option.label}-${index}`}
                           type="button"
                           data-testid={`request-user-input-option-${question.id}-${index}`}
-                          disabled={isDisabled}
+                          disabled={isDisabled || !onSubmit}
                           onClick={() => selectOption(question, option)}
                           className={cn(
                             'flex min-w-0 items-start gap-2.5 px-2.5 py-1.5 text-left transition-colors',
@@ -523,7 +524,7 @@ function RequestUserInputForm({
                               ? 'min-h-11 rounded-md border border-border md:min-h-7'
                               : 'min-h-9 w-full rounded-xl',
                             isSelected ? 'bg-muted' : 'hover:bg-muted/70',
-                            isDisabled && 'cursor-not-allowed opacity-60'
+                            (isDisabled || !onSubmit) && 'cursor-not-allowed opacity-60'
                           )}
                         >
                           {!compact && (
@@ -565,7 +566,7 @@ function RequestUserInputForm({
                       questionId={question.id}
                       labelId={`${formId}-${questionIndex}`}
                       value={customAnswers[question.id] ?? draftAnswers?.[question.id] ?? ''}
-                      disabled={isDisabled}
+                      disabled={isDisabled || !onSubmit}
                       services={composerServices}
                       initialAttachments={answerAttachments[question.id]}
                       onChange={value => {
@@ -678,7 +679,9 @@ export function RequestUserInputSummary({ payload }: { payload: RequestUserInput
       <div className="ml-5 flex min-w-0 flex-col gap-1.5">
         {rows.map(row => (
           <div key={row.id} className="min-w-0">
-            <div className="font-medium text-text-secondary">{row.question}</div>
+            <div className="whitespace-pre-wrap break-words font-medium text-text-secondary">
+              {row.question}
+            </div>
             {row.answer ? (
               <div className="mt-0.5 whitespace-pre-wrap text-text-muted">{row.answer}</div>
             ) : null}
@@ -708,11 +711,73 @@ function highlightRm(commandText: string) {
   )
 }
 
+function nativeToolApprovalText(
+  payload: RequestUserInputPayload,
+  question: RequestUserInputQuestion
+) {
+  const { toolName, toolArguments } = payload
+  if (
+    !toolName ||
+    !toolArguments ||
+    typeof toolArguments !== 'object' ||
+    Array.isArray(toolArguments) ||
+    payload.serverName ||
+    question.header !== toolName ||
+    !question.question?.startsWith(toolName + '\n')
+  )
+    return question
+
+  let detail = ''
+  if (toolName === 'Bash' && typeof toolArguments.command === 'string') {
+    const { command, ...other } = toolArguments
+    // Keep every execution option visible alongside the exact command being approved.
+    detail = [
+      command,
+      ...Object.entries(other).map(
+        ([key, value]) => key + ': ' + (typeof value === 'string' ? value : JSON.stringify(value))
+      ),
+    ].join('\n')
+  } else if (Object.keys(toolArguments).length > 0) {
+    detail = JSON.stringify(toolArguments, null, 2)
+  }
+  return { ...question, header: undefined, question: detail ? toolName + '\n' + detail : toolName }
+}
+
 function localizeApprovalQuestions(
   payload: RequestUserInputPayload,
   t: ReturnType<typeof useConversationTranslation>['t']
 ): RequestUserInputQuestion[] | undefined {
   const interactionKind = payload.interactionKind ?? payload.interaction_kind
+  const question = payload.questions?.[0]
+  if (
+    interactionKind === 'mcp_form' &&
+    payload.questions?.length === 1 &&
+    question?.id === '__mcp_approval'
+  ) {
+    return [
+      {
+        ...nativeToolApprovalText(payload, question),
+        options: question.options?.map(option => {
+          if (option.label !== 'Allow' && option.label !== 'Decline') return option
+          const allow = option.label === 'Allow'
+          return {
+            ...option,
+            value: option.value ?? option.label,
+            label: t(
+              allow
+                ? 'request_user_input.approval_allow_once'
+                : 'request_user_input.approval_decline'
+            ),
+            description: t(
+              allow
+                ? 'request_user_input.approval_allow_once_description'
+                : 'request_user_input.approval_decline_tool_description'
+            ),
+          }
+        }),
+      },
+    ]
+  }
   if (interactionKind !== 'approval') return payload.questions
 
   const { detail, key: questionKey } = requestUserInputApprovalDescription(payload)

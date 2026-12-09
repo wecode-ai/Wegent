@@ -8,13 +8,34 @@
  * - real local executors registered as Wework app and traditional devices for WebSocket tasks
  */
 
-import { APIRequestContext, Page, expect, test, type Route } from '@playwright/test'
+import {
+  APIRequestContext,
+  Page,
+  expect,
+  test,
+  type Route,
+  type WebSocketRoute,
+} from '@playwright/test'
 import { spawnSync } from 'node:child_process'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { createAuthenticatedSocketClient } from '../../../../packages/chat-core/src/socket/authenticatedSocketClient'
+import {
+  sharedCapability,
+  botMcpReceipt,
+  coordinateAuditPath,
+  verifyCoordinateAudit,
+  sharedBotGrants,
+  sharedCodexProbe,
+} from '../../utils/standalone-bot-capabilities'
+import {
+  deleteBotCapabilityFixtures,
+  createGroupBotCapability,
+  groupBotProbe,
+  verifyGroupBotProbe,
+} from '../../utils/group-bot-capabilities'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
-import { ApiClient, createApiClient } from '../../utils/api-client'
+import { createApiClient } from '../../utils/api-client'
 import { startLocalCodexDevice } from '../../utils/artifact-device-fixture'
 import { createGitHttpFixture } from '../../utils/device-git-http-fixture'
 import {
@@ -30,6 +51,7 @@ import {
   inspectExecutorSessionProof,
   prepareIsolatedDatabaseState,
   removeExecutorSessionProof,
+  runIsolatedDatabasePython,
 } from '../../utils/isolated-database-state'
 
 const API_BASE_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -77,6 +99,7 @@ type RuntimeCheckResponse = {
 }
 
 type CapturedModelRequest = {
+  headers: Record<string, string>
   url: string
   body: unknown
 }
@@ -137,7 +160,6 @@ function canAcquireHomeLock(lock: string): boolean {
 test.describe.configure({ mode: 'serial', timeout: 180_000 })
 
 test.describe('Agent conversation regression', () => {
-  let apiClient: ApiClient
   let token = ''
   let chatShellTeam: CreatedTeam
   let inheritedClaudeTeam: CreatedTeam
@@ -156,7 +178,7 @@ test.describe('Agent conversation regression', () => {
 
   test.beforeAll(async ({ request }) => {
     await test.step('Prepare isolated database dependencies', prepareIsolatedDatabaseState)
-    apiClient = createApiClient(request)
+    const apiClient = createApiClient(request)
     const loginResponse = await apiClient.login(ADMIN_USER.username, ADMIN_USER.password)
     token = loginResponse.data?.access_token || ''
     expect(token, 'Admin login should return an access token').toBeTruthy()
@@ -209,6 +231,211 @@ test.describe('Agent conversation regression', () => {
     const secondRequest = await waitForCapturedModelRequest(request, followUpPrompt)
     expect(extractText(secondRequest.body)).toContain(contextToken)
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
+  })
+
+  test('preserves fork history and its scroll anchor across pagination and reconnect', async ({
+    page,
+    request,
+  }) => {
+    const title = `${TEST_PREFIX}-history`
+    const seedHistory = (taskId: number, segment: string, count: number) =>
+      runIsolatedDatabasePython('tests/e2e/seed_task_history.py', {
+        task_id: taskId,
+        team_id: chatShellTeam.id,
+        title,
+        marker_prefix: `${title} ${segment}`,
+        count,
+      })
+    const sourceId = await seedMentionTask(request, { title, prompt: 'Start the conversation' })
+    await waitForBackendTerminal(request, sourceId)
+    await seedHistory(sourceId, 'source', 52)
+    const fork = await request.post(`${API_BASE_URL}/api/tasks/${sourceId}/fork`, {
+      headers: authHeaders(),
+      data: { target: { type: 'managed' } },
+    })
+    expect(fork.ok(), await fork.text()).toBe(true)
+    const { task_id: taskId } = (await fork.json()) as { task_id: number }
+    createdTaskIds.add(taskId)
+    await seedHistory(taskId, 'fork', 120)
+
+    let socket: WebSocketRoute | undefined
+    const reconnectGate: { offlineHistory?: Promise<string> } = {}
+    await page.routeWebSocket(/\/socket\.io\/.*transport=websocket/, async route => {
+      // Hold the upstream handshake until the offline writes have committed.
+      await reconnectGate.offlineHistory
+      route.connectToServer()
+      socket = route
+    })
+
+    await openTaskPage(page, `/chat?taskId=${taskId}`, chatShellTeam.id, 'chat')
+    const messages = page.getByTestId('messages-container').locator('[data-message-type]')
+    const loadOlder = page.getByTestId('load-older-task-messages')
+    await expect(messages, 'Initial fork history window').toHaveCount(100, { timeout: 15_000 })
+    const anchor = messages.filter({ hasText: `${title} fork message 020` })
+    await expect(messages.first()).toContainText(`${title} fork message 020`)
+    await loadOlder.scrollIntoViewIfNeeded()
+    const anchorTop = await anchor.evaluate(element => element.getBoundingClientRect().top)
+
+    const loadHistoryPage = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          response => {
+            const url = new URL(response.url())
+            return (
+              url.pathname === '/api/subtasks' &&
+              url.searchParams.get('task_id') === String(taskId) &&
+              url.searchParams.has('before_subtask_id')
+            )
+          },
+          { timeout: 10_000 }
+        ),
+        loadOlder.click(),
+      ])
+      expect(response.ok(), await response.text()).toBe(true)
+      return response
+    }
+    const firstPage = await loadHistoryPage()
+    const { items } = (await firstPage.json()) as {
+      items: Array<{ id: number; message_id: number; created_at: string; inherited: boolean }>
+    }
+    expect(items.map(item => item.inherited)).toEqual([
+      ...Array<boolean>(30).fill(true),
+      ...Array<boolean>(20).fill(false),
+    ])
+    await expect(messages, 'Loaded page crosses the fork boundary').toHaveCount(150)
+    await expect(messages.nth(29)).toContainText(`${title} source message 051`)
+    await expect(messages.nth(30)).toContainText(`${title} fork message 000`)
+    await expect
+      .poll(
+        async () =>
+          Math.abs(
+            (await anchor.evaluate(element => element.getBoundingClientRect().top)) - anchorTop
+          ),
+        {
+          message: 'Prepending a fork history page must preserve the visible anchor',
+          timeout: 3_000,
+        }
+      )
+      .toBeLessThanOrEqual(2)
+
+    await expect.poll(() => Boolean(socket), { message: 'Open the real chat socket' }).toBe(true)
+    const previousSocket = socket!
+    reconnectGate.offlineHistory = previousSocket
+      .close({ code: 1012 })
+      .then(() => seedHistory(taskId, 'offline', 104))
+    await reconnectGate.offlineHistory
+    await expect
+      .poll(() => socket !== previousSocket, { message: 'Reconnect to the real chat socket' })
+      .toBe(true)
+    await expect(messages, 'Reconnect fills the gap and retains loaded pages').toHaveCount(254, {
+      timeout: 15_000,
+    })
+    await expect(messages.first()).toContainText(`${title} source message 022`)
+    await expect(messages.nth(150)).toContainText(`${title} offline message 000`)
+    await expect(messages.last()).toContainText(`${title} offline message 103`)
+
+    const resumedPage = await loadHistoryPage()
+    const resumedCursor = new URL(resumedPage.url()).searchParams
+    expect(resumedCursor.get('before_subtask_id')).toBe(String(items[0].id))
+    expect(resumedCursor.get('before_message_id')).toBe(String(items[0].message_id))
+    expect(resumedCursor.get('before_created_at')).toBe(items[0].created_at)
+    await expect(messages, 'Complete fork history after reconnect').toHaveCount(278)
+    await expect(messages.first()).toContainText('Start the conversation')
+    await expect(loadOlder, 'No earlier history remains').toHaveCount(0)
+  })
+
+  test('Chat Shell applies guidance sent during the final model call in the same turn', async ({
+    page,
+    request,
+  }) => {
+    const prompt = makeContextToken('late_guidance')
+    const guidance = `Revise the existing answer using this instruction: ${prompt}.`
+    const originalAnswer = `ORIGINAL_ANSWER_${prompt}`
+    const revisedAnswer = `REVISED_ANSWER_${prompt}`
+    streamRuleMatchTexts.add(prompt)
+    const rule = await request.post(`${MOCK_MODEL_SERVER_URL}/stream-rules`, {
+      ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
+      data: { matchText: prompt, responseContent: originalAnswer, holdResponse: true },
+    })
+    expect(rule.status()).toBe(200)
+    await configureStreamRule(request, guidance, revisedAnswer, 0)
+
+    await openTaskPage(page, '/chat', chatShellTeam.id, 'chat')
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+    await waitForCapturedModelRequest(request, prompt)
+
+    await page.getByTestId('message-input').fill(guidance, { timeout: 5_000 })
+    await page.getByTestId('send-button').click({ timeout: 5_000 })
+    await page.getByTestId('send-queued-as-guidance-button').click({ timeout: 5_000 })
+    const pending = page.getByTestId('pending-guidance-card')
+    await expect(pending.getByTestId('edit-guidance-message-button')).toBeVisible({
+      timeout: 5_000,
+    })
+
+    const release = await request.post(`${MOCK_MODEL_SERVER_URL}/stream-rules/release`, {
+      ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
+      data: { matchText: prompt },
+    })
+    expect(release.status()).toBe(200)
+    expect((await release.json()).released).toBeGreaterThan(0)
+
+    const continuation = await waitForCapturedModelRequest(request, guidance)
+    expect(extractText(continuation.body)).toContain(originalAnswer)
+    await expect(page.getByTestId('messages-container')).toContainText(revisedAnswer, {
+      timeout: 15_000,
+    })
+    await expect(page.getByTestId('guidance-block')).toHaveCount(1, { timeout: 5_000 })
+    await expect(pending).toHaveCount(0, { timeout: 5_000 })
+    await waitForBackendTerminal(request, taskId, 15_000)
+
+    const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+      headers: authHeaders(),
+    })
+    expect(detail.status()).toBe(200)
+    const task = (await detail.json()) as { status: string; subtasks: Array<{ role: string }> }
+    expect(task.status).toBe('COMPLETED')
+    expect(task.subtasks.filter(subtask => subtask.role === 'ASSISTANT')).toHaveLength(1)
+  })
+
+  test('Chat Shell persists a malformed model response as failed', async ({ page, request }) => {
+    const prompt = `Return a malformed response for ${makeContextToken('malformed_response')}`
+    streamRuleMatchTexts.add(prompt)
+    const rule = await request.post(`${MOCK_MODEL_SERVER_URL}/stream-rules`, {
+      ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
+      data: { matchText: prompt, finishReason: 'MALFORMED_RESPONSE' },
+    })
+    expect(rule.status()).toBe(200)
+
+    await openTaskPage(page, '/chat', chatShellTeam.id, 'chat')
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+
+    const errorCard = page.getByTestId('error-card')
+    await expect(errorCard, 'Chat Shell should report the failed generation').toBeVisible({
+      timeout: RESPONSE_TIMEOUT_MS,
+    })
+
+    const response = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+      headers: authHeaders(),
+    })
+    expect(response.status(), await response.text()).toBe(200)
+    const task = (await response.json()) as {
+      status: string
+      subtasks: Array<{ role: string; status: string; error_message?: string }>
+    }
+    expect(task.status).toBe('FAILED')
+    expect(task.subtasks.find(subtask => subtask.role === 'ASSISTANT')).toMatchObject({
+      status: 'FAILED',
+      error_message: expect.stringContaining('MALFORMED_RESPONSE'),
+    })
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(errorCard.getByTestId('error-card-retry')).toBeVisible({
+      timeout: RESPONSE_TIMEOUT_MS,
+    })
   })
 
   test('handoff mention injects the referenced task and keeps the bubble clean', async ({
@@ -867,6 +1094,694 @@ test.describe('Agent conversation regression', () => {
     )
   }
 
+  test('standalone Codex Coordinate delegates to its configured worker Bot', async ({
+    page,
+    request,
+  }, testInfo) => {
+    const name = `e2e-coordinate-${Date.now()}`
+    const prompt = `Delegate the review for ${name}`
+    const workerInstruction = `Review documents using the policy ${name}`
+    const assignment = `Inspect the document for ${name}`
+    const childResult = `Reviewed by worker ${name}`
+    const result = `Review complete ${name}`
+    const sharedGrants = await sharedBotGrants(
+      await resolveSkillRef(request, sharedCapability.skill),
+      CODEX_MODEL_SERVER_URL + coordinateAuditPath(name)
+    )
+    const cleanup: string[] = []
+    try {
+      const bots = []
+      for (const role of ['leader', 'worker'] as const) {
+        const botName = `${name}-${role}`
+        const response = await request.post(`${API_BASE_URL}/api/bots`, {
+          headers: authHeaders(),
+          data: {
+            name: botName,
+            shell_name: CODEX_SHELL_NAME,
+            agent_config: { bind_model: CODEX_MODEL_NAME, bind_model_type: 'user' },
+            system_prompt: role === 'worker' ? workerInstruction : 'Delegate the document review.',
+            ...sharedGrants,
+            namespace: 'default',
+            is_active: true,
+          },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+        cleanup.unshift(`bots/${botName}`)
+        bots.push({ bot_id: Number((await response.json()).id), role, bot_prompt: '' })
+      }
+      const created = await request.post(`${API_BASE_URL}/api/teams`, {
+        headers: authHeaders(),
+        data: {
+          name,
+          bots,
+          workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+          bind_mode: ['chat'],
+          namespace: 'default',
+          is_active: true,
+          requires_workspace: false,
+        },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      cleanup.unshift(`teams/${name}`)
+      const teamId = Number((await created.json()).id)
+      const role = `${name}-worker-${bots[1].bot_id}`
+      await configureToolScenario(request, prompt, [
+        ...sharedCodexProbe(),
+        {
+          toolCalls: [
+            {
+              toolName: 'spawn_agent',
+              arguments: {
+                task_name: 'review',
+                agent_type: role,
+                message: assignment,
+                fork_turns: 'none',
+              },
+            },
+          ],
+        },
+        { toolCalls: [{ toolName: 'wait_agent', arguments: { timeout_ms: 10000 } }] },
+        { responseContent: result },
+      ])
+      await configureToolScenario(
+        request,
+        workerInstruction,
+        [...sharedCodexProbe(), { responseContent: childResult }],
+        {
+          'x-openai-subagent': 'collab_spawn',
+        }
+      )
+      await openTaskPage(page, '/chat', teamId, 'chat')
+      const input = page.getByTestId('message-input')
+      await expect(input).toHaveAttribute('data-team-id', String(teamId))
+      await expect(input).toHaveAttribute('contenteditable', 'true')
+      await input.fill(prompt)
+      await testInfo.attach('coordinate-codex-entry', {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+      await page.getByTestId('send-button').click()
+      const taskId = await waitForTaskId(page)
+      createdTaskIds.add(taskId)
+      await expect(page.getByTestId('messages-container')).toContainText(result, {
+        timeout: RESPONSE_TIMEOUT_MS,
+      })
+      await waitForBackendTerminal(request, taskId)
+      const captures = await loadCapturedModelRequests(request)
+      const worker = captures.findIndex(
+        capture =>
+          isOpenAIResponsesRequest(capture) &&
+          capture.headers['x-openai-subagent'] === 'collab_spawn' &&
+          JSON.stringify(capture.body).includes(assignment) &&
+          JSON.stringify(capture.body).includes(workerInstruction)
+      )
+      expect(worker).toBeGreaterThanOrEqual(0)
+      const childRequests = captures.filter(
+        capture =>
+          capture.headers['x-openai-subagent'] === 'collab_spawn' &&
+          JSON.stringify(capture.body).includes(assignment)
+      )
+      for (const marker of [sharedCapability.heading, sharedCapability.result])
+        expect(
+          childRequests.some(capture => toolOutputContains(capture.body, marker)),
+          marker
+        ).toBe(true)
+      const leader = captures
+        .slice(0, worker)
+        .filter(
+          c =>
+            isOpenAIResponsesRequest(c) &&
+            !c.headers['x-openai-subagent'] &&
+            JSON.stringify(c.body).includes(prompt)
+        )
+      expect(leader.some(c => toolOutputContains(c.body, sharedCapability.heading))).toBe(true)
+      const leaderReceipt = botMcpReceipt(
+        leader.map(c => c.body),
+        sharedCapability.result
+      )
+      const workerReceipt = botMcpReceipt(
+        childRequests.map(c => c.body),
+        sharedCapability.result
+      )
+      expect(workerReceipt).not.toBe(leaderReceipt)
+      await testInfo.attach('coordinate-bot-capabilities', {
+        body: JSON.stringify({
+          teamId,
+          taskId,
+          leaderBotId: bots[0].bot_id,
+          leaderReceipt,
+          workerReceipt,
+          calls: await verifyCoordinateAudit(
+            request,
+            MOCK_MODEL_SERVER_URL + coordinateAuditPath(name),
+            leaderReceipt,
+            workerReceipt
+          ),
+          workerBotId: bots[1].bot_id,
+          nativeRole: role,
+          skillHeading: sharedCapability.heading,
+          mcpResult: sharedCapability.result,
+        }),
+        contentType: 'application/json',
+      })
+      expect(
+        captures
+          .slice(worker + 1)
+          .some(
+            capture =>
+              isOpenAIResponsesRequest(capture) &&
+              !capture.headers['x-openai-subagent'] &&
+              JSON.stringify(capture.body).includes(prompt) &&
+              JSON.stringify(capture.body).includes(childResult)
+          )
+      ).toBe(true)
+      const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+        headers: authHeaders(),
+      })
+      expect(detail.ok()).toBe(true)
+      const task = await detail.json()
+      expect(task.device_id).toBeFalsy()
+      expect(task.subtasks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            team_id: teamId,
+            role: 'ASSISTANT',
+            status: 'COMPLETED',
+            executor_name: expect.stringMatching(/^wegent-task-/),
+          }),
+        ])
+      )
+      await testInfo.attach('coordinate-codex-delivery', {
+        body: await page.screenshot(),
+        contentType: 'image/png',
+      })
+    } finally {
+      for (const path of cleanup) {
+        const removed = await request.delete(`${API_BASE_URL}/api/v1/namespaces/default/${path}`, {
+          headers: authHeaders(),
+        })
+        expect([200, 204, 404]).toContain(removed.status())
+      }
+    }
+  })
+
+  for (const runtime of ['ClaudeCode', 'Codex'] as const) {
+    test(`standalone ${runtime} Pipeline applies each Bot skill and MCP grant`, async ({
+      page,
+      request,
+    }, testInfo) => {
+      const apiClient = createApiClient(request, API_BASE_URL, token)
+      const name = makeContextToken('capability').toLowerCase().replaceAll('_', '-')
+      const codex = runtime === 'Codex'
+      const cleanup: string[] = []
+      const auditPath = '/mcp-control/probe-calls/' + name
+      const skillCleanup: number[] = []
+      const bots: {
+        bot_id: number
+        role: string
+        bot_prompt: string
+        requireConfirmation: boolean
+        contextPassing: string
+      }[] = []
+      const prompts = ['leader', 'worker'].map(role => name + '-' + role + '-instruction')
+      try {
+        const grants = [
+          await createGroupBotCapability(apiClient, 'leader', name, skillCleanup),
+          await createGroupBotCapability(apiClient, 'worker', name, skillCleanup),
+        ]
+        for (const [i, grant] of grants.entries()) {
+          grant.config.mcp_servers[grant.serverId].args.push(
+            (codex ? CODEX_MODEL_SERVER_URL : CLAUDE_MODEL_SERVER_URL) + auditPath
+          )
+          const bot = name + '-' + i
+          const created = await request.post(API_BASE_URL + '/api/bots', {
+            headers: authHeaders(),
+            data: {
+              name: bot,
+              shell_name: codex ? CODEX_SHELL_NAME : CLAUDE_SHELL_NAME,
+              agent_config: {
+                bind_model: codex ? CODEX_MODEL_NAME : CLAUDE_MODEL_NAME,
+                bind_model_type: 'user',
+              },
+              system_prompt: prompts[i],
+              namespace: 'default',
+              is_active: true,
+              inherit_base_capabilities: false,
+              ...grant.config,
+            },
+          })
+          expect(created.ok(), await created.text()).toBe(true)
+          cleanup.unshift('bots/' + bot)
+          bots.push({
+            bot_id: Number((await created.json()).id),
+            role: i === 0 ? 'leader' : 'worker',
+            bot_prompt: prompts[i],
+            requireConfirmation: false,
+            contextPassing: 'none',
+          })
+          await configureToolScenario(request, prompts[i], [
+            ...groupBotProbe(runtime, grant, grants[1 - i]),
+            { responseContent: name + '-done-' + i },
+          ])
+        }
+        const team = await request.post(API_BASE_URL + '/api/teams', {
+          headers: authHeaders(),
+          data: {
+            name,
+            bots,
+            workflow: { mode: 'pipeline', leader_bot_id: bots[0].bot_id },
+            bind_mode: ['chat'],
+            namespace: 'default',
+            is_active: true,
+            requires_workspace: false,
+          },
+        })
+        expect(team.ok(), await team.text()).toBe(true)
+        cleanup.unshift('teams/' + name)
+        const teamId = Number((await team.json()).id)
+        await openTaskPage(page, '/chat', teamId, 'chat')
+        await testInfo.attach('pipeline-capability-entry', {
+          body: await page.screenshot(),
+          contentType: 'image/png',
+        })
+        await sendMessage(page, name)
+        const taskId = await waitForTaskId(page)
+        createdTaskIds.add(taskId)
+        await expect(page.getByTestId('messages-container')).toContainText(name + '-done-1', {
+          timeout: RESPONSE_TIMEOUT_MS,
+        })
+        await waitForBackendTerminal(request, taskId)
+        const captures = await loadCapturedModelRequests(request)
+        const evidence = grants.map((grant, i) => {
+          const turns = captures
+            .filter(c => JSON.stringify(c.body).includes(prompts[i]))
+            .map(c => c.body as Record<string, unknown>)
+          return { botId: bots[i].bot_id, ...verifyGroupBotProbe(turns, grant, grants[1 - i]) }
+        })
+        expect(evidence[0].receipt).not.toBe(evidence[1].receipt)
+        const response = await request.get(API_BASE_URL + '/api/tasks/' + taskId, {
+          headers: authHeaders(),
+        })
+        expect(response.ok()).toBe(true)
+        const detail = await response.json()
+        expect(detail.device_id).toBeFalsy()
+        const executors = detail.subtasks.filter((s: { role: string }) => s.role === 'ASSISTANT')
+        expect(executors).toHaveLength(2)
+        expect(executors.map((s: { bot_ids: number[] }) => s.bot_ids)).toEqual(
+          bots.map(bot => [bot.bot_id])
+        )
+        for (const subtask of executors)
+          expect(subtask).toMatchObject({
+            team_id: teamId,
+            status: 'COMPLETED',
+            executor_name: expect.stringMatching(/^wegent-task-/),
+          })
+        await testInfo.attach('pipeline-capability-delivery', {
+          body: await page.screenshot(),
+          contentType: 'image/png',
+        })
+        await testInfo.attach('pipeline-bot-capabilities', {
+          body: JSON.stringify({
+            teamId,
+            taskId,
+            runtime,
+            evidence,
+            subtasks: executors.map((s: { id: number; executor_name: string }) => ({
+              id: s.id,
+              executor: s.executor_name,
+            })),
+          }),
+          contentType: 'application/json',
+        })
+        const observe = async () => {
+          const response = await request.get(MOCK_MODEL_SERVER_URL + auditPath)
+          expect(response.ok()).toBe(true)
+          return response.json()
+        }
+        const allowed = await observe()
+        expect(allowed).toEqual(
+          evidence.map((item, i) => ({ tool: grants[i].tool, receipt: item.receipt }))
+        )
+        const solo = await request.put(API_BASE_URL + '/api/teams/' + teamId, {
+          headers: authHeaders(),
+          data: { bots: [bots[0]], workflow: { mode: 'solo', leader_bot_id: bots[0].bot_id } },
+        })
+        expect(solo.ok(), await solo.text()).toBe(true)
+        const soloPrompt = name + '-verify-solo-capability'
+        await configureToolScenario(request, soloPrompt, [
+          ...groupBotProbe(runtime, grants[0], grants[1]),
+          { responseContent: soloPrompt + '-delivered' },
+        ])
+        await openTaskPage(page, '/chat', teamId, 'chat')
+        await sendMessage(page, soloPrompt)
+        const soloTask = await waitForTaskId(page)
+        createdTaskIds.add(soloTask)
+        await expect(page.getByTestId('messages-container')).toContainText(
+          soloPrompt + '-delivered',
+          { timeout: RESPONSE_TIMEOUT_MS }
+        )
+        await waitForBackendTerminal(request, soloTask)
+        const soloResponse = await request.get(API_BASE_URL + '/api/tasks/' + soloTask, {
+          headers: authHeaders(),
+        })
+        expect(soloResponse.ok()).toBe(true)
+        const soloDetail = await soloResponse.json()
+        expect(soloDetail.device_id).toBeFalsy()
+        expect(soloDetail.subtasks.filter((s: { role: string }) => s.role === 'ASSISTANT')).toEqual(
+          [
+            expect.objectContaining({
+              team_id: teamId,
+              bot_ids: [bots[0].bot_id],
+              status: 'COMPLETED',
+              executor_name: expect.stringMatching(/^wegent-task-/),
+            }),
+          ]
+        )
+        const soloEvidence = verifyGroupBotProbe(
+          (await loadCapturedModelRequests(request))
+            .filter(c => JSON.stringify(c.body).includes(soloPrompt))
+            .map(c => c.body as Record<string, unknown>),
+          grants[0],
+          grants[1]
+        )
+        await testInfo.attach('solo-bot-capabilities', {
+          body: JSON.stringify({
+            teamId,
+            taskId: soloTask,
+            botId: bots[0].bot_id,
+            ...soloEvidence,
+          }),
+          contentType: 'application/json',
+        })
+        await testInfo.attach('solo-capability-delivery', {
+          body: await page.screenshot(),
+          contentType: 'image/png',
+        })
+        const beforeRefusal = await observe()
+        expect(beforeRefusal).toEqual([
+          ...allowed,
+          { tool: grants[0].tool, receipt: soloEvidence.receipt },
+        ])
+        // The dedicated Codex Coordinate scenario below covers native delegation and shared MCPs.
+        if (!codex) {
+          const changed = await request.put(API_BASE_URL + '/api/teams/' + teamId, {
+            headers: authHeaders(),
+            data: { bots, workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id } },
+          })
+          expect(changed.ok(), await changed.text()).toBe(true)
+          await openTaskPage(page, '/chat', teamId, 'chat')
+          const coordinatePrompt = name + '-verify-coordinated-bot-mcp-and-skill'
+          const childResult = name + '-native-member-completed'
+          const parentResult = name + '-coordinate-completed'
+          const workBrief = 'Execute the delegated verification ' + name
+          const worker = grants[1]
+          await configureToolScenario(request, prompts[1], [
+            {
+              toolCalls: [
+                {
+                  toolName: `mcp__${worker.serverId}__${worker.tool}`,
+                  arguments: { code: '6 * 14' },
+                },
+              ],
+            },
+            { responseContent: childResult },
+          ])
+          await configureToolScenario(request, coordinatePrompt, [
+            {
+              toolCalls: [
+                {
+                  toolName: 'Agent',
+                  arguments: {
+                    description: 'Run the configured worker',
+                    subagent_type: `${name}-1-${bots[1].bot_id}`,
+                    prompt: workBrief,
+                    run_in_background: false,
+                  },
+                },
+              ],
+            },
+            { responseContent: parentResult },
+          ])
+          await sendMessage(page, coordinatePrompt)
+          const coordinateTask = await waitForTaskId(page)
+          createdTaskIds.add(coordinateTask)
+          await expect(page.getByTestId('messages-container')).toContainText(parentResult, {
+            timeout: RESPONSE_TIMEOUT_MS,
+          })
+          await waitForBackendTerminal(request, coordinateTask)
+          const observed = await request.get(API_BASE_URL + '/api/tasks/' + coordinateTask, {
+            headers: authHeaders(),
+          })
+          expect(observed.ok(), await observed.text()).toBe(true)
+          const task = await observed.json()
+          expect(task.status).toBe('COMPLETED')
+          const assistants = task.subtasks.filter((s: { role: string }) => s.role === 'ASSISTANT')
+          expect(assistants).toEqual([
+            expect.objectContaining({
+              status: 'COMPLETED',
+              executor_name: expect.stringMatching(/^wegent-task-/),
+            }),
+          ])
+          const requests = (await loadCapturedModelRequests(request)).map(c => c.body)
+          expect(
+            requests.some(body => {
+              const text = JSON.stringify(body)
+              return text.includes(coordinatePrompt) && text.includes(childResult)
+            })
+          ).toBe(true)
+          expect(
+            requests.some(body => {
+              const text = JSON.stringify(body)
+              return (
+                text.includes(workBrief) &&
+                text.includes(prompts[1]) &&
+                text.includes(worker.marker) &&
+                text.includes(worker.result) &&
+                !text.includes(coordinatePrompt)
+              )
+            })
+          ).toBe(true)
+          expect(await observe()).toEqual([
+            ...beforeRefusal,
+            { tool: worker.tool, receipt: expect.stringMatching(/^MCP_RECEIPT:/) },
+          ])
+        }
+      } finally {
+        await deleteBotCapabilityFixtures(apiClient, cleanup, skillCleanup)
+        expect((await request.delete(MOCK_MODEL_SERVER_URL + auditPath)).ok()).toBe(true)
+      }
+    })
+  }
+
+  test('Codex Coordinate shares different MCPs and uses each Bot’s own Skill', async ({
+    page,
+    request,
+  }) => {
+    const api = createApiClient(request, API_BASE_URL, token)
+    const name = makeContextToken('codex-team-grants').toLowerCase().replaceAll('_', '-')
+    const cleanup: string[] = []
+    const skillCleanup: number[] = []
+    const auditPath = coordinateAuditPath(name)
+    const prompt = `Coordinate the plan for ${name}`
+    const assignment = `Write the plan for ${name}`
+    const completed = `Plan and result delivered for ${name}`
+    try {
+      const grants = [
+        await createGroupBotCapability(api, 'leader', name, skillCleanup),
+        await createGroupBotCapability(api, 'worker', name, skillCleanup),
+      ]
+      const bots = []
+      for (const [index, role] of (['leader', 'worker'] as const).entries()) {
+        const grant = grants[index]
+        grant.config.mcp_servers[grant.serverId].args.push(CODEX_MODEL_SERVER_URL + auditPath)
+        const botName = `${name}-${role}`
+        const response = await request.post(`${API_BASE_URL}/api/bots`, {
+          headers: authHeaders(),
+          data: {
+            name: botName,
+            shell_name: CODEX_SHELL_NAME,
+            agent_config: { bind_model: CODEX_MODEL_NAME, bind_model_type: 'user' },
+            system_prompt: `Coordinate as ${botName}`,
+            namespace: 'default',
+            is_active: true,
+            inherit_base_capabilities: false,
+            ...grant.config,
+          },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+        cleanup.unshift(`bots/${botName}`)
+        bots.push({ bot_id: Number((await response.json()).id), role, bot_prompt: '' })
+      }
+      const created = await request.post(`${API_BASE_URL}/api/teams`, {
+        headers: authHeaders(),
+        data: {
+          name,
+          bots,
+          workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+          bind_mode: ['chat'],
+          namespace: 'default',
+          is_active: true,
+          requires_workspace: false,
+        },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      cleanup.unshift(`teams/${name}`)
+      const teamId = Number((await created.json()).id)
+      const [leader, worker] = grants
+      const [leaderSkill, leaderMcp] = groupBotProbe('Codex', leader, worker)
+      const [, workerMcp] = groupBotProbe('Codex', worker, leader)
+      await configureToolScenario(request, prompt, [
+        leaderSkill,
+        leaderMcp,
+        {
+          toolCalls: [
+            {
+              toolName: 'spawn_agent',
+              arguments: {
+                task_name: 'plan',
+                agent_type: `${name}-worker-${bots[1].bot_id}`,
+                message: assignment,
+                fork_turns: 'none',
+              },
+            },
+          ],
+        },
+        { toolCalls: [{ toolName: 'wait_agent', arguments: { timeout_ms: 10000 } }] },
+        { responseContent: completed },
+      ])
+      await configureToolScenario(
+        request,
+        `For the configured Skill ${worker.name}, read and follow `,
+        [
+          {
+            toolCalls: [
+              {
+                toolName: 'exec_command',
+                arguments: {
+                  cmd: `$scenario.read_configured_skill:${worker.name}`,
+                },
+              },
+            ],
+          },
+          workerMcp,
+          leaderMcp,
+          { responseContent: `Worker finished ${name}` },
+        ],
+        { 'x-openai-subagent': 'collab_spawn' }
+      )
+      await openTaskPage(page, '/chat', teamId, 'chat')
+      await sendMessage(page, prompt)
+      const taskId = await waitForTaskId(page)
+      createdTaskIds.add(taskId)
+      await expect(page.getByTestId('messages-container')).toContainText(completed, {
+        timeout: RESPONSE_TIMEOUT_MS,
+      })
+      await waitForBackendTerminal(request, taskId)
+      const captures = await loadCapturedModelRequests(request)
+      const root = captures.filter(
+        capture =>
+          !capture.headers['x-openai-subagent'] && JSON.stringify(capture.body).includes(prompt)
+      )
+      const child = captures.filter(
+        capture =>
+          capture.headers['x-openai-subagent'] === 'collab_spawn' &&
+          JSON.stringify(capture.body).includes(assignment)
+      )
+      for (const marker of [leader.marker, leader.result])
+        expect(
+          root.some(capture => toolOutputContains(capture.body, marker)),
+          marker
+        ).toBe(true)
+      for (const marker of [worker.marker, worker.result, leader.result])
+        expect(
+          child.some(capture => toolOutputContains(capture.body, marker)),
+          marker
+        ).toBe(true)
+    } finally {
+      await deleteBotCapabilityFixtures(api, cleanup, skillCleanup)
+      await request.delete(MOCK_MODEL_SERVER_URL + auditPath)
+    }
+  })
+
+  test('Codex Coordinate delivers the native report of unfinished members by default', async ({
+    page,
+    request,
+  }) => {
+    const name = `e2e-coordinate-completion-${Date.now()}`
+    const cleanup: string[] = []
+    try {
+      const bots = []
+      for (const role of ['leader', 'worker'] as const) {
+        const botName = `${name}-${role}`
+        const response = await request.post(`${API_BASE_URL}/api/bots`, {
+          headers: authHeaders(),
+          data: {
+            name: botName,
+            shell_name: CODEX_SHELL_NAME,
+            agent_config: { bind_model: CODEX_MODEL_NAME, bind_model_type: 'user' },
+            system_prompt: role === 'worker' ? 'Review the document.' : 'Coordinate the work.',
+            namespace: 'default',
+            is_active: true,
+            inherit_base_capabilities: false,
+          },
+        })
+        expect(response.ok(), await response.text()).toBe(true)
+        cleanup.unshift(`bots/${botName}`)
+        bots.push({ bot_id: Number((await response.json()).id), role, bot_prompt: '' })
+      }
+      const created = await request.post(`${API_BASE_URL}/api/teams`, {
+        headers: authHeaders(),
+        data: {
+          name,
+          bots,
+          workflow: { mode: 'coordinate', leader_bot_id: bots[0].bot_id },
+          bind_mode: ['chat'],
+          namespace: 'default',
+          is_active: true,
+          requires_workspace: false,
+        },
+      })
+      expect(created.ok(), await created.text()).toBe(true)
+      cleanup.unshift(`teams/${name}`)
+      const teamId = Number((await created.json()).id)
+      const role = `${name}-worker-${bots[1].bot_id}`
+      const prompt = `Coordinate the document review for ${name}`
+      const report = `Unfinished: ${role} has not returned a review. The document is ready.`
+      await configureToolScenario(request, prompt, [{ responseContent: report }])
+      await openTaskPage(page, '/chat', teamId, 'chat')
+      await sendMessage(page, prompt)
+      const taskId = await waitForTaskId(page)
+      createdTaskIds.add(taskId)
+      await expect(page.getByTestId('messages-container')).toContainText(report, {
+        timeout: RESPONSE_TIMEOUT_MS,
+      })
+      await waitForBackendTerminal(request, taskId)
+      const detail = await request.get(`${API_BASE_URL}/api/tasks/${taskId}`, {
+        headers: authHeaders(),
+      })
+      expect(detail.ok(), await detail.text()).toBe(true)
+      expect((await detail.json()).status).toBe('COMPLETED')
+      expect(
+        (await loadCapturedModelRequests(request)).some(capture => {
+          const text = JSON.stringify(capture.body)
+          return (
+            text.includes(prompt) &&
+            text.includes(`Team roles: ${role}`) &&
+            text.includes('reason in a progress update') &&
+            text.includes('In the final answer, report every member still unfinished')
+          )
+        })
+      ).toBe(true)
+    } finally {
+      for (const path of cleanup) {
+        const removed = await request.delete(`${API_BASE_URL}/api/v1/namespaces/default/${path}`, {
+          headers: authHeaders(),
+        })
+        expect(removed.ok(), await removed.text()).toBe(true)
+      }
+    }
+  })
+
   test('coding mode Codex uses configured Skill and MCP', async ({ page, request }) => {
     const prompt = `CODEX_SKILL_MCP_E2E_${makeContextToken('capability')}`
     const successMarker = 'CODEX_SKILL_MCP_EFFECTIVE'
@@ -914,6 +1829,48 @@ test.describe('Agent conversation regression', () => {
     expect(
       captures.some(capture => JSON.stringify(capture.body).includes('CODEX_SKILL_DEPLOYED'))
     ).toBe(true)
+  })
+
+  test('ordinary device task exposes its own Wework continuation link', async ({
+    page,
+    request,
+  }, testInfo) => {
+    await waitForWeworkDeviceOnline(request)
+    const prompt = makeContextToken('open_in_wework')
+    await configureTaskPagePreferences(page, deviceTeam.id, 'task')
+    await page.goto('/devices', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId(`start-device-chat-${DEVICE_ID}`).click()
+    await dismissOnboardingTour(page)
+    await ensureMessageInputReady(page)
+    await selectModel(page, DEVICE_CLAUDE_MODEL_NAME)
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+    await waitForBackendTerminal(request, taskId)
+    await expect(page).toHaveURL(
+      url => url.pathname === '/devices/chat' && url.searchParams.get('taskId') === String(taskId)
+    )
+    const open = page.getByTestId('continue-platform-task-in-wework')
+    await expect(open).toBeVisible()
+    const owner = await getCurrentUser(request)
+    const config = await request.get(new URL('/runtime-config', page.url()).href)
+    expect(config.ok()).toBe(true)
+    const { publicApiUrl, apiUrl } = await config.json()
+    const backend = new URL(publicApiUrl || apiUrl || '/api', page.url())
+    const href = new URL((await open.getAttribute('href'))!)
+    expect(href.protocol).toBe('wework:')
+    expect(href.host).toBe('platform-tasks')
+    const segments = href.pathname.slice(1).split('/')
+    expect(segments.slice(1)).toEqual([String(owner.id), String(taskId)])
+    const target = new URL(decodeURIComponent(segments[0]))
+    expect(target.origin).toBe(backend.origin)
+    expect(target.pathname).toMatch(/\/api$/)
+    await open.scrollIntoViewIfNeeded()
+    await expect(open).toBeInViewport()
+    await testInfo.attach('ordinary-device-task-continuation', {
+      body: await page.screenshot(),
+      contentType: 'image/png',
+    })
   })
 
   test('Wework app device supports ClaudeCode dialogue and follow-up', async ({
@@ -2457,12 +3414,13 @@ test.describe('Agent conversation regression', () => {
   async function configureToolScenario(
     request: APIRequestContext,
     matchText: string,
-    steps: PhaseRegressionStep[]
+    steps: PhaseRegressionStep[],
+    matchHeaders?: Record<string, string>
   ): Promise<void> {
     toolScenarioMatchTexts.add(matchText)
     const response = await request.post(`${MOCK_MODEL_SERVER_URL}/tool-scenarios`, {
       ...MOCK_MODEL_CONTROL_REQUEST_OPTIONS,
-      data: { matchText, steps },
+      data: { matchText, steps, matchHeaders },
     })
     expect(response.status()).toBe(200)
   }
@@ -2951,6 +3909,7 @@ test.describe('Agent conversation regression', () => {
     commands: string[] = []
   ): Promise<void> {
     type DeviceTask = {
+      team: { id: number }
       status: string
       device_id: string
       subtasks: Array<{
@@ -3000,7 +3959,7 @@ test.describe('Agent conversation regression', () => {
       headers: authHeaders(),
       data: {
         taskId,
-        teamId: deviceTeam.id,
+        teamId: before.team.id,
         deviceId: before.device_id,
         message: prompt,
         taskType: 'task',

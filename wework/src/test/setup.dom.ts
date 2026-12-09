@@ -1,6 +1,7 @@
 import '../../../packages/collaboration/src/test/setup'
 import * as matchers from '@testing-library/jest-dom/matchers'
 import { afterAll, beforeEach, expect, vi } from 'vitest'
+import type {} from 'vitest/jsdom'
 import { setTimeout as yieldToTimers } from 'node:timers/promises'
 import { createTestWebLocks } from './web-locks'
 import {
@@ -225,6 +226,14 @@ const testSettings = [
     '执行环境',
     'coding',
   ],
+  [
+    'workspace-openers',
+    '/settings/coding/openers',
+    'app-window',
+    'settings_nav_workspace_openers',
+    '打开方式',
+    'coding',
+  ],
   ['harnesses', '/settings/harnesses', 'code-2', 'settings_nav_harnesses', '编码工具', 'coding'],
   ['hooks', '/settings/hooks', 'webhook', 'settings_nav_hooks', 'Hooks', 'coding'],
   [
@@ -242,6 +251,9 @@ const testSettings = [
   icon,
   labelKey,
   label,
+  ...(id === 'browser' ? { module: 'plugins/wework-ui-browser-settings.js' } : {}),
+  ...(id === 'plugins' ? { module: 'plugins/wework-ui-plugins-settings.js' } : {}),
+  ...(id === 'connections' ? { module: 'plugins/wework-ui-connections-settings.js' } : {}),
   ...settingsGroups[group as keyof typeof settingsGroups],
   ...(id === 'model-settings' ? { aliases: ['/settings/personal'] } : {}),
   ...(id === 'browser' ? { aliases: ['/settings/browser/history'] } : {}),
@@ -271,7 +283,24 @@ function installDefaultDshUiTestRuntime() {
     [WEWORK_DSH_SLOTS.runtimeProfileWorkspacePolicy, []],
     [WEWORK_DSH_SLOTS.settingsPage, testSettings],
     [WEWORK_DSH_SLOTS.settingsSection, []],
-    [WEWORK_DSH_SLOTS.route, []],
+    [
+      WEWORK_DSH_SLOTS.route,
+      [
+        {
+          id: 'collaboration-experience.root',
+          preference: 'collaborationExperienceEnabled',
+          path: '/collaboration-exp',
+          module: 'plugins/wework-ui-collaboration-exp.js',
+          telemetryFeature: 'collaboration_exp',
+        },
+        {
+          id: 'automations.root',
+          path: '/automations',
+          module: 'plugins/wework-ui-automations.js',
+          telemetryFeature: 'automations',
+        },
+      ],
+    ],
     [WEWORK_DSH_SLOTS.sidebarNavigation, testSidebarNavigation],
     [WEWORK_DSH_SLOTS.shellAfter, []],
     [WEWORK_DSH_SLOTS.shellBefore, []],
@@ -292,8 +321,17 @@ function installDefaultDshUiTestRuntime() {
 
 function installDefaultDshUiTestModules() {
   window.__WEWORK_DSH_UI_MODULES__ = {
+    'plugins/wework-ui-collaboration-exp.js': () =>
+      import('../../dsh/ui-collaboration-exp/src/route'),
+    'plugins/wework-ui-automations.js': () => import('../../dsh/ui-automations/src/route'),
     'plugins/wework-ui-cloud-work-sidebar.js': () =>
       import('../../dsh/ui-cloud-work/src/sidebar-navigation'),
+    'plugins/wework-ui-browser-settings.js': () =>
+      import('../../dsh/browser-runtime/src/BrowserSettingsPage'),
+    'plugins/wework-ui-plugins-settings.js': () =>
+      import('../../dsh/ui-plugin-center/src/PluginSettingsPage'),
+    'plugins/wework-ui-connections-settings.js': () =>
+      import('../../dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage'),
     'plugins/wework-ui-core-settings.js': () =>
       import('../../dsh/ui-core-settings/src/settings-page'),
     'plugins/wework-ui-core-apps.js': () => import('../../dsh/ui-core-apps/src/app-surface'),
@@ -419,73 +457,12 @@ if (typeof window.matchMedia === 'undefined') {
 
 type StorageName = 'localStorage' | 'sessionStorage'
 
-function hasStorageApi(value: unknown): value is Storage {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as Storage).getItem === 'function' &&
-    typeof (value as Storage).setItem === 'function' &&
-    typeof (value as Storage).removeItem === 'function' &&
-    typeof (value as Storage).clear === 'function'
-  )
+// Vitest's window alias may retain Node's incomplete Web Storage globals.
+const testStorage = {
+  constructor: jsdom.window.Storage,
+  localStorage: jsdom.window.localStorage,
+  sessionStorage: jsdom.window.sessionStorage,
 }
-
-class MemoryStorage implements Storage {
-  private readonly values = new Map<string, string>()
-
-  get length() {
-    return this.values.size
-  }
-
-  clear() {
-    this.values.clear()
-  }
-
-  getItem(key: string) {
-    return this.values.get(String(key)) ?? null
-  }
-
-  key(index: number) {
-    return Array.from(this.values.keys())[index] ?? null
-  }
-
-  removeItem(key: string) {
-    this.values.delete(String(key))
-  }
-
-  setItem(key: string, value: string) {
-    this.values.set(String(key), String(value))
-  }
-}
-
-function resolveTestStorage() {
-  try {
-    const localStorage = window.localStorage
-    const sessionStorage = window.sessionStorage
-    if (!hasStorageApi(localStorage) || !hasStorageApi(sessionStorage)) {
-      throw new Error('Incomplete browser storage API')
-    }
-    return {
-      constructor: window.Storage,
-      localStorage,
-      sessionStorage,
-    }
-  } catch {
-    const localStorage = new MemoryStorage()
-    const sessionStorage = new MemoryStorage()
-    Object.defineProperties(window, {
-      localStorage: { configurable: true, value: localStorage },
-      sessionStorage: { configurable: true, value: sessionStorage },
-    })
-    return {
-      constructor: MemoryStorage,
-      localStorage,
-      sessionStorage,
-    }
-  }
-}
-
-const testStorage = resolveTestStorage()
 
 Object.defineProperty(globalThis, 'Storage', {
   configurable: true,

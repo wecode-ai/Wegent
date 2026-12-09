@@ -50,12 +50,16 @@ classify_path() {
       return
       ;;
     wework/src/features/todo/ProjectCoordinatorConversation*|wework/src/features/todo/ProjectCoordinatorPublication*|wework/src/features/todo/ProjectCoordinationPanel*|executor/src/runtime_work/handler/project_coordinator.rs|executor/src/runtime_work/handler/project_router*|executor/src/task_runtime/project_router_store.rs|executor/src/task_runtime/store/project_coordinator.rs|wework/e2e/desktop/scenarios/project-coordinator-publication.scenario.mjs|wework/e2e/desktop/scenarios/project-coordination.scenario.mjs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
+      return
+      ;;
+    wework/dsh/coordination-runtime/remote-worker.js)
+      select_catalog_path_targets "$path"
       return
       ;;
     wework/dsh/coordination-runtime/*|executor/src/runtime_work/handler/coordination_rpc.rs|executor/src/runtime_work/handler/stand_in_arrangements*|executor/src/task_runtime/coordination_arrangements.rs|wework/e2e/desktop/scenarios/coordination-runtime.scenario.mjs|wework/e2e/desktop/scenarios/coordination-arrangements.scenario.mjs)
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-permissions"
       select_collaboration_dispatch_checkpoints
       case "$path" in
         wework/dsh/coordination-runtime/index.js|wework/dsh/coordination-runtime/package.json|wework/dsh/coordination-runtime/cordis.patch.yml)
@@ -66,13 +70,13 @@ classify_path() {
       return
       ;;
     executor/src/task_runtime/coordination_store.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       return
       ;;
     wework/e2e/desktop/scenarios/stand-in-processing.scenario.mjs|wework/src/features/todo/StandInProcessing*|wework/src/features/todo/useStandInProcessingStatus*|executor/src/runtime_work/handler/stand_in_processing*|executor/src/task_runtime/stand_in_processing.rs|executor/src/task_runtime/mcp/stand_in_processing.rs)
-      select_target "core:stand-in-profile"
-      select_target "core:stand-in-permissions"
+      select_target "cloud:stand-in-profile"
+      select_target "cloud:stand-in-permissions"
       if [[ "$path" == executor/src/runtime_work/handler/stand_in_processing* ]]; then
         select_collaboration_dispatch_checkpoints
       fi
@@ -106,7 +110,7 @@ classify_path() {
       ;;
     wework/src/features/plugins/pluginDeviceApi* | \
       wework/src/desktop/localExecutor* | \
-      wework/src/components/plugins/PluginsWorkspace*)
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace*)
       select_target "cloud:plugin-runtime-route-refresh"
       select_target "cloud:plugin-background-sync-isolation"
       ;;
@@ -212,6 +216,7 @@ classify_path() {
       packages/collaboration/src/conversation/RequestUserInputCard* | \
       wework/src/components/chat/RequestUserInputCard*)
       select_target "core:permission-modes"
+      select_target "cloud:permission-modes"
       ;;
   esac
   case "$path" in
@@ -226,8 +231,8 @@ classify_path() {
       wework/src/api/pluginUninstall* | wework/src/api/plugins.ts | \
       wework/src/features/plugins/pluginInventory* | \
       wework/src/features/plugins/pluginMarketplaceCache* | \
-      wework/src/components/plugins/PluginsWorkspace* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginsWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       packages/chat-core/src/installed-plugin-merge.ts)
       select_uninstall_checkpoints
       ;;
@@ -244,7 +249,7 @@ classify_path() {
     packages/collaboration/src/composer/PluginPickerMenu.tsx | \
       wework/src/components/chat/composer/PluginPickerMenu* | \
       wework/src/components/chat/composer/composerAppsSnapshot* | \
-      wework/src/components/plugins/PluginManagementWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginManagementWorkspace* | \
       wework/src/features/plugins/pluginInventory*)
       select_target "cloud:plugin-collaboration-composer-isolation"
       ;;
@@ -314,7 +319,7 @@ classify_path() {
 
   case "$path" in
     sdk/plugin-creator/* | sdk/plugin-auth/* | executor/src/local/plugin_creator.rs | \
-      wework/src/components/plugins/PluginCreateWorkspace* | \
+      wework/dsh/ui-plugin-center/src/PluginCreateWorkspace* | \
       wework/e2e/desktop/modules/plugin-flows.mjs)
       select_target "plugins:plugin-marketplace-lifecycle"
       if [[ "$path" == wework/e2e/desktop/modules/plugin-flows.mjs ]]; then
@@ -508,11 +513,32 @@ classify_path() {
       backend/tests/api/test_deliveries_api.py)
       select_target "core:collaboration-issue-comment-attachments"
       ;;
+    wework/e2e/desktop/modules/shared.mjs)
+      select_target "core:native-lifecycle"
+      select_target "core:device-artifact-declaration"
+      select_target "core:embedded-browser"
+      select_target "cloud:plugin-runtime-route-refresh"
+      ;;
     shared/rust/* | backend-rs/* | backend-rs/** | \
       wework/e2e/desktop/modules/cloud-environment.mjs | \
       wework/e2e/desktop/modules/task-flow-main.mjs | \
       wework/e2e/desktop/support/mysql-helper.py)
       select_all_desktop_suites
+      ;;
+    .github/runtime-images/backend-rs-builder.Dockerfile | \
+      .github/scripts/resolve-backend-rs-e2e-dependencies.sh | \
+      .github/ci/wework-linux-checkpoint-durations.json | \
+      .github/scripts/order-wework-linux-e2e.* | .github/scripts/core-runner-slots.* | \
+      .github/scripts/classify-ci-changes.sh | .github/scripts/classify-wework-desktop-e2e.sh | \
+      .github/scripts/desktop-ci/* | .github/scripts/ci-classification-tests/* | \
+      .github/scripts/test-classify-ci-changes.sh | .github/workflows/wework-e2e.yml | \
+      wework/scripts/desktop-checkpoint-catalog.test.mjs)
+      select_target "core:release-package-startup"
+      select_target "core:native-lifecycle"
+      select_target "cloud:plugin-runtime-route-refresh"
+      if [[ "$path" == .github/workflows/wework-e2e.yml ]]; then
+        macos_inspector_e2e=true
+      fi
       ;;
     .github/ci/rust-toolchain | \
       .github/runtime-images/* | .github/scripts/ci-prebuilt-images.mjs | \
@@ -525,13 +551,9 @@ classify_path() {
       .github/actions/setup-wework-native-test-dependencies/* | \
       .github/actions/build-wework-windows-e2e/* | \
       .github/actions/build-wework-macos-e2e/* | \
-      .github/workflows/wework-e2e.yml | \
       .github/actions/build-wework-core-e2e/* | \
       .github/actions/build-minio-e2e/* | \
       .github/actions/setup-minio-e2e/* | \
-      .github/ci/wework-linux-checkpoint-durations.json | \
-      .github/scripts/order-wework-linux-e2e.* | \
-      .github/scripts/core-runner-slots.* | \
       docker/wework-e2e/* | \
       .github/scripts/download-actions-artifact.sh | \
       .github/scripts/restore-actions-runtime.sh | \
@@ -544,12 +566,7 @@ classify_path() {
       .github/scripts/restore-macos-e2e-runtime-oci.sh | .github/scripts/publish-macos-e2e-runtime-oci.sh | \
       .github/scripts/archive-wework-core-e2e-build.sh | \
       .github/scripts/wework-core-e2e-transport.* | \
-      .github/scripts/classify-ci-changes.sh | \
-      .github/scripts/classify-wework-desktop-e2e.sh | \
-      .github/scripts/desktop-ci/* | \
-      .github/scripts/ci-classification-tests/* | \
-      .github/scripts/restore-wework-core-e2e-build.sh | \
-      .github/scripts/test-classify-ci-changes.sh)
+      .github/scripts/restore-wework-core-e2e-build.sh)
       select_all_desktop_suites
       ;;
     wework/scripts/ci-test-sequencer.*)

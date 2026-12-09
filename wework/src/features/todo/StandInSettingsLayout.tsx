@@ -1,5 +1,12 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import {
+  ScrollArea,
+  ScrollAreaContent,
+  ScrollAreaScrollbar,
+  ScrollAreaThumb,
+  ScrollAreaViewport,
+} from '@wegent/collaboration/controls/ScrollArea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, ChevronRight, X } from 'lucide-react'
 import type { ReactNode } from 'react'
@@ -11,8 +18,8 @@ export function StandInSettingsPanel({
   onClose,
   active,
   suspended,
-  embedded = false,
   calendarOpen,
+  actions,
   children,
 }: {
   testId: string
@@ -20,8 +27,8 @@ export function StandInSettingsPanel({
   onClose(): void
   active?: boolean
   suspended?: boolean
-  embedded?: boolean
   calendarOpen: boolean
+  actions: ReactNode
   children: ReactNode
 }) {
   return (
@@ -31,16 +38,30 @@ export function StandInSettingsPanel({
       suspended={suspended}
       render={
         <section
-          className={`min-h-0 px-5 text-base text-text-primary ${embedded ? '' : 'h-full'} ${calendarOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
+          className="h-full min-h-0 overflow-clip text-base text-text-primary"
           data-testid={testId}
         />
       }
     >
-      <div
-        className={`flex w-full flex-col ${calendarOpen ? 'h-full min-h-0' : 'min-h-full'}`}
-        data-testid={contentTestId}
-      >
-        {children}
+      <div className="flex h-full min-h-0 w-full flex-col" data-testid={contentTestId}>
+        <ScrollArea type="auto" className="flex-1">
+          <ScrollAreaViewport
+            className="overscroll-y-contain scrollbar-none"
+            style={{ overflowX: 'hidden', overflowY: calendarOpen ? 'hidden' : 'auto' }}
+          >
+            <ScrollAreaContent
+              className={`flex flex-col px-5 ${calendarOpen ? 'h-full' : 'min-h-full'}`}
+            >
+              {children}
+            </ScrollAreaContent>
+          </ScrollAreaViewport>
+          {!calendarOpen && (
+            <ScrollAreaScrollbar orientation="vertical" data-testid={`${testId}-scrollbar`}>
+              <ScrollAreaThumb />
+            </ScrollAreaScrollbar>
+          )}
+        </ScrollArea>
+        <div className="shrink-0 px-5">{actions}</div>
       </div>
     </DialogSurface>
   )
@@ -70,6 +91,34 @@ export function StandInSettingsError({
           {t('standIn.reload')}
         </ControlButton>
       )}
+    </div>
+  )
+}
+
+export function StandInSettingsChatGuide({
+  create = false,
+  disabled,
+  onOpenChat,
+}: {
+  create?: boolean
+  disabled: boolean
+  onOpenChat(): void
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-2 text-sm text-text-secondary">
+      <p>{t(create ? 'standIn.welcome.create_hint' : 'standIn.welcome.manage_hint')}</p>
+      <ControlButton
+        variant="ghost"
+        size="sm"
+        type="button"
+        className="min-h-11 md:min-h-8"
+        data-testid={create ? 'stand-in-profile-chat-create' : 'stand-in-profile-chat-adjust'}
+        disabled={disabled}
+        onClick={onOpenChat}
+      >
+        {t('standIn.welcome.open_chat')}
+      </ControlButton>
     </div>
   )
 }
@@ -129,10 +178,12 @@ export function StandInSettingsHeader({
                 ) : (
                   <span
                     data-testid={entry.testId}
-                    aria-current="page"
-                    role="heading"
-                    aria-level={2}
-                    className="font-medium text-text-primary"
+                    aria-current={index === path.length - 1 ? 'page' : undefined}
+                    role={index === path.length - 1 ? 'heading' : undefined}
+                    aria-level={index === path.length - 1 ? 2 : undefined}
+                    className={
+                      index === path.length - 1 ? 'font-medium text-text-primary' : undefined
+                    }
                   >
                     {entry.label}
                   </span>
@@ -168,6 +219,7 @@ export function StandInSettingsActions({
   disabled,
   saveDisabled,
   onCancel,
+  cancelLabel,
   onSave,
   saveLabel,
   busy = false,
@@ -178,6 +230,7 @@ export function StandInSettingsActions({
   disabled: boolean
   saveDisabled: boolean
   onCancel(): void
+  cancelLabel?: string
   onSave(): void
   saveLabel?: string
   busy?: boolean
@@ -186,7 +239,7 @@ export function StandInSettingsActions({
 }) {
   const { t } = useTranslation('common')
   return (
-    <footer className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-4">
+    <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-4">
       {children}
       {leading && (
         <div
@@ -204,7 +257,7 @@ export function StandInSettingsActions({
         onClick={onCancel}
         className="min-h-11 rounded-lg px-3 text-sm hover:bg-muted md:min-h-9"
       >
-        {t('standIn.cancel')}
+        {cancelLabel ?? t('standIn.cancel')}
       </ControlButton>
       <ControlButton
         variant="primary"

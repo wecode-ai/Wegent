@@ -28,6 +28,11 @@ fn services(app: &AppState) -> VideoJobs {
         attachment_upload: Arc::clone(&app.attachment_upload),
         video_extensions: Arc::clone(&app.video_extensions),
         model_config: super::execution::model_config,
+        index_poll_completion: |redis, task_id, subtask_id| {
+            Box::pin(async move {
+                internal_callback::recovery::track(&redis, task_id, subtask_id, None).await
+            })
+        },
     }
 }
 

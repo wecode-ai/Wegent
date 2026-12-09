@@ -127,28 +127,33 @@ test('does not execute a provider on unsupported HTTP methods', async () => {
   assert.equal(result.calls, 0)
 })
 
-test('disconnecting a collection cancels the provider before releasing its worker', async () => {
-  const req = Readable.from([JSON.stringify({ method: 'collectObservation' })])
-  req.headers = { authorization: 'Bearer secret' }
-  req.socket = { remoteAddress: '127.0.0.1' }
-  req.method = 'POST'
-  const res = new EventEmitter()
-  const started = Promise.withResolvers()
-  const request = handleConnectionRpc(req, res, 'secret', async (_body, signal) => {
-    assert.ok(signal)
-    const cancelled = new Promise(resolve =>
-      signal.addEventListener('abort', resolve, { once: true })
-    )
-    started.resolve()
-    await cancelled
-    signal.throwIfAborted()
-  })
-  await started.promise
-  res.destroyed = true
-  res.emit('close')
-  await request
-  assert.equal(res.listenerCount('close'), 0)
-})
+for (const method of ['collectObservation', 'readSource']) {
+  test(
+    'disconnecting ' + method + ' cancels the provider before releasing its worker',
+    async () => {
+      const req = Readable.from([JSON.stringify({ method })])
+      req.headers = { authorization: 'Bearer secret' }
+      req.socket = { remoteAddress: '127.0.0.1' }
+      req.method = 'POST'
+      const res = new EventEmitter()
+      const started = Promise.withResolvers()
+      const request = handleConnectionRpc(req, res, 'secret', async (_body, signal) => {
+        assert.ok(signal)
+        const cancelled = new Promise(resolve =>
+          signal.addEventListener('abort', resolve, { once: true })
+        )
+        started.resolve()
+        await cancelled
+        signal.throwIfAborted()
+      })
+      await started.promise
+      res.destroyed = true
+      res.emit('close')
+      await request
+      assert.equal(res.listenerCount('close'), 0)
+    }
+  )
+}
 
 test('native CLI classification and cause survive the client and collection RPC without replay', async () => {
   for (const method of ['collectObservation', 'executeAction']) {

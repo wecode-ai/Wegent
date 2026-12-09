@@ -1154,8 +1154,7 @@ fn insert_row(
         .filter(|column| available_columns.contains(*column))
         .cloned()
         .collect::<Vec<_>>();
-    let placeholders = std::iter::repeat("?")
-        .take(columns.len())
+    let placeholders = std::iter::repeat_n("?", columns.len())
         .collect::<Vec<_>>()
         .join(",");
     let values = columns
@@ -1226,7 +1225,7 @@ fn unused_workspace_path(transcript_id: &str) -> PathBuf {
     root.join(format!("{safe_id}-{}", Uuid::new_v4()))
 }
 
-fn codex_state_home(codex_home: &Path) -> PathBuf {
+pub(super) fn codex_state_home(codex_home: &Path) -> PathBuf {
     env::var_os(CODEX_SQLITE_HOME_ENV)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

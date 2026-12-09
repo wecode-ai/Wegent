@@ -247,13 +247,29 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
-          console.warn("[Wework] Cloud runtime RPC request failed", {
-            request_id: requestId,
-            method,
-            device_id: targetDeviceId,
-            elapsed_ms: Date.now() - startedAt,
-            code: ack.error?.code,
-          });
+          const receipt = readRejectedTaskReceipt(method, ack);
+          if (receipt) {
+            resolve(receipt as T);
+            return;
+          }
+          console.warn(
+            "[Wework] Cloud runtime RPC request failed",
+            JSON.stringify({
+              request_id: requestId,
+              method,
+              device_id: targetDeviceId,
+              elapsed_ms: Date.now() - startedAt,
+              code: ack.error?.code,
+              retryable: ack.error?.retryable,
+              acknowledgement_matches_request: ack.id === requestId,
+              ...(method === "runtime.tasks.transcript" && {
+                transcript_limit:
+                  typeof params.limit === "number" ? params.limit : undefined,
+                transcript_transfer: params.transcriptTransfer !== undefined,
+                transcript_project_session: params.projectSession != null,
+              }),
+            }),
+          );
           reject(
             Object.assign(new Error(formatRuntimeIpcError(ack)), {
               code: ack.error?.code,
@@ -351,6 +367,38 @@ function resolveRelayTimeoutSeconds(
     return Math.ceil(ACK_TIMEOUT_MS / 1000);
   }
   return Math.min(Math.ceil(requested), MAX_COMMAND_TIMEOUT_SECONDS);
+}
+
+function readRejectedTaskReceipt(
+  method: string,
+  ack: RuntimeIpcAck<unknown>,
+): object | undefined {
+  if (ack.ok !== false || !ack.error) return undefined;
+  const { code, message, details } = ack.error;
+  const receipt =
+    method === "runtime.tasks.guidance" && code === "no_active_turn"
+      ? details?.guidanceReceipt
+      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+        ? details?.taskReceipt
+        : undefined;
+  if (
+    !receipt ||
+    typeof receipt !== "object" ||
+    !("accepted" in receipt) ||
+    receipt.accepted !== false ||
+    !("success" in receipt) ||
+    receipt.success !== false ||
+    !("taskId" in receipt) ||
+    typeof receipt.taskId !== "string" ||
+    !receipt.taskId ||
+    !("error" in receipt) ||
+    typeof receipt.error !== "string" ||
+    receipt.error.trim() !== message ||
+    ("code" in receipt ? receipt.code : "runtime_rpc_failed") !== code
+  ) {
+    return undefined;
+  }
+  return receipt;
 }
 
 function formatRuntimeIpcError(ack: RuntimeIpcAck<unknown>): string {

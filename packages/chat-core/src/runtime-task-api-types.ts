@@ -1,3 +1,4 @@
+import type { QuickPhraseMode } from './composer-quick-phrases'
 import type { ModelOptions, ModelType } from './models'
 import type {
   ModelSelectionConfig,
@@ -73,6 +74,7 @@ export interface RuntimeTaskSummary {
   parent?: Record<string, unknown> | null
   children?: Record<string, unknown>[]
   supervisor?: RuntimeSupervisorState | null
+  supervisorCompletionPending?: boolean
 }
 
 export interface RuntimeProjectRef {
@@ -173,6 +175,8 @@ export interface RuntimeWorkListResponse {
 }
 
 export interface RuntimeSendRequest {
+  action?: 'pipeline:confirm'
+  expectedStage?: [string, number]
   address: RuntimeTaskAddress
   message: string
   clientUserMessageId?: string
@@ -180,6 +184,7 @@ export interface RuntimeSendRequest {
   resourceEventKeys?: string[]
   /** Private discussion retains the task identity without automatic Issue writeback. */
   conversationContext?: 'private_discussion'
+  assistantPrompt?: string
   startNewSession?: boolean
   expectedThreadId?: string
   retrySourceTurnId?: string
@@ -199,6 +204,15 @@ export interface RuntimeSendRequest {
   request_user_input_response?: RequestUserInputResponse
   additionalContext?: RuntimeAdditionalContext
   additional_context?: RuntimeAdditionalContext
+  /** A guidance correction replaces an existing guidance row instead of adding a user message. */
+  guidanceCorrection?: RuntimeGuidanceCorrection
+}
+
+export interface RuntimeGuidanceCorrection {
+  /** Client message ID of the guidance row that the correction replaces. */
+  clientGuidanceId: string
+  /** User-facing text after the correction. It may be empty for attachment-only guidance. */
+  content: string
 }
 
 export interface RuntimeSendResponse {
@@ -206,6 +220,8 @@ export interface RuntimeSendResponse {
   guidanceId?: string
   taskId: string
   status?: 'queued' | 'running'
+  sequenceQueued?: boolean
+  sequenceRevision?: number
   guided?: boolean
   queuePosition?: number | null
   turnId?: string
@@ -279,8 +295,23 @@ export interface RuntimeTaskCancelResponse {
   error?: string | null
 }
 
+export interface RuntimeMessageSequenceStep {
+  id: string
+  content: string
+  mode: QuickPhraseMode
+  additionalContext?: RuntimeAdditionalContext
+  attachments?: Attachment[]
+  attachmentIds?: number[]
+}
+
+export interface RuntimeMessageSequenceBatch {
+  id: string
+  steps: RuntimeMessageSequenceStep[]
+}
+
 /** Canonical creation fields shared by browser comments and the desktop workbench. */
 export interface RuntimeTaskCreateIntent {
+  initialMessageSequence?: RuntimeMessageSequenceBatch;
   schemaVersion?: 1 | 2 | 3
   wegentTeamId?: number
   runtime: RuntimeName

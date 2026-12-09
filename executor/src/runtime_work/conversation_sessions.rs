@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::response::RuntimeTaskLink;
 
+pub(crate) const PENDING_ISSUE_START: &str = "pendingIssueStartCommand";
 pub(crate) const SESSIONS_KEY: &str = "conversationSessions";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -17,14 +18,14 @@ pub(crate) struct ConversationSession {
 pub(crate) fn is_identity_conversation(link: &RuntimeTaskLink) -> bool {
     link.runtime == "codex"
         && !link.ephemeral
-        && matches!(
+        && (matches!(
             link.runtime_handle["origin"]["type"].as_str(),
             Some("stand_in_identity" | "stand_in_coordinator")
-        )
-        || (link.runtime == "codex"
-            && !link.ephemeral
-            && link.runtime_handle["origin"]["type"] == "issue_dispatch"
-            && link.runtime_handle["origin"]["initiatedBy"] == "stand_in")
+        ) || is_stand_in_issue_origin(&link.runtime_handle["origin"]))
+}
+
+pub(crate) fn is_stand_in_issue_origin(origin: &serde_json::Value) -> bool {
+    origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
 }
 
 pub(crate) fn closed_sessions(
@@ -105,13 +106,15 @@ pub(crate) fn history_link(link: &RuntimeTaskLink, thread: &str) -> RuntimeTaskL
     historical.running = false;
     historical.execution_state = None;
     historical.interaction_status = None;
+    super::runtime_handle_messages::clear_completed_transcript_messages(
+        &mut historical.runtime_handle,
+    );
     if let Some(handle) = historical.runtime_handle.as_object_mut() {
         for key in [
             "lastTurnId",
             "threadPath",
             "queuePosition",
             "cloudTranscript",
-            "completedTranscriptMessages",
             "transcriptSnapshotMessages",
             "transcriptSnapshotPagination",
         ] {

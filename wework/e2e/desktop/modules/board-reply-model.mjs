@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
+import { readProjectChatMessages } from './project-chat-snapshot.mjs'
 import {
   assistantMessage,
   createSse,
@@ -63,7 +64,7 @@ async function verifyMemberReply(cloud, issue, rootId) {
     method: 'POST',
     body: JSON.stringify({ user_name: userName, password }),
   })
-  const memberCloud = { ...cloud, authToken: login.access_token }
+  const memberCloud = { ...cloud, ownerAuthToken: cloud.authToken, authToken: login.access_token }
   const agents = await requestJson(
     memberCloud,
     `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -132,7 +133,7 @@ async function verifyMemberReply(cloud, issue, rootId) {
 }
 
 async function readPersistedExecutions(
-  { backendUrl, authToken, projectId },
+  { backendUrl, authToken, ownerAuthToken, projectId, queryDatabase },
   taskId,
   prompts,
   timeoutMs,
@@ -191,12 +192,22 @@ async function readPersistedExecutions(
     }
     const cloud = { backendUrl, authToken }
     const [devices, executions] = await Promise.all([
-      requestJson(cloud, '/api/devices/online'),
+      requestJson({ ...cloud, authToken: ownerAuthToken ?? authToken }, '/api/devices/online'),
       requestJson(cloud, `/api/v1/cloud-projects/${projectId}/executions?include_terminal=true`),
     ])
+    const queueRows = queryDatabase
+      ? await queryDatabase(
+          `SELECT id, executor_owner_user_id, assigner_user_id, execution_environment,
+                  execution_device_id, runtime_device_id, dispatch_device_id, next_dispatch_at,
+                  status, error_message, observed_state, sync_state
+           FROM loop_item_executions WHERE loop_item_id = ? ORDER BY id`,
+          [taskId]
+        ).catch(error => ({ error: String(error) }))
+      : null
     console.error(
       '[board-reply-model] Runtime delivery diagnostics',
       JSON.stringify({
+        queueRows,
         devices: devices.items.map(device => ({
           id: device.id,
           deviceId: device.device_id,
@@ -423,6 +434,29 @@ export function createBoardReplyModelRegression({
           initialRun,
           `${INITIAL}_DONE`,
           uiTimeoutMs
+        )
+        const initialMessage = scope(
+          `[data-testid="cloud-task-activity-message-${initialRun.messageId}"]`
+        )
+        const copyMarkdown = scope(
+          `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
+        )
+        await control.command('scrollIntoView', initialMessage)
+        await control.command('waitFor', initialMessage, {
+          text: `${INITIAL}_DONE`,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
+        const expectedMarkdown = (await readProjectChatMessages(cloud, issue.id, uiTimeoutMs)).find(
+          message => message.messageId === initialRun.messageId
+        )?.content
+        assert.ok(expectedMarkdown, 'The persisted agent reply has no Markdown content')
+        await control.command('clickWhenEnabled', copyMarkdown, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', copyMarkdown, { text: '已复制', timeoutMs: uiTimeoutMs })
+        assert.equal(
+          await control.command('getClipboardText', ''),
+          expectedMarkdown,
+          'Issue reply copy did not send the complete agent Markdown through the Electron clipboard'
         )
 
         const readTask = async taskId => {

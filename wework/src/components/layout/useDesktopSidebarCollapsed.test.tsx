@@ -43,3 +43,26 @@ test('uses the current toggle handler and releases the native request listener',
   view.unmount()
   expect(requestDesktopSidebarToggle()).toBe(false)
 })
+
+test('only the active surface consumes the sidebar toggle request', () => {
+  const task = vi.fn()
+  const collaboration = vi.fn()
+  const view = renderHook(
+    ({ collaborationActive }) => {
+      useDesktopSidebarToggleRequest(task, !collaborationActive)
+      useDesktopSidebarToggleRequest(collaboration, collaborationActive)
+    },
+    { initialProps: { collaborationActive: false } }
+  )
+  try {
+    expect(requestDesktopSidebarToggle()).toBe(true)
+    expect(task).toHaveBeenCalledOnce()
+    expect(collaboration).not.toHaveBeenCalled()
+    view.rerender({ collaborationActive: true })
+    expect(requestDesktopSidebarToggle()).toBe(true)
+    expect(task).toHaveBeenCalledOnce()
+    expect(collaboration).toHaveBeenCalledOnce()
+  } finally {
+    view.unmount()
+  }
+})

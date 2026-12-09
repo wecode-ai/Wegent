@@ -120,12 +120,13 @@ impl DeviceExtensionRunner {
                 // The existing extension event has no authenticated user field.
                 // Resolve it using the same credential as the socket connection.
                 let client = reqwest::Client::builder()
+                    .no_proxy()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(10))
                     .build()
                     .map_err(|_| "Cannot initialize extension identity lookup")?;
                 let response = client
-                    .get(current_user_url(backend_url)?)
+                    .get(identity_url(backend_url, auth_token)?)
                     .bearer_auth(auth_token)
                     .send()
                     .await
@@ -212,8 +213,8 @@ pub(super) fn default_extension_handler() -> DeviceExtensionRunner {
     DeviceExtensionRunner::new()
 }
 
-fn current_user_url(backend_url: &str) -> Result<reqwest::Url, String> {
-    let mut url = reqwest::Url::parse(backend_url).map_err(|_| "Invalid extension backend URL")?;
+fn identity_url(backend_url: &str, auth_token: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(backend_url).map_err(|_| "Invalid extension backend URL")?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -223,14 +224,8 @@ fn current_user_url(backend_url: &str) -> Result<reqwest::Url, String> {
     {
         return Err("Invalid extension backend URL".to_owned());
     }
-    let path = url.path().trim_end_matches('/');
-    let api = if path.ends_with("/api/v1") || path.ends_with("/api") {
-        path.to_owned()
-    } else {
-        format!("{path}/api")
-    };
-    url.set_path(&format!("{api}/users/me"));
-    Ok(url)
+    let path = crate::agents::backend_url::backend_identity_path(auth_token);
+    crate::agents::runtime_capabilities::api_url(backend_url, &format!("/api{path}"))
 }
 
 async fn run_script(
@@ -397,4 +392,84 @@ fn env_value(value: &Value) -> String {
 }
 
 #[cfg(test)]
-mod identity_url_tests {}
+mod identity_url_tests {
+    use super::{identity_url, DeviceExtensionRunner};
+    use std::path::PathBuf;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn selects_runtime_owner_for_device_keys_and_users_me_for_sessions() {
+        assert_eq!(
+            identity_url("http://localhost:8000", "wg-device-key")
+                .unwrap()
+                .as_str(),
+            "http://localhost:8000/api/devices/runtime-owner"
+        );
+        assert_eq!(
+            identity_url("http://localhost:8000/api/v1", "wg-device-key")
+                .unwrap()
+                .as_str(),
+            "http://localhost:8000/api/devices/runtime-owner"
+        );
+        assert_eq!(
+            identity_url("http://localhost:8000/prefix/api", "wg-device-key")
+                .unwrap()
+                .as_str(),
+            "http://localhost:8000/prefix/api/devices/runtime-owner"
+        );
+        assert_eq!(
+            identity_url("http://localhost:8000", "session-jwt")
+                .unwrap()
+                .as_str(),
+            "http://localhost:8000/api/users/me"
+        );
+        assert_eq!(
+            identity_url("http://localhost:8000/api/v1", "session-jwt")
+                .unwrap()
+                .as_str(),
+            "http://localhost:8000/api/users/me"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_authenticated_identity_via_runtime_owner_for_device_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0u8; 4096];
+            let read = stream.read(&mut buffer).await.unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+            let body = r#"{"id":42,"user_name":"cloud-owner"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            request
+        });
+
+        let backend_url = format!("http://{addr}");
+        let runner = DeviceExtensionRunner::with_global_skills_root(PathBuf::from("."))
+            .with_backend_connection(backend_url.clone(), "wg-device-key".to_owned());
+        let (resolved_url, user_id) = runner.authenticated_identity().await.unwrap();
+        let request = server.await.unwrap();
+
+        assert_eq!(resolved_url, backend_url);
+        assert_eq!(user_id, "42");
+        assert!(
+            request.starts_with("GET /api/devices/runtime-owner HTTP/1.1"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer wg-device-key"),
+            "{request}"
+        );
+    }
+}

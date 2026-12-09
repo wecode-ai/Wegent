@@ -5567,6 +5567,7 @@ dependencies = [
  "wegent-http-compat",
  "wegent-identity",
  "wegent-network-policy",
+ "wegent-protocol",
  "wegent-python-compat",
 ]
 
@@ -6456,6 +6457,7 @@ dependencies = [
  "tokio",
  "wegent-backend-persistence",
  "wegent-backend-test-support",
+ "wegent-protocol",
  "wegent-python-compat",
  "wegent-resource-store",
 ]

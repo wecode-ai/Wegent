@@ -7,6 +7,7 @@ use tokio::time::Instant;
 
 const OPERATIONS: &[&str] = &[
     "session",
+    "plugin.auth.accounts",
     "plugin.auth.automatic",
     "plugin.auth.enroll",
     "plugin.auth.execute",

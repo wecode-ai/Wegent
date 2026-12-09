@@ -76,8 +76,6 @@ pub trait AutomationHost: Sync {
         prompt: &str,
         selection: Option<&Value>,
     ) -> Result<()>;
-
-    async fn wake_robot(&self) -> Result<()>;
 }
 
 brz_http_server::registry!(

@@ -46,7 +46,7 @@ The catalog covers all public host slots:
   `wework.workspace.sidebar.tab`, `wework.workspace.toolbar.action`,
   `wework.workspace.bottom-panel.tab`, and
   `wework.runtime-profile.workspace-policy`.
-- Composer: `wework.composer.action`.
+- Composer: `wework.composer.action` and `wework.composer.prediction`.
 - Home and context: `wework.home`, `wework.task.status`,
   `wework.conversation.summary`, and `wework.board.card.status`.
 - Shell: `wework.shell.before`, `wework.shell.after`, and

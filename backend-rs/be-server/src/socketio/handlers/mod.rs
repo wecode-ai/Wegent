@@ -66,7 +66,14 @@ mod tests {
         namespaces.sort_unstable();
         assert_eq!(
             namespaces,
-            ["/chat", "/local-executor", "/terminal", "/wework-runtime"]
+            [
+                "/chat",
+                "/local-executor",
+                "/terminal",
+                "/wework-runtime",
+                "/wework-runtime-read",
+                "/wework-worker"
+            ]
         );
     }
 
@@ -87,9 +94,11 @@ mod tests {
             explicit,
             std::collections::BTreeMap::from([
                 ("/chat", 10),
-                ("/local-executor", 27),
+                ("/local-executor", 29),
                 ("/terminal", 5),
                 ("/wework-runtime", 8),
+                ("/wework-runtime-read", 1),
+                ("/wework-worker", 3),
             ])
         );
         assert_eq!(fallbacks, ["/local-executor"]);

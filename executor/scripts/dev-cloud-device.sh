@@ -5,9 +5,9 @@
 # Registers a real executor with the dev backend as a `device_type=cloud`
 # device so project-space robot tasks can be dispatched to a "cloud device"
 # on this machine for testing. The device id is stable (default
-# `cloud-device-dev`), the auth token is minted from the local backend .env
-# secret on every start, and the executor always runs the current source code
-# (rebuilt when needed).
+# `cloud-device-dev`), authentication defaults to a personal device API key
+# (`wg-...`, matching production cloud devices), and the executor always runs
+# the current source code (rebuilt when needed).
 
 set -euo pipefail
 
@@ -29,6 +29,7 @@ DEVICE_USER="${DEVICE_USER:-admin}"
 DEVICE_USER_ID="${DEVICE_USER_ID:-1}"
 BACKEND_URL="${WEGENT_BACKEND_URL:-http://localhost:8000}"
 HOME_DIR="${CLOUD_DEVICE_HOME:-$HOME/.wegent-executor-cloud-device}"
+CLOUD_DEVICE_AUTH_MODE="${CLOUD_DEVICE_AUTH_MODE:-device_key}"
 
 usage() {
   cat <<'EOF'
@@ -43,6 +44,9 @@ Environment overrides:
   DEVICE_USER             Backend user_name for the auth token (default: admin)
   DEVICE_USER_ID          Backend user id for the auth token (default: 1)
   WEGENT_BACKEND_URL      Dev backend URL (default: http://localhost:8000)
+  WEGENT_AUTH_TOKEN       Pre-minted auth token override (skips minting)
+  CLOUD_DEVICE_AUTH_MODE  Auth mode when WEGENT_AUTH_TOKEN is unset:
+                          device_key (default) or jwt
   CLOUD_DEVICE_HOME       Data/log dir (default: $HOME/.wegent-executor-cloud-device)
   CLOUD_DEVICE_EXECUTOR_BIN
                           Executor launcher override (default: dev-reload binary)
@@ -61,14 +65,19 @@ fi
 mkdir -p "$HOME_DIR/executor-home" "$HOME_DIR/codex"
 PID_FILE="$HOME_DIR/executor.pid"
 LOG_FILE="$HOME_DIR/executor.log"
+DEVICE_API_KEY_FILE="$HOME_DIR/device-api-key"
 
-if [ -f "$BACKEND_ENV_FILE" ] && [ -z "${SECRET_KEY:-}" ]; then
-  BACKEND_PYTHON="$PROJECT_DIR/backend/.venv/bin/python"
-  if [ ! -x "$BACKEND_PYTHON" ]; then
-    echo "Error: Backend Python environment is missing" >&2
-    exit 1
+load_secret_key() {
+  if [ -n "${SECRET_KEY:-}" ]; then
+    return 0
   fi
-  SECRET_KEY="$($BACKEND_PYTHON - "$BACKEND_ENV_FILE" <<'PY'
+  if [ -f "$BACKEND_ENV_FILE" ]; then
+    local backend_python="$PROJECT_DIR/backend/.venv/bin/python"
+    if [ ! -x "$backend_python" ]; then
+      echo "Error: Backend Python environment is missing" >&2
+      exit 1
+    fi
+    SECRET_KEY="$("$backend_python" - "$BACKEND_ENV_FILE" <<'PY'
 import sys
 
 from dotenv import dotenv_values
@@ -76,7 +85,8 @@ from dotenv import dotenv_values
 print(dotenv_values(sys.argv[1]).get("SECRET_KEY", ""))
 PY
 )"
-fi
+  fi
+}
 
 is_running() {
   [ -f "$PID_FILE" ] || return 1
@@ -120,7 +130,8 @@ resolve_codex_binary() {
   printf '%s\n' "$bin"
 }
 
-mint_token() {
+mint_jwt_token() {
+  load_secret_key
   local secret="${SECRET_KEY:-}"
   if [ -z "$secret" ]; then
     echo "Error: SECRET_KEY not found in $BACKEND_ENV_FILE" >&2
@@ -157,6 +168,75 @@ print(f"{signing_input}.{signature}")
 PY
 }
 
+mint_device_api_key() {
+  local key_file="$DEVICE_API_KEY_FILE"
+  local meta_file="${DEVICE_API_KEY_FILE}.meta"
+  local normalized_backend_url="${BACKEND_URL%/}"
+  local expected_meta
+  expected_meta="$(printf 'backend_url=%s\nuser_id=%s\nuser=%s\ndevice_id=%s' "$normalized_backend_url" "$DEVICE_USER_ID" "$DEVICE_USER" "$DEVICE_ID")"
+  if [ -s "$key_file" ] && [ -s "$meta_file" ] && [ "$(cat "$meta_file")" = "$expected_meta" ]; then
+    chmod 600 "$key_file" "$meta_file" 2>/dev/null || true
+    tr -d '\r\n' <"$key_file"
+    printf '\n'
+    return 0
+  fi
+
+  local backend_python="$PROJECT_DIR/backend/.venv/bin/python"
+  if [ ! -x "$backend_python" ]; then
+    echo "Error: Backend Python environment is missing at $backend_python" >&2
+    exit 1
+  fi
+
+  local token
+  token="$(
+    cd "$PROJECT_DIR/backend"
+    "$backend_python" - "$DEVICE_USER_ID" "$DEVICE_USER" <<'PY'
+import sys
+
+from app.db.session import SessionLocal
+from app.services.api_key_service import create_api_key_for_remote_device
+
+user_id, user_name = int(sys.argv[1]), sys.argv[2]
+db = SessionLocal()
+try:
+    _, full_key = create_api_key_for_remote_device(db, user_id, user_name)
+    print(full_key)
+finally:
+    db.close()
+PY
+  )"
+  if [ -z "$token" ]; then
+    echo "Error: Failed to mint personal device API key" >&2
+    exit 1
+  fi
+  (
+    umask 077
+    printf '%s\n' "$token" >"$key_file"
+    printf '%s\n' "$expected_meta" >"$meta_file"
+  )
+  printf '%s\n' "$token"
+}
+
+resolve_auth_token() {
+  if [ -n "${WEGENT_AUTH_TOKEN:-}" ]; then
+    printf '%s\n' "$WEGENT_AUTH_TOKEN"
+    return 0
+  fi
+
+  case "$CLOUD_DEVICE_AUTH_MODE" in
+    device_key)
+      mint_device_api_key
+      ;;
+    jwt)
+      mint_jwt_token
+      ;;
+    *)
+      echo "Error: Unsupported CLOUD_DEVICE_AUTH_MODE '$CLOUD_DEVICE_AUTH_MODE' (expected 'device_key' or 'jwt')" >&2
+      exit 1
+      ;;
+  esac
+}
+
 start() {
   if is_running; then
     echo "Cloud device already running (pid $(cat "$PID_FILE"))"
@@ -164,9 +244,21 @@ start() {
     return 0
   fi
 
-  if [ -z "${SECRET_KEY:-}" ]; then
-    echo "Error: SECRET_KEY not found in $BACKEND_ENV_FILE" >&2
-    exit 1
+  if [ -z "${WEGENT_AUTH_TOKEN:-}" ]; then
+    case "$CLOUD_DEVICE_AUTH_MODE" in
+      device_key) ;;
+      jwt)
+        load_secret_key
+        if [ -z "${SECRET_KEY:-}" ]; then
+          echo "Error: SECRET_KEY not found in $BACKEND_ENV_FILE" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        echo "Error: Unsupported CLOUD_DEVICE_AUTH_MODE '$CLOUD_DEVICE_AUTH_MODE' (expected 'device_key' or 'jwt')" >&2
+        exit 1
+        ;;
+    esac
   fi
 
   if [ -z "${CLOUD_DEVICE_EXECUTOR_BIN:-}" ]; then
@@ -178,7 +270,7 @@ start() {
   local codex_bin
   codex_bin="$(resolve_codex_binary)"
   local token
-  token="$(mint_token)"
+  token="$(resolve_auth_token)"
 
   echo "Starting cloud device $DEVICE_ID ($DEVICE_TYPE) -> $BACKEND_URL"
   : >"$LOG_FILE"

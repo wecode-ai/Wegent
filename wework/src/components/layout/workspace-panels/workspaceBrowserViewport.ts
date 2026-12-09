@@ -1,5 +1,6 @@
 import {
   captureEmbeddedBrowserSnapshot,
+  completeEmbeddedBrowserViewportResize,
   isEmbeddedBrowserLabelTransferred,
   setEmbeddedBrowserBounds,
   setEmbeddedBrowserDeviceMetrics,
@@ -7,6 +8,7 @@ import {
 } from '@/lib/embedded-browser'
 import { zoomPercentToScaleFactor } from '@/lib/browser-zoom'
 import { computeDeviceViewportPlacement } from '@/lib/browser-device-toolbar'
+import type { BrowserViewportResizeRequest } from '../../../../electron/src/shared/browser-viewport'
 import type { BrowserSessionModel } from './workspaceBrowserSessionTypes'
 import {
   EMBEDDED_BROWSER_BOUNDS_DEBOUNCE_MS,
@@ -14,40 +16,32 @@ import {
   getElementBounds,
 } from './workspaceBrowserSessionTypes'
 export function createBrowserViewport(model: BrowserSessionModel) {
-  const syncEmbeddedBrowserBounds = async (visible = model.options.active): Promise<void> => {
-    const generation = model.runtime.browserBoundsSyncGeneration + 1
-    model.runtime.browserBoundsSyncGeneration = generation
-    const isCurrent = () =>
-      model.observed && model.runtime.browserBoundsSyncGeneration === generation
+  const applyBrowserViewport = async (
+    visible: boolean,
+    isCurrent: () => boolean,
+    request: BrowserViewportResizeRequest | null
+  ): Promise<boolean> => {
     if (
       !model.observed ||
       !model.embeddedBrowserAvailable ||
       !model.runtime.nativeBrowserOpen ||
       isEmbeddedBrowserLabelTransferred(model.options.label)
     ) {
-      return
+      return false
     }
     const host = model.dom.host
-    if (!host) {
-      if (!visible && isCurrent()) {
-        await setEmbeddedBrowserBounds(
-          { x: 0, y: 0, width: 1, height: 1 },
-          false,
-          model.options.label
-        )
-      }
-      return
-    }
-    const bounds = getElementBounds(host)
+    const bounds = host && getElementBounds(host)
     if (!bounds) {
-      if (!visible && isCurrent()) {
+      if ((!visible || request) && isCurrent()) {
         await setEmbeddedBrowserBounds(
           { x: 0, y: 0, width: 1, height: 1 },
           false,
           model.options.label
         )
       }
-      return
+      // Hidden tabs have no panel geometry. Their CSS viewport can still be
+      // emulated; the next visible bounds sync will calculate the fit scale.
+      if (!request || !isCurrent()) return false
     }
     const nativeVisible =
       visible &&
@@ -56,20 +50,22 @@ export function createBrowserViewport(model: BrowserSessionModel) {
         !model.embeddedBrowserOccluded ||
         !model.runtime.occlusionSnapshotReady)
     const deviceState = model.state.deviceToolbar
-    const placement = deviceState.isEnabled
-      ? computeDeviceViewportPlacement(bounds, deviceState, model.state.zoomPercent)
-      : null
-    const nativeZoomScale = placement ? 1 : zoomPercentToScaleFactor(model.state.zoomPercent)
-    if (placement) {
+    const placement =
+      deviceState.isEnabled && bounds
+        ? computeDeviceViewportPlacement(bounds, deviceState, model.state.zoomPercent)
+        : null
+    const nativeZoomScale = deviceState.isEnabled
+      ? 1
+      : zoomPercentToScaleFactor(model.state.zoomPercent)
+    if (placement && bounds) {
       model.runtime.deviceFitScale = placement.fitScale
-      const hostRect = host.getBoundingClientRect()
       const nextVisualRect = {
-        x: placement.visualRect.x - hostRect.left,
-        y: placement.visualRect.y - hostRect.top,
+        x: placement.visualRect.x - bounds.x,
+        y: placement.visualRect.y - bounds.y,
         width: placement.visualRect.width,
         height: placement.visualRect.height,
-        hostWidth: hostRect.width,
-        hostHeight: hostRect.height,
+        hostWidth: bounds.width,
+        hostHeight: bounds.height,
       }
       model.set('deviceVisualRect', current =>
         current &&
@@ -82,36 +78,114 @@ export function createBrowserViewport(model: BrowserSessionModel) {
           ? current
           : nextVisualRect
       )
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       await setEmbeddedBrowserBounds(placement.webviewBounds, nativeVisible, model.options.label)
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
     } else {
       model.runtime.deviceFitScale = 1
       model.set('deviceVisualRect', current => (current === null ? current : null))
-      if (!isCurrent()) return
-      await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
-      if (!isCurrent()) return
-      await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
+      if (!deviceState.isEnabled) {
+        await setEmbeddedBrowserDeviceMetrics(null, model.options.label)
+        if (!isCurrent()) return false
+      }
+      if (bounds) {
+        await setEmbeddedBrowserBounds(bounds, nativeVisible, model.options.label)
+        if (!isCurrent()) return false
+      }
     }
     // Regular pages use Electron zoom. Device mode keeps Electron zoom at 1
     // because setZoomFactor changes the emulated CSS viewport; CDP metrics
     // applies the combined fit and page zoom through its image scale instead.
     await setEmbeddedBrowserZoom(nativeZoomScale, model.options.label).catch(error => {
+      if (request) throw error
       console.error('Failed to apply embedded browser zoom:', error)
     })
-    if (!isCurrent()) return
+    if (!isCurrent()) return false
     // Electron applies zoom to the CSS viewport. Reassert device metrics
     // after zoom so window.innerWidth/innerHeight remain the selected preset.
-    if (placement) {
+    if (deviceState.isEnabled) {
       await setEmbeddedBrowserDeviceMetrics(
         {
           width: deviceState.width,
           height: deviceState.height,
-          scale: placement.scale,
+          scale: placement?.scale ?? 1,
         },
         model.options.label
       )
+    }
+    return isCurrent()
+  }
+  const completeViewportResize = async (
+    request: BrowserViewportResizeRequest,
+    error?: string
+  ): Promise<void> => {
+    if (model.runtime.viewportResizeRequest !== request) return
+    model.runtime.viewportResizeRequest = null
+    await completeEmbeddedBrowserViewportResize(request, error)
+  }
+  const syncEmbeddedBrowserBounds = async (visible = model.options.active): Promise<void> => {
+    const generation = ++model.runtime.browserBoundsSyncGeneration
+    const label = model.options.label
+    const nativeLabel = model.runtime.nativeLabel
+    const isCurrent = () =>
+      model.observed &&
+      model.runtime.browserBoundsSyncGeneration === generation &&
+      model.options.label === label &&
+      model.runtime.nativeLabel === nativeLabel &&
+      !isEmbeddedBrowserLabelTransferred(label)
+    let request = model.runtime.viewportResizeRequest
+    try {
+      if (
+        request &&
+        (!model.observed ||
+          !model.embeddedBrowserAvailable ||
+          isEmbeddedBrowserLabelTransferred(model.options.label))
+      ) {
+        await completeViewportResize(
+          request,
+          'Browser viewport controls are no longer attached to this tab'
+        )
+        request = null
+      }
+      if (
+        request &&
+        (!model.runtime.nativeBrowserOpen || model.runtime.nativeLabel !== request.nativeLabel)
+      ) {
+        if (model.runtime.nativeBrowserOpening && !model.runtime.nativeBrowserOpen) return
+        await completeViewportResize(request, 'Browser tab changed before resize completed')
+        request = null
+      }
+      if (!(await applyBrowserViewport(visible, isCurrent, request)) || !request || !isCurrent())
+        return
+      const state = model.state.deviceToolbar
+      const matches = request.size
+        ? state.isEnabled &&
+          state.width === request.size.width &&
+          state.height === request.size.height
+        : !state.isEnabled
+      await completeViewportResize(
+        request,
+        matches ? undefined : 'Browser device settings changed during resize'
+      )
+    } catch (error) {
+      if (request && isCurrent()) {
+        await completeViewportResize(
+          request,
+          error instanceof Error ? error.message : String(error)
+        )
+      }
+      throw error
+    }
+  }
+  const cancelViewportResize = (
+    reason = 'Browser panel stopped observing before resize completed'
+  ): void => {
+    const request = model.runtime.viewportResizeRequest
+    if (request) {
+      void completeViewportResize(request, reason).catch(error => {
+        console.error('Failed to cancel embedded browser resize:', error)
+      })
     }
   }
   const hideEmbeddedBrowser = async (): Promise<void> => {
@@ -242,6 +316,7 @@ export function createBrowserViewport(model: BrowserSessionModel) {
   }
   return {
     syncEmbeddedBrowserBounds,
+    cancelViewportResize,
     hideEmbeddedBrowser,
     clearScheduledBoundsSync,
     scheduleEmbeddedBrowserBoundsSync,

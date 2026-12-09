@@ -1,4 +1,4 @@
-//! A remote Runtime owns a separate DSH reader, never a second task runtime.
+//! A remote Runtime supervises isolated collection and coordination workers.
 use crate::local::app_ipc::AppIpcServer;
 use serde_json::Value;
 use std::{
@@ -8,11 +8,19 @@ use std::{
 };
 use tokio::process::Command;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Worker {
+    Reader,
+    Coordinator,
+}
+
 struct Delivery {
     manifest: PathBuf,
     node: PathBuf,
     entry: PathBuf,
     providers: Vec<Value>,
+    coordinator: Option<PathBuf>,
+    executor_client: Option<PathBuf>,
 }
 
 impl Delivery {
@@ -53,6 +61,8 @@ impl Delivery {
         }
         let mut entry = None;
         let mut providers = Vec::new();
+        let mut coordinator = None;
+        let mut executor_client = None;
         for root in value["packageRoots"]
             .as_array()
             .ok_or("Connection package roots are invalid")?
@@ -63,6 +73,15 @@ impl Delivery {
                 && entry.replace(root.join("remote-service.js")).is_some()
             {
                 return Err("Connection runtime host is duplicated".to_owned());
+            }
+            match package["name"].as_str() {
+                Some("@wegent/dsh-coordination-runtime") => {
+                    coordinator = Some(root.join("remote-worker.js"));
+                }
+                Some("@wegent/dsh-executor-runtime") => {
+                    executor_client = Some(root.join("executor-runtime-client.js"));
+                }
+                _ => {}
             }
             if package["wework"]["connections"].is_object() {
                 providers.push(package);
@@ -76,15 +95,17 @@ impl Delivery {
             node,
             entry,
             providers,
+            coordinator,
+            executor_client,
         })
     }
 
     fn command(
         &self,
+        executable: &Path,
         data: &Path,
         owner: i64,
-        endpoint: &str,
-        token: &str,
+        worker: Worker,
     ) -> Result<Command, String> {
         let mut command = Command::new(&self.node);
         command.env_clear();
@@ -116,21 +137,34 @@ impl Delivery {
                 command.env(name, value);
             }
         }
+        let home = data.join("accounts").join(owner.to_string());
+        match worker {
+            Worker::Reader => {
+                command
+                    .args([self.entry.as_path(), self.manifest.as_path(), data])
+                    .arg(owner.to_string());
+            }
+            Worker::Coordinator => {
+                let entry = self
+                    .coordinator
+                    .as_deref()
+                    .filter(|path| path.is_file())
+                    .ok_or("Personal coordination worker is unavailable in the delivery")?;
+                let client = self
+                    .executor_client
+                    .as_deref()
+                    .filter(|path| path.is_file())
+                    .ok_or("Personal coordination worker requires the delivered Executor client")?;
+                command
+                    .args([entry, client])
+                    .arg(self.entry.with_file_name("remote-lifecycle.js"))
+                    .arg(home.join(".personal-coordination.lock"));
+            }
+        }
         command
-            .args([
-                self.entry.as_os_str(),
-                self.manifest.as_os_str(),
-                data.as_os_str(),
-            ])
-            .arg(owner.to_string())
-            .env("HOME", data.join("accounts").join(owner.to_string()))
-            .env("USERPROFILE", data.join("accounts").join(owner.to_string()))
-            .env(
-                "WEWORK_CONNECTION_LOCK_EXECUTABLE",
-                env::current_exe().map_err(|_| "Native lock executable is unavailable")?,
-            )
-            .env("WEWORK_EXECUTOR_ENDPOINT", endpoint)
-            .env("WEWORK_EXECUTOR_TOKEN", token)
+            .env("WEWORK_CONNECTION_LOCK_EXECUTABLE", executable)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
@@ -139,22 +173,46 @@ impl Delivery {
     }
 }
 
-pub(crate) async fn run(server: &AppIpcServer, owner: i64) -> Result<(), String> {
+pub(crate) async fn run(server: &AppIpcServer, owner: i64, worker: Worker) -> Result<(), String> {
     let executable = env::current_exe().map_err(|_| "Runtime executable is unavailable")?;
+    let data = crate::config::paths::executor_home().join("connections");
+    run_delivery(server, &executable, &data, owner, worker).await
+}
+
+pub(super) async fn run_delivery(
+    server: &AppIpcServer,
+    executable: &Path,
+    data: &Path,
+    owner: i64,
+    worker: Worker,
+) -> Result<(), String> {
     let delivery = Delivery::load(
         executable
             .parent()
             .ok_or("Runtime directory is unavailable")?
             .join("connection-runtime/connection-runtime.json"),
     )?;
-    let server = server
-        .clone()
-        .with_connection_provider_manifests(&delivery.providers)
-        .map_err(|_| "Delivered connection provider declarations are invalid")?;
     if owner <= 0 {
         return Err("Connected account is unavailable".into());
     }
-    let data = crate::config::paths::executor_home().join("connections");
+    let command = delivery.command(executable, data, owner, worker)?;
+    match worker {
+        Worker::Reader => {
+            let server = server
+                .clone()
+                .with_connection_read_only()
+                .with_connection_provider_manifests(&delivery.providers)
+                .map_err(|_| "Delivered connection provider declarations are invalid")?;
+            run_reader(&server, command).await
+        }
+        Worker::Coordinator => {
+            let server = server.clone().with_personal_coordination_owner(owner);
+            run_coordinator(&server, command).await
+        }
+    }
+}
+
+async fn run_reader(server: &AppIpcServer, mut command: Command) -> Result<(), String> {
     let token = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     let owner_token = uuid::Uuid::new_v4().to_string();
     #[cfg(unix)]
@@ -173,14 +231,42 @@ pub(crate) async fn run(server: &AppIpcServer, owner: i64) -> Result<(), String>
         r"\\.\pipe\wegent-connection-{}",
         uuid::Uuid::new_v4().simple()
     );
+    command
+        .env("WEWORK_EXECUTOR_ENDPOINT", &endpoint)
+        .env("WEWORK_EXECUTOR_TOKEN", &token);
     tokio::select! {
         biased;
         // Poll the server first: binding precedes the first accept await, before Node starts.
         result = server.serve_local_endpoint(&endpoint, &token, &owner_token) => result,
         result = async {
-            let status = wait_service(delivery.command(&data, owner, &endpoint, &token)?).await?;
+            let status = wait_service(command).await?;
             Err(format!("Connection service exited with {status}"))
         } => result,
+    }
+}
+
+async fn run_coordinator(server: &AppIpcServer, mut command: Command) -> Result<(), String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| "Personal coordination worker could not start")?;
+    let requests = child
+        .stdout
+        .take()
+        .ok_or("Coordination request pipe is unavailable")?;
+    let responses = child
+        .stdin
+        .take()
+        .ok_or("Coordination response pipe is unavailable")?;
+    tokio::select! {
+        result = server.serve_io(requests, responses) => {
+            result?;
+            Err("Personal coordination pipe closed".to_owned())
+        }
+        result = child.wait() => {
+            let status = result.map_err(|_| "Personal coordination worker process failed")?;
+            Err(format!("Personal coordination worker exited with {status}"))
+        }
     }
 }
 
@@ -292,10 +378,15 @@ mod tests {
             node,
             entry,
             providers: vec![],
+            coordinator: None,
+            executor_client: None,
         };
-        let command = delivery
-            .command(root.path(), 7, "synthetic-endpoint", "synthetic-reader")
+        let mut command = delivery
+            .command(&env::current_exe().unwrap(), root.path(), 7, Worker::Reader)
             .unwrap();
+        command
+            .env("WEWORK_EXECUTOR_ENDPOINT", "synthetic-endpoint")
+            .env("WEWORK_EXECUTOR_TOKEN", "synthetic-reader");
         let status = tokio::time::timeout(Duration::from_secs(10), wait_service(command))
             .await
             .unwrap()

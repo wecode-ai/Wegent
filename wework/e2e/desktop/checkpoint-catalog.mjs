@@ -2,6 +2,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL, URL } from 'node:url'
 
+import { validateResourceBudget } from './resource-usage.mjs'
+
 import { UPGRADE_CHECKPOINTS, UPGRADE_CHECKPOINT_GROUP } from './upgrade-suite.mjs'
 
 const CATALOG_DIRECTORY = pathToFileURL(
@@ -26,6 +28,7 @@ const FIELDS = new Set([
   'scenarioOnly',
   'cloudOnly',
   'resources',
+  'resourceBudget',
   'ci',
   'paths',
 ])
@@ -51,6 +54,7 @@ function releaseDefinitions() {
       order: 161000 + index,
       scenario: './scenarios/retained-upgrade-baseline.scenario.mjs',
       scenarioOnly: true,
+      resourceBudget: 'local',
     })),
     { id: UPGRADE_CHECKPOINT_GROUP, groupOrder: 1000, members: UPGRADE_CHECKPOINTS },
   ]
@@ -94,6 +98,9 @@ function validateDefinitions(entries) {
       throw new Error(`Invalid checkpoint scenario: ${entry.id}`)
     if (entry.scenarioOnly && !entry.scenario)
       throw new Error(`Scenario-only checkpoint has no module: ${entry.id}`)
+    if (!entry.members?.length) {
+      validateResourceBudget(entry.resourceBudget, entry.id)
+    }
     if (entry.groupOrder !== undefined && !entry.members?.length)
       throw new Error(`Checkpoint group has no members: ${entry.id}`)
     for (const [lane, assignment] of Object.entries(entry.ci ?? {})) {
@@ -142,6 +149,7 @@ export function buildDesktopCheckpointCatalog(entries) {
     ),
     DESKTOP_CHECKPOINT_CI_HOSTS: new Map(pairs('ciHost')),
     CHECKPOINT_RESOURCES: new Map(pairs('resources')),
+    CHECKPOINT_RESOURCE_BUDGETS: new Map(pairs('resourceBudget')),
     CHECKPOINT_SCENARIO_MODULES: Object.fromEntries(pairs('scenario')),
     SCENARIO_ONLY_CHECKPOINTS: new Set(
       entries.filter(entry => entry.scenarioOnly).map(entry => entry.id)

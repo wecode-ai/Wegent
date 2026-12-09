@@ -6,6 +6,7 @@ import { ComposerAutocompleteInput } from './ComposerAutocompleteInput'
 import type { ComposerAutocompleteInputProps } from './composerAutocompleteInputTypes'
 import type { ComposerInputHandle } from './composerInputTypes'
 import { createCollaborationTranslator } from '../i18n'
+import { ConversationTranslationProvider } from '../conversation/ConversationTranslation'
 import { Package } from 'lucide-react'
 import { ComposerPredictionContext, ComposerPredictionPendingContext } from './ComposerPredictionContext'
 
@@ -55,20 +56,22 @@ describe('shared autocomplete controller in a browser host', () => {
   function Harness(props: Partial<ComposerAutocompleteInputProps>) {
     const [value, onChange] = useState('')
     return (
-      <ComposerAutocompleteInput
-        ref={input}
-        value={value}
-        onChange={onChange}
-        onSubmit={vi.fn()}
-        canSend={false}
-        placeholder="Reply"
-        testId="editor"
-        rows={2}
-        textareaRef={createRef()}
-        className=""
-        translate={translate}
-        {...props}
-      />
+      <ConversationTranslationProvider translate={translate}>
+        <ComposerAutocompleteInput
+          ref={input}
+          value={value}
+          onChange={onChange}
+          onSubmit={vi.fn()}
+          canSend={false}
+          placeholder="Reply"
+          testId="editor"
+          rows={2}
+          textareaRef={createRef()}
+          className=""
+          translate={translate}
+          {...props}
+        />
+      </ConversationTranslationProvider>
     )
   }
   async function mount(props: Partial<ComposerAutocompleteInputProps> = {}) {
@@ -179,6 +182,31 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(element(id)).not.toBeNull()
     await act(async () => element(id).click())
   }
+  it('loads conversation references when the mention menu opens', async () => {
+    const reference = '[$Release notes](wework-conversation://release-notes)'
+    const getConversationMentionCandidates = vi.fn(() => [
+      {
+        kind: 'conversation' as const,
+        key: 'release-notes',
+        title: 'Release notes',
+        reference,
+        testId: 'release-notes',
+        enabled: true,
+        searchAliases: [],
+        conversation: {},
+      },
+    ])
+    await mount({ getConversationMentionCandidates })
+    await type('Draft')
+    expect(getConversationMentionCandidates).not.toHaveBeenCalled()
+
+    await type('@')
+    expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
+    await type('@release')
+    expect(getConversationMentionCandidates).toHaveBeenCalledOnce()
+    await click('conversation-reference-option-release-notes')
+    expect(input.current?.getValue()).toContain(reference)
+  })
   it('keeps restored plain-text mentions closed until the user edits the draft', async () => {
     const draft = '在指定的钉钉群里，有人 @我时根据已知信息简短回复。'
     await mount({ value: draft, onListLocalSkills: listSkills })
@@ -541,5 +569,132 @@ describe('shared autocomplete controller in a browser host', () => {
     await act(async () => path.click())
     expect(input.current!.getValue()).toBe('[$README.md](file://%2Frepo%2FREADME.md) ')
     expect(onPasteFiles).not.toHaveBeenCalled()
+  })
+
+  it('removes a table-cell link chip containing pipes without leaving trailing syntax', async () => {
+    const url = 'https://github.com/wecode-ai/Wegent/pull/5305'
+    await mount()
+    await act(async () => {
+      input.current!.setValue(`| PR | Note |\n| --- | --- |\n| [a \\| b](${url}) | ok |`)
+    })
+
+    const chip = container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!
+    expect(chip).not.toBeNull()
+    await act(async () => chip.click())
+
+    const removeButton = document.querySelector<HTMLElement>('[data-testid="link-edit-remove"]')!
+    expect(removeButton).not.toBeNull()
+    await act(async () => removeButton.click())
+
+    expect(container.querySelector('[data-testid="composer-link-chip"]')).toBeNull()
+    const cells = Array.from(container.querySelectorAll('td'), cell => cell.textContent)
+    expect(cells).toEqual(['', 'ok'])
+    expect(input.current!.getValue()).toBe('| PR | Note |\n| --- | --- |\n|  | ok |')
+  })
+
+  it('keeps table cell structure when editing label and URL of a pipe-labeled link chip', async () => {
+    const initialUrl = 'https://github.com/wecode-ai/Wegent/pull/5305'
+    const updatedUrl = 'https://github.com/wecode-ai/Wegent/pull/5306'
+    const setInputValue = (field: HTMLInputElement, nextValue: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(field, nextValue)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    await mount()
+    await act(async () => {
+      input.current!.setValue(`| PR | Note |\n| --- | --- |\n| [a \\| b](${initialUrl}) | ok |`)
+    })
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!.click()
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-text"]')!.click()
+    })
+    await act(async () => {
+      const textInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="link-edit-text-input"]'
+      )!
+      setInputValue(textInput, 'c | d')
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-text"]')!.click()
+    })
+
+    expect(input.current!.getValue()).toBe(
+      `| PR | Note |\n| --- | --- |\n| [c \\| d](${initialUrl}) | ok |`
+    )
+    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+      'c | d',
+      'ok',
+    ])
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!.click()
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-url"]')!.click()
+    })
+    await act(async () => {
+      const urlInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="link-edit-url-input"]'
+      )!
+      setInputValue(urlInput, updatedUrl)
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-url"]')!.click()
+    })
+
+    expect(input.current!.getValue()).toBe(
+      `| PR | Note |\n| --- | --- |\n| [c \\| d](${updatedUrl}) | ok |`
+    )
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="composer-link-chip"]')
+        ?.getAttribute('data-composer-link-url')
+    ).toBe(updatedUrl)
+    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+      'c | d',
+      'ok',
+    ])
+  })
+
+  it('escapes pipes when editing a plain text link inside a table cell', async () => {
+    const url = 'https://example.com/1'
+    const setInputValue = (field: HTMLInputElement, nextValue: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(field, nextValue)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+
+    await mount()
+    await act(async () => {
+      input.current!.setValue(`| Link | Note |\n| --- | --- |\n| [a \\| b](${url}) | ok |`)
+    })
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="composer-text-link"]')!.click()
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-text"]')!.click()
+    })
+    await act(async () => {
+      const textInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="link-edit-text-input"]'
+      )!
+      setInputValue(textInput, 'x | y')
+    })
+    await act(async () => {
+      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-text"]')!.click()
+    })
+
+    expect(input.current!.getValue()).toBe(
+      `| Link | Note |\n| --- | --- |\n| [x \\| y](${url}) | ok |`
+    )
+    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+      'x | y',
+      'ok',
+    ])
   })
 })

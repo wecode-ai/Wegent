@@ -96,3 +96,54 @@ async fn installed_list_mysql_preserves_owner_filters_and_latest_alias_status() 
         assert_eq!(observed.take_reads().len(), 4);
     }).await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; explicitly run by the Rust CI job"]
+async fn heartbeat_reads_device_aliases_only_for_due_plugin_removals() {
+    use crate::device_identity::KINDS_DEVICE_QUERY;
+    use crate::plugins_installed::removal_sync::pending_removals_for_device;
+
+    with_database(|mysql| async move {
+        seed(&mysql, 1).await;
+        mysql
+            .execute("UPDATE kinds SET is_active=false WHERE id=1", ())
+            .await
+            .unwrap();
+        mysql
+            .execute(
+                "UPDATE plugin_device_installations SET state='failed', \
+                 last_sync_at=?, attempt_count=2 WHERE installed_kind_id=1",
+                (chrono::Local::now().naive_local() - chrono::Duration::seconds(90),),
+            )
+            .await
+            .unwrap();
+        let observed = ObservedMysql::new(mysql.clone());
+        assert!(
+            !pending_removals_for_device(&observed, 7, "host-1")
+                .await
+                .unwrap()
+        );
+        assert_eq!(observed.take_reads().len(), 1);
+
+        mysql
+            .execute(
+                "UPDATE plugin_device_installations SET state='uninstalling' \
+                 WHERE installed_kind_id=1 AND device_id='host-1'",
+                (),
+            )
+            .await
+            .unwrap();
+        for (route, expected) in [("app-record-1001", true), ("host-2", false)] {
+            assert_eq!(
+                pending_removals_for_device(&observed, 7, route)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            let reads = observed.take_reads();
+            assert_eq!(reads.len(), 2);
+            assert_eq!(reads[1].0, KINDS_DEVICE_QUERY);
+        }
+    })
+    .await;
+}

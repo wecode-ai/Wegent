@@ -23,7 +23,10 @@ impl LocalTaskStore {
                 user,
                 device,
                 settings,
-                Some(backend),
+                super::personal_stand_in::StandInSaveOptions {
+                    workspace_owner: false,
+                    backend: Some(backend),
+                },
             )?;
         }
         for entry in std::iter::once(&snapshot.root).chain(&snapshot.assistants) {

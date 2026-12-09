@@ -13,6 +13,7 @@ from minio import Minio
 from minio.commonconfig import CopySource
 from minio.error import S3Error
 from urllib3 import PoolManager, Timeout
+from urllib3.util import Retry
 
 from app.core.config import settings
 
@@ -53,7 +54,16 @@ class DeliveryStorage:
                 region=settings.ATTACHMENT_S3_REGION,
                 http_client=PoolManager(
                     timeout=Timeout(connect=3.0, read=10.0),
-                    retries=False,
+                    # A closed pooled connection can fail before a read gets a response.
+                    retries=Retry(
+                        total=1,
+                        connect=0,
+                        read=1,
+                        redirect=0,
+                        status=0,
+                        other=0,
+                        allowed_methods=frozenset({"GET", "HEAD"}),
+                    ),
                 ),
             )
             try:

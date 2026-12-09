@@ -55,7 +55,17 @@ export interface PluginGeneratedEventMap {
   plugin_update_policy_succeeded: { domain: 'plugin' }
   plugin_update_policy_failed: { domain: 'plugin'; failure_stage: 'request' | 'confirm' }
   plugin_auto_update_succeeded: { domain: 'plugin' }
-  plugin_auto_update_failed: { domain: 'plugin'; failure_stage: 'request' | 'confirm' }
+  plugin_auto_update_failed: {
+    domain: 'plugin'
+    failure_stage:
+      | 'request'
+      | 'confirm'
+      | 'authorization'
+      | 'rate_limited'
+      | 'server'
+      | 'client_request'
+      | 'aborted'
+  }
   plugin_authorize_succeeded: {
     domain: 'plugin'
     plugin_distribution: 'official' | 'enterprise' | 'personal' | 'unknown'
@@ -277,7 +287,15 @@ export const PLUGIN_EVENT_VALUE_CONSTRAINTS = {
   },
   plugin_auto_update_failed: {
     domain: ['plugin'],
-    failure_stage: ['request', 'confirm'],
+    failure_stage: [
+      'request',
+      'confirm',
+      'authorization',
+      'rate_limited',
+      'server',
+      'client_request',
+      'aborted',
+    ],
   },
   plugin_authorize_succeeded: {
     domain: ['plugin'],
@@ -401,7 +419,15 @@ export const PLUGIN_OPERATION_DEFINITIONS = [
   },
   {
     action: 'auto_update',
-    failureStages: ['request', 'confirm'],
+    failureStages: [
+      'request',
+      'confirm',
+      'authorization',
+      'rate_limited',
+      'server',
+      'client_request',
+      'aborted',
+    ],
     key: 'plugin.auto_update',
   },
   {

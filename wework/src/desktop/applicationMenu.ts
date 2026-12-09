@@ -4,7 +4,7 @@ import { navigateTo } from '@/lib/navigation'
 import i18n from '@/i18n'
 import { openDeveloperCommandMenu } from '@/lib/developerCommandMenu'
 import { requestOpenTaskSearch } from '@/components/layout/workbenchShellEvents'
-import { openFeedbackDialog } from '@/features/feedback/feedbackDialogStore'
+import { executeDshCommand } from '@/features/dsh-runtime/dshExtensions'
 import {
   DECREASE_FONT_SIZE_COMMAND,
   INCREASE_FONT_SIZE_COMMAND,
@@ -35,7 +35,7 @@ export function installApplicationMenuNavigation(): () => void {
     if (action === APPLICATION_MENU_ACTIONS.openAbout) {
       navigateTo('/settings/about')
     } else if (action === APPLICATION_MENU_ACTIONS.openFeedback) {
-      openFeedbackDialog()
+      void executeDshCommand('feedback.open')
     } else if (action === APPLICATION_MENU_ACTIONS.openSettings) {
       navigateTo('/settings')
     } else if (action === APPLICATION_MENU_ACTIONS.developerCommands) {
@@ -62,6 +62,8 @@ export function installApplicationMenuNavigation(): () => void {
   })
 }
 
+const menuCapabilities: Record<string, boolean> = {}
+
 /**
  * Applies the capabilities the host uses to hide unavailable menu items.
  * Called by the workspace bridge whenever the workbench state changes.
@@ -69,9 +71,10 @@ export function installApplicationMenuNavigation(): () => void {
 export function reportApplicationMenuCapabilities(
   capabilities: Record<string, boolean>
 ): Promise<unknown> {
+  Object.assign(menuCapabilities, capabilities)
   return invokeDesktopHost('applicationMenu.setCapabilities', {
     windowLabel: getDesktopWindowLabel(),
-    capabilities,
+    capabilities: { ...menuCapabilities },
   })
 }
 

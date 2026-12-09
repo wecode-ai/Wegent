@@ -261,14 +261,14 @@ def get_archived_tasks(
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(100, ge=1, le=200, description="Items per page"),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
     db: Session = Depends(get_db),
 ):
     """Get archived chats owned by the current user."""
     skip = (page - 1) * limit
     items, total = task_kinds_service.list_archived_tasks(
         db=db,
-        user_id=current_user.id,
+        user_id=account.user.id,
         skip=skip,
         limit=limit,
         client_origin=client_origin,

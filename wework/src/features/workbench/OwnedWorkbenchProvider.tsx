@@ -48,14 +48,9 @@ import {
   resolveProjectWorkPreferenceScope,
 } from './projectWorkPreferences'
 import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
-import { runtimeConversationKey } from './runtimeConversationCache'
 import { defaultNewChatModelSelection } from './runtimeModelSelection'
-import {
-  RuntimeTaskLifecycleStore,
-  useRuntimeTaskLifecycleStoreSnapshot,
-  useRuntimeTaskSummaryResolver,
-} from './runtimeTaskLifecycle'
-import { useRuntimeTaskReminders } from './runtimeTaskReminders'
+import { RuntimeTaskLifecycleStore, useRuntimeTaskSummaryResolver } from './runtimeTaskLifecycle'
+import { useBlankPaneModelSelection } from './useBlankPaneModelSelection'
 import { useRuntimeTaskModelSelection } from './useRuntimeTaskModelSelection'
 import { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import {
@@ -173,8 +168,18 @@ export function OwnedWorkbenchProvider({
 
   const tabsSession = useContext(WorkspaceTabsSessionContext)
   const notificationRegistry = useContext(NotificationTaskRegistryContext)
+  const {
+    draftStore,
+    goalDraftActiveByScope,
+    setGoalDraftActiveForScope,
+    initialStandaloneChatKey,
+    persistStandaloneChatKey,
+  } = useWorkspaceTabDraftInput(workspaceTabId, ownershipKey)
   const [stateSource] = useState(() =>
-    createWorkbenchSessionState(workbenchIdentity, sharedLifecycleStore, syncRuntimeTaskLifecycle)
+    createWorkbenchSessionState(workbenchIdentity, sharedLifecycleStore, syncRuntimeTaskLifecycle, {
+      initialStandaloneChatKey,
+      onStandaloneChatKeyChange: persistStandaloneChatKey,
+    })
   )
   const session = useMemo(
     () => createWorkbenchSession(stateSource, ownershipKey, tabsSession, workspaceTabId),
@@ -189,7 +194,6 @@ export function OwnedWorkbenchProvider({
     projectWorkPreferenceMutationQueueRef,
     modelSelectionMutationQueueRef,
     projectSelectionStartedRef,
-    localSkillsCacheRef,
     localAppsInflightRef,
     localAppsLoadGenerationRef,
     localAppsRequestedRef,
@@ -210,9 +214,6 @@ export function OwnedWorkbenchProvider({
     taskRouteActive,
     get harnessAppLaunch() {
       return harnessAppLaunchInput
-    },
-    get notificationTaskReminders() {
-      return runtimeTaskReminders
     },
     t,
     executorClient,
@@ -254,16 +255,18 @@ export function OwnedWorkbenchProvider({
       return listLocalApps
     },
   })
-  const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
-    useSyncExternalStore(observation.subscribe, stateSource.getSnapshot, stateSource.getSnapshot)
+  const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
+    useSyncExternalStore(
+      observation.subscribe,
+      stateSource.getRenderSnapshot,
+      stateSource.getRenderSnapshot
+    )
   const dispatch = stateSource.dispatch
   useDOMEvent('window', PLUGIN_TRIAL_QUEUED_EVENT, session.consumeQueuedPluginTrial, {
     enabled: consumePluginTrials,
   })
   useDOMEvent('window', WORKBENCH_NEW_CHAT_REQUEST_EVENT, session.startRequestedChat)
-  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginCatalog)
-  const lifecycleSnapshot = useRuntimeTaskLifecycleStoreSnapshot(sharedLifecycleStore)
-
+  useDOMEvent('window', LOCAL_PLUGIN_SKILLS_CHANGED_EVENT, session.invalidatePluginApps)
   const resolveRuntimeTaskSummary = useRuntimeTaskSummaryResolver(
     state.runtimeWork,
     sharedLifecycleStore
@@ -276,17 +279,6 @@ export function OwnedWorkbenchProvider({
   const { localPluginApi, cloudPluginApi } = useWorkbenchPluginApis(cloudConnection)
 
   const isOptionsLocked = Boolean(state.currentRuntimeTask)
-
-  const runtimeTaskReminders = useRuntimeTaskReminders({
-    runtimeWork: state.runtimeWork,
-    lifecycleStore,
-    lifecycleSnapshot,
-    standInApi: resolvedServices.standInApi,
-    runtimeApi: resolvedServices.runtimeWorkApi,
-  })
-  const currentContextUsage = state.currentRuntimeTask
-    ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
-    : undefined
 
   const currentUser = state.user ?? user
   const activeProject = state.currentProject
@@ -321,8 +313,6 @@ export function OwnedWorkbenchProvider({
     currentRuntimeTask: state.currentRuntimeTask,
     standaloneChatKey: state.standaloneChatKey,
   })
-  const { draftStore, goalDraftActiveByScope, setGoalDraftActiveForScope } =
-    useWorkspaceTabDraftInput(workspaceTabId)
   const [personalHomeTaskDraftStore] = useState(createPersonalHomeTaskDraftStore)
   const [composerErrorByScope, setComposerErrorByScope] = useState<Record<string, string>>({})
   const [trialTemplatesByScope, setTrialTemplatesByScope] = useState<
@@ -513,6 +503,20 @@ export function OwnedWorkbenchProvider({
     modelStore: modelSelection,
     resolveActiveTaskSelectionReady,
   })
+  const {
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
+  } = useBlankPaneModelSelection({
+    userId: currentUser.id,
+    currentUser,
+    runtimeWork: state.runtimeWork,
+    isBootstrapping: state.isBootstrapping,
+    activeBlankModelSelectionScopeKey: state.currentRuntimeTask ? null : modelSelectionScopeKey,
+    activeBlankProjectId: state.currentRuntimeTask ? null : (state.currentProject?.id ?? null),
+    modelStore: modelSelection,
+  })
   const conversationModels = modelSelection.models
   const skillSelection = useWorkbenchSkills({
     api: resolvedServices.skillApi,
@@ -562,6 +566,8 @@ export function OwnedWorkbenchProvider({
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({
     sharedLifecycleStore,
     markRuntimeTasksArchivedInView,
+    userId: currentUser.id,
+    services: resolvedServices,
   })
 
   const enqueueRemoteProjectStateMutation = useEnqueueRemoteProjectStateMutation({
@@ -589,8 +595,12 @@ export function OwnedWorkbenchProvider({
     debugSnapshotEnabled && publishDebugSnapshots
       ? {
           state,
-          lifecycle: lifecycleSnapshot,
-          taskReminders: runtimeTaskReminders,
+          get lifecycle() {
+            return sharedLifecycleStore.getSnapshot()
+          },
+          get taskReminders() {
+            return session.getTaskReminders()
+          },
           cloudWorkStatus,
           composer: {
             scopeKey: projectChatScopeKey,
@@ -665,6 +675,7 @@ export function OwnedWorkbenchProvider({
     dispatch,
     workspaceTabId,
     user,
+    setDraftInputForScope,
   })
 
   const localSkillsWorkspacePath =
@@ -678,7 +689,6 @@ export function OwnedWorkbenchProvider({
     null
   const listLocalSkills = useListLocalSkills({
     localSkillsWorkspacePath,
-    localSkillsCacheRef,
     localPluginApi,
   })
 
@@ -857,6 +867,10 @@ export function OwnedWorkbenchProvider({
     setRuntimeTaskSelectedModel,
     setRuntimeTaskSelectedModelAndOptions,
     setRuntimeTaskSelectedModelOption,
+    resolveBlankPaneModelSelection,
+    setBlankPaneSelectedModel,
+    setBlankPaneSelectedModelAndOptions,
+    setBlankPaneSelectedModelOption,
     onBlockedModelSelect: handleBlockedModelSelect,
     setInput: setDraftInput,
     setInputForScope: setDraftInputForScope,
@@ -995,7 +1009,7 @@ export function OwnedWorkbenchProvider({
     <WorkbenchContextProviders
       value={value}
       retainOwner={observation.retain}
-      runtimeTaskReminders={runtimeTaskReminders}
+      publishTaskReminders={session.publishTaskReminders}
       paneValue={paneValue}
       sharedLifecycleStore={sharedLifecycleStore}
       lifecycleStore={lifecycleStore}

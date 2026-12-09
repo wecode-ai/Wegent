@@ -96,6 +96,8 @@ pub(super) fn shared_options(
     cancellation: Option<oneshot::Receiver<()>>,
 ) -> super::super::SharedTurnNotificationOptions {
     super::super::SharedTurnNotificationOptions {
+        scoped_input_admission: None,
+        defer_interactive_forms: false,
         recover_usage_limits: false,
         runtime_notifications: None,
         overload_turn_recovering: None,
@@ -108,8 +110,9 @@ pub(super) fn shared_options(
         active_turn_started: None,
         active_turn_finished: None,
         wait_for_goal_continuation: false,
-        auto_approve_mcp_tool_calls: false,
+        mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
         auto_approve_commands: false,
+        route_command_approvals: false,
         stand_in_single_approval: false,
     }
 }
@@ -186,12 +189,52 @@ async fn overload_recovery_shared_reader_does_not_retry_other_terminal_errors() 
 }
 
 #[cfg(unix)]
+async fn recovery_reader(
+    mut child: tokio::process::Child,
+) -> (
+    super::super::CodexAppServerClient,
+    tokio::sync::broadcast::Receiver<super::super::CodexNotification>,
+) {
+    use super::super::*;
+    let notifications = CodexNotificationHub::new();
+    let rx = notifications.all.subscribe();
+    let pending = Arc::new(Mutex::new(HashMap::new()));
+    let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+    let stdout = CodexStdout::new(child.stdout.take().unwrap(), None);
+    let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
+        stdout,
+        CodexAppServerHandle {
+            stdin: stdin.clone(),
+            pending: pending.clone(),
+            notifications: notifications.clone(),
+        },
+    ));
+    let state = CodexAppServerSharedState {
+        next_id: 2,
+        process: Some(CodexAppServerProcess {
+            child: child.into(),
+            stdin,
+            pending,
+            notifications,
+            reader_task,
+        }),
+        ..Default::default()
+    };
+    let client = CodexAppServerClient {
+        binary: "test-codex".into(),
+        home: None,
+        state: Arc::new(Mutex::new(state)),
+    };
+    client.mark_thread_active("root-thread").await;
+    (client, rx)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn overload_recovery_native_reader_continues_only_after_completion() {
-    use super::super::{debug_stdout::CodexStdout, json_rpc::JsonRpcConnection};
     use std::process::Stdio;
     let script = format!(
-        r#"printf '%s\n' '{{"id":1,"result":{{"turn":{{"id":"failed-turn"}}}}}}' '{error}' '{completed}'
+        r#"printf '%s\n' '{{"id":1,"result":{{"turn":{{"id":"failed-turn"}}}}}}' '{{"method":"turn/started","params":{{"threadId":"root-thread","turn":{{"id":"failed-turn"}}}}}}' '{error}' '{completed}'
 IFS= read -r continuation
 printf '%s\n' "{{\"method\":\"test/continuation\",\"params\":$continuation}}" '{{"id":2,"result":{{}}}}'
 printf '%s\n' '{{"method":"turn/started","params":{{"threadId":"root-thread","turn":{{"id":"recovered-turn"}}}}}}'
@@ -201,7 +244,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         error = overload_error(),
         completed = completed("failed"),
     );
-    let mut child = tokio::process::Command::new("sh")
+    let child = tokio::process::Command::new("sh")
         .args(["-c", &script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -209,11 +252,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut rpc = JsonRpcConnection::new(
-        child.stdin.take().unwrap(),
-        CodexStdout::new(child.stdout.take().unwrap(), None),
-        2,
-    );
+    let (client, mut rx) = recovery_reader(child).await;
     let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
     let (recovery_tx, mut recovery_rx) = tokio::sync::mpsc::unbounded_channel();
     let (active_tx, mut active_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -225,10 +264,20 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
     }));
     let outcome = tokio::time::timeout(
         Duration::from_secs(20),
-        rpc.read_turn(
-            1,
+        super::super::read_shared_turn_notifications(
+            &client,
+            &mut rx,
+            "root-thread",
             &mut state,
-            super::super::json_rpc::TurnReadOptions {
+            20,
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
+                runtime_notifications: None,
+                expected_client_user_message_id: None,
+                cancellation: None,
+                active_turn_finished: None,
+                active_turn_id: None,
                 recover_usage_limits: false,
                 wait_for_goal_continuation: false,
                 active_turn_started: Some(Box::new(move |thread_id, turn_id| {
@@ -240,8 +289,9 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: params,
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -281,6 +331,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         ("root-thread".to_owned(), "failed-turn".to_owned())
     );
     assert!(recovery_rx.try_recv().is_err());
+
     assert_eq!(
         active_rx.try_recv().unwrap(),
         ("root-thread".to_owned(), "failed-turn".to_owned())
@@ -290,13 +341,23 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         ("root-thread".to_owned(), "recovered-turn".to_owned())
     );
     assert!(active_rx.try_recv().is_err());
-    assert!(child.wait().await.unwrap().success());
+    assert!(client
+        .state
+        .lock()
+        .await
+        .process
+        .as_mut()
+        .unwrap()
+        .child
+        .wait()
+        .await
+        .unwrap()
+        .success());
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn overload_recovery_native_reader_restores_goal_and_waits_for_automatic_continuation() {
-    use super::super::{debug_stdout::CodexStdout, json_rpc::JsonRpcConnection};
     use std::process::Stdio;
     let stopped = blocked_goal(json!("failed-turn"));
     let mut active = stopped.clone();
@@ -322,7 +383,7 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         goal = stopped["params"]["goal"],
         active_goal = active["params"]["goal"],
     );
-    let mut child = tokio::process::Command::new("sh")
+    let child = tokio::process::Command::new("sh")
         .args(["-c", &script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -330,19 +391,25 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut rpc = JsonRpcConnection::new(
-        child.stdin.take().unwrap(),
-        CodexStdout::new(child.stdout.take().unwrap(), None),
-        2,
-    );
+    let (client, mut rx) = recovery_reader(child).await;
     let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut state = state();
     let outcome = tokio::time::timeout(
         Duration::from_secs(20),
-        rpc.read_turn(
-            1,
+        super::super::read_shared_turn_notifications(
+            &client,
+            &mut rx,
+            "root-thread",
             &mut state,
-            super::super::json_rpc::TurnReadOptions {
+            20,
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
+                runtime_notifications: None,
+                expected_client_user_message_id: None,
+                cancellation: None,
+                active_turn_finished: None,
+                active_turn_id: Some("failed-turn".into()),
                 recover_usage_limits: false,
                 wait_for_goal_continuation: false,
                 active_turn_started: None,
@@ -350,8 +417,9 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -382,13 +450,23 @@ printf '%s\n' '{{"method":"turn/completed","params":{{"threadId":"root-thread","
         resume["params"],
         json!({"threadId": "root-thread", "status": "active", "origin": "automatic"})
     );
-    assert!(child.wait().await.unwrap().success());
+    assert!(client
+        .state
+        .lock()
+        .await
+        .process
+        .as_mut()
+        .unwrap()
+        .child
+        .wait()
+        .await
+        .unwrap()
+        .success());
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn overload_recovery_native_reader_settles_goal_mutation_without_stop_button_request() {
-    use super::super::{debug_stdout::CodexStdout, json_rpc::JsonRpcConnection};
     use std::process::Stdio;
     let stopped = blocked_goal(json!("failed-turn"));
     let mut paused = stopped["params"]["goal"].clone();
@@ -401,7 +479,7 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
         error = overload_error(),
         failed = completed("failed"),
     );
-    let mut child = tokio::process::Command::new("sh")
+    let child = tokio::process::Command::new("sh")
         .args(["-c", &script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -409,19 +487,25 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let mut rpc = JsonRpcConnection::new(
-        child.stdin.take().unwrap(),
-        CodexStdout::new(child.stdout.take().unwrap(), None),
-        2,
-    );
+    let (client, mut rx) = recovery_reader(child).await;
     let (notify_tx, mut notify_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut state = state();
     let outcome = tokio::time::timeout(
         Duration::from_secs(20),
-        rpc.read_turn(
-            1,
+        super::super::read_shared_turn_notifications(
+            &client,
+            &mut rx,
+            "root-thread",
             &mut state,
-            super::super::json_rpc::TurnReadOptions {
+            20,
+            tokio::time::Instant::now() + Duration::from_secs(20),
+            super::super::SharedTurnNotificationOptions {
+                scoped_input_admission: None,
+                runtime_notifications: None,
+                expected_client_user_message_id: None,
+                cancellation: None,
+                active_turn_finished: None,
+                active_turn_id: Some("failed-turn".into()),
                 recover_usage_limits: false,
                 wait_for_goal_continuation: false,
                 active_turn_started: None,
@@ -429,8 +513,9 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
                 overload_continuation_params: json!({"threadId": "root-thread", "input": []}),
                 notifications: Some(notify_tx),
                 request_user_input_answers: None,
-                auto_approve_mcp_tool_calls: false,
+                mcp_tool_approval: crate::agents::codex::McpToolApproval::Native,
                 auto_approve_commands: false,
+                route_command_approvals: false,
                 stand_in_single_approval: false,
                 defer_interactive_forms: false,
             },
@@ -451,7 +536,18 @@ printf '%s\n' '{{"id":2,"result":{{"goal":{paused}}}}}'
         }
     }
     assert_eq!(last_goal, Some(paused));
-    assert!(child.wait().await.unwrap().success());
+    assert!(client
+        .state
+        .lock()
+        .await
+        .process
+        .as_mut()
+        .unwrap()
+        .child
+        .wait()
+        .await
+        .unwrap()
+        .success());
 }
 
 #[cfg(unix)]
@@ -507,7 +603,7 @@ async fn overload_recovery_serializes_user_mutations_between_goal_read_and_resum
         let recovery_client = client.clone();
         let recovery_goal = expected.clone();
         let recovery = tokio::spawn(async move {
-            resume_goal(&recovery_client, "root-thread", &recovery_goal).await
+            resume_goal(&recovery_client, "root-thread", &recovery_goal, None).await
         });
         let read: Value =
             serde_json::from_str(&requests.next_line().await.unwrap().unwrap()).unwrap();
@@ -768,3 +864,46 @@ fn blocked_goal(turn_id: Value) -> Value {
 
 #[path = "turn_recovery_policy_tests.rs"]
 mod policy;
+
+#[test]
+fn interrupted_recovery_preserves_active_child_and_settled_native_outcomes() {
+    let child = json!({"id":"child-call","type":"collabAgentToolCall",
+        "tool":"spawnAgent","receiverThreadIds":["child"],
+        "agentsStates":{"child":{"status":"running"}}});
+    let mut thread = json!({"timelineLatestTurnId":"previous","turns":[
+        {"id":"previous","status":"interrupted","items":[child]},
+    ]});
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(outcome, ExecutionOutcome::Cancelled { .. }));
+
+    thread["turns"][0]["items"][0]["agentsStates"]["child"]["status"] = json!("completed");
+    assert!(recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .is_none());
+
+    thread["turns"][0]["timelineCompleted"] = json!(true);
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(outcome, ExecutionOutcome::Cancelled { .. }));
+
+    thread["turns"][0]["status"] = json!("completed");
+    thread["turns"][0]["items"] = json!([
+        {"id":"answer","type":"agentMessage","text":"Persisted answer","phase":"final_answer"}
+    ]);
+    let outcome = recovered_interrupted_turn("thread", "previous", &thread)
+        .unwrap()
+        .unwrap()
+        .outcome;
+    assert!(matches!(
+        outcome, ExecutionOutcome::Completed { content } if content == "Persisted answer"
+    ));
+
+    // The newest turn need not have a persisted timeline item yet.
+    thread["timelineLatestTurnId"] = json!("newer");
+    assert!(recovered_interrupted_turn("thread", "previous", &thread).is_err());
+}

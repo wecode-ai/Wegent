@@ -3,11 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from types import SimpleNamespace
+from typing import AsyncIterator
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 
 from executor_manager.routers import routers
 
@@ -51,7 +53,7 @@ def bound_callback(mocker):
         routers,
         "get_sandbox_repository",
         return_value=mocker.Mock(
-            load_executor_callback_token=lambda _: "callback-token"
+            load_callback_auth_tokens=mocker.AsyncMock(return_value=("callback-token",))
         ),
     )
 
@@ -213,11 +215,23 @@ async def test_validation_error_uses_executor_error_message(mocker):
 
 
 @pytest.mark.asyncio
-async def test_callback_route_skips_otel_body_capture(mocker):
+@pytest.mark.parametrize(
+    ("route", "method"),
+    [("/callback", "POST"), ("/executor/workspace/artifact", "GET")],
+)
+async def test_sensitive_route_skips_otel_body_capture(
+    mocker: MockerFixture, route: str, method: str
+) -> None:
+    chunks_read = []
+
+    async def body_chunks() -> AsyncIterator[bytes]:
+        chunks_read.append(True)
+        yield b"private contents"
+
     request = SimpleNamespace(
-        url=SimpleNamespace(path=f"{routers.ROUTE_PREFIX}/callback"),
+        url=SimpleNamespace(path=f"{routers.ROUTE_PREFIX}{route}"),
         headers={},
-        method="POST",
+        method=method,
         client=SimpleNamespace(host="127.0.0.1"),
         query_params="",
         state=SimpleNamespace(),
@@ -226,6 +240,8 @@ async def test_callback_route_skips_otel_body_capture(mocker):
     response = SimpleNamespace(
         status_code=200,
         headers={},
+        body_iterator=body_chunks(),
+        media_type="application/octet-stream",
     )
     call_next = mocker.AsyncMock(return_value=response)
     otel_config = SimpleNamespace(
@@ -236,16 +252,22 @@ async def test_callback_route_skips_otel_body_capture(mocker):
     )
 
     mocker.patch.object(routers, "get_otel_config", return_value=otel_config)
-    mocker.patch(
-        "opentelemetry.trace.get_current_span", return_value=_FakeRecordingSpan()
-    )
+    span = mocker.MagicMock()
+    span.is_recording.return_value = True
+    mocker.patch("opentelemetry.trace.get_current_span", return_value=span)
+    mocker.patch("shared.telemetry.core.is_telemetry_enabled", return_value=True)
     log_body = mocker.patch.object(routers, "log_json_body")
 
     result = await routers.log_requests(request, call_next)
 
     assert result is response
+    assert chunks_read == []
     request.body.assert_not_awaited()
     log_body.assert_not_called()
+    assert all(
+        call.args[0] != "http.response.body"
+        for call in span.set_attribute.call_args_list
+    )
 
 
 @pytest.mark.asyncio
@@ -301,7 +323,9 @@ async def test_callback_proxy_sends_internal_service_token(mocker) -> None:
 
 
 def test_callback_route_rejects_missing_token(client, mocker) -> None:
-    repository = mocker.Mock(load_executor_callback_token=lambda _: "callback-token")
+    repository = mocker.Mock(
+        load_callback_auth_tokens=mocker.AsyncMock(return_value=("callback-token",))
+    )
     mocker.patch.object(routers, "get_sandbox_repository", return_value=repository)
 
     response = client.post(
@@ -314,7 +338,9 @@ def test_callback_route_rejects_missing_token(client, mocker) -> None:
 
 
 def test_callback_route_rejects_wrong_token(client, mocker) -> None:
-    repository = mocker.Mock(load_executor_callback_token=lambda _: "callback-token")
+    repository = mocker.Mock(
+        load_callback_auth_tokens=mocker.AsyncMock(return_value=("callback-token",))
+    )
     mocker.patch.object(routers, "get_sandbox_repository", return_value=repository)
 
     response = client.post(
@@ -328,7 +354,9 @@ def test_callback_route_rejects_wrong_token(client, mocker) -> None:
 
 
 def test_callback_route_accepts_task_scoped_token(client, mocker) -> None:
-    repository = mocker.Mock(load_executor_callback_token=lambda _: "callback-token")
+    repository = mocker.Mock(
+        load_callback_auth_tokens=mocker.AsyncMock(return_value=("callback-token",))
+    )
     mocker.patch.object(routers, "get_sandbox_repository", return_value=repository)
     upstream_context = mocker.MagicMock()
     upstream_context.__aenter__.return_value.post = mocker.AsyncMock(
@@ -353,13 +381,14 @@ def test_callback_route_accepts_task_scoped_token(client, mocker) -> None:
 def test_sandbox_callback_is_bound_to_its_runtime(
     client, mocker, executor_name, expected_status
 ):
-    def load_token(task_id, *, expected_executor_name=None, sandbox=False):
+    async def load_tokens(task_id, expected_executor_name):
         assert task_id == 42
-        if not sandbox:
-            return "cloud-token"
-        return "sandbox-token" if expected_executor_name == "archive-sandbox" else None
+        return (
+            "cloud-token",
+            "sandbox-token" if expected_executor_name == "archive-sandbox" else None,
+        )
 
-    repository = mocker.Mock(load_executor_callback_token=load_token)
+    repository = mocker.Mock(load_callback_auth_tokens=load_tokens)
     mocker.patch.object(routers, "get_sandbox_repository", return_value=repository)
     upstream_context = mocker.MagicMock()
     upstream_post = mocker.AsyncMock(

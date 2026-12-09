@@ -31,6 +31,7 @@ import { selectCollaborationProjectView } from '../modules/collaboration-project
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `助理通知-${process.pid}`
+const ISSUE_TITLE = '在通知内继续处理助理任务'
 const MARKER = `STAND_IN_NOTIFICATION_${process.pid}`
 const FOLLOW_UP = `${MARKER}_FOLLOW_UP`
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
@@ -51,6 +52,21 @@ async function assertInboxReady(control) {
     '0',
     'The real notification API must load without an error banner'
   )
+}
+
+export async function prepareNotificationHitTesting(control, content, issueId, notificationRow) {
+  // Establish the Issue explicitly; reload may restore it or leave the board without one.
+  await control.command('clickWhenEnabled', notificationRow)
+  // Dismissal follows this row's mark-read and local Issue navigation, even if an Issue was open.
+  await control.command('waitFor', '[data-testid="wework-notifications-popover"]', {
+    visible: false,
+  })
+  const issue = `${content} [data-testid="cloud-todo-detail"]`
+  await control.command('waitFor', issue, { text: issueId })
+  await control.command('clickWhenEnabled', `${content} [data-testid="cloud-todo-detail-close"]`)
+  await control.command('waitFor', issue, { visible: false })
+  // The clipped exit frame can be invisible while its modal layer still owns hit testing.
+  await control.command('waitFor', `${content}:not(:has([data-testid="cloud-todo-detail"]))`)
 }
 
 export function createDesktopScenario({
@@ -135,7 +151,7 @@ export function createDesktopScenario({
         'todos.create',
         {
           project_id: project.id,
-          todo: { title: '在通知内继续处理助理任务', assignee_user_id: userId },
+          todo: { title: ISSUE_TITLE, assignee_user_id: userId },
         },
         uiTimeoutMs
       )
@@ -174,9 +190,15 @@ export function createDesktopScenario({
       await assertInboxReady(control)
       const notificationRow = selector(`wework-notification-${id}`)
       await control.command('waitFor', notificationRow, { text: '助理处理' })
-      const rowText = await control.command('getText', notificationRow)
-      assert.ok(rowText.includes('在通知内继续处理助理任务'))
-      assert.ok(!rowText.includes('我的助理'), 'Handling must preserve the original title')
+      const titleText = await control.command(
+        'getText',
+        `${notificationRow} > span:first-child > span:first-child`
+      )
+      assert.equal(
+        titleText.trim().replace(/^未读：\s*/, ''),
+        ISSUE_TITLE,
+        'The assistant notification title must use the Issue title'
+      )
       assert.equal(
         await control.command('getElementCount', selector(`wework-notification-${id}-body`)),
         '0',
@@ -192,7 +214,7 @@ export function createDesktopScenario({
       )
       await control.command('click', notificationRow)
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail-title"]`, {
-        text: '在通知内继续处理助理任务',
+        text: ISSUE_TITLE,
       })
       await control.command('click', `${CONTENT} [data-testid="cloud-todo-detail-close"]`)
       await control.command('activateSystemNotification', 'body', {
@@ -280,9 +302,13 @@ export function createDesktopScenario({
         // A clipped exit frame is invisible before the modal releases its route and inert scope.
         await control.command('waitFor', `${CONTENT}:not(:has([data-testid="cloud-todo-detail"]))`)
       }
-      // Reload can restore the Issue opened for the follow-up. Its modal makes
-      // the notification popover inert until the Issue drawer releases the board.
-      if (Number(await control.command('getElementCount', detail))) await closeIssueDrawer()
+      // Establish the active board and its Issue before dismissing the modal.
+      // A single DOM sample after reload can precede restoration of the board tab.
+      await control.command('activateSystemNotification', 'body', { value: completionAlert.url })
+      await control.command('waitFor', detail, { text: issue.id, timeoutMs: uiTimeoutMs })
+      await closeIssueDrawer()
+      await openCollaborationNotifications(control)
+      await prepareNotificationHitTesting(control, CONTENT, issue.id, notificationRow)
       for (const target of ['icon', 'edge', 'bottom', 'processing-space']) {
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         await openCollaborationNotifications(control)

@@ -2,6 +2,7 @@
 use crate::{Application, auth::AppAuthenticator, config::AuthConfig};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 use wegent_plugin_runtime::test_support::{completion, local_sync_enabled};
 
@@ -24,6 +25,45 @@ fn http_client() -> brz_http::Client {
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .unwrap()
+}
+
+async fn check_device_probe(
+    mysql: &brz_mysql::MysqlService,
+    client: &brz_http::Client,
+    origin: &str,
+) -> anyhow::Result<()> {
+    const DEVICE_KEY: &str = "wg-local-sync-fixture";
+    let hash = format!("{:x}", Sha256::digest(DEVICE_KEY.as_bytes()));
+    mysql.execute(
+        "INSERT INTO api_keys (user_id,key_hash,key_prefix,name,key_type,description,is_active,expires_at,last_used_at,created_at,updated_at) VALUES (81002,?,'fixture','local-sync','personal','',TRUE,'2999-01-01',NOW(),NOW(),NOW())",
+        (hash,),
+    ).await?;
+    for (token, probe_only, status, detail) in [
+        (DEVICE_KEY, true, 200, None),
+        ("wg-unknown", true, 401, Some("Invalid or expired API key")),
+        (
+            DEVICE_KEY,
+            false,
+            401,
+            Some("Could not validate credentials"),
+        ),
+    ] {
+        let response = client
+            .post(format!("{origin}/api/plugins/local-sync"))?
+            .bearer_auth(token)
+            .json(&json!({"protocolVersion":1,"instanceId":"device","probeOnly":probe_only}))
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), status);
+        let body = response.json::<Value>().await?;
+        if let Some(detail) = detail {
+            assert_eq!(body["detail"], detail);
+        } else {
+            assert_eq!(body["accountId"], 81002);
+            assert_eq!(body["contractRevision"], 3);
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -101,13 +141,17 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     .json::<Value>()
     .await?;
     assert_eq!(probe["contractRevision"], 3);
+    check_device_probe(mysql, &client, &format!("http://{address}")).await?;
     #[derive(FromMysqlRow)]
     struct Count {
         n: i64,
     }
     assert_eq!(
         mysql
-            .fetch_one::<_, _, Count>("SELECT COUNT(*) AS n FROM kinds WHERE user_id=81001", ())
+            .fetch_one::<_, _, Count>(
+                "SELECT COUNT(*) AS n FROM kinds WHERE user_id IN (81001,81002)",
+                ()
+            )
             .await?
             .n,
         0

@@ -55,11 +55,18 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
     await control.command('waitFor', testId('composer-plugin-picker'))
   }
 
-  async function send(control, label, fixture) {
+  async function send(control, label, fixture, cloudPluginPath) {
     const prompt = `WEWORK_PLUGIN_ROUTE_${label}`
     const completion = `${prompt}_COMPLETE`
-    const runtime = fixture ? await materializedPlugin(executorHome, fixture.installedId) : null
-    if (fixture) assert.ok(runtime?.runtime?.codex_link, 'The selected plugin is not materialized')
+    const runtime =
+      fixture && !cloudPluginPath
+        ? await materializedPlugin(executorHome, fixture.installedId)
+        : null
+    if (fixture)
+      assert.ok(
+        cloudPluginPath || runtime?.runtime?.codex_link,
+        'The selected plugin is not materialized'
+      )
     activeMessage = {
       label,
       prompt,
@@ -67,9 +74,7 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
       plugin: fixture?.slug ?? null,
       skillPath: fixture
         ? resolve(
-            executorHome,
-            'capabilities',
-            runtime.runtime.codex_link,
+            cloudPluginPath ?? resolve(executorHome, 'capabilities', runtime.runtime.codex_link),
             'skills',
             fixture.slug,
             'SKILL.md'
@@ -77,8 +82,10 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
         : null,
       modelRequestObserved: false,
     }
-    await control.command('click', testId('new-chat-button'))
-    await selectE2EModel(control)
+    if (!cloudPluginPath) {
+      await control.command('click', testId('new-chat-button'))
+      await selectE2EModel(control)
+    }
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
     if (fixture) {
       await control.command('click', testId('composer-plugin-picker-button'))
@@ -224,6 +231,9 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
       return true
     },
 
+    verifyCloudSelection(control, fixture, path) {
+      return send(control, 'CLOUD_SELECTED_PLUGIN_MESSAGE', fixture, path)
+    },
     async verify(control, fixture, { proxy, transport, routeId, stableDeviceId }) {
       const appCatalogReads = await appCatalogRequestCount()
       const officialCatalogReads = await appCatalogRequestCount(true)

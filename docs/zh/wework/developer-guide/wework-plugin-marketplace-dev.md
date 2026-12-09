@@ -108,6 +108,41 @@ my-plugin/
 - `interface.logo` / `logoDark` / `composerIcon` 指向包内 `assets/`；暗色不可读时必须提供 `logoDark`，细则见 [插件图标指南](./wework-plugin-icons.md)。
 - 单 Skill 插件投稿时，系统可识别为 `listing_type=skill`。
 
+### 独立插件配置入口
+
+在插件根目录添加 `wework.configuration.json`，声明由插件自己实现的设置入口。它独立于原生 `plugin.json` 和 `connectors.localAuth`；Codex、Claude 无需识别这个文件。
+
+```json
+{
+  "title": "图片服务默认配置",
+  "description": "设置图片服务与默认参数，配置保留在本机。",
+  "command": ["node", "scripts/settings.mjs", "start"],
+  "timeoutSeconds": 300
+}
+```
+
+`command` 是必填的非空参数数组；`title`、`description`、`mode` 和 `timeoutSeconds` 可选。`mode` 缺省为 `command`，保留一次性命令行为；超时默认 300 秒，可设置为 1 至 600 秒的整数。执行目录是权威的已安装插件根目录，脚本等路径相对该目录解析。命令实现本机设置页面或其他配置流程，并负责安全保存设置；持久配置应存放在安装缓存之外，避免升级覆盖。命令完成时输出简短 JSON 状态，例如 `{"status":"configured"}`，不得输出密钥或私有配置正文。
+
+需要持续打开的配置页面应使用 `interactive` 模式，例如：
+
+```json
+{
+  "title": "搜索服务默认配置",
+  "description": "设置搜索服务，配置保留在本机。",
+  "command": ["node", "scripts/settings.mjs", "start"],
+  "mode": "interactive",
+  "timeoutSeconds": 30
+}
+```
+
+交互模式的 `timeoutSeconds` 仅限制启动和重开握手，不限制页面寿命。宿主为进程设置 `WEWORK_PLUGIN_CONFIGURATION_SESSION=1`，并持有其标准输入管道。插件成功打开界面后，向标准输出写一行 `{"status":"opened"}`；此时打开 RPC 返回，配置按钮恢复可用。再次点击同一已安装包的入口时，宿主向现有进程写入 `open\n`，插件重开同一会话并再次回复 `opened`。每个已安装包只保留一个活跃配置进程。
+
+完成或取消时，插件输出 `{"status":"configured"}` 或 `{"status":"cancelled"}` 后退出；启动或重开失败应输出安全错误状态并以非零状态退出。标准输入 EOF 表示宿主已断开，插件必须结束服务并清理会话。应用退出由受管进程生命周期清理。握手及最终状态都不得携带浏览器 URL、临时令牌、密钥或私有配置正文。
+
+详情组件仅接收 `components.configuration` 的标题和说明。点击“默认配置”时，前端只向 `executor.plugins.configuration.open` 传 `pluginKey`、`marketplaceId`；命令从当前已安装包重新解析，不能由渲染进程传入任意命令。普通命令每次点击都执行配置流程，交互模式复用活跃会话；两者都不调用应用授权的 health、logout 或登录缓存。缺少声明时隐藏该区域，未安装或打开请求执行中不可点击，失败只影响当前操作。
+
+内置插件需同时注册 Codex `.agents/plugins/marketplace.json` 和 Claude `.claude-plugin/marketplace.json`，保持名称、源目录和版本一致。默认安装由 Codex 市场条目的 `INSTALLED_BY_DEFAULT` 策略提供；内置不意味着禁止用户停用或卸载。图片生成插件只在公开默认配置中提供公共服务，公司网关和认证留在私有配置或私有分发包中。
+
 ### `SKILL.md` 示例
 
 ```markdown
@@ -395,4 +430,4 @@ Wework 官方公开插件的最终方案。
 | Release 服务抽象        | `backend/app/services/official_plugin_publisher.py`    |
 | 统一扫描                | `backend/app/services/plugin_package_scanner.py`       |
 | 市场控制面              | `backend/app/services/plugin_marketplace_service.py`   |
-| Wework 市场 UI          | `wework/src/components/plugins/`                       |
+| Wework 市场 UI          | `wework/dsh/ui-plugin-center/src/`                       |

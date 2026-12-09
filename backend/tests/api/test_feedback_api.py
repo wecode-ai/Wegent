@@ -205,6 +205,64 @@ def test_submit_feedback_rate_limits_anonymous_callers_by_ip(
     assert responses[5].status_code == 429
 
 
+def test_preview_feedback_resolves_the_manual_destination_without_creating_an_item(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "/api/v1/feedback?preview=true"
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", "")
+
+    assert test_client.post(url).json() == {"state": "unconfigured"}
+
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", "999999999")
+    assert test_client.post(url).status_code == 503
+
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    before = (
+        test_db.query(LoopItem).filter_by(cloud_project_id=feedback_project.id).count()
+    )
+
+    response = test_client.post(url)
+
+    assert response.status_code == 200
+    assert response.json() == {"state": "configured", "project_id": project_id}
+    assert (
+        test_db.query(LoopItem).filter_by(cloud_project_id=feedback_project.id).count()
+        == before
+    )
+
+
+def test_submit_text_feedback_checks_the_reviewed_destination(
+    test_client: TestClient,
+    test_db: Session,
+    feedback_project: CloudProject,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = str(feedback_project.id)
+    monkeypatch.setattr(settings, "WEWORK_FEEDBACK_PROJECT_ID", project_id)
+    data = _feedback_form("WF-AI", "Unable to repair")
+
+    rejected = test_client.post(
+        "/api/v1/feedback", data={**data, "expected_project_id": "999999999"}
+    )
+    accepted = test_client.post(
+        "/api/v1/feedback", data={**data, "expected_project_id": project_id}
+    )
+
+    assert rejected.status_code == 409
+    assert accepted.status_code == 201
+    receipt = accepted.json()
+    assert receipt["project_id"] == project_id
+    assert receipt["duplicate"] is False
+    item = test_db.get(LoopItem, receipt["item_id"])
+    assert item is not None
+    assert item.title == "Unable to repair"
+    assert item.cloud_project_id == feedback_project.id
+
+
 def test_submit_feedback_reports_unavailable_channel_when_not_configured(
     test_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

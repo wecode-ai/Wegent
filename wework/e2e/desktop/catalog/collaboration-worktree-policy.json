@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 24000,
   "scenario": "./scenarios/collaboration-worktree-policy.scenario.mjs",
   "scenarioOnly": true,

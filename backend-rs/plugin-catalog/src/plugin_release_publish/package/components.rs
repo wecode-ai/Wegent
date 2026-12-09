@@ -6,8 +6,6 @@
 //! skills, markdown path components, JSON path components, binaries, and MCP
 //! servers.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Value, json};
 
 use crate::http_compat::FastApiError;
@@ -24,77 +22,6 @@ fn python_stem(name: &str) -> String {
 
 fn python_name(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_owned()
-}
-
-/// `_relative_path`
-fn relative_path(root: &str, path: &str) -> String {
-    if root.is_empty() {
-        return path.to_owned();
-    }
-    let prefix = root.trim_end_matches('/');
-    path.strip_prefix(prefix)
-        .map(|rest| rest.trim_start_matches('/'))
-        .unwrap_or(path)
-        .to_owned()
-}
-
-pub(super) fn parse_skills(archive: &Archive, root: &str, names: &[&String]) -> Vec<Value> {
-    let prefix = format!("{root}skills/");
-    let mut skills = Vec::new();
-    let mut sorted: Vec<&String> = names.to_vec();
-    sorted.sort();
-    for name in sorted {
-        if !name.starts_with(&prefix) || !name.ends_with("/SKILL.md") {
-            continue;
-        }
-        let metadata = read_skill_frontmatter(archive, name);
-        let parent = &name[..name.rfind('/').unwrap_or(0)];
-        let skill_name = metadata
-            .get("name")
-            .filter(|value| !value.is_empty())
-            .cloned()
-            .unwrap_or_else(|| python_name(parent));
-        skills.push(json!({
-            "name": skill_name,
-            "description": metadata.get("description").cloned().unwrap_or_default(),
-            "path": relative_path(root, parent),
-        }));
-    }
-    skills
-}
-
-/// `_read_skill_frontmatter`
-fn read_skill_frontmatter(archive: &Archive, path: &str) -> BTreeMap<String, String> {
-    let Some(bytes) = archive.read(path) else {
-        return BTreeMap::new();
-    };
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return BTreeMap::new();
-    };
-    let lines = text.lines().collect::<Vec<_>>();
-    if lines.first().map(|line| line.trim()) != Some("---") {
-        return BTreeMap::new();
-    }
-    let mut metadata = BTreeMap::new();
-    for line in &lines[1..] {
-        if line.trim() == "---" {
-            break;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        if key == "name" || key == "description" {
-            metadata.insert(
-                key.to_owned(),
-                value
-                    .trim()
-                    .trim_matches(|c| c == '"' || c == '\'')
-                    .to_owned(),
-            );
-        }
-    }
-    metadata
 }
 
 pub(super) fn parse_markdown_files(root: &str, names: &[&String], folder: &str) -> Vec<Value> {

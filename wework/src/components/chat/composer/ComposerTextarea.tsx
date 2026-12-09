@@ -78,7 +78,8 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
         {drawingDialog}
         <ComposerAutocompleteInput
           {...props}
-          slashMenuClassName="w-80"
+          skillMenuClassName={props.skillMenuClassName ?? 'w-[var(--anchor-width)]'}
+          slashMenuClassName="w-[28rem]"
           onDraw={props.onDraw ?? openDrawing}
           ref={ref}
           translate={translate}
@@ -121,7 +122,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
               source: 'slash',
             })
           }
-          Bindings={DesktopComposerBindings}
+          Bindings={props.bindDesktopComposer === false ? undefined : DesktopComposerBindings}
           debug={debugComposerEvent}
         />
       </DesktopToolServices>

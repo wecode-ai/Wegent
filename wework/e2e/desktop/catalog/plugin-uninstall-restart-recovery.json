@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 3800,
+      "max": 5700
+    },
+    "mysqlRowsExamined": {
+      "expected": 2483,
+      "max": 3725
+    },
+    "redisCommands": {
+      "expected": 17724,
+      "max": 26586
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 114000,
   "scenario": "./scenarios/plugin-uninstall-resilience.scenario.mjs",
   "scenarioOnly": true,

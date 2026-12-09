@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { Tag, X } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import {
   Combobox,
@@ -22,6 +22,8 @@ interface TagEditorProps {
   onChange: (tags: string[]) => void
   draftStore?: TagDraftStore
   disabled?: boolean
+  compact?: boolean
+  propertyChip?: boolean
   placeholder?: string
   removeLabel?: (tag: string) => string
   lengthErrorLabel: string
@@ -39,6 +41,8 @@ export function TagEditor({
   onChange,
   draftStore,
   disabled = false,
+  compact = false,
+  propertyChip = false,
   placeholder = '添加标签',
   removeLabel = (tag) => `移除标签 ${tag}`,
   lengthErrorLabel,
@@ -75,6 +79,8 @@ export function TagEditor({
       (!normalizedDraft || suggestion.toLowerCase().includes(normalizedDraft)),
   )
   const showSuggestions = open && candidates.length > 0
+  const hideOverflow = propertyChip && !disabled
+  const hiddenTagCount = hideOverflow ? Math.max(0, tags.length - 2) : 0
 
   function add(tag: string) {
     if (isTagNameTooLong(tag) || exceedsLimit(tag)) return
@@ -136,13 +142,23 @@ export function TagEditor({
     >
       <span
         ref={containerRef}
-        className="task-detail-tag-editor relative flex min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md"
+        data-read-only={propertyChip && disabled ? true : undefined}
+        className={cn(
+          'task-detail-tag-editor relative flex min-w-0 flex-wrap items-center gap-1.5',
+          compact
+            ? 'max-w-full rounded-full border border-border bg-background px-3 text-xs hover:bg-muted'
+            : 'flex-1 rounded-md'
+        )}
         onClick={() => inputRef.current?.focus()}
       >
-        {tags.map((tag) => (
+        {compact ? (
+          <Tag aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+        ) : null}
+        {tags.map((tag, index) => (
           <span
             key={tag}
             data-testid={`${testIdPrefix}-tag-${tag}`}
+            data-tag-edit-item={propertyChip ? (hideOverflow && index >= 2 ? 'overflow' : 'visible') : undefined}
             className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-text-secondary"
           >
             <span className="min-w-0 break-words whitespace-normal">{tag}</span>
@@ -162,6 +178,12 @@ export function TagEditor({
             )}
           </span>
         ))}
+        {hiddenTagCount > 0 && (
+          <span className="desktop-issue-tag-overflow">+{hiddenTagCount}</span>
+        )}
+        {propertyChip && disabled && tags.length === 0 && (
+          <span className="desktop-issue-property-label">{placeholder}</span>
+        )}
         {!disabled && (
           <ComboboxInput
             ref={inputRef}
@@ -182,7 +204,11 @@ export function TagEditor({
               commit(draft)
             }}
             placeholder={placeholder}
-            className={cn(controlInput, 'min-w-16 flex-1')}
+            className={
+              compact
+                ? 'min-h-11 w-20 min-w-0 rounded-md bg-transparent text-xs text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 md:min-h-8'
+                : cn(controlInput, 'min-w-16 flex-1')
+            }
           />
         )}
         {errorLabel && (

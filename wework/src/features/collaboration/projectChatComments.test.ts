@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import type { ProjectChatClient } from '@wegent/chat-core'
-import { experienceMessageFixture } from '@/features/collaboration-exp/model/fixtures'
+import { experienceMessageFixture } from '../../../dsh/ui-collaboration-exp/src/model/fixtures'
 import { createProjectChatComments } from './projectChatComments'
 
 describe('canonical project chat comments adapter', () => {

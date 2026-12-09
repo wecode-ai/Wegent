@@ -1,10 +1,11 @@
 import {
   defaultQuickPhrases,
-  type QuickPhrase,
-  type QuickPhraseMode,
+  normalizeQuickPhraseStep,
+  type QuickPhraseEntry,
 } from '@wegent/chat-core/composer-quick-phrases'
 export {
   defaultQuickPhrases,
+  type QuickPhraseEntry,
   type QuickPhrase,
   type QuickPhraseMode,
 } from '@wegent/chat-core/composer-quick-phrases'
@@ -56,6 +57,7 @@ export interface AppPreferences {
   localCodexSubscriptionEnabled: boolean
   telemetryConsentAsked: boolean
   telemetryConsentRevision: number
+  detailedTelemetryEnabled: boolean
   telemetryEnabled: boolean
   performanceRecordingEnabled: boolean
   supervisorPrinciples: string
@@ -80,7 +82,7 @@ export interface AppPreferences {
   friendlyTaskTitleModel: FriendlyTaskTitleModelConfig | null
   replyPredictionsEnabled: boolean
   changeRequestStatusEnabled: boolean
-  quickPhrases: QuickPhrase[]
+  quickPhrases: QuickPhraseEntry[]
   localHarnesses: LocalHarnessPreference[]
   cloudConnection: Record<string, unknown> | null
 }
@@ -95,7 +97,7 @@ export interface FriendlyTaskTitleModelConfig {
 
 export const QUICK_PHRASE_STASH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 
-function stashCreatedAt(phrase: Pick<QuickPhrase, 'id' | 'createdAt'>): number | null {
+function stashCreatedAt(phrase: Pick<QuickPhraseEntry, 'id' | 'createdAt'>): number | null {
   if (typeof phrase.createdAt === 'number' && Number.isFinite(phrase.createdAt)) {
     return phrase.createdAt
   }
@@ -104,7 +106,7 @@ function stashCreatedAt(phrase: Pick<QuickPhrase, 'id' | 'createdAt'>): number |
   return Number.isFinite(timestamp) ? timestamp : null
 }
 
-export function isExpiredQuickPhraseStash(phrase: QuickPhrase, now = Date.now()): boolean {
+export function isExpiredQuickPhraseStash(phrase: QuickPhraseEntry, now = Date.now()): boolean {
   if (!phrase.id.startsWith('stash-')) return false
   const createdAt = stashCreatedAt(phrase)
   return createdAt !== null && now - createdAt >= QUICK_PHRASE_STASH_MAX_AGE_MS
@@ -143,6 +145,8 @@ export interface AppPreferencesPatch {
   collaborationExperienceEnabled?: boolean
   localCodexSubscriptionEnabled?: boolean
   telemetryConsentAsked?: boolean
+  detailedTelemetryEnabled?: boolean
+  detailedTelemetryDestination?: { host: string; projectKey: string } | null
   telemetryEnabled?: boolean
   performanceRecordingEnabled?: boolean
   supervisorPrinciples?: string
@@ -167,7 +171,7 @@ export interface AppPreferencesPatch {
   friendlyTaskTitleModel?: FriendlyTaskTitleModelConfig | null
   replyPredictionsEnabled?: boolean
   changeRequestStatusEnabled?: boolean
-  quickPhrases?: QuickPhrase[]
+  quickPhrases?: QuickPhraseEntry[]
   localHarnesses?: LocalHarnessPreference[]
   cloudConnection?: Record<string, unknown> | null
 }
@@ -196,6 +200,7 @@ export const defaultAppPreferences: AppPreferences = {
   localCodexSubscriptionEnabled: true,
   telemetryConsentAsked: false,
   telemetryConsentRevision: 0,
+  detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
   supervisorPrinciples: '',
@@ -368,6 +373,7 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.telemetryConsentAsked === 'boolean'
         ? record.telemetryConsentAsked
         : defaultAppPreferences.telemetryConsentAsked,
+    detailedTelemetryEnabled: record.detailedTelemetryEnabled === true,
     telemetryEnabled:
       typeof record.telemetryEnabled === 'boolean'
         ? record.telemetryEnabled
@@ -543,51 +549,52 @@ function normalizeFriendlyTaskTitleModel(value: unknown): FriendlyTaskTitleModel
   }
 }
 
-function normalizeQuickPhrase(value: unknown): QuickPhrase[] {
+function normalizeQuickPhrase(value: unknown): QuickPhraseEntry[] {
   if (!value || typeof value !== 'object') return []
-  const record = value as Partial<QuickPhrase>
+  const record = value as Partial<QuickPhraseEntry>
   const id = typeof record.id === 'string' ? record.id : ''
   const title = typeof record.title === 'string' ? record.title.trim() : ''
-  const content = typeof record.content === 'string' ? record.content.trim() : ''
-  const attachmentPaths = Array.isArray(record.attachmentPaths)
-    ? record.attachmentPaths.flatMap(path =>
-        typeof path === 'string' && path.trim() ? [path.trim()] : []
-      )
-    : []
-  const mode = record.mode
-  const createdAt =
-    typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
-      ? record.createdAt
-      : undefined
-  if (
-    !id ||
-    !title ||
-    (!content && attachmentPaths.length === 0) ||
-    !['normal', 'plan', 'goal'].includes(mode ?? '')
-  ) {
-    return []
+  if (!id || !title) return []
+
+  const createdAt = record.createdAt
+  const identity = {
+    id,
+    title,
+    ...(typeof createdAt === 'number' && Number.isFinite(createdAt) && { createdAt }),
   }
-  return [
-    {
-      id,
-      title,
-      content,
-      mode: mode as QuickPhraseMode,
-      ...(attachmentPaths.length > 0 && { attachmentPaths }),
-      ...(createdAt !== undefined && { createdAt }),
-    },
-  ]
+  if (record.steps !== undefined) {
+    if (!Array.isArray(record.steps)) return []
+    const [first, ...rest] = record.steps.map(normalizeQuickPhraseStep)
+    if (!first || !rest.every(step => step !== null)) return []
+    return [{ ...identity, steps: [first, ...rest] }]
+  }
+
+  const step = normalizeQuickPhraseStep(value)
+  return step ? [{ ...identity, ...step }] : []
 }
 
 export function emitAppPreferencesChanged(preferences: AppPreferences) {
   window.dispatchEvent(new CustomEvent(APP_PREFERENCES_CHANGED_EVENT, { detail: preferences }))
 }
 
-export async function getAppPreferences(): Promise<AppPreferences> {
+export function getAppPreferences(): Promise<AppPreferences> {
+  return readAppPreferences(false)
+}
+
+export function getReadableAppPreferences(): Promise<AppPreferences> {
+  return readAppPreferences(true)
+}
+
+async function readAppPreferences(requireReadable: boolean): Promise<AppPreferences> {
   if (typeof window === 'undefined') {
     return defaultAppPreferences
   }
-  return mergeAppPreferences(await invokeDesktopHost<Record<string, unknown>>('preferences.get'))
+  return mergeAppPreferences(
+    await invokeDesktopHost<Record<string, unknown>>(
+      'preferences.get',
+      requireReadable ? { requireReadable: true } : undefined
+    )
+  )
 }
 
 export async function updateAppPreferences(

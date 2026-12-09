@@ -45,12 +45,10 @@ where
         let runner = self.runner.clone();
         let config = Arc::clone(&self.client.config);
         let connection_snapshot = Arc::clone(&self.connection_snapshot);
-        let cancellations = self.cancellations.clone();
         Arc::new(move |payload| {
             let runner = runner.clone();
             let config = Arc::clone(&config);
             let connection_snapshot = Arc::clone(&connection_snapshot);
-            let cancellations = cancellations.clone();
             Box::pin(async move {
                 write_executor_log_line(&format_executor_log(
                     "task:execute received",
@@ -86,7 +84,10 @@ where
                     return None;
                 };
                 normalize_local_task_request(&mut request, &config);
-                cancellations.register_task(&request);
+                if parse_attempt(request.extra.get("execution_attempt_id")).is_err() {
+                    write_executor_log_line("task:execute ignored for malformed attempt identity");
+                    return None;
+                }
                 let result = runner.submit(request).await;
                 write_executor_log_line(&format_executor_log(
                     "task:execute submit result",
@@ -101,15 +102,25 @@ where
     }
 
     pub(super) fn cancel_handler(&self) -> EventHandler {
-        let cancellations = self.cancellations.clone();
         let task_controller = self.task_controller.clone();
+        let config = self.client.config.clone();
+        let snapshot = self.connection_snapshot.clone();
         Arc::new(move |payload| {
-            let cancellations = cancellations.clone();
             let task_controller = task_controller.clone();
+            let config = config.clone();
+            let snapshot = snapshot.clone();
             Box::pin(async move {
+                task_config_from_snapshot(&config, &snapshot)?;
                 let task_id = id_field(&payload, "task_id")?;
-                let subtask_id = payload.get("subtask_id").and_then(id_value_string);
-                cancellations.cancel_task(task_id.clone(), subtask_id.clone());
+                let attempt = parse_attempt(payload.get("execution_attempt_id")).ok()?;
+                let subtask_id = match payload.get("subtask_id") {
+                    None | Some(Value::Null) if attempt.is_none() => None,
+                    Some(value) => Some(tasks::platform_command_id(
+                        &id_value_string(value)?,
+                        attempt,
+                    )),
+                    None => return None,
+                };
                 if let Some(controller) = task_controller {
                     let _ = controller.cancel_task(task_id, subtask_id).await;
                 }
@@ -121,16 +132,18 @@ where
     pub(super) fn close_session_handler(&self) -> EventHandler {
         let task_controller = self.task_controller.clone();
         let client = self.client.clone();
+        let snapshot = self.connection_snapshot.clone();
         Arc::new(move |payload| {
             let task_controller = task_controller.clone();
             let client = client.clone();
+            let snapshot = snapshot.clone();
             Box::pin(async move {
+                task_config_from_snapshot(&client.config, &snapshot)?;
                 let Some(task_id) = id_field(&payload, "task_id") else {
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
                 if let Some(controller) = task_controller {
                     let _ = controller.close_task_session(task_id).await;
-                    client.set_running_task_ids(controller.running_task_ids());
                 }
                 let _ = client.send_heartbeat(client.config.heartbeat_timeout).await;
                 Some(json!({"success": true}))
@@ -233,10 +246,12 @@ where
     pub(super) fn runtime_rpc_handler(&self) -> EventHandler {
         let runtime_work_handler = self.runtime_work_handler.clone();
         let config = self.client.config.clone();
+        let connection_snapshot = Arc::clone(&self.connection_snapshot);
         let remote_task_access = self.client.remote_task_access.clone();
         Arc::new(move |payload| {
             let runtime_work_handler = runtime_work_handler.clone();
             let config = config.clone();
+            let connection_snapshot = Arc::clone(&connection_snapshot);
             let remote_task_access = remote_task_access.clone();
             Box::pin(async move {
                 let method = payload
@@ -247,7 +262,20 @@ where
                 if config.device_type == "app" {
                     // Scoped grants are issued by the Backend after validating the caller.
                     let access_scope = payload.get("appTaskAccessScope").and_then(Value::as_str);
-                    if let Err(error) = remote_task_access.authorize(&method, access_scope) {
+                    let consent_method = match method.as_str() {
+                        "runtime.stand_in.role_task.start"
+                            if payload["payload"]["intent"]["roleId"] == "@primary" =>
+                        {
+                            "runtime.tasks.create"
+                        }
+                        "runtime.runner.catalog"
+                            if payload["payload"].get("codeProjects").is_some() =>
+                        {
+                            "runtime.tasks.list"
+                        }
+                        _ => method.as_str(),
+                    };
+                    if let Err(error) = remote_task_access.authorize(consent_method, access_scope) {
                         return Some(runtime_error_response(error));
                     }
                 }
@@ -265,10 +293,64 @@ where
                     ],
                 ));
                 let response = if let Some(handler) = runtime_work_handler {
-                    match handler.handle_runtime_rpc(payload).await {
-                        Ok(result) => result,
-                        Err(error) => runtime_error_response(error),
-                    }
+                    let role_result = method == "runtime.stand_in.role_task.result_ready";
+                    let control = payload["personalRuntimeControl"] == true
+                        && (matches!(
+                            method.as_str(),
+                            "runtime.tasks.create" | "runtime.tasks.create_from_intent"
+                        ) || (method == "runtime.tasks.send"
+                            && payload.get("personalRuntimeContinuationUserId").is_some()));
+                    let compiled = payload.get("compiledContinuation").is_some();
+                    let result = if role_result
+                        || control
+                        || compiled
+                        || payload.get("modelBinding").is_some()
+                    {
+                        let binding =
+                            super::socket_transport::inbound_socket_binding().filter(|_| {
+                                !role_result
+                                    || payload["appTaskAccessScope"] == "stand-in-role-result-ready"
+                            });
+                        match binding {
+                            Some(socket) => {
+                                let backend_url = config.backend_url.clone();
+                                let binding = Arc::new(move || {
+                                    socket()
+                                        && connection_snapshot.lock().ok().is_some_and(|snapshot| {
+                                            snapshot.as_ref().is_some_and(|current| {
+                                                current.backend_url == config.backend_url
+                                                    && super::config::normalize_token(
+                                                        &current.auth_token,
+                                                    ) == config.auth_token
+                                                    && config.authenticated_user_id.is_none_or(
+                                                        |owner| {
+                                                            current.authenticated_user_id
+                                                                == Some(owner)
+                                                        },
+                                                    )
+                                            })
+                                        })
+                                });
+                                if role_result {
+                                    handler.handle_socket_role_result_ready(
+                                        payload["payload"].clone(),
+                                        binding,
+                                    )
+                                } else {
+                                    handler
+                                        .handle_socket_runtime_rpc(payload, backend_url, binding)
+                                        .await
+                                }
+                            }
+                            None => Err(AppIpcError::new(
+                                "permission_denied",
+                                "A current device connection is required",
+                            )),
+                        }
+                    } else {
+                        handler.handle_runtime_rpc(payload).await
+                    };
+                    result.unwrap_or_else(runtime_error_response)
                 } else {
                     runtime_error_response(AppIpcError::new(
                         "runtime_unavailable",
@@ -345,8 +427,14 @@ where
 
     pub(super) fn capability_sync_handler(&self) -> EventHandler {
         let capability_sync_handler = self.capability_sync_handler.clone();
+        let config = self.client.config.clone();
+        let connector_sync_trigger = Arc::clone(&self.connector_sync_trigger);
+        let verified_scope = Arc::new(tokio::sync::OnceCell::new());
         Arc::new(move |payload| {
             let capability_sync_handler = capability_sync_handler.clone();
+            let config = config.clone();
+            let connector_sync_trigger = Arc::clone(&connector_sync_trigger);
+            let verified_scope = verified_scope.clone();
             Box::pin(async move {
                 let started_at = Instant::now();
                 write_executor_log_line(&format_executor_log(
@@ -361,12 +449,27 @@ where
                     )],
                 ));
                 let response = match capability_sync_handler {
-                    Some(handler) => handler.handle_sync_capabilities(payload).await,
+                    Some(handler) => {
+                        let binding = verified_scope
+                            .get_or_try_init(|| async {
+                                let account = capability::capability_sync_account(&config).await?;
+                                handler.bind_account_scope(&config.backend_url, account)?;
+                                Ok::<_, String>(account)
+                            })
+                            .await;
+                        match binding {
+                            Ok(_) => handler.handle_sync_capabilities(payload).await,
+                            Err(error) => json!({"success":false,"error":error}),
+                        }
+                    }
                     None => json!({
                         "success": false,
                         "error": "Capability sync handler is not available",
                     }),
                 };
+                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                    connector_sync_trigger.notify_one();
+                }
                 log_capability_sync_items(&response, "skills", "skill");
                 log_capability_sync_items(&response, "plugins", "plugin");
                 write_executor_log_line(&format_executor_log(
@@ -469,7 +572,7 @@ where
                         _ => {
                             return Some(
                                 json!({"success": false, "error": "protocol_version must be 1 or 2"}),
-                            )
+                            );
                         }
                     },
                 };
@@ -625,6 +728,23 @@ where
     }
 }
 
+fn parse_attempt(value: Option<&Value>) -> Result<Option<&str>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if !id.is_empty() && id.trim() == id => Ok(Some(id.as_str())),
+        _ => Err(()),
+    }
+}
+
+pub(super) fn matches_task_connection(
+    config: &LocalBackendConfig,
+    connection: &ConnectionConfig,
+) -> bool {
+    connection.backend_url == config.backend_url
+        && connection.socket_url == config.socket_url
+        && super::config::normalize_token(&connection.auth_token) == config.auth_token
+}
+
 fn task_config_from_snapshot(
     config: &LocalBackendConfig,
     snapshot: &Mutex<Option<ConnectionConfig>>,
@@ -633,10 +753,7 @@ fn task_config_from_snapshot(
         .lock()
         .expect("backend connection snapshot lock")
         .clone()?;
-    if connection.backend_url != config.backend_url
-        || connection.socket_url != config.socket_url
-        || super::config::normalize_token(&connection.auth_token) != config.auth_token
-    {
+    if !matches_task_connection(config, &connection) {
         return None;
     }
     let mut config = config.clone();
@@ -644,7 +761,7 @@ fn task_config_from_snapshot(
     Some(config)
 }
 
-fn log_capability_sync_items(response: &Value, field: &str, capability_type: &str) {
+pub(super) fn log_capability_sync_items(response: &Value, field: &str, capability_type: &str) {
     let Some(items) = response.get(field).and_then(Value::as_array) else {
         return;
     };

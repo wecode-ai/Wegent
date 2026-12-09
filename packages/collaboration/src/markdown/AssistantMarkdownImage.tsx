@@ -16,12 +16,39 @@ import {
 } from './assistantMarkdownLinks'
 import { Button as ControlButton } from './Button'
 export function AssistantMarkdownImage({
+  ...props
+}: {
+  src?: string | Blob
+  alt?: string
+  title?: string
+  sourceLine?: number
+}) {
+  const { renderMarkdownImage, readMarkdownImage, resolveImageUrl } = useMarkdownServices()
+  const insideLink = useContext(MarkdownLinkScope)
+  const src = typeof props.src === 'string' ? props.src.trim() : ''
+  if (
+    src &&
+    getMarkdownAttachmentId(src) === null &&
+    !readMarkdownImage &&
+    !resolveImageUrl &&
+    localMarkdownImagePath(src) &&
+    renderMarkdownImage &&
+    !insideLink
+  ) {
+    return renderMarkdownImage({ ...props, src })
+  }
+  return <DefaultMarkdownImage {...props} />
+}
+
+function DefaultMarkdownImage({
   src,
   alt,
+  title,
   sourceLine,
 }: {
   src?: string | Blob
   alt?: string
+  title?: string
   sourceLine?: number
 }) {
   const {
@@ -175,6 +202,7 @@ export function AssistantMarkdownImage({
       data-source-line={sourceLine}
       src={resolvedSrc}
       alt={alt || ''}
+      title={title}
       className="my-2 block max-h-[360px] max-w-full rounded-xl border border-border bg-base object-contain"
       loading="lazy"
       onError={() => setFailedRequest(request)}
@@ -185,7 +213,7 @@ export function AssistantMarkdownImage({
       variant="unstyled"
       type="button"
       data-testid="assistant-markdown-image-open"
-      aria-label={translate('image.open')}
+      aria-label={title || alt || translate('image.open')}
       className="block min-h-11 min-w-11 max-w-full text-left md:min-h-0 md:min-w-0"
       onClick={async () => {
         try {

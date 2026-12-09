@@ -18,7 +18,7 @@ import { handlePreviewFileSource } from './preview-file-source'
 import { startMockServer } from './mock-server-lifecycle'
 import { writeAnthropicStreamingResponse, writeAnthropicJsonResponse } from './mock-anthropic'
 import { MockResponseGate } from './mock-response-gate'
-import { MockScopeStore, mockRequestScope, withMockScope } from './mock-scope'
+import { MockScopeStore, mockRequestScope, scopedMockUrl, withMockScope } from './mock-scope'
 import { verifyImageUrlInMessage, type VisionMessage } from './mock-model-vision'
 import {
   writeAnthropicStreamingToolCalls,
@@ -61,6 +61,7 @@ interface ModelRequest {
 interface StreamRule {
   matchText: string
   responseContent?: string
+  finishReason?: 'MALFORMED_RESPONSE'
   responseTool?: ToolResponse
   responseTools?: ToolResponse[]
   chunkDelayMs?: number
@@ -94,6 +95,7 @@ const states = new MockScopeStore(() => ({
   responseGates: new Map<string, MockResponseGate>(),
   toolScenarios: [] as ToolScenario[],
   servedToolRuleCounts: new Map<string, number>(),
+  videoPollCounts: new Map<string, number>(),
 }))
 
 // Port for the mock server
@@ -113,7 +115,7 @@ function extractText(value: unknown): string {
 
   if (value && typeof value === 'object') {
     const obj = value as Record<string, unknown>
-    return ['body', 'messages', 'system', 'input', 'content', 'text', 'prompt']
+    return ['body', 'messages', 'system', 'instructions', 'input', 'content', 'text', 'prompt']
       .map(key => extractText(obj[key]))
       .join(' ')
   }
@@ -190,6 +192,15 @@ function resolveScenarioValue(value: unknown, request: ModelRequest | null): unk
   if (typeof value === 'string') {
     const match = value.match(/^\$scenario\.agent_id:(\d+)$/)
     if (match) return scenarioAgentIds(request)[Number(match[1])] ?? value
+    const skill = value.match(/^\$scenario\.read_configured_skill:([a-z0-9-]+)$/)?.[1]
+    if (skill) {
+      const path = getRequestText(request).match(
+        new RegExp(`For the configured Skill ${skill}, read and follow ("[^"\n]+")`)
+      )?.[1]
+      if (!path) throw new Error(`Configured Skill path missing for ${skill}`)
+      const file: string = JSON.parse(path)
+      return "cat -- '" + file.replaceAll("'", "'\\''") + "'"
+    }
   }
   return value
 }
@@ -294,7 +305,7 @@ function writeSseChunk(res: http.ServerResponse, content: string): void {
   )
 }
 
-function writeSseDone(res: http.ServerResponse): void {
+function writeSseDone(res: http.ServerResponse, finishReason = 'stop'): void {
   res.write(
     `data: ${JSON.stringify({
       id: 'mock-response',
@@ -305,7 +316,7 @@ function writeSseDone(res: http.ServerResponse): void {
         {
           index: 0,
           delta: {},
-          finish_reason: 'stop',
+          finish_reason: finishReason,
         },
       ],
     })}\n\n`
@@ -400,9 +411,10 @@ function writeStreamingResponse(
   chunkDelayMs: number,
   doneDelayMs: number,
   doneGate?: MockResponseGate,
-  terminalError?: string
+  terminalError?: string,
+  finishReason?: StreamRule['finishReason']
 ): void {
-  const chunks = content.split(' ')
+  const chunks = content ? content.split(' ') : []
   let index = 0
 
   const sendChunk = () => {
@@ -417,10 +429,10 @@ function writeStreamingResponse(
     const finish = async () => {
       await doneGate?.wait(res)
       if (res.destroyed) return
-      if (terminalError) {
+      if (terminalError && !finishReason) {
         res.end(`data: ${JSON.stringify({ error: { message: terminalError } })}\n\n`)
       } else {
-        writeSseDone(res)
+        writeSseDone(res, finishReason)
       }
     }
     setTimeout(() => void finish(), doneDelayMs)
@@ -724,11 +736,11 @@ const server = http.createServer((req, res) => {
     // Handle different endpoints
     if (req.url?.includes('/responses')) {
       if (toolScenario && scenarioStep) {
-        if (scenarioStep.toolCalls?.length) {
+        if (scenarioStep.toolCalls?.length || scenarioStep.preamble) {
           writeResponsesToolCalls(
             res,
             parsedBody,
-            resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls),
+            resolveScenarioToolCalls(parsedBody, scenarioStep.toolCalls ?? []),
             parsedBody?.model || 'mock-codex',
             scenarioStep.preamble,
             streamRule?.holdDone ? responseGate : undefined
@@ -768,10 +780,13 @@ const server = http.createServer((req, res) => {
           return
         }
       }
+      const finishReason = streamRule?.finishReason
       const responseContent =
-        scenarioStep?.responseContent ||
-        streamRule?.responseContent ||
-        buildContextAwareResponseContent(parsedBody)
+        finishReason === 'MALFORMED_RESPONSE'
+          ? ''
+          : scenarioStep?.responseContent ||
+            streamRule?.responseContent ||
+            buildContextAwareResponseContent(parsedBody)
       console.log(`Mock response content: ${truncateForLog(responseContent)}`)
 
       // Check if streaming is requested
@@ -791,7 +806,8 @@ const server = http.createServer((req, res) => {
           streamRule?.chunkDelayMs ?? DEFAULT_CHUNK_DELAY_MS,
           scenarioStep?.doneDelayMs ?? streamRule?.doneDelayMs ?? 0,
           streamRule?.holdDone ? responseGate : undefined,
-          streamRule?.terminalError
+          streamRule?.terminalError,
+          finishReason
         )
       } else {
         // Return non-streaming response
@@ -809,7 +825,7 @@ const server = http.createServer((req, res) => {
                   role: 'assistant',
                   content: responseContent,
                 },
-                finish_reason: 'stop',
+                finish_reason: finishReason ?? 'stop',
               },
             ],
             usage: {
@@ -874,6 +890,68 @@ const server = http.createServer((req, res) => {
       } else {
         writeAnthropicJsonResponse(res, responseContent, model)
       }
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/v1/images/generations' &&
+      parsedBody?.model === 'gpt-image-test'
+    ) {
+      if (parseJsonBody<{ size?: string }>(body)?.size !== '1536x1024') {
+        writeJson(res, 400, { error: { message: 'Expected the requested image size' } })
+        return
+      }
+      writeJson(res, 200, {
+        data: [
+          {
+            b64_json:
+              'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP4z8CAB+GTG8HSALfKY52fTcuYAAAAAElFTkSuQmCC',
+          },
+        ],
+      })
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/contents/generations/tasks' &&
+      parsedBody?.model === 'doubao-seedance-test'
+    ) {
+      writeJson(res, 400, { error: { message: 'Mock Seedance rejected the video request' } })
+    } else if (
+      req.method === 'POST' &&
+      req.url === '/contents/generations/tasks' &&
+      parsedBody?.model?.startsWith('doubao-seedance-pipeline-')
+    ) {
+      const id = `${parsedBody.model}-${crypto.randomUUID()}`
+      states.current().videoPollCounts.set(id, 0)
+      writeJson(res, 200, { id })
+    } else if (
+      req.method === 'GET' &&
+      req.url?.startsWith('/contents/generations/tasks/doubao-seedance-pipeline-')
+    ) {
+      const id = req.url.slice('/contents/generations/tasks/'.length)
+      const polls = states.current().videoPollCounts
+      const count = polls.get(id)
+      if (count === undefined) {
+        writeJson(res, 404, { error: { message: 'Mock Seedance task not found' } })
+      } else if (count === 0) {
+        polls.set(id, 1)
+        writeJson(res, 200, { id, status: 'running', progress: 50 })
+      } else {
+        const base = `http://${req.headers.host}`
+        const artifactBase = scope ? scopedMockUrl(base, scope) : base
+        writeJson(res, 200, {
+          id,
+          status: 'succeeded',
+          content: { video_url: `${artifactBase}/seedance-output/${id}.mp4` },
+          duration: 1,
+        })
+      }
+    } else if (req.method === 'GET' && req.url?.startsWith('/seedance-output/')) {
+      const id = req.url.slice('/seedance-output/'.length, -'.mp4'.length)
+      if (!states.current().videoPollCounts.has(id)) {
+        writeJson(res, 404, { error: { message: 'Mock Seedance video not found' } })
+      } else {
+        // The scenario checks byte-for-byte storage, so an MP4 file-type box suffices.
+        res.writeHead(200, { 'Content-Type': 'video/mp4' })
+        res.end(Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex'))
+      }
     } else if (req.url === '/captured-requests') {
       // Endpoint to retrieve captured requests
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -906,10 +984,12 @@ const server = http.createServer((req, res) => {
         !streamRule?.matchText ||
         (!streamRule.responseContent &&
           !streamRule.responseTool &&
-          !streamRule.responseTools?.length)
+          !streamRule.responseTools?.length &&
+          !streamRule.finishReason)
       ) {
         writeJson(res, 400, {
-          error: 'matchText and responseContent, responseTool, or responseTools are required',
+          error:
+            'matchText and a responseContent, responseTool, responseTools, or finishReason are required',
         })
         return
       }

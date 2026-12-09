@@ -81,6 +81,8 @@ const LEGACY_ERROR_CODES: Record<string, string> = {
   'Workspace config is invalid': 'workspace_unavailable',
   'Executor identity is unavailable': 'executor_unavailable',
   'local-sidebar-runtime-changed': 'executor_restarted',
+  'Proposal has partially applied cross-device changes; resume it or explicitly dismiss while keeping applied changes':
+    'stand_in_proposal_partial_transfer',
 }
 
 const TRANSPORT_ERROR_CODES: Record<string, string> = {
@@ -111,17 +113,49 @@ const DEVICE_ERROR_CODES: Record<string, string> = {
   'ambiguous-executor-identity': 'executor_ambiguous',
 }
 
+export function isStandInDeviceUnreachable(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  const message = getErrorMessage(error, '').replace(/^Error: /, '')
+  const reason = DEVICE_ERROR_CODES[message.split(':')[0]]
+  return (
+    code === 'executor_disconnected' ||
+    code === 'device_disconnected' ||
+    code === 'runtime_rpc_timeout' ||
+    code === 'device_offline' ||
+    reason === 'executor_unavailable' ||
+    reason === 'device_offline'
+  )
+}
+
+function extractErrorStatus(error: unknown): number | undefined {
+  const seen = new Set<unknown>()
+  let current: unknown = error
+  while (current && typeof current === 'object' && !seen.has(current) && seen.size < 8) {
+    seen.add(current)
+    if (
+      'status' in current &&
+      typeof current.status === 'number' &&
+      current.status >= 100 &&
+      current.status <= 599
+    ) {
+      return current.status
+    }
+    current = 'cause' in current ? current.cause : undefined
+  }
+  return undefined
+}
+
 /** Log routing and transport identity without request content or raw error messages. */
 export function reportStandInError(operation: string, error: unknown, deviceId?: string): void {
   const value = error && typeof error === 'object' ? error : {}
   const code = 'code' in value ? value.code : undefined
-  const status = 'status' in value ? value.status : undefined
+  const status = extractErrorStatus(error)
   const message = getErrorMessage(error, '').replace(/^Error: /, '')
   logRuntimeTaskCreateStage('stand-in-operation-failed', {
     operation,
     deviceId,
     code: typeof code === 'string' && /^[a-z_][a-z0-9_]{0,79}$/i.test(code) ? code : undefined,
-    status: typeof status === 'number' && status >= 100 && status <= 599 ? status : undefined,
+    status,
     routingReason: Object.hasOwn(DEVICE_ERROR_CODES, message.split(':')[0])
       ? message.split(':')[0]
       : undefined,
@@ -134,6 +168,9 @@ export function getStandInErrorMessage(
   fallback:
     | 'failed'
     | 'load_settings_failed'
+    | 'load_cloud_assistant_failed'
+    | 'load_assistant_inbox_failed'
+    | 'load_assistant_proposal_failed'
     | 'save_settings_failed'
     | 'task_permissions_save_failed'
     | 'load_environment_failed'
@@ -151,6 +188,19 @@ export function getStandInErrorMessage(
     typeof value === 'string' && i18n.exists('common:standIn.errors.' + value)
   const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
   const transportCode = typeof code === 'string' ? TRANSPORT_ERROR_CODES[code] : undefined
+  const loading = fallback.startsWith('load_')
+  if (
+    loading &&
+    (message === 'Failed to fetch' || (error instanceof TypeError && message === 'Load failed'))
+  )
+    return i18n.t('common:standIn.errors.load_network_failed')
+  if (
+    loading &&
+    (status === 408 ||
+      code === 'runtime_rpc_timeout' ||
+      (error instanceof DOMException && error.name === 'TimeoutError'))
+  )
+    return i18n.t('common:standIn.errors.load_timeout')
   const statusCode =
     typeof status === 'number' ? TRANSPORT_ERROR_CODES[`http_${status}`] : undefined
   const key = knownCode(code)
@@ -159,7 +209,15 @@ export function getStandInErrorMessage(
       statusCode ??
       DEVICE_ERROR_CODES[message.split(':')[0]] ??
       (knownCode(message) ? message : LEGACY_ERROR_CODES[message]))
-  if (key) return i18n.t('common:standIn.errors.' + (key === 'failed' ? fallback : key))
+  if (key)
+    return i18n.t(
+      'common:standIn.errors.' +
+        (key === 'failed'
+          ? fallback
+          : key === 'service_unavailable' && loading
+            ? 'load_service_unavailable'
+            : key)
+    )
   // Already localized validation messages must survive nested UI error boundaries.
   for (const language of ['en', 'zh-CN']) {
     const localized = i18n.getResource(language, 'common', 'standIn.errors')

@@ -29,7 +29,14 @@ test.each([true, false])(
     expect(command).toHaveBeenCalledWith(
       'chooseWhenEnabled',
       `${scoped('[data-testid="collaboration-project-view-select"]')}, ${scoped('[data-testid="collaboration-tab-board"]')}`,
-      { value: 'board', visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+      {
+        value: 'board',
+        target: expect.stringContaining(
+          '[data-testid="collaboration-tab-board"][aria-current="page"]'
+        ),
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
     )
     expect(command).toHaveBeenLastCalledWith(
       'waitFor',

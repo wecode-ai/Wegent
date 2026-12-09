@@ -37,6 +37,8 @@ export interface SendRuntimeQueuedMessageOptions {
 export interface RuntimeQueuedMessageSendResult {
   accepted: boolean
   queued: boolean
+  sequenceQueued?: boolean
+  sequenceRevision?: number
   queuePosition?: number | null
   guidanceTurnId?: string
 }
@@ -60,6 +62,7 @@ export async function sendRuntimeQueuedMessage(
 ): Promise<RuntimeQueuedMessageSendResult> {
   const operation = options.isCurrent ? null : beginRuntimeConversationOperation(address)
   const isCurrent = options.isCurrent ?? operation!.isCurrent
+  const appendAcceptedMessage = options.appendAcceptedMessage ?? message.appendAcceptedMessage
   try {
     if (!isCurrent()) return { accepted: false, queued: false }
     const messageAttachments = message.attachments ?? []
@@ -68,8 +71,10 @@ export async function sendRuntimeQueuedMessage(
     const terminalContext = readRuntimeTerminalAdditionalContext(address)
     const additionalContext = { ...message.additionalContext, ...terminalContext }
     const turnIdsBeforeSend =
-      options.appendAcceptedMessage === false ? null : getRuntimeConversationTurnIds(address)
+      appendAcceptedMessage === false ? null : getRuntimeConversationTurnIds(address)
     let queued = false
+    let sequenceQueued = false
+    let sequenceRevision: number | undefined
     let queuePosition: number | null | undefined
     let guidanceTurnId: string | undefined
     const accepted = await sendRuntimePaneMessage(
@@ -77,6 +82,7 @@ export async function sendRuntimeQueuedMessage(
         address,
         message: message.content,
         clientUserMessageId: message.id,
+        ...(message.guidanceCorrection ? { guidanceCorrection: message.guidanceCorrection } : {}),
         ...(message.requestUserInputResponse
           ? { requestUserInputResponse: message.requestUserInputResponse }
           : {}),
@@ -103,6 +109,10 @@ export async function sendRuntimeQueuedMessage(
         onQueued: response => {
           if (!isCurrent()) return
           queued = true
+          sequenceQueued = response.sequenceQueued === true
+          if (typeof response.sequenceRevision === 'number') {
+            sequenceRevision = response.sequenceRevision
+          }
           queuePosition = response.queuePosition
         },
         onAccepted: response => {
@@ -113,7 +123,9 @@ export async function sendRuntimeQueuedMessage(
     )
     if (!isCurrent()) return { accepted: false, queued: false }
     if (accepted && guidanceTurnId) {
-      appendOptimisticRuntimeConversationGuidance(address, guidanceTurnId, message)
+      if (appendAcceptedMessage !== false) {
+        appendOptimisticRuntimeConversationGuidance(address, guidanceTurnId, message)
+      }
     } else if (accepted && !queued && turnIdsBeforeSend !== null) {
       logRuntimeQueueStage(address, 'queue-send-writeback', {
         messageId: message.id,
@@ -131,6 +143,7 @@ export async function sendRuntimeQueuedMessage(
     return {
       accepted,
       queued,
+      ...(sequenceQueued ? { sequenceQueued, sequenceRevision } : {}),
       ...(queued ? { queuePosition } : {}),
       ...(guidanceTurnId ? { guidanceTurnId } : {}),
     }

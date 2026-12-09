@@ -12,7 +12,6 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
-  functionCall,
   handleEmptyReplyPrediction,
   readRequestBody,
   requestContainsToolOutput,
@@ -20,6 +19,9 @@ import {
   responseCreated,
   selectShellToolCommand,
 } from '../modules/response-protocol.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 
@@ -38,8 +40,9 @@ function reply(response, id, events, tokens = 45_000) {
 }
 
 export function createDesktopScenario(options) {
-  let configPath
-  let originalConfig
+  const configs = new Map()
+  let cloud
+  let target
   let phase
   let callId
   let requests = 0
@@ -66,12 +69,24 @@ export function createDesktopScenario(options) {
     )
   }
 
+  async function preparePolicy(codexHome, device) {
+    const path = join(codexHome, 'config.toml')
+    const original = await readFile(path, 'utf8')
+    assert.doesNotMatch(original, /^developer_instructions\s*=/m)
+    await writeFile(path, `developer_instructions = "${BEFORE}"\n${original}`)
+    configs.set(device, { path, original })
+  }
+
   return {
-    async prepareApp({ codexHome }) {
-      configPath = join(codexHome, 'config.toml')
-      originalConfig = await readFile(configPath, 'utf8')
-      assert.doesNotMatch(originalConfig, /^developer_instructions\s*=/m)
-      await writeFile(configPath, `developer_instructions = "${BEFORE}"\n${originalConfig}`)
+    requiresCloudEnvironment: true,
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
+    prepareApp({ codexHome }) {
+      return preparePolicy(codexHome, 'local')
+    },
+    prepareRemoteEnvironment({ codexHome }) {
+      return preparePolicy(codexHome, 'cloud')
     },
     async handleHttp(request, response, url) {
       if (
@@ -94,7 +109,7 @@ export function createDesktopScenario(options) {
         return true
       }
       await writeFile(
-        join(options.resultDir, `runtime-policy-${phase}-${requests}.request.json`),
+        join(options.resultDir, `runtime-policy-${target}-${phase}-${requests}.request.json`),
         JSON.stringify(body, null, 2)
       )
       const developer = texts(body, 'developer')
@@ -118,11 +133,10 @@ export function createDesktopScenario(options) {
       }
       if (phase === 'plain') {
         await writeFile(
-          join(options.resultDir, 'initial-model-request.json'),
+          join(options.resultDir, `runtime-policy-${target}-initial-model-request.json`),
           JSON.stringify(body, null, 2)
         )
         assert.equal(developer.split(BEFORE).length - 1, 1, 'Initial rules were duplicated')
-        assert.ok(developer.includes('wework-runtime'))
         assert.ok(
           !developer.includes(BROWSER_DETAIL),
           'Unrelated browser details were eagerly loaded'
@@ -131,27 +145,30 @@ export function createDesktopScenario(options) {
           !developer.includes('window.openai'),
           'Unrelated visualization details were eagerly loaded'
         )
-        const line = developer
-          .split('\n')
-          .find(line => line.startsWith('- wework-runtime:browser:'))
-        const locator = line?.match(/\(file: ([^)]+)\)/)?.[1]
-        assert.ok(
-          locator,
-          'Default browser skill metadata missing: ' +
-            developer
-              .split('\n')
-              .filter(line => line.includes('wework-runtime'))
-              .join('\n')
-        )
-        const roots = new Map(
-          [...developer.matchAll(/^- `(r\d+)` = `([^`]+)`/gm)].map(match => [match[1], match[2]])
-        )
-        const [alias, ...relative] = locator.split('/')
-        browserPath = roots.has(alias) ? join(roots.get(alias), ...relative) : locator
-        assert.ok(
-          browserPath.includes('wework-runtime'),
-          'The resolved browser skill is outside the default plugin'
-        )
+        if (target === 'local') {
+          assert.ok(developer.includes('wework-runtime'))
+          const line = developer
+            .split('\n')
+            .find(line => line.startsWith('- wework-runtime:browser:'))
+          const locator = line?.match(/\(file: ([^)]+)\)/)?.[1]
+          assert.ok(
+            locator,
+            'Default browser skill metadata missing: ' +
+              developer
+                .split('\n')
+                .filter(line => line.includes('wework-runtime'))
+                .join('\n')
+          )
+          const roots = new Map(
+            [...developer.matchAll(/^- `(r\d+)` = `([^`]+)`/gm)].map(match => [match[1], match[2]])
+          )
+          const [alias, ...relative] = locator.split('/')
+          browserPath = roots.has(alias) ? join(roots.get(alias), ...relative) : locator
+          assert.ok(
+            browserPath.includes('wework-runtime'),
+            'The resolved browser skill is outside the default plugin'
+          )
+        }
       } else if (phase === 'browser' || phase === 'updated') {
         if (phase === 'updated') {
           policyPath = [...developer.matchAll(/read the complete policy skill at ("[^"\n]+")/g)].at(
@@ -188,38 +205,75 @@ export function createDesktopScenario(options) {
         options.workbenchReadyTimeoutMs
       )
       await createSingleRootLocalProject(control, options.workspacePath, 'runtime-policy')
-      await send(control, 'plain')
-      await send(control, 'browser')
-      const config = await readFile(configPath, 'utf8')
-      await writeFile(configPath, config.replace(`"${BEFORE}"`, `"${AFTER}"`))
-      await send(control, 'updated')
-      await control.command('clickWhenEnabled', '[data-testid="context-usage-button"]')
-      await control.command('clickWhenEnabled', '[data-testid="confirm-compact-context-button"]')
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot => compactions === 1 && snapshot.pane?.status?.isBusy === false,
-        'The native compaction did not finish'
+      await verifyPolicy(control, 'local', () =>
+        control.command('restartLocalCodexAppServerIfIdle', 'body').then(JSON.parse)
       )
-      await send(control, 'compacted')
-      const restarted = await waitForValue(
-        async () => JSON.parse(await control.command('restartLocalCodexAppServerIfIdle', 'body')),
-        result => result.restarted === true,
-        'The native app server did not become idle before session restoration',
-        options.uiTimeoutMs
-      )
-      assert.equal(restarted.restarted, true, 'The native session was not unloaded')
-      await send(control, 'resumed')
-      assert.deepEqual(
-        evidence.map(item => item.phase),
-        ['plain', 'browser', 'updated', 'compacted', 'resumed']
-      )
-      await writeFile(
-        join(options.resultDir, 'runtime-policy-evidence.json'),
-        JSON.stringify({ evidence, requests, compactions }, null, 2)
+      await createCloudProjectFixture(control, options.workspacePath)
+      await withCloudRuntimeRequest(cloud, request =>
+        verifyPolicy(
+          control,
+          'cloud',
+          address =>
+            request('runtime.codex.app_server.restart', { ifIdle: true }, address.deviceId),
+          address =>
+            request('runtime.tasks.get', { address }, address.deviceId).then(value => value.task)
+        )
       )
     },
     async cleanup() {
-      if (configPath && originalConfig !== undefined) await writeFile(configPath, originalConfig)
+      await Promise.all(
+        [...configs.values()].map(({ path, original }) => writeFile(path, original))
+      )
     },
+  }
+
+  async function verifyPolicy(control, device, restart, readTask) {
+    target = device
+    evidence.length = 0
+    compactions = 0
+    const { path } = configs.get(device)
+    const expected = ['plain']
+    await send(control, 'plain')
+    const initial = readTask
+      ? await readCloudProjectTask(control, cloud, options.workspacePath)
+      : undefined
+    const threadId = initial && (await readTask(initial)).threadId
+    if (initial) assert.ok(threadId, 'The cloud policy task must have a native thread')
+    if (device === 'local') {
+      await send(control, 'browser')
+      expected.push('browser')
+    }
+    const config = await readFile(path, 'utf8')
+    await writeFile(path, config.replace(`"${BEFORE}"`, `"${AFTER}"`))
+    await send(control, 'updated')
+    await control.command('clickWhenEnabled', '[data-testid="context-usage-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="confirm-compact-context-button"]')
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => compactions === 1 && snapshot.pane?.status?.isBusy === false,
+      'The native compaction did not finish'
+    )
+    await send(control, 'compacted')
+    await waitForValue(
+      () => restart(initial),
+      result => result.restarted === true,
+      'The native app server did not become idle before session restoration',
+      options.uiTimeoutMs
+    )
+    await send(control, 'resumed')
+    if (initial) {
+      const resumed = await readCloudProjectTask(control, cloud, options.workspacePath)
+      assert.deepEqual(resumed, initial)
+      assert.equal((await readTask(resumed)).threadId, threadId)
+    }
+    assert.deepEqual(
+      evidence.map(item => item.phase),
+      [...expected, 'updated', 'compacted', 'resumed']
+    )
+    await writeFile(
+      join(options.resultDir, `runtime-policy-${device}-evidence.json`),
+      JSON.stringify({ evidence, requests, compactions }, null, 2)
+    )
+    phase = null
   }
 }

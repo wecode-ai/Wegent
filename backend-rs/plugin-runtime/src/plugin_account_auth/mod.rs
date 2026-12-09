@@ -37,6 +37,8 @@ pub const AUTOMATIC: &str = "automatic";
 pub const LOCAL_LIFECYCLE: &str = "local_lifecycle";
 /// `operation="prepare"`.
 pub const PREPARE: &str = "prepare";
+/// `operation="accounts"`.
+pub const ACCOUNTS: &str = "accounts";
 /// `operation="execute"`.
 pub const EXECUTE: &str = "execute";
 /// `operation="read"`.
@@ -99,6 +101,11 @@ pub(crate) fn request_valid(operation: &str, data: &Value) -> bool {
     match operation {
         PREPARE | TRANSFER_PREPARE | TRANSFER_FINISH | TRANSFER_ABORT => {
             only_fields(object, &["migration_id"]) && hex64(object.get("migration_id"))
+        }
+        ACCOUNTS => {
+            only_fields(object, &["installed_plugin_id", "connector_slug"])
+                && positive_int(object.get("installed_plugin_id"))
+                && slug(object.get("connector_slug"))
         }
         EXECUTE | OAUTH_BEGIN => {
             only_fields(
@@ -514,11 +521,13 @@ pub async fn exchange(
                 revocations::pending_on(transaction, user_id, runtime_id, after_id)
                     .await
                     .map_err(exchange_error)
-            } else if matches!(operation, EXECUTE | READ) {
+            } else if matches!(operation, ACCOUNTS | EXECUTE | READ) {
                 if !request_valid(operation, data) {
                     return Err(exchange_error(INVALID_REQUEST));
                 }
-                let result = if operation == EXECUTE {
+                let result = if operation == ACCOUNTS {
+                    execution::accounts_on(transaction, user_id, runtime_id, data).await
+                } else if operation == EXECUTE {
                     execution::execute_on(transaction, user_id, runtime_id, data).await
                 } else {
                     execution::read_on(transaction, user_id, runtime_id, data).await
@@ -708,6 +717,19 @@ mod tests {
     fn explicit_nulls_follow_the_source_optional_fields() {
         let id = "a".repeat(64);
         let operation_id = "b".repeat(64);
+        // `PluginNativeAccounts`: installed_plugin_id + connector_slug only.
+        assert!(request_valid(
+            ACCOUNTS,
+            &json!({"installed_plugin_id": 3, "connector_slug": "dingtalk"})
+        ));
+        assert!(!request_valid(
+            ACCOUNTS,
+            &json!({"installed_plugin_id": 3, "connector_slug": "dingtalk", "account_id": "a:b"})
+        ));
+        assert!(!request_valid(
+            ACCOUNTS,
+            &json!({"installed_plugin_id": 0, "connector_slug": "dingtalk"})
+        ));
         // `PluginNativeExecution.account_id: str | None = None`.
         assert!(request_valid(
             EXECUTE,

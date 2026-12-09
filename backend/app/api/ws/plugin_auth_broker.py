@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.db.session import SessionLocal, engine
 from app.schemas.plugin_account_auth import (
+    PluginNativeAccounts,
     PluginNativeAutomation,
     PluginNativeEnrollment,
     PluginNativeExecution,
@@ -299,6 +300,16 @@ def _exchange_sync(
             )
             db.commit()
             return {"success": True, **result}
+        if operation == "accounts":
+            return {
+                "success": True,
+                **plugin_auth_execution.list_accounts(
+                    db,
+                    user_id=user_id,
+                    device_id=device_id,
+                    request=PluginNativeAccounts.model_validate(data),
+                ),
+            }
         if operation == "execute":
             return {
                 "success": True,

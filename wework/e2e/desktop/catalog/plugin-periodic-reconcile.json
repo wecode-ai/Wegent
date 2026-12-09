@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 5022,
+      "max": 7533
+    },
+    "mysqlRowsExamined": {
+      "expected": 2800,
+      "max": 4200
+    },
+    "redisCommands": {
+      "expected": 26181,
+      "max": 39272
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 122000,
   "scenario": "./scenarios/plugin-periodic-reconcile.scenario.mjs",
   "scenarioOnly": true,

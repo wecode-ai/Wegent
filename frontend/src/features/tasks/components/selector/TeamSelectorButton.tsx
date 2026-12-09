@@ -73,6 +73,7 @@ export default function TeamSelectorButton({
   const router = useRouter()
   const searchParams = useSearchParams()
   const [open, setOpen] = useState(false)
+  const [showAllTeams, setShowAllTeams] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
   const {
     favoriteTeamIdSet,
@@ -83,7 +84,7 @@ export default function TeamSelectorButton({
   } = useTeamFavorites()
   const { recentTeamIds, refreshRecentTeams } = useRecentTeams(currentMode)
 
-  const recentTeamCandidates = useMemo(
+  const selectableTeams = useMemo(
     () =>
       currentMode === 'code'
         ? filterTeamsByMode(teams, 'code')
@@ -94,8 +95,8 @@ export default function TeamSelectorButton({
   )
 
   const recentTeams = useMemo(
-    () => getRecentTeams(recentTeamCandidates, recentTeamIds),
-    [recentTeamCandidates, recentTeamIds]
+    () => getRecentTeams(selectableTeams, recentTeamIds),
+    [selectableTeams, recentTeamIds]
   )
 
   const handleSelectTeam = (team: Team) => {
@@ -119,6 +120,7 @@ export default function TeamSelectorButton({
     if (disabled) return
     setOpen(newOpen)
     if (newOpen) {
+      setShowAllTeams(false)
       void refreshRecentTeams()
     }
   }
@@ -126,11 +128,6 @@ export default function TeamSelectorButton({
   const handleCreateClick = () => {
     setOpen(false)
     setWizardOpen(true)
-  }
-
-  const handleUseMoreAgents = () => {
-    setOpen(false)
-    router.push(`${paths.resourceLibrary.getHref()}?tab=mine&type=agent&from=chat`)
   }
 
   const handleWizardSuccess = async (teamId: number, _teamName: string) => {
@@ -154,13 +151,14 @@ export default function TeamSelectorButton({
         {t('common:teams.select_team')}
       </div>
 
-      {/* Teams list */}
-      <div className="px-2 pb-1 text-xs font-medium text-text-muted">
-        {t('common:teams.recently_used')}
-      </div>
+      {!showAllTeams && (
+        <div className="px-2 pb-1 text-xs font-medium text-text-muted">
+          {t('common:teams.recently_used')}
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto custom-scrollbar">
         <TeamSelectorList
-          teams={recentTeams}
+          teams={showAllTeams ? selectableTeams : recentTeams}
           selectedTeam={selectedTeam}
           onTeamSelect={handleSelectTeam}
           emptyText={t('common:teams.no_match')}
@@ -175,7 +173,8 @@ export default function TeamSelectorButton({
       <button
         type="button"
         data-testid="team-selector-use-more-agents"
-        onClick={handleUseMoreAgents}
+        aria-expanded={showAllTeams}
+        onClick={() => setShowAllTeams(show => !show)}
         className={cn(
           'border-t border-primary/10 bg-base mt-2 w-full',
           'flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium',
@@ -184,7 +183,9 @@ export default function TeamSelectorButton({
         )}
       >
         <Squares2X2Icon className="h-4 w-4" />
-        <span>{t('common:teams.use_more_agents')}</span>
+        <span>
+          {t(showAllTeams ? 'common:teams.recently_used' : 'common:teams.use_more_agents')}
+        </span>
       </button>
 
       {/* Footer with create and settings buttons */}
@@ -274,7 +275,6 @@ export default function TeamSelectorButton({
           <PopoverTrigger asChild>
             <div data-testid={triggerTestId}>
               <ActionButton
-                onClick={() => setOpen(!open)}
                 disabled={disabled}
                 icon={<AgentIcon className="h-4 w-4" />}
                 label={iconOnly ? undefined : t('common:teamSelector.agent_label', '智能体')}

@@ -15,7 +15,7 @@ import { X } from 'lucide-react'
 
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
-import type { CollaborationPriority, CollaborationStatus } from '../types'
+import type { CollaborationMember, CollaborationPriority, CollaborationStatus } from '../types'
 
 export function IssueDetailCollaboratorPicker({
   members,
@@ -35,7 +35,7 @@ export function IssueDetailCollaboratorPicker({
 }: {
   projectMemberIds?: ReadonlySet<number>
   excludedUserIds?: ReadonlySet<number>
-  members: ReadonlyArray<{ user_id: number; user_name: string }>
+  members: ReadonlyArray<Pick<CollaborationMember, 'user_id' | 'user_name' | 'email'>>
   onAdd(ids: number[]): Promise<void>
   busy: boolean
   label: string
@@ -56,15 +56,18 @@ export function IssueDetailCollaboratorPicker({
   const [selected, setSelected] = useState<Array<{ id: number; user_name: string }>>([])
   const [confirming, setConfirming] = useState(false)
   const search = useIssuePeopleSearch(query, searchUsers)
-  const matchingMembers = members.filter(member =>
-    member.user_name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  )
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const directoryIds = new Set(search.users.map(user => user.id))
   const users = [
-    ...matchingMembers.map(member => ({
-      id: member.user_id,
-      user_name: member.user_name,
-    })),
-    ...search.users.filter(user => !matchingMembers.some(member => member.user_id === user.id)),
+    ...members
+      .filter(
+        member =>
+          directoryIds.has(member.user_id) ||
+          member.user_name.toLocaleLowerCase().includes(normalizedQuery) ||
+          member.email?.toLocaleLowerCase().includes(normalizedQuery)
+      )
+      .map(member => ({ id: member.user_id, user_name: member.user_name })),
+    ...search.users.filter(user => !memberIds.has(user.id)),
   ].filter(user => !excludedUserIds?.has(user.id))
   return (
     <div className={`min-w-0 ${className ?? ''}`}>
@@ -188,6 +191,7 @@ export interface IssueDetailSelectProps<TValue extends string> {
   options: Array<{ value: TValue; label: string }>
   testId: string
   accessibleLabel: string
+  triggerContent?: SelectFieldProps<TValue>['triggerContent']
   className?: string
   disabled?: boolean
   includeUnset?: boolean
@@ -200,6 +204,7 @@ export function IssueDetailSelect<TValue extends string>({
   options,
   testId,
   accessibleLabel,
+  triggerContent,
   className,
   disabled,
   includeUnset,
@@ -216,6 +221,7 @@ export function IssueDetailSelect<TValue extends string>({
       density={density}
       appearance={appearance}
       accessibleLabel={accessibleLabel}
+      triggerContent={triggerContent}
       className={className}
       disabled={disabled}
       onChange={onChange}

@@ -66,7 +66,7 @@ def test_dingtalk_service_has_connector_managed_skill_asset(
     service: MCPProviderServiceDefinition,
     asset_metadata: dict[str, Any],
 ) -> None:
-    """The package supports both the legacy personal URL and the connector bridge."""
+    """The package supports personal URLs and the published connector tools."""
     connector_slug = service["connector_slug"]
     assert connector_slug
     server = asset_metadata["mcpServers"][service["server_name"]]
@@ -76,9 +76,17 @@ def test_dingtalk_service_has_connector_managed_skill_asset(
         "}}"
     )
     assert not asset_metadata.get("config")
-    assert "wegent-connectors" in asset_metadata["prompt"]
-    assert service["server_name"] in asset_metadata["prompt"]
-    assert f"connectorSlug={connector_slug}" in asset_metadata["prompt"]
+    prompt = asset_metadata["prompt"]
+    assert "wegent-connectors" in prompt
+    assert service["server_name"] in prompt
+    assert "connector_auth_required" in prompt
+    if service["service_id"] in {"table", "ai_table"}:
+        assert "wegent-connector-<slug>" in prompt
+        assert "published slug supplied by the session" in prompt
+        assert "its `connectorSlug`" in prompt
+        assert f"connectorSlug={connector_slug}" not in prompt
+    else:
+        assert f"connectorSlug={connector_slug}" in prompt
     assert Version(asset_metadata["version"]) > Version("1.0.0")
 
 

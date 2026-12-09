@@ -25,7 +25,10 @@ use crate::{
     logging::{format_executor_log, write_executor_error_line, write_executor_log_line},
 };
 
-use super::{LocalBackendConfig, LocalBackendRunner, LocalBackendTransport, SocketIoTransport};
+use super::{
+    LocalBackendConfig, LocalBackendRunner, LocalBackendTransport, SessionGatewayProfile,
+    SocketIoTransport,
+};
 
 mod local_sync;
 mod plugin_route;
@@ -150,16 +153,48 @@ impl LocalBackendConnectionController {
 
     async fn replace_connection(
         &self,
-        profile: Option<LocalBackendConnectionProfile>,
+        mut profile: Option<LocalBackendConnectionProfile>,
         explicitly_disconnected: bool,
     ) -> bool {
         let mut state = self.state.lock().await;
         state.explicitly_disconnected = explicitly_disconnected;
-        if state.profile == profile {
+        // Runtime credentials can rotate without replacing the registered socket.
+        let reuse_socket =
+            state
+                .profile
+                .as_ref()
+                .zip(profile.as_ref())
+                .is_some_and(|(current, next)| {
+                    current.registration_device_type == next.registration_device_type
+                        && current.connection.backend_url == next.connection.backend_url
+                        && resolved_socket_url(&current.connection)
+                            == resolved_socket_url(&next.connection)
+                        && current.connection.auth_token == next.connection.auth_token
+                });
+        if let Ok(mut snapshot) = self.connection_snapshot.lock() {
+            if reuse_socket {
+                if let (Some(current), Some(next)) = (snapshot.as_ref(), profile.as_mut()) {
+                    let next = &mut next.connection;
+                    if next.authenticated_user_id.is_none() {
+                        next.authenticated_user_id = current.authenticated_user_id;
+                    }
+                    if next.authenticated_user_id == current.authenticated_user_id
+                        && next.authenticated_user_name.is_none()
+                    {
+                        next.authenticated_user_name
+                            .clone_from(&current.authenticated_user_name);
+                    }
+                }
+            }
+            if state.profile == profile {
+                return false;
+            }
+            *snapshot = profile.as_ref().map(|value| value.connection.clone());
+        } else if state.profile == profile {
             return false;
         }
-        if let Ok(mut snapshot) = self.connection_snapshot.lock() {
-            *snapshot = profile.as_ref().map(|value| value.connection.clone());
+        if let Some(handler) = &self.runtime_work_handler {
+            handler.backend_connection_changed();
         }
         let owner = profile.as_ref().map(|p| {
             format!(
@@ -175,20 +210,7 @@ impl LocalBackendConnectionController {
         if profile.is_none() {
             self.plugin_auth.clear();
         }
-        // Runtime credentials are consumed through the live connection snapshot;
-        // rotating them must not disconnect the device's in-flight RPC route.
-        if state
-            .profile
-            .as_ref()
-            .zip(profile.as_ref())
-            .is_some_and(|(current, next)| {
-                current.registration_device_type == next.registration_device_type
-                    && current.connection.backend_url == next.connection.backend_url
-                    && resolved_socket_url(&current.connection)
-                        == resolved_socket_url(&next.connection)
-                    && current.connection.auth_token == next.connection.auth_token
-            })
-        {
+        if reuse_socket {
             state.profile = profile;
             return true;
         }
@@ -228,16 +250,18 @@ impl LocalBackendConnectionController {
                     transport.clone(),
                     handler.clone(),
                     event_hub.clone(),
+                    Some(Arc::clone(&self.connection_snapshot)),
                 )
                 .with_runtime_event_cursor(Arc::clone(&self.runtime_event_cursor))
             } else {
-                LocalBackendRunner::new_for_app_sidecar(
+                LocalBackendRunner::new_with_default_runtime_work_handler(
                     LocalBackendConfig::from_device_config(config),
                     transport.clone(),
+                    SessionGatewayProfile::AppSidecar,
+                    Some(Arc::clone(&self.connection_snapshot)),
                 )
             }
-            .with_connection_status(Arc::clone(&self.connection_status))
-            .with_connection_snapshot(Arc::clone(&self.connection_snapshot));
+            .with_connection_status(Arc::clone(&self.connection_status));
             let handler = runner
                 .capability_sync_handler
                 .as_ref()
@@ -489,6 +513,7 @@ fn normalized_connection(connection: &ConnectionConfig) -> Option<ConnectionConf
         socket_url: resolved_socket_url(connection),
         auth_token: auth_token.to_owned(),
         authenticated_user_id: connection.authenticated_user_id,
+        authenticated_user_name: connection.authenticated_user_name.clone(),
         runtime_auth_token: runtime_auth_token.to_owned(),
     })
 }
@@ -533,6 +558,10 @@ fn connection_profile_from_params(
         })?),
         None => None,
     };
+    let authenticated_user_name = optional_connection_field(
+        params.get("authenticated_user_name"),
+        "authenticated_user_name",
+    )?;
     match (
         backend_url,
         socket_url,
@@ -556,6 +585,7 @@ fn connection_profile_from_params(
                     .to_owned(),
                 auth_token,
                 authenticated_user_id,
+                authenticated_user_name,
                 runtime_auth_token: runtime_auth_token.unwrap_or_default(),
             },
             registration_device_type,
@@ -684,6 +714,7 @@ mod tests {
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
                 authenticated_user_id: None,
+                authenticated_user_name: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()
@@ -708,6 +739,25 @@ mod tests {
             .expect("backend status should be available");
         assert_eq!(status["configured"], true);
         assert_eq!(status["connected"], false);
+    }
+
+    #[test]
+    fn connection_profile_retains_authenticated_account_name() {
+        let profile = connection_profile_from_params(&json!({
+            "backend_url": "https://backend.example.com",
+            "auth_token": "session-token",
+            "authenticated_user_id": 7,
+            "authenticated_user_name": " yansheng3 ",
+            "device_type": "app",
+        }))
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(profile.connection.authenticated_user_id, Some(7));
+        assert_eq!(
+            profile.connection.authenticated_user_name.as_deref(),
+            Some("yansheng3")
+        );
     }
 
     #[tokio::test]
@@ -775,6 +825,8 @@ mod tests {
                 backend_url: "http://127.0.0.1:9".to_owned(),
                 auth_token: "socket-token".to_owned(),
                 runtime_auth_token: "runtime-before".to_owned(),
+                authenticated_user_id: Some(7),
+                authenticated_user_name: Some("owner".to_owned()),
                 ..ConnectionConfig::default()
             },
             ..DeviceConfig::default()
@@ -801,16 +853,13 @@ mod tests {
             controller.device_route_id.lock().unwrap().as_deref(),
             Some("app-record-71")
         );
-        assert_eq!(
-            controller
-                .connection_snapshot
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .runtime_auth_token,
-            "runtime-after"
-        );
+        {
+            let snapshot = controller.connection_snapshot.lock().unwrap();
+            let connection = snapshot.as_ref().unwrap();
+            assert_eq!(connection.runtime_auth_token, "runtime-after");
+            assert_eq!(connection.authenticated_user_id, Some(7));
+            assert_eq!(connection.authenticated_user_name.as_deref(), Some("owner"));
+        }
         controller.configure_backend(json!({})).await.unwrap();
     }
 
@@ -848,6 +897,7 @@ mod tests {
                 socket_url: String::new(),
                 auth_token: "wg-token".to_owned(),
                 authenticated_user_id: None,
+                authenticated_user_name: None,
                 runtime_auth_token: "runtime-wg-token".to_owned(),
             },
             ..DeviceConfig::default()

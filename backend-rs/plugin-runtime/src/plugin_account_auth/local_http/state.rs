@@ -256,7 +256,8 @@ pub(super) async fn exchange(
     data: &Value,
 ) -> MysqlResult<ExchangeOutcome> {
     match operation {
-        "plugin.auth.execute"
+        "plugin.auth.accounts"
+        | "plugin.auth.execute"
         | "plugin.auth.read"
         | "plugin.auth.oauth.begin"
         | "plugin.auth.oauth.finish"

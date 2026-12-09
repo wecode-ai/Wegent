@@ -4,6 +4,7 @@ import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
 import { requestFailureMessage as errorMessage } from '../controls/requestFailure'
 import {
   createResourceAgentBindingInput,
+  createSharedAgentBindingInput,
   isSelectableAgentResource,
   normalizeProjectAgent,
   type ProjectAgentConfigurationRecord,
@@ -415,26 +416,21 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       const owner = generation
       if (
         (await addAgent(
-          {
-            name: agent.name,
-            runtime: 'wegent',
-            wegentTeamId: agent.teamId,
-            shareWithWorkspace: true,
-          },
+          createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }),
           true
         )) &&
         owned(owner)
       )
         closeComposer(true, expectedVersion)
     },
-    async finishLocalAgentCreation(expectedVersion = state.composerVersion) {
+    async finishProjectAgentCreation(expectedVersion = state.composerVersion, close = true) {
       if (!owned() || !canManage || !state.canBrowseSources) return
       const owner = generation
       publish({ error: null })
       try {
         await reloadAgents()
         if (!owned(owner)) return
-        closeComposer(true, expectedVersion)
+        if (close) closeComposer(true, expectedVersion)
         notify('agents')
       } catch (cause) {
         if (!owned(owner)) return

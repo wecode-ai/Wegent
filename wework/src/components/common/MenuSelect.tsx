@@ -90,7 +90,11 @@ export function MenuSelect({
       placeholder={placeholder}
       density={field ? 'default' : 'dense'}
       appearance={field ? 'outline' : 'plain'}
-      className={cn(pill && 'bg-surface', (field || fullWidth) && 'w-full')}
+      className={cn(
+        pill && 'bg-surface',
+        !field && pill && 'px-2',
+        (field || fullWidth) && 'w-full'
+      )}
       triggerContent={
         <span
           className="flex min-w-0 flex-1 items-center gap-2"

@@ -12,11 +12,11 @@ import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import type { EnvironmentInfo } from '@/types/environment'
 import { Popover } from '@wegent/collaboration/controls/Popover'
+import { PopoverClose } from '@wegent/collaboration/controls/Popover'
 import { PopoverContent } from '@wegent/collaboration/controls/Popover'
 import { PopoverTrigger } from '@wegent/collaboration/controls/Popover'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useDocumentEvent } from '@wegent/collaboration/dom-events'
 import { Check } from 'lucide-react'
 import { CircleDot } from 'lucide-react'
 import { CornerDownLeft } from 'lucide-react'
@@ -27,8 +27,6 @@ import { LoaderCircle } from 'lucide-react'
 import { Square } from 'lucide-react'
 import { Upload } from 'lucide-react'
 import { X } from 'lucide-react'
-import { useCallback } from 'react'
-import { useRef } from 'react'
 import { useState } from 'react'
 import { useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
@@ -170,45 +168,12 @@ function GitEnvironmentSectionContent({
     setError: setCommitError,
     clearTimer: clearCommitFeedbackTimer,
   } = commitFeedback
-  const commitButtonRef = useRef<HTMLButtonElement>(null)
-  const commitFormRef = useRef<HTMLFormElement>(null)
   const gitRepositoryAvailable = info.isGitRepository !== false
   const hasGitInfo = gitRepositoryAvailable && Boolean(info.branchName?.trim())
   const canShowBranchSelector = Boolean(
     gitRepositoryAvailable && onListBranches && onCheckoutBranch
   )
   const hasDiffStats = gitRepositoryAvailable && Boolean(info.additions || info.deletions)
-
-  const closeCommitForm = useCallback(() => {
-    setCommitFormOpen(false)
-    setCommitError(null)
-  }, [setCommitError])
-
-  useDocumentEvent(
-    'pointerdown',
-    event => {
-      const target = event.target
-      if (
-        !(target instanceof Node) ||
-        commitFormRef.current?.contains(target) ||
-        commitButtonRef.current?.contains(target)
-      )
-        return
-      closeCommitForm()
-    },
-    { enabled: commitFormOpen }
-  )
-  useDocumentEvent(
-    'keydown',
-    event => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      closeCommitForm()
-      commitButtonRef.current?.focus()
-    },
-    { enabled: commitFormOpen, capture: true }
-  )
 
   if (!hasDiffStats && !hasGitInfo && !canShowBranchSelector) return null
 
@@ -281,10 +246,8 @@ function GitEnvironmentSectionContent({
     <Popover
       open={commitFormOpen}
       onOpenChange={next => {
-        if (next) {
-          setCommitFormOpen(true)
-          setCommitError(null)
-        } else closeCommitForm()
+        setCommitFormOpen(next)
+        setCommitError(null)
       }}
     >
       <section
@@ -455,6 +418,7 @@ function GitEnvironmentSectionContent({
         render={<form onSubmit={handleSubmitCommit} />}
         data-testid="environment-commit-form"
         aria-label={t('workbench.environment_commit_or_push', '提交或推送')}
+        initialFocus='[data-testid="environment-commit-message-input"]'
         align="end"
         sideOffset={8}
         collisionPadding={16}
@@ -467,33 +431,30 @@ function GitEnvironmentSectionContent({
             <span className="text-green-500">{additions}</span>
             <span className="text-red-500">{deletions}</span>
           </span>
-          <ControlButton
-            variant="unstyled"
-            type="button"
+          <PopoverClose
+            render={<ControlButton variant="unstyled" type="button" />}
             data-testid="environment-cancel-commit-button"
-            onClick={() => {
-              closeCommitForm()
-            }}
             aria-label={t('common.close', '关闭')}
             className="-mr-2 ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted hover:bg-hover hover:text-text-primary"
           >
             <X className="h-4 w-4" aria-hidden="true" />
-          </ControlButton>
+          </PopoverClose>
         </div>
-        <ControlTextarea
-          data-testid="environment-commit-message-input"
-          value={commitMessage}
-          onChange={event => setCommitMessage(event.target.value)}
-          onKeyDown={event => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault()
-              event.currentTarget.form?.requestSubmit()
-            }
-          }}
-          className="min-h-[74px] w-full resize-none bg-background px-4 py-2 text-sm leading-5 text-text-primary outline-none placeholder:text-text-muted"
-          placeholder={t('workbench.environment_commit_message_placeholder')}
-          autoFocus
-        />
+        <div className="px-4">
+          <ControlTextarea
+            data-testid="environment-commit-message-input"
+            value={commitMessage}
+            onChange={event => setCommitMessage(event.target.value)}
+            onKeyDown={event => {
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                event.preventDefault()
+                event.currentTarget.form?.requestSubmit()
+              }
+            }}
+            className="min-h-[74px] w-full resize-none bg-background px-3 py-2 text-sm leading-5 text-text-primary outline-none placeholder:text-text-muted"
+            placeholder={t('workbench.environment_commit_message_placeholder')}
+          />
+        </div>
         <div
           data-testid="environment-include-unstaged-row"
           className="flex h-10 items-center gap-2 px-4 text-sm leading-[18px] text-text-primary"

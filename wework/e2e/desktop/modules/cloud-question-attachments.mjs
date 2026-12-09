@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createCloudProjectFixture } from './cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from './cloud-attachment-flow.mjs'
+import { clickWithNativeMouse } from './issue-conversation-drawers.mjs'
+import { ensurePlanMode } from './conversation-navigation.mjs'
 import { modelRequestTexts, readPreparedQuestionAttachmentPath } from './model-tool-output.mjs'
+import { waitForSnapshot } from './conversation-layout.mjs'
+import { waitForRestoredTranscript } from './transcript-restoration.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { runtimeTranscriptBlocks } from './runtime-transcript-evidence.mjs'
-import {
-  ACTIVE_WORKBENCH_SELECTOR,
-  CLOUD_DEVICE_ID,
-  CLOUD_PUBLIC_MODEL_NAME,
-  CLOUD_PUBLIC_MODEL_OPTIONS,
-  fetchJson,
-} from './shared.mjs'
+import { readSeededCloudPublicModel } from './cloud-model-recovery.mjs'
+import { ACTIVE_WORKBENCH_SELECTOR, fetchJson } from './shared.mjs'
 import {
   assistantMessage,
   selectedToolCall,
@@ -26,6 +27,11 @@ const FILE = 'cloud-question-brief.txt'
 const DONE = 'CLOUD_BLOCKING_QUESTION_FILES_COMPLETE'
 const COMPLETE = 'CLOUD_HTTP_QUESTION_FILES_COMPLETE'
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
+const INTERACTIONS =
+  '[data-workspace-tab-content][aria-hidden="false"] [data-testid="runtime-interactions-page"]'
+const INTERACTION_ROW = `${INTERACTIONS} [data-testid="interaction-list-item"]`
+const OPEN_ORIGINAL = `${INTERACTIONS} [data-testid="interaction-open-original"]`
+const ASSISTANT = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`
 const CASES = [
   { kind: 'socket', prompt: PROMPT, content: CONTENT, questionId: 'brief' },
   {
@@ -119,31 +125,25 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
             'Content-Type': 'application/json',
           },
         })
-      const teams = await request('/api/teams?page=1&limit=100')
-      assert.ok(teams.items?.[0]?.id)
       const workspacePath = join(cloud.runtimeWorkspaceRoot, `question-files-${process.pid}`)
       await mkdir(workspacePath, { recursive: true })
-      const created = await request('/api/runtime-work/create', {
-        deviceId: CLOUD_DEVICE_ID,
+      const model = await readSeededCloudPublicModel(request)
+      const { composerSelector } = await createCloudProjectFixture(
+        control,
         workspacePath,
-        teamId: teams.items[0].id,
-        runtime: 'codex',
-        message: PROMPT,
-        title: 'Cloud question attachments across Socket and HTTP',
-        modelId: CLOUD_PUBLIC_MODEL_NAME,
-        modelType: 'public',
-        modelOptions: { ...CLOUD_PUBLIC_MODEL_OPTIONS, collaboration_mode: 'plan' },
-        modelSelection: {
-          modelName: CLOUD_PUBLIC_MODEL_NAME,
-          modelType: 'public',
-          options: { ...CLOUD_PUBLIC_MODEL_OPTIONS, collaboration_mode: 'plan' },
-        },
-      })
-      assert.equal(created.accepted, true, created.error)
-      const address = { deviceId: CLOUD_DEVICE_ID, taskId: created.taskId, workspacePath }
-      const query = new URLSearchParams({ deviceId: CLOUD_DEVICE_ID, taskId: created.taskId })
-      await control.command('navigate', 'body', { value: `/runtime-tasks?${query}` })
-      await verifySocketAnswer(control, modelResponseTimeoutMs)
+        model.name,
+        model.displayName || model.modelId || model.name
+      )
+      await ensurePlanMode(control)
+      await control.command('fill', composerSelector, { value: PROMPT })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+        { enabled: true, timeoutMs: modelResponseTimeoutMs }
+      )
+      await control.command('press', composerSelector, { key: 'Enter' })
+      const interactionId = await verifySocketAnswer(control, modelResponseTimeoutMs)
+      const address = await readCloudProjectTask(control, cloud, workspacePath)
       assert.ok(verified.has('socket'))
       for (const fixture of CASES.slice(1)) {
         await verifyHttpQuestionAttachment(cloud, request, address, fixture, modelResponseTimeoutMs)
@@ -151,6 +151,29 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
       }
       const task = await cloud.waitForRuntimeTask(address)
       assert.equal(task.status, 'done')
+      assert.ok(task.title, 'The cloud question transcript must have a task title')
+      await verifyResolvedQuestionSource(
+        control,
+        interactionId,
+        address,
+        task.title,
+        modelResponseTimeoutMs
+      )
+      assert.deepEqual(await readCloudProjectTask(control, cloud, workspacePath), address)
+      const readyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await control.awaitReadyAfter(readyCount)
+      await waitForRestoredTranscript(control, address.taskId, modelResponseTimeoutMs)
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+        { text: COMPLETE, visible: true, timeoutMs: modelResponseTimeoutMs }
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', CARD)),
+        0,
+        'Reloading the cloud conversation must keep all three answered questions settled'
+      )
     },
   }
 }
@@ -158,7 +181,67 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
 async function verifySocketAnswer(control, timeoutMs) {
   await control.command('waitFor', CARD, { text: PROMPT, timeoutMs })
   const input = `${CARD} [data-testid="request-user-input-custom-brief"]`
-  await control.command('fill', input, { value: 'Review the brief\nPreserve both lines' })
+  const draft = 'Review the brief\nPreserve both lines'
+  await control.command('fill', input, { value: 'Review the brief' })
+  await control.command('press', input, { key: 'Shift+Enter' })
+  await control.command('pasteText', input, { value: 'Preserve both lines' })
+  assert.equal(await control.command('getValue', input), draft)
+  await control.command('click', `${CARD} [data-testid="request-user-input-discuss"]`)
+  const dialog = '[aria-hidden="false"] > [data-testid="question-discussion-dialog"]'
+  const sideComposer = `${dialog} [data-testid="question-discussion-conversation"] [data-testid="chat-message-input"]`
+  await control.command('waitFor', sideComposer, { text: PROMPT, visible: true, timeoutMs })
+  const discussionDraft = 'Discuss the cloud brief before sending the attachment'
+  await control.command('fill', sideComposer, { value: discussionDraft })
+  await control.command('press', 'body', {
+    key: process.platform === 'darwin' ? 'Meta+t' : 'Control+t',
+  })
+  await control.command('waitFor', '[data-testid="workspace-browser-url-input"]', {
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  const tabContainer =
+    process.platform === 'win32'
+      ? ACTIVE_WORKBENCH_SELECTOR
+      : '[data-testid="titlebar-right-panel"]'
+  await control.command(
+    'click',
+    tabContainer + ' [role="tab"][data-testid^="right-workspace-discussion-tab-"]'
+  )
+  await control.command('waitFor', sideComposer, {
+    text: discussionDraft,
+    visible: true,
+    timeoutMs,
+  })
+  const toggle = '[data-testid="toggle-right-workspace-panel-button"]'
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', sideComposer, {
+    text: discussionDraft,
+    visible: true,
+    timeoutMs,
+  })
+  assert.equal(await control.command('getValue', sideComposer), discussionDraft)
+  await control.command('click', `${dialog} [data-testid="question-discussion-close"]`)
+  await control.command('waitFor', dialog, { visible: false, timeoutMs })
+  await control.command('click', '[data-testid="workspace-tab-add"]')
+  await control.command('click', '[data-testid="workspace-tab-add-pending-interactions"]')
+  await control.command('waitFor', INTERACTION_ROW, { text: PROMPT, visible: true, timeoutMs })
+  await control.command('click', INTERACTION_ROW, { text: PROMPT })
+  const interactionId = await control.command(
+    'getAttribute',
+    INTERACTION_ROW + '[aria-pressed="true"]',
+    {
+      value: 'data-interaction-id',
+    }
+  )
+  assert.ok(interactionId, 'The selected pending cloud question must have an interaction ID')
+  await control.command('clickWhenEnabled', OPEN_ORIGINAL, { timeoutMs })
+  await control.command('waitFor', CARD, { text: PROMPT, visible: true, timeoutMs })
+  assert.equal(await control.command('getValue', input), draft)
+  await clickWithNativeMouse(control, input, timeoutMs)
+  await control.command('waitFor', input + ':focus-within', { visible: true, timeoutMs })
   await control.command('pasteFile', input, {
     filename: FILE,
     mimeType: 'text/plain',
@@ -169,11 +252,55 @@ async function verifySocketAnswer(control, timeoutMs) {
     'clickWhenEnabled',
     `${CARD} [data-testid="request-user-input-submit-button"]`
   )
+  await control.command('waitFor', ASSISTANT, { text: DONE, timeoutMs })
+  return interactionId
+}
+
+async function verifyResolvedQuestionSource(control, interactionId, address, taskTitle, timeoutMs) {
+  const row = INTERACTION_ROW + `[data-interaction-id=${JSON.stringify(interactionId)}]`
   await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    { text: DONE, timeoutMs }
+    'clickWhenEnabled',
+    '[data-testid="workspace-tab-select-pending-interactions"]',
+    {
+      timeoutMs,
+    }
   )
+  await control.command('waitFor', INTERACTIONS + ' [data-testid="interactions-pending-count"]', {
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('waitFor', row, { visible: false, timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    INTERACTIONS + ' [data-testid="interactions-history"]',
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', row, { text: PROMPT, visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-question-heading"]', {
+    text: taskTitle,
+    visible: true,
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', OPEN_ORIGINAL, { timeoutMs })
+  await waitForSnapshot(
+    control,
+    snapshot => {
+      const url = new URL(snapshot.location)
+      return (
+        url.pathname.endsWith('/runtime-tasks') &&
+        url.searchParams.get('deviceId') === address.deviceId &&
+        url.searchParams.get('taskId') === address.taskId
+      )
+    },
+    'The answered cloud question did not open its original task',
+    timeoutMs
+  )
+  await waitForRestoredTranscript(control, address.taskId, timeoutMs)
+  await control.command('waitFor', ASSISTANT, { text: COMPLETE, visible: true, timeoutMs })
+  await control.command('waitFor', CARD, { visible: false, timeoutMs })
 }
 
 async function uploadQuestionFile(cloud, fixture, timeoutMs) {

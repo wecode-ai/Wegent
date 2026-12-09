@@ -2,8 +2,16 @@
 
 set -euo pipefail
 
-artifact_name="${1:?artifact name is required}"
-destination="${2:?destination directory is required}"
+check_producer=false
+if [[ "${1:-}" == --check-producer ]]; then
+  check_producer=true
+  : "${ACTIONS_ARTIFACT_WORKFLOW:?source workflow is required}"
+  : "${ACTIONS_ARTIFACT_JOB:?producer job is required}"
+  : "${ACTIONS_ARTIFACT_PUBLISH_STEP:?producer publish step is required}"
+else
+  artifact_name="${1:?artifact name is required}"
+  destination="${2:?destination directory is required}"
+fi
 api_url="${GITHUB_API_URL:-https://api.github.com}"
 repository="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
 run_id="${GITHUB_RUN_ID:?GITHUB_RUN_ID is required}"
@@ -26,31 +34,51 @@ cleanup() {
 trap cleanup EXIT
 
 request() {
+  local output="$1" url="$2"
+  local retry=(--retry 5 --retry-all-errors --retry-delay 2)
+  if [[ "$check_producer" == true ]]; then
+    retry=(--max-time 5)
+  fi
   curl \
     --fail \
     --silent \
     --show-error \
     --location \
-    --retry 5 \
-    --retry-all-errors \
-    --retry-delay 2 \
+    "${retry[@]}" \
     --connect-timeout 10 \
     --header "Authorization: Bearer $token" \
     --header "Accept: application/vnd.github+json" \
     --header "Cache-Control: no-cache" \
     --header "X-GitHub-Api-Version: 2022-11-28" \
-    "$@"
+    --output "$output" \
+    "$url"
+}
+
+request_json() {
+  local response="$temp_dir/response.json"
+  # curl can truncate a regular output file before retrying an interrupted transfer.
+  # A retried response written to stdout can concatenate partial and complete JSON.
+  request "$response" "$1" || return
+  cat "$response"
 }
 
 producer_state_for() {
   local jobs_json
-  jobs_json="$(request "$api_url/repos/$repository/actions/runs/$1/jobs?per_page=100")"
+  jobs_json="$(request_json "$api_url/repos/$repository/actions/runs/$1/jobs?per_page=100")" || return
   node -e '
 const fs = require("node:fs")
 const payload = JSON.parse(fs.readFileSync(0, "utf8"))
 if (!Array.isArray(payload.jobs)) throw new Error("Invalid workflow jobs response")
-const job = payload.jobs.find(job => job.name === process.argv[1])
+const [jobName, publishName] = process.argv.slice(1)
+const job = payload.jobs.find(job => job.name === jobName)
 if (!job) console.log("absent")
+else if (publishName) {
+  const steps = job.steps ?? []
+  const publishIndex = steps.findIndex(step => step.name === publishName)
+  const failed = steps.slice(0, publishIndex + 1).find(step =>
+    step.status === "completed" && ["failure", "timed_out", "startup_failure"].includes(step.conclusion))
+  console.log(steps[publishIndex]?.conclusion === "success" ? "success" : failed?.conclusion ?? "pending")
+}
 else if (job.conclusion) console.log(job.conclusion)
 else {
   const steps = job.steps ?? []
@@ -61,18 +89,32 @@ else {
   // GitHub can publish terminal steps before updating the enclosing job status.
   console.log(failed?.conclusion || (finished ? "steps_completed" : job.status))
 }
-' "$source_job" <<<"$jobs_json"
+' "$source_job" "${ACTIONS_ARTIFACT_PUBLISH_STEP:-}" <<<"$jobs_json"
 }
 
-if [[ -z "$source_workflow" && -n "$source_job" ]]; then
-  run_json="$(request "$api_url/repos/$repository/actions/runs/$run_id")"
-  node -e '
+source_branch=""
+source_earliest=""
+if [[ -n "$source_workflow" || -n "$source_job" ]]; then
+  run_json="$(request_json "$api_url/repos/$repository/actions/runs/$run_id")"
+  source_branch="$(node -e '
 const fs = require("node:fs")
 const run = JSON.parse(fs.readFileSync(0, "utf8"))
 const [sha, event] = process.argv.slice(1)
 if (run.head_sha !== sha || run.event !== event)
   throw new Error("Current artifact run does not match the expected commit and event")
-' "$source_head_sha" "$source_event" <<<"$run_json"
+if (typeof run.head_branch !== "string" || run.head_branch === "")
+  throw new Error("Current artifact run does not report a branch")
+console.log(run.head_branch)
+' "$source_head_sha" "$source_event" <<<"$run_json")"
+  source_branch="$(python3 -c 'import sys; import urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$source_branch")"
+  if [[ "$check_producer" == true ]]; then
+    # Both workflows are opened by the same event. An older run of the same
+    # action on this SHA can belong to a previous delivery.
+    source_earliest="$(node -e '
+const run = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+console.log(new Date(Date.parse(run.created_at) - 60000).toISOString())
+' <<<"$run_json")"
+  fi
 fi
 
 deadline=$((SECONDS + wait_seconds))
@@ -85,35 +127,43 @@ while [[ -z "$artifact_id" ]]; do
   producer_state="untracked"
   producer_ready=true
   if [[ -n "$source_workflow" ]]; then
-    runs_json="$(request \
-      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?head_sha=$source_head_sha&event=$source_event&per_page=100")"
+    runs_json="$(request_json \
+      "$api_url/repos/$repository/actions/workflows/$source_workflow/runs?branch=$source_branch&event=$source_event&per_page=100")"
     source_run="$(node -e '
 const fs = require("node:fs")
-const [sha, event] = process.argv.slice(1)
+const [sha, event, title, earliest] = process.argv.slice(1)
 const payload = JSON.parse(fs.readFileSync(0, "utf8"))
 if (!Array.isArray(payload.workflow_runs)) throw new Error("Invalid workflow run response")
 const runs = payload.workflow_runs
   .filter(run => run.head_sha === sha && run.event === event)
+  .filter(run => !title || run.display_title === title)
+  .filter(run => !earliest || run.created_at >= earliest)
   .sort((left, right) => right.id - left.id)
 for (const run of runs) console.log(run.id, run.status)
-' "$source_head_sha" "$source_event" <<<"$runs_json")"
+' "$source_head_sha" "$source_event" "${ACTIONS_ARTIFACT_RUN_TITLE:-}" "$source_earliest" <<<"$runs_json")"
     run_id=""
     while read -r candidate_id candidate_status; do
       [[ -n "$candidate_id" ]] || continue
       if [[ -n "$source_job" ]]; then
         producer_state="$(producer_state_for "$candidate_id")"
         case "$producer_state" in
-          skipped) continue ;;
-          absent) [[ "$candidate_status" != "completed" ]] || continue ;;
           failure|cancelled|timed_out|action_required|startup_failure)
             echo "Producer $source_job in run $candidate_id ended with $producer_state" >&2
+            if [[ "$check_producer" == true ]]; then exit 42; fi
             exit 1 ;;
+        esac
+        # A probe only considers the newest matching run, including a queued rerun.
+        if [[ "$check_producer" == true ]]; then exit 0; fi
+        case "$producer_state" in
+          skipped) continue ;;
+          absent) [[ "$candidate_status" != "completed" ]] || continue ;;
         esac
       fi
       run_id="$candidate_id"
       source_run_status="$candidate_status"
       break
     done <<<"$source_run"
+    if [[ "$check_producer" == true ]]; then exit 0; fi
   elif [[ -n "$source_job" ]]; then
     producer_state="$(producer_state_for "$run_id")"
     case "$producer_state" in
@@ -125,7 +175,7 @@ for (const run of runs) console.log(run.id, run.status)
     esac
   fi
   if [[ -n "$run_id" && "$producer_ready" == "true" ]]; then
-    artifacts_json="$(request \
+    artifacts_json="$(request_json \
       "$api_url/repos/$repository/actions/runs/$run_id/artifacts?per_page=100")"
     artifact_id="$(
       python3 -c '
@@ -168,8 +218,7 @@ done
 printf '[actions-artifact] name=%s run=%s id=%s phase=discovery-wait seconds=%s polls=%s\n' \
   "$artifact_name" "$run_id" "$artifact_id" "$((SECONDS - discovery_started))" "$polls" >&2
 transfer_started=$SECONDS
-request \
-  --output "$archive" \
+request "$archive" \
   "$api_url/repos/$repository/actions/artifacts/$artifact_id/zip"
 
 mkdir -p "$destination"

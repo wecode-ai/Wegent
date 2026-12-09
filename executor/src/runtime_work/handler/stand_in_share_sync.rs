@@ -7,6 +7,8 @@ use wegent_protocol::assistant_share::AssistantShareDefinition;
 
 #[derive(serde::Deserialize)]
 struct ShareSource {
+    #[serde(default)]
+    roster_only: bool,
     kind: String,
     source: String,
     revision: u64,
@@ -19,9 +21,12 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return Ok(());
         };
-        let user = Self::connected_runtime_user(&connection).await?;
+        let user = self.connected_runtime_user(&connection).await?;
         let backend = connection.backend_url.as_str();
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for receipt in store
             .pending_assistant_share_copy_receipts(user, backend)
             .map_err(settings_error)?
@@ -76,8 +81,11 @@ impl RuntimeWorkRpcHandler {
             else {
                 continue;
             };
-            let assistants =
-                published_team_members(&connection, user, &settings, &root, &published).await?;
+            let assistants = if source.roster_only {
+                Vec::new()
+            } else {
+                published_team_members(&connection, user, &settings, &root, &published).await?
+            };
             Self::runtime_http_on(
                 &connection,
                 reqwest::Method::PUT,

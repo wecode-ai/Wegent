@@ -39,7 +39,7 @@ function seedPendingCreation(database) {
   }
 }
 
-export function createDesktopScenario({ executorHome, workspacePath, uiTimeoutMs }) {
+export function createDesktopScenario({ executorHome, uiTimeoutMs }) {
   return {
     async verify(control) {
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -61,7 +61,6 @@ export function createDesktopScenario({ executorHome, workspacePath, uiTimeoutMs
               prompt: '',
               preferences: '',
               model,
-              workspace: { workspacePath, executionMode: 'current_workspace' },
             },
           },
         })

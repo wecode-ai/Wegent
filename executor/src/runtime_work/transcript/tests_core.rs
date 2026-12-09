@@ -223,6 +223,7 @@ fn image_generation_blocks_preserve_renderable_image_data() {
 
     assert_eq!(block["tool_name"], "image_generation");
     assert_eq!(block["render_payload"]["kind"], "image_generation");
+    assert_eq!(block["render_payload"]["savedPath"], item["savedPath"]);
     assert_eq!(block["render_payload"]["source"]["type"], "workspace_file");
     assert_eq!(block["render_payload"]["source"]["deviceId"], "device-1");
     assert_eq!(block["render_payload"]["width"], 4);

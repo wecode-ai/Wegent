@@ -63,20 +63,20 @@ test('publishes skill failures independently of a pending app catalog', async ()
   stop()
 })
 
-test('coalesces ordinary reads and retries successful catalogs only on an explicit force', async () => {
+test('reads newly installed skills when reopening the menu and reuses the app catalog', async () => {
   const f = fixture()
   const stop = f.resource.subscribe(vi.fn())
   f.resource.loadLocalMentions()
+  await vi.waitFor(() => {
+    expect(f.resource.getSnapshot().skills).toEqual(['review'])
+    expect(f.resource.getSnapshot().apps).toEqual([{ id: 'tool', name: 'Tool' }])
+  })
+
+  f.skills.mockResolvedValue(['review', 'new skill'])
   f.resource.loadLocalMentions()
-  await vi.waitFor(() => expect(f.resource.getSnapshot().skills).toEqual(['review']))
-  f.resource.loadLocalMentions()
-  expect(f.apps).toHaveBeenCalledTimes(1)
-  expect(f.skills).toHaveBeenCalledTimes(1)
-  f.skills.mockResolvedValue(['new skill'])
-  f.resource.loadLocalMentions({ force: true })
-  await vi.waitFor(() => expect(f.resource.getSnapshot().skills).toEqual(['new skill']))
+  await vi.waitFor(() => expect(f.resource.getSnapshot().skills).toEqual(['review', 'new skill']))
   expect(f.skills).toHaveBeenCalledTimes(2)
-  expect(f.apps).toHaveBeenCalledTimes(2)
+  expect(f.apps).toHaveBeenCalledTimes(1)
   stop()
 })
 

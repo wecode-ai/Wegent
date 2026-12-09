@@ -64,7 +64,7 @@ async fn authorize_command(
         state,
         project_id,
         &scope,
-        i64::from(actor.0.id),
+        i64::from(actor.id),
     )
     .await
     .map_err(|error| {
@@ -127,20 +127,20 @@ impl Receipt {
 )]
 async fn get_command(
     #[inject(state)] state: &AppState,
-    #[auth] actor: SessionUser,
+    #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
     command_id: &str,
 ) -> Result<Value, FastApiError> {
     let scope = command_scope(project_id, group_id, command_id)?;
-    access(state, project_id, actor.0.id).await?;
+    access(state, project_id, actor.id).await?;
     let receipt: Option<Receipt> = state
         .mysql
         .fetch_optional(RECEIPT_SQL, (scope.as_str(),))
         .await
         .map_err(crate::cloud_projects::internal_error)?;
     receipt
-        .map(|receipt| receipt.result(i64::from(actor.0.id), command_id, None))
+        .map(|receipt| receipt.result(i64::from(actor.id), command_id, None))
         .unwrap_or_else(|| Ok(json!({"commandId":command_id,"accepted":false})))
 }
 
@@ -149,15 +149,15 @@ async fn get_command(
 )]
 async fn put_command(
     #[inject(state)] state: &AppState,
-    #[auth] actor: SessionUser,
+    #[auth] actor: RuntimeAccount,
     project_id: &str,
     group_id: &str,
     command_id: &str,
     body: Value,
 ) -> Result<Value, FastApiError> {
     let scope = command_scope(project_id, group_id, command_id)?;
-    let role = access(state, project_id, actor.0.id).await?;
-    let actor_id = i64::from(actor.0.id);
+    let role = access(state, project_id, actor.id).await?;
+    let actor_id = i64::from(actor.id);
     let mut context = command_input(actor_id, project_id, group_id, command_id, &body)?;
     let digest = crate::hex_sha256(context.to_string().as_bytes());
     let receipt: Option<Receipt> = state
@@ -214,7 +214,7 @@ async fn put_command(
             "The project group or AI leader configuration changed",
         ));
     }
-    commit_command(
+    let result = commit_command(
         &state.mysql,
         &project,
         &assignment,
@@ -223,7 +223,13 @@ async fn put_command(
         &digest,
         command_id,
     )
-    .await
+    .await?;
+    if result["execution"]["status"] == "queued"
+        && let Some(execution_id) = result["execution"]["id"].as_i64()
+    {
+        crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
+    }
+    Ok(result)
 }
 
 fn validate_unassigned_issue(issue: &store::Node, input: &Value) -> Result<(), FastApiError> {

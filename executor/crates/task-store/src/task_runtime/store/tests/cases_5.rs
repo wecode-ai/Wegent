@@ -781,6 +781,24 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
         )
         .unwrap();
 
+    assert!(store
+        .project_bound_task_statuses(
+            "local-device",
+            &[
+                ("runtime-status-1", "running", 100),
+                ("runtime-status-1", "unknown", 101),
+            ],
+        )
+        .is_err());
+    assert_eq!(
+        store
+            .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &task.id)
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("in_review")
+    );
+
     assert_eq!(
         store
             .project_bound_task_status("local-device", "runtime-status-1", "running", 100)
@@ -795,6 +813,44 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
             .as_deref(),
         Some("in_progress")
     );
+
+    store
+        .bind_task(
+            DEFAULT_WORK_ITEM_PROJECT_ID,
+            Some(&task.id),
+            None,
+            RuntimeTaskAddress {
+                device_id: "local-device".to_owned(),
+                task_id: "runtime-status-2".to_owned(),
+                task_title: task.title.clone(),
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: None,
+            },
+            None,
+        )
+        .unwrap();
+    let changed = super::super::sqlite_budget::check(&store, "unchanged bindings", 1, 1, || {
+        store
+            .project_bound_task_statuses(
+                "local-device",
+                &[
+                    ("runtime-status-1", "running", 125),
+                    ("runtime-status-2", "running", 126),
+                ],
+            )
+            .unwrap()
+    });
+    assert_eq!(changed, 0);
+    for task_id in ["runtime-status-1", "runtime-status-2"] {
+        assert_eq!(
+            store
+                .project_bound_task_status("local-device", task_id, "succeeded", 120)
+                .unwrap(),
+            0
+        );
+    }
 
     assert_eq!(
         store
@@ -935,6 +991,14 @@ fn opening_repairs_missing_history_indexes_before_using_the_read_path() {
     let store = LocalTaskStore::open(&path).unwrap();
     let connection = Connection::open(&path).unwrap();
     assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
+    connection
+        .execute_batch("DROP INDEX ix_loop_items_git_sent_event")
+        .unwrap();
+    assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
+    assert!(!store_is_current(&connection).unwrap());
+    drop(store);
+    let store = LocalTaskStore::open(&path).unwrap();
+    assert!(store_is_current(&connection).unwrap());
     connection
         .execute_batch("DROP INDEX ix_stand_in_history_event_ref")
         .unwrap();

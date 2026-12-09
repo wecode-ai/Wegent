@@ -76,6 +76,26 @@ fn claude_follow_up_resume_spec_removes_original_stream_json_input_args() {
 }
 
 #[test]
+fn claude_missing_session_retry_preserves_role_initialization_and_stream_input() {
+    let init = json!({"type":"control_request","request":{"subtype":"initialize",
+        "agents":{"reviewer":{"mcpServers":[]}}}});
+    let prompt = json!({"type":"user","message":{"role":"user","content":"Review"}});
+    let input = format!("{init}\n{prompt}\n");
+    let base = CommandSpec::new("claude")
+        .arg("-p")
+        .arg("--input-format")
+        .arg("stream-json")
+        .arg("--resume")
+        .arg("missing-session")
+        .stdin(input.clone());
+
+    let retry = claude_spec_without_resume(&base);
+
+    assert_eq!(retry.args(), ["-p", "--input-format", "stream-json"]);
+    assert_eq!(retry.stdin_input(), Some(input.as_str()));
+}
+
+#[test]
 fn stream_chunk_defaults_are_tuned_for_callback_backpressure() {
     let _lock = env_lock();
     let _chunk_chars = EnvGuard::remove("WEGENT_EXECUTOR_STREAM_CHUNK_CHARS");

@@ -50,6 +50,7 @@ export const collaborationMessages = {
     currentUser: "我自己",
     createIssue: "新建 Issue",
     issueTitle: "标题",
+    openInWework: "在 Wework 中打开",
     issueDescription: "描述",
     issueStatus: "状态",
     statusInbox: "收集箱",
@@ -158,6 +159,7 @@ export const collaborationMessages = {
     currentUser: "Me",
     createIssue: "New issue",
     issueTitle: "Title",
+    openInWework: "Open in Wework",
     issueDescription: "Description",
     issueStatus: "Status",
     statusInbox: "Inbox",
@@ -301,6 +303,9 @@ const sharedMessages: Record<
     "todo.add_project_agent_description":
       "添加后会共享到父分组并向项目成员开放使用。原定义和私人凭据仍按原权限管理。",
     "todo.agent_picker_search": "搜索智能体",
+    "todo.external_agent": "外部智能体",
+    "todo.connect_external_agent": "接入外部智能体",
+    "todo.connect_external_agent_description": "配置后可在事项中 @ 此智能体，调用外部系统并查看回复。",
     "todo.add_project_agent": "添加智能体",
     "todo.create_agent": "新建智能体",
     "todo.add_to_project": "加入项目",
@@ -431,7 +436,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "打开 {{name}}",
     "todo.open_task_attachment_failed": "打开任务附件失败",
     "todo.close_preview": "关闭预览",
-    "todo.files_load_failed": "加载文件失败",
+    "todo.files_load_failed": "无法加载文件，请检查连接后重试。",
     "todo.file_preview_failed": "预览失败",
     "todo.file_upload_failed": "上传失败，请重试",
     "todo.folder_create_failed": "创建文件夹失败",
@@ -456,6 +461,8 @@ const sharedMessages: Record<
       "第 {{step}} 个初始化步骤超时。请检查命令后重新准备项目目录。",
     "todo.execution_environment_setup_failed":
       "第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。",
+    "todo.execution_environment_prepare_failed":
+      "无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。",
     "todo.event_sources_empty":
       "当前项目尚未接入事件来源。请由项目管理员完成来源接入，再刷新列表。",
     "todo.event_sources_setup_help": "查看接入说明",
@@ -703,6 +710,8 @@ const sharedMessages: Record<
     "todo.project_space": "项目空间",
     "todo.new_sub_issue": "新建子任务",
     "todo.copy_issue_id": "复制任务编号",
+    "todo.copied": "已复制",
+    "todo.copy_failed": "复制失败，请重试",
     "todo.saving": "保存中…",
     "todo.exit_full_screen": "退出全屏",
     "todo.restore_issue_sidebar": "还原侧边栏",
@@ -723,6 +732,24 @@ const sharedMessages: Record<
     "todo.title_required": "请输入事项标题",
     "todo.issue_title_placeholder": "目标或事项标题",
     "todo.issue_description": "任务描述",
+    "todo.issue_description_heading": "描述",
+    "todo.issue_all_properties": "全部属性",
+    "todo.issue_created_at": "创建时间",
+    "todo.issue_readonly": "此事项为只读",
+    "todo.participant_team_count": "{{count}} 个团队",
+    "todo.participant_count": "{{count}} 位参与者",
+    "todo.no_one_working": "还没有人处理",
+    "todo.my_tasks": "我的任务",
+    "todo.issue_view_round": "查看轮次",
+    "todo.issue_open_conversation": "打开会话",
+    "todo.issue_review_approval": "前往批准",
+    "todo.issue_view_approval": "查看",
+    "todo.issue_active_duration": "已 {{duration}}",
+    "todo.issue_status_duration": "已停留 {{duration}}",
+    "todo.issue_continue_conversation": "在当前会话中继续",
+    "todo.issue_approval_count": "{{count}} 个任务等你批准",
+    "todo.issue_description_loading": "正在加载描述…",
+    "todo.issue_description_load_failed": "描述加载失败",
     "todo.issue_description_placeholder": "添加描述，说明背景、目标或处理要求…",
     "todo.no_issue_description": "暂无描述",
     "todo.expand_description": "展开描述",
@@ -812,6 +839,7 @@ const sharedMessages: Record<
     "todo.assignment_chain_group": "协作小组",
     "todo.assignment_action_assign": "指派",
     "todo.assignment_action_reassign": "转派",
+    "todo.assignment_action_redeliver": "重新投递",
     "todo.assignment_action_unassign": "取消指派",
     "todo.delete_issue": "删除任务",
     "todo.delete_issue_action": "删除任务 {{title}}",
@@ -830,9 +858,8 @@ const sharedMessages: Record<
     "todo.archive_issue_restore_hint": "归档后可从当前项目的归档箱恢复。",
     "todo.archive_issue_failed_count": "{{count}} 个任务归档失败，请重试。",
     "todo.archive_completed_tasks": "归档已完成任务",
-    "todo.archive_completed_tasks_title": "归档已完成任务？",
-    "todo.archive_completed_tasks_description":
-      "将从看板中归档 {{count}} 个已完成任务。",
+    "todo.archive_selected_issues_title": "归档所选任务？",
+    "todo.archive_selected_issues_description": "将归档 {{count}} 个任务及其子任务。",
     "todo.archiving": "归档中…",
     "todo.confirm_archive": "确认归档",
     "todo.archive_box": "已归档",
@@ -947,6 +974,9 @@ const sharedMessages: Record<
     "todo.add_project_agent_description":
       "Adding an Agent shares it with the parent group for project use. Definitions and private credentials retain their own permissions.",
     "todo.agent_picker_search": "Search agents",
+    "todo.external_agent": "External agent",
+    "todo.connect_external_agent": "Connect external agent",
+    "todo.connect_external_agent_description": "After setup, mention this agent in an Issue to call the external system and see its reply.",
     "todo.add_project_agent": "Add agent",
     "todo.create_agent": "Create agent",
     "todo.add_to_project": "Add to project",
@@ -1081,7 +1111,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "Open {{name}}",
     "todo.open_task_attachment_failed": "Could not open task attachment",
     "todo.close_preview": "Close preview",
-    "todo.files_load_failed": "Failed to load files",
+    "todo.files_load_failed": "Files could not be loaded. Check your connection and try again.",
     "todo.file_preview_failed": "Failed to preview file",
     "todo.file_upload_failed": "Upload failed. Try again.",
     "todo.folder_create_failed": "Failed to create folder",
@@ -1111,6 +1141,8 @@ const sharedMessages: Record<
       "Setup step {{step}} timed out. Check the command, then prepare the project directory again.",
     "todo.execution_environment_setup_failed":
       "Setup step {{step}} failed. Check its command and working directory, then prepare again.",
+    "todo.execution_environment_prepare_failed":
+      "The execution environment could not be prepared. Check the device connection, repository access, and setup configuration before trying again.",
     "todo.event_sources_empty":
       "No event sources are connected to this project. Ask a project administrator to connect a source, then refresh the list.",
     "todo.event_sources_setup_help": "Setup instructions",
@@ -1373,6 +1405,8 @@ const sharedMessages: Record<
     "todo.project_space": "Project space",
     "todo.new_sub_issue": "New sub-issue",
     "todo.copy_issue_id": "Copy issue ID",
+    "todo.copied": "Copied",
+    "todo.copy_failed": "Copy failed, try again",
     "todo.saving": "Saving…",
     "todo.exit_full_screen": "Exit full screen",
     "todo.restore_issue_sidebar": "Restore sidebar",
@@ -1394,6 +1428,26 @@ const sharedMessages: Record<
     "todo.title_required": "Enter an issue title",
     "todo.issue_title_placeholder": "Goal or issue title",
     "todo.issue_description": "Issue description",
+    "todo.issue_description_heading": "Description",
+    "todo.issue_all_properties": "All properties",
+    "todo.issue_created_at": "Created at",
+    "todo.issue_readonly": "This issue is read-only",
+    "todo.participant_team_count": "{{count}} teams",
+    "todo.participant_team_count_one": "{{count}} team",
+    "todo.participant_count": "{{count}} participants",
+    "todo.participant_count_one": "{{count}} participant",
+    "todo.no_one_working": "No one is working on this yet",
+    "todo.my_tasks": "My tasks",
+    "todo.issue_view_round": "View round",
+    "todo.issue_open_conversation": "Open conversation",
+    "todo.issue_review_approval": "Review approval",
+    "todo.issue_view_approval": "View",
+    "todo.issue_active_duration": "For {{duration}}",
+    "todo.issue_status_duration": "For {{duration}}",
+    "todo.issue_continue_conversation": "Continue in current conversation",
+    "todo.issue_approval_count": "{{count}} tasks awaiting your approval",
+    "todo.issue_description_loading": "Loading description…",
+    "todo.issue_description_load_failed": "Failed to load description",
     "todo.issue_description_placeholder":
       "Add a description with background, goals, or requirements…",
     "todo.no_issue_description": "No description yet",
@@ -1488,6 +1542,7 @@ const sharedMessages: Record<
     "todo.assignment_chain_group": "Collaboration group",
     "todo.assignment_action_assign": "Assign",
     "todo.assignment_action_reassign": "Reassign",
+    "todo.assignment_action_redeliver": "Redeliver",
     "todo.assignment_action_unassign": "Unassign",
     "todo.delete_issue": "Delete issue",
     "todo.delete_issue_action": "Delete issue {{title}}",
@@ -1512,9 +1567,9 @@ const sharedMessages: Record<
     "todo.archive_issue_failed_count":
       "{{count}} issues could not be archived. Try again.",
     "todo.archive_completed_tasks": "Archive completed issues",
-    "todo.archive_completed_tasks_title": "Archive completed issues?",
-    "todo.archive_completed_tasks_description":
-      "Archive {{count}} completed issues from the board.",
+    "todo.archive_selected_issues_title": "Archive selected issues?",
+    "todo.archive_selected_issues_description":
+      "Archive {{count}} issues and their child issues.",
     "todo.archiving": "Archiving…",
     "todo.confirm_archive": "Archive",
     "todo.archive_box": "Archived",
@@ -1590,9 +1645,13 @@ const sharedMessages: Record<
 
 import { issueCommentMessages } from "./issue-detail/issueCommentMessages";
 
+const translators = new Map<CollaborationLocale, CollaborationTranslate>();
+
 export function createCollaborationTranslator(
   locale: CollaborationLocale,
 ): CollaborationTranslate {
+  const cached = translators.get(locale);
+  if (cached) return cached;
   const messages = sharedMessages[locale];
   const pluralRules = new Intl.PluralRules(locale);
   const translate: CollaborationTranslate = (key, fallback, options) => {
@@ -1622,6 +1681,7 @@ export function createCollaborationTranslator(
       runtimeProfileMessages[locale][key] ??
       executionEnvironmentMessages[locale][key] ??
       settingsMessages[locale][key] ??
+      messages[conversationKey] ??
       messages[key] ??
       fallback ??
       key;
@@ -1630,7 +1690,9 @@ export function createCollaborationTranslator(
     }
     return value;
   };
-  return Object.assign(translate, { locale });
+  Object.assign(translate, { locale });
+  translators.set(locale, translate);
+  return translate;
 }
 
 const standardStatusIds = [

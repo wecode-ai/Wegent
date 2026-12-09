@@ -10,8 +10,9 @@ use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
 
-const PERSONAL_TASK_METHODS: [&str; 24] = [
+const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.create",
+    "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
     "runtime.tasks.search",
     "runtime.tasks.transcript",
@@ -20,8 +21,12 @@ const PERSONAL_TASK_METHODS: [&str; 24] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.tasks.sequence.get",
+    "runtime.tasks.sequence.append",
+    "runtime.tasks.sequence.change",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
+    "runtime.tasks.goal.clear",
     "runtime.worktrees.capabilities",
     "runtime.worktrees.preflight",
     "runtime.workspace.read",
@@ -36,11 +41,21 @@ const PERSONAL_TASK_METHODS: [&str; 24] = [
     "runtime.archived_conversations.unarchive",
     "runtime.archived_conversations.delete",
 ];
+pub(super) const STAND_IN_OWNER_METHODS: [&str; 6] = [
+    "runtime.stand_in.personal.get",
+    "runtime.stand_in.proposal.get",
+    "runtime.stand_in.work.list",
+    "runtime.stand_in.conversation",
+    "runtime.stand_in.device_identity",
+    "runtime.tasks.get",
+];
 const PROJECT_READ_METHODS: [&str; 2] = [
     "runtime.tasks.transcript",
     "runtime.tasks.transcript.search",
 ];
 pub(super) const STAND_IN_ROLE_START_METHOD: &str = "runtime.stand_in.role_task.start";
+pub(super) const STAND_IN_ROLE_RESULT_READY_METHOD: &str =
+    "runtime.stand_in.role_task.result_ready";
 const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
 const STAND_IN_ROLE_METHODS: [&str; 7] = [
     STAND_IN_ROLE_START_METHOD,
@@ -58,9 +73,13 @@ pub(super) enum TaskGrant {
     ProjectRead,
     StandInRole,
     AssistantShareDefinition,
+    StandInOwner,
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
+    if method == STAND_IN_ROLE_RESULT_READY_METHOD {
+        return None;
+    }
     if method == ASSISTANT_SHARE_DEFINITION_METHOD {
         return Some(TaskGrant::AssistantShareDefinition);
     }
@@ -78,11 +97,13 @@ pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Opti
         .get("runtime_features")
         .and_then(|features| features.get("remoteTaskAccess"))
         .unwrap_or(&Value::Null);
-    if PERSONAL_TASK_METHODS.contains(&method)
-        && access["version"].as_i64() == Some(1)
-        && access["enabled"] == Value::Bool(true)
-    {
-        return Some(TaskGrant::Unscoped);
+    if access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true) {
+        if STAND_IN_OWNER_METHODS.contains(&method) {
+            return Some(TaskGrant::StandInOwner);
+        }
+        if PERSONAL_TASK_METHODS.contains(&method) || method == "runtime.runner.catalog" {
+            return Some(TaskGrant::Unscoped);
+        }
     }
     None
 }
@@ -159,6 +180,28 @@ mod tests {
     }
 
     #[test]
+    fn assistant_access_requires_target_consent_and_excludes_settings_writes() {
+        let denied = route(Value::Null);
+        let allowed = route(json!({"version": 1, "enabled": true}));
+        for method in STAND_IN_OWNER_METHODS {
+            assert_eq!(authorize(&denied, method, false), None);
+            assert_eq!(
+                authorize(&allowed, method, false),
+                Some(TaskGrant::StandInOwner)
+            );
+        }
+        for method in [
+            "runtime.stand_in.personal.save",
+            "runtime.stand_in.proposal.resolve",
+            "runtime.stand_in.binding",
+            "runtime.stand_in.personal.lifecycle",
+            "runtime.stand_in.onboarding.complete",
+        ] {
+            assert_eq!(authorize(&allowed, method, false), None);
+        }
+    }
+
+    #[test]
     fn assistant_export_grant_only_covers_the_portable_definition() {
         let target = route(Value::Null);
         assert_eq!(
@@ -201,6 +244,7 @@ mod tests {
         let mut target = route(Value::Null);
         for device_type in [DeviceType::App, DeviceType::Cloud, DeviceType::Remote] {
             target.device_type = device_type;
+            assert!(authorize(&target, STAND_IN_ROLE_RESULT_READY_METHOD, false).is_none());
             for method in STAND_IN_ROLE_METHODS {
                 assert_eq!(
                     authorize(&target, method, false),

@@ -1,4 +1,6 @@
-import { parseCollaborationExpDeepLink } from '@/features/collaboration-exp/integration/deepLinks'
+import { parseCollaborationExpDeepLink } from '../../../dsh/ui-collaboration-exp/routing'
+
+export { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 
 export type WeworkDestination =
   | { kind: 'collaboration-exp'; contentRoute: string }
@@ -11,6 +13,7 @@ export type WeworkDestination =
       itemId?: string
       commentId?: string
     }
+  | { kind: 'platform-task'; apiBaseUrl: string; userId: number; taskId: number }
   | { kind: 'task'; deviceId: string; taskId: string }
   | { kind: 'interaction'; deviceId: string; taskId: string; requestKey: string }
   | { kind: 'app'; appId: string }
@@ -29,15 +32,6 @@ export function weworkTaskScheme(address: { deviceId: string; taskId: string }):
 
 export function weworkPersonalIssueScheme(issueId: string): string {
   return `wework://personal-issues/${encodeURIComponent(issueId)}`
-}
-
-export function weworkIssueScheme(
-  projectId: string,
-  itemId: string,
-  projectStore: 'local' | 'backend' = 'backend'
-): string {
-  const storePrefix = projectStore === 'local' ? 'local/' : ''
-  return `wework://boards/${storePrefix}${encodeURIComponent(projectId)}/issues/${encodeURIComponent(itemId)}`
 }
 
 export function weworkAppScheme(appId: string): string {
@@ -93,7 +87,7 @@ export function parseWeworkScheme(input: string): WeworkDestination | null {
     }
     if (url.hostname === 'interactions' && parts.length === 3) {
       const deviceId = segment(parts[0])
-      const taskId = segment(parts[1])
+      const taskId = segment(parts[1], 256)
       const requestKey = segment(parts[2], 2048)
       return deviceId && taskId && requestKey
         ? { kind: 'interaction', deviceId, taskId, requestKey }
@@ -117,9 +111,22 @@ export function parseWeworkScheme(input: string): WeworkDestination | null {
         ? { kind: 'board', projectId, itemId, commentId, ...store }
         : null
     }
+    if (url.hostname === 'platform-tasks' && parts.length === 3) {
+      const api = new URL(decodeURIComponent(parts[0]))
+      const userId = Number(parts[1])
+      const taskId = Number(parts[2])
+      return ['http:', 'https:'].includes(api.protocol) &&
+        !api.username &&
+        !api.password &&
+        !api.search &&
+        !api.hash &&
+        parts.slice(1).every(id => /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)))
+        ? { kind: 'platform-task', apiBaseUrl: api.href.replace(/\/+$/, ''), userId, taskId }
+        : null
+    }
     if (url.hostname === 'tasks' && parts.length === 2) {
       const deviceId = segment(parts[0])
-      const taskId = segment(parts[1])
+      const taskId = segment(parts[1], 256)
       return deviceId && taskId ? { kind: 'task', deviceId, taskId } : null
     }
     if (url.hostname === 'apps' && parts.length === 1) {
@@ -139,7 +146,7 @@ export function parseWeworkScheme(input: string): WeworkDestination | null {
 }
 
 export function weworkDestinationRoute(
-  destination: WeworkDestination,
+  destination: Exclude<WeworkDestination, { kind: 'platform-task' }>,
   focusRequest?: string
 ): string {
   if (destination.kind === 'collaboration-exp') return destination.contentRoute
@@ -153,13 +160,6 @@ export function weworkDestinationRoute(
     return `/pending-interactions?${new URLSearchParams({ interaction: JSON.stringify([destination.deviceId, destination.taskId, destination.requestKey]) })}`
   }
   if (destination.kind === 'task') {
-    const standIn = /^stand-in-chat-(\d+)-(primary|role-(.+))$/.exec(destination.taskId)
-    if (standIn)
-      return `/stand-in?${new URLSearchParams({
-        deviceId: destination.deviceId,
-        userId: standIn[1],
-        profileId: standIn[2] === 'primary' ? '@primary' : standIn[3],
-      })}`
     return `/runtime-tasks?${new URLSearchParams({ deviceId: destination.deviceId, taskId: destination.taskId })}`
   }
   if (destination.kind === 'smart-app') {

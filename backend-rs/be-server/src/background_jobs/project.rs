@@ -19,6 +19,8 @@ pub(crate) mod queue;
 pub(crate) mod routing;
 use wegent_project_coordination::project_routing_diagnostics as routing_diagnostics;
 pub(crate) use wegent_project_coordination::project_runner_recovery as runner_recovery;
+#[path = "project_runner_failover.rs"]
+pub(crate) mod runner_failover;
 #[path = "project_runtime_rpc.rs"]
 pub(crate) mod runtime_rpc;
 
@@ -118,10 +120,6 @@ impl AutomationHost for AutomationGateway<'_> {
         selection: Option<&Value>,
     ) -> Result<()> {
         runtime_rpc::continue_task(self.0, binding, prompt, selection).await
-    }
-
-    async fn wake_robot(&self) -> Result<()> {
-        super::robot::prepare_and_wake(self.0).await
     }
 }
 

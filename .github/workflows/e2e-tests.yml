@@ -1,4 +1,6 @@
 name: E2E Tests
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('E2E Tests · PR #{0} · {1}', github.event.pull_request.number, github.event.action) || '' }}
 
 on:
   pull_request:
@@ -73,7 +75,7 @@ jobs:
   build-frontend-e2e:
     name: Build Frontend E2E Artifact
     needs: changes
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && needs.changes.outputs.platform_e2e == 'true')
+    if: needs.changes.outputs.platform_e2e == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -101,7 +103,7 @@ jobs:
   prepare-platform-e2e-image:
     name: Prepare Platform E2E Image
     needs: changes
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && needs.changes.outputs.platform_e2e == 'true')
+    if: needs.changes.outputs.platform_e2e == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -172,7 +174,7 @@ jobs:
   build-backend-rs-e2e-runtime:
     name: Build Backend Rust E2E Runtime
     needs: changes
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (needs.changes.outputs.platform_e2e == 'true' || needs.changes.outputs.wework_desktop_e2e == 'true'))
+    if: (needs.changes.outputs.platform_e2e == 'true' || needs.changes.outputs.wework_desktop_e2e == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     # Match the Noble containers consuming these dynamically linked binaries.
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -191,7 +193,7 @@ jobs:
       - name: Resolve Backend Rust E2E runtime
         id: runtime
         env:
-          SOURCE_DIGEST: ${{ hashFiles('backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/*/Cargo.toml', 'backend-rs/*/src/**', 'backend-rs/src/task_export_docx/templates/thumbnail.jpeg', 'shared/rust/**', 'shared/assets/codex-models/**', 'shared/assets/calendars/**', 'backend-rs/be-server/examples/**', 'backend-rs/migrations/**', 'shared/data/builtin-connector-apps.json', '.github/runtime-images/backend-rs-e2e.Dockerfile', '.github/runtime-images/backend-rs-builder.Dockerfile', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+          SOURCE_DIGEST: ${{ hashFiles('backend-rs/Cargo.toml', 'backend-rs/Cargo.lock', 'backend-rs/*/Cargo.toml', 'backend-rs/*/src/**', 'backend-rs/src/task_export_docx/templates/thumbnail.jpeg', 'shared/rust/**', 'shared/assets/codex-models/**', 'shared/assets/calendars/**', 'backend-rs/be-server/examples/**', 'backend-rs/migrations/**', 'shared/data/builtin-connector-apps.json', '.github/runtime-images/backend-rs-e2e.Dockerfile', '.github/runtime-images/backend-rs-builder.Dockerfile', '.github/scripts/resolve-backend-rs-e2e-dependencies.sh', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
         run: |
           echo "image=$(.github/scripts/resolve-backend-rs-e2e-runtime.sh)" \
             >> "$GITHUB_OUTPUT"
@@ -232,24 +234,22 @@ jobs:
       - name: Build Backend Rust E2E runtime
         if: steps.image-check.outputs.exists != 'true'
         env:
-          IMAGE: ${{ steps.runtime.outputs.image }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          metadata="$(node .github/scripts/ci-prebuilt-images.mjs backend-rs-deps "$GITHUB_REPOSITORY_OWNER")"
-          dependencies="$(jq -r .restoreImage <<< "$metadata")"
+          dependencies="$(.github/scripts/resolve-backend-rs-e2e-dependencies.sh)"
           cache="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wegent-backend-rs-e2e:buildcache"
           arguments=(--cache-from "type=registry,ref=$cache")
-          if docker manifest inspect "$dependencies" >/dev/null 2>&1; then
+          if [[ -n "$dependencies" ]]; then
             arguments+=(--build-arg "DEPS_IMAGE=$dependencies")
           fi
-          docker buildx build --load --platform linux/amd64 \
+          output="$(mktemp -d)"
+          trap 'rm -rf "$output"' EXIT
+          docker buildx build --platform linux/amd64 \
             --file .github/runtime-images/backend-rs-builder.Dockerfile \
-            --target runtime --tag "$IMAGE" "${arguments[@]}" .
-          container_id="$(docker create "$IMAGE")"
-          trap 'docker rm -f "$container_id" >/dev/null 2>&1 || true' EXIT
+            --target runtime --output "type=local,dest=$output" "${arguments[@]}" .
           mkdir -p .ci-artifacts
           for binary in wegent-backend-rs attachment-s3-e2e attachment-hosting-e2e; do
-            docker cp "$container_id:/app/$binary" ".ci-artifacts/$binary"
-            chmod 0755 ".ci-artifacts/$binary"
+            install -m 0755 "$output/app/$binary" ".ci-artifacts/$binary"
           done
 
       - name: Publish content-addressed Backend Rust E2E image
@@ -295,8 +295,12 @@ jobs:
           RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IMAGE: ${{ steps.runtime.outputs.image }}
         run: |
-          node .github/scripts/runtime-artifact.mjs create .ci-artifacts backend-rs "$IMAGE" \
-            wegent-backend-rs attachment-s3-e2e attachment-hosting-e2e
+          node .github/scripts/runtime-artifact.mjs create .ci-artifacts backend-rs "$IMAGE" wegent-backend-rs
+          mkdir -p .ci-artifacts/backend-rs-attachments
+          mv .ci-artifacts/attachment-s3-e2e .ci-artifacts/attachment-hosting-e2e \
+            .ci-artifacts/backend-rs-attachments/
+          node .github/scripts/runtime-artifact.mjs create .ci-artifacts/backend-rs-attachments \
+            backend-rs "$IMAGE" attachment-s3-e2e attachment-hosting-e2e
 
       - name: Upload Backend Rust E2E runtime
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -304,12 +308,24 @@ jobs:
           name: backend-rs-e2e-runtime
           path: |
             .ci-artifacts/wegent-backend-rs
-            .ci-artifacts/attachment-s3-e2e
-            .ci-artifacts/attachment-hosting-e2e
             .ci-artifacts/backend-rs-runtime-manifest.json
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
+          # The raw binaries are downloaded by every Platform E2E runner and the desktop builder.
+          compression-level: 1
+
+      - name: Upload Backend Rust attachment E2E binaries
+        if: needs.changes.outputs.platform_e2e == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: backend-rs-e2e-attachments
+          path: |
+            .ci-artifacts/backend-rs-attachments/attachment-s3-e2e
+            .ci-artifacts/backend-rs-attachments/attachment-hosting-e2e
+            .ci-artifacts/backend-rs-attachments/backend-rs-runtime-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
 
   verify-backend-delivery-image:
     name: Verify Backend Delivery Image
@@ -352,10 +368,12 @@ jobs:
           push: false
           tags: wegent-backend-delivery:${{ github.event.pull_request.head.sha || github.sha }}
           labels: org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+          # Startup and shutdown probes exercise release behavior without benchmarking code generation.
+          build-args: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:all') && 'CARGO_PROFILE_RELEASE_OPT_LEVEL=1' || '' }}
           cache-from: |
             type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-backend:buildcache-amd64
             ${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0}', env.DELIVERY_PR_CACHE) || '' }}
-          cache-to: ${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}
+          cache-to: ${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,compression=zstd,compression-level=1,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}
 
       - name: Verify Backend delivery image
         env:
@@ -380,7 +398,7 @@ jobs:
     # Every fork still publishes a same-head binary artifact for desktop consumers.
     # Published immutable seeds can be pulled anonymously; unpublished fork images
     # retain the existing image-archive transport.
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (needs.changes.outputs.platform_e2e == 'true' || (needs.changes.outputs.wework_desktop_e2e == 'true' && github.event.pull_request.head.repo.full_name != github.repository)))
+    if: (needs.changes.outputs.platform_e2e == 'true' || ((github.event_name == 'merge_group' && needs.changes.outputs.wework_desktop_e2e == 'true' || github.event_name == 'pull_request' && needs.changes.outputs.wework_desktop_e2e == 'true' && github.event.pull_request.head.repo.full_name != github.repository))) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -460,7 +478,7 @@ jobs:
           if docker manifest inspect "$image" >/dev/null 2>&1; then
             echo "image=$image" >> "$GITHUB_OUTPUT"
           else
-            echo "image=builder-deps" >> "$GITHUB_OUTPUT"
+            echo "image=builder-sources" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Resolve Executor E2E image transport
@@ -487,7 +505,7 @@ jobs:
           tags: ${{ steps.runtime.outputs.image }}
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
 
-      - name: Build fork Executor E2E image
+      - name: Build fork Executor E2E binary
         if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
         uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
         with:
@@ -496,8 +514,8 @@ jobs:
           build-args: |
             BASE_IMAGE=${{ steps.runtime.outputs.base-image }}
             DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
-          load: true
-          tags: wegent/e2e-claudecode-executor:latest
+          target: executor-binary
+          outputs: type=local,dest=executor/target/release
           cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
 
       - name: Set up ORAS for the same-PR Executor binary
@@ -539,7 +557,7 @@ jobs:
           fi
 
       - name: Extract Executor binary
-        if: steps.executor-pr-cache.outputs.cache-hit != 'true'
+        if: (steps.access.outputs.artifact != 'true' || steps.image-check.outputs.exists == 'true') && steps.executor-pr-cache.outputs.cache-hit != 'true'
         env:
           EXECUTOR_E2E_IMAGE: ${{ steps.access.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || steps.runtime.outputs.image }}
         run: |
@@ -549,15 +567,14 @@ jobs:
           docker cp "$container_id:/app/executor" executor/target/release/wegent-executor
           chmod 0755 executor/target/release/wegent-executor
 
-      - name: Archive fork Executor E2E runtime
-        if: steps.transport.outputs.artifact == 'true'
-        run: .github/scripts/archive-executor-e2e-runtime.sh
-
       - name: Describe Executor E2E artifact
         env:
           RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           IMAGE: ${{ steps.runtime.outputs.image }}
-        run: node .github/scripts/runtime-artifact.mjs create executor/target/release executor "$IMAGE" wegent-executor
+        run: |
+          test -s executor/target/release/wegent-executor
+          chmod 0755 executor/target/release/wegent-executor
+          node .github/scripts/runtime-artifact.mjs create executor/target/release executor "$IMAGE" wegent-executor
 
       - name: Upload Executor E2E binary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -568,7 +585,38 @@ jobs:
             executor/target/release/executor-runtime-manifest.json
           if-no-files-found: error
           retention-days: 1
-          compression-level: 0
+          compression-level: 1
+
+      # Reuse the exact exported binary; this target has no Rust build dependency.
+      - name: Build fork Executor E2E image
+        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25
+        with:
+          context: .
+          file: frontend/e2e/fixtures/claudecode-executor/Dockerfile
+          build-args: |
+            BASE_IMAGE=${{ steps.runtime.outputs.base-image }}
+            DEPS_IMAGE=${{ steps.dependencies.outputs.image }}
+          target: runtime-from-binary
+          build-contexts: executor-binary-context=executor/target/release
+          load: true
+          tags: wegent/e2e-claudecode-executor:latest
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/wegent-executor:buildcache-e2e
+
+      - name: Verify fork Executor image matches exported binary
+        if: steps.access.outputs.artifact == 'true' && steps.image-check.outputs.exists != 'true'
+        env:
+          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          IMAGE: ${{ steps.runtime.outputs.image }}
+        run: |
+          .github/scripts/verify-executor-e2e-image.sh \
+            wegent/e2e-claudecode-executor:latest "$IMAGE" executor/target/release
+
+      - name: Archive fork Executor E2E runtime
+        if: steps.transport.outputs.artifact == 'true'
+        run: |
+          .github/scripts/archive-executor-e2e-runtime.sh
+          node .github/scripts/wework-core-e2e-transport.mjs split .ci-artifacts/e2e-claudecode-executor-image.tar.zst
 
       - name: Publish same-PR Executor binary
         if: steps.image-check.outputs.cache-ref != '' && steps.executor-pr-cache.outputs.cache-hit != 'true'
@@ -579,14 +627,45 @@ jobs:
           oras push --artifact-type application/vnd.wegent.executor-e2e-binary.v1 \
             "$CACHE_REF" wegent-executor:application/octet-stream
 
-      - name: Upload fork Executor E2E runtime
+      - name: Upload fork Executor E2E runtime part 0
         if: steps.transport.outputs.artifact == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: executor-e2e-runtime
+          name: executor-e2e-runtime-part-0
+          # Consumers already restore and verify the separately uploaded binary.
           path: |
-            .ci-artifacts/e2e-claudecode-executor-image.tar.zst
-            .ci-artifacts/wegent-executor
+            .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-0
+            .ci-artifacts/e2e-claudecode-executor-image.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 1
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-1
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-1
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 2
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-2
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-2
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+      - name: Upload fork Executor E2E runtime part 3
+        if: steps.transport.outputs.artifact == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: executor-e2e-runtime-part-3
+          path: .ci-artifacts/e2e-claudecode-executor-image.tar.zst.part-3
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -633,7 +712,7 @@ jobs:
             providerShardIndex: 3
           - shardIndex: 2
             shardTotal: 8
-            dingtalkOAuth: true
+            dingtalkOAuth: false
             providerShardIndex: 2
           - shardIndex: 3
             shardTotal: 8
@@ -642,15 +721,17 @@ jobs:
           - shardIndex: 4
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 4
+            # Shard 4 already runs the serial knowledge remote index suite.
+            providerShardIndex: 8
           - shardIndex: 5
             shardTotal: 8
-            dingtalkOAuth: false
+            dingtalkOAuth: true
             providerShardIndex: 5
           - shardIndex: 6
             shardTotal: 8
             dingtalkOAuth: false
             providerShardIndex: 6
+            subscriptionExecutionNotifications: true
           - shardIndex: 7
             shardTotal: 8
             dingtalkOAuth: false
@@ -658,7 +739,7 @@ jobs:
           - shardIndex: 8
             shardTotal: 8
             dingtalkOAuth: false
-            providerShardIndex: 8
+            providerShardIndex: 4
 
     services:
       mysql:
@@ -670,7 +751,7 @@ jobs:
           --health-cmd="mysqladmin ping"
           --health-interval=2s
           --health-timeout=5s
-          --health-start-period=5s
+          --health-start-period=45s
           --health-retries=30
 
       redis:
@@ -762,7 +843,7 @@ jobs:
           uv pip install -e ../shared
 
       - name: Restore Claude Code CLI
-        if: matrix.shardIndex == 1
+        if: matrix.shardIndex == 1 || matrix.subscriptionExecutionNotifications
         id: claude-code-cli-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
@@ -770,11 +851,11 @@ jobs:
           key: ${{ runner.os }}-node-24-local-harness-clis-v2-${{ hashFiles('.github/claude-code-cli/package.json', '.github/claude-code-cli/package-lock.json') }}
 
       - name: Install Claude Code CLI
-        if: matrix.shardIndex == 1 && steps.claude-code-cli-cache.outputs.cache-hit != 'true'
+        if: (matrix.shardIndex == 1 || matrix.subscriptionExecutionNotifications) && steps.claude-code-cli-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix .github/claude-code-cli --strict-allow-scripts
 
       - name: Verify Claude Code CLI
-        if: matrix.shardIndex == 1
+        if: matrix.shardIndex == 1 || matrix.subscriptionExecutionNotifications
         run: .github/scripts/verify-local-harness-clis.sh
 
       - name: Prepare Chat Shell tokenizers
@@ -842,6 +923,22 @@ jobs:
             .ci-artifacts
           chmod 0755 .ci-artifacts/wegent-backend-rs
 
+      - name: Download Backend Rust attachment E2E binaries
+        if: matrix.shardIndex == 2 || matrix.shardIndex == 3
+        env:
+          ACTIONS_ARTIFACT_WAIT_SECONDS: "1500"
+          ACTIONS_ARTIFACT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ACTIONS_ARTIFACT_JOB: Build Backend Rust E2E Runtime
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/download-actions-artifact.sh \
+            backend-rs-e2e-attachments \
+            .ci-artifacts/backend-rs-attachments
+          source_ref="$(node -p "require('./.ci-artifacts/backend-rs-runtime-manifest.json').sourceRef")"
+          RUNTIME_HEAD_SHA="$ACTIONS_ARTIFACT_HEAD_SHA" \
+            node .github/scripts/runtime-artifact.mjs verify .ci-artifacts/backend-rs-attachments \
+            backend-rs "$source_ref" attachment-s3-e2e attachment-hosting-e2e
+
       # Runs 40548056927 and 40547828678: shard 1 was slowest; shard 3
       # had the shortest browser phase and shard 4 had room for remote indexing.
       - name: Run attachment storage E2E on shared services
@@ -873,7 +970,7 @@ jobs:
             binary=attachment-hosting-e2e
           fi
           export E2E_REPORT_DIR="$GITHUB_WORKSPACE/.ci-artifacts/attachment-$suite"
-          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/$binary"
+          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/backend-rs-attachments/$binary"
           export WEGENT_HOSTING_BINARY_PATH="$WEGENT_RS_BINARY_PATH"
           E2E_TEST_SHA="$(git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD)"
           export E2E_TEST_SHA
@@ -955,6 +1052,7 @@ jobs:
           PYTHONPATH: ${{ matrix.shardIndex == 4 && format('{0}/backend/tests/e2e/event_probe:..:.:tests/e2e', github.workspace) || '..:.:tests/e2e' }}
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
           EXTERNAL_KNOWLEDGE_MCP_ENABLED: "true"
+          EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER: "X-Full-Forwarded-For"
           EMBEDDED_CELERY_ENABLED: "false"
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           RS_DATABASE_URL_COLLATION: utf8mb4_0900_ai_ci
@@ -983,6 +1081,16 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
+          # Exercise native video completion in the API suite without starting embedded Python Celery.
+          cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'
+          #!/usr/bin/env bash
+          export EMBEDDED_CELERY_ENABLED=true
+          export SCHEDULED_TASKS_ENABLED=false
+          export WEGENT_RS_JOB_ALLOWLIST=app.tasks.video_tasks.poll_video_job
+          exec "$(dirname "$0")/wegent-backend-rs" "$@"
+          RUST_E2E
+          chmod +x "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
+          export WEGENT_RS_BINARY_PATH="$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend"
           nohup backend-rs/scripts/start-hybrid-backend.sh \
             > backend/backend.log 2>&1 &
           echo $! > backend/backend.pid
@@ -1002,6 +1110,7 @@ jobs:
           WEGENT_E2E_EVENT_PROBE_DIR: ${{ matrix.shardIndex == 4 && format('{0}/.ci-artifacts/knowledge-event-probe', github.workspace) || '' }}
           KNOWLEDGE_RUNTIME_DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           KNOWLEDGE_RUNTIME_BACKEND_INTERNAL_URL: http://localhost:8000
+          KNOWLEDGE_RUNTIME_INDEX_CONCURRENCY: ${{ matrix.shardIndex == 4 && '4' || '2' }}
           LOG_FILE_ENABLED: "false"
         run: |
           nohup uv run --project knowledge_runtime --no-sync uvicorn knowledge_runtime.main:app \
@@ -1091,6 +1200,11 @@ jobs:
           EXECUTOR_READY_INTERVAL: "1"
           OTEL_ENABLED: "false"
         run: |
+          if [[ "${{ matrix.shardIndex }}" == 1 ]]; then
+            uv run --no-sync python -c 'import os, redis; redis.Redis.from_url(os.environ["REDIS_URL"]).execute_command("ACL", "SETUSER", "archive-e2e-manager", "reset", "on", "nopass", "~*", "&*", "+@all")'
+            export REDIS_URL=redis://archive-e2e-manager:unused@redis:6379/0
+            export EXECUTOR_IMAGE=wegent/e2e-workspace-executor:latest
+          fi
           manager_ip="$(hostname -i | awk '{print $1}')"
           export NETWORK="$(docker inspect "$(hostname)" --format '{{range $name, $network := .NetworkSettings.Networks}}{{$name}}{{end}}')"
           export TASK_API_DOMAIN="http://$manager_ip:8000"
@@ -1109,6 +1223,17 @@ jobs:
           cat workspace-manager.log
           exit 1
 
+      - name: Verify sandbox archive and cleanup across services
+        if: matrix.shardIndex == 1
+        working-directory: ./backend
+        env:
+          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
+          E2E_API_URL: http://localhost:8000
+          E2E_EXECUTOR_MANAGER_URL: http://localhost:8001
+          E2E_ARCHIVE_REDIS_USER: archive-e2e-manager
+          PYTHONPATH: ..:.
+        run: uv run --no-sync python -m tests.e2e.sandbox_archive_cleanup
+
       - name: Verify backend is running
         run: |
           curl -f http://localhost:8000/api/docs > /dev/null 2>&1 || (cat backend/backend.log && exit 1)
@@ -1119,7 +1244,14 @@ jobs:
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           PYTHONPATH: ..:.
-        run: uv run --no-sync python tests/e2e/docker_callback_lease.py
+        run: uv run --no-sync python ../executor_manager/e2e_tests/docker_callback_lease.py
+
+      - name: Verify expired Docker leases retain instance ownership
+        if: matrix.shardIndex == 1
+        working-directory: ./executor_manager
+        env:
+          PYTHONPATH: ..:.
+        run: uv run --no-sync python e2e_tests/docker_binding_ownership.py
 
       - name: Run DingTalk private-chat AI Card E2E
         if: matrix.shardIndex == 1
@@ -1168,7 +1300,7 @@ jobs:
             2>&1 | tee "$E2E_REPORT_DIR/system-mcp.log"
 
       - name: Run terminal handoff gateway E2E
-        if: matrix.shardIndex == 1
+        if: matrix.shardIndex == 8
         working-directory: ./backend
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1178,13 +1310,21 @@ jobs:
           DB_AUTO_MIGRATE: "false"
           E2E_API_URL: http://localhost:8000
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
-          E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/subscription-callback-gateway
+          E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/terminal-handoff-gateway
           PYTHONPATH: ..:.
         run: |
           set -o pipefail
           mkdir -p "$E2E_REPORT_DIR"
           uv run --no-sync python tests/e2e/terminal_handoff_gateway.py \
             2>&1 | tee "$E2E_REPORT_DIR/terminal-handoff.log"
+
+      - name: Upload terminal handoff gateway E2E report
+        if: always() && matrix.shardIndex == 8
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: terminal-handoff-gateway-e2e
+          path: .ci-artifacts/terminal-handoff-gateway/
+          retention-days: 14
 
       # Redis ACL fault injection must finish before shared Celery consumers start.
       - name: Start parallel Backend index worker
@@ -1199,6 +1339,7 @@ jobs:
           EMBEDDED_CELERY_ENABLED: "false"
           RAG_RUNTIME_MODE: remote
           KNOWLEDGE_RUNTIME_URL: http://localhost:8200
+          KNOWLEDGE_INDEX_BACKPRESSURE_RETRY_DELAY_SECONDS: ${{ matrix.shardIndex == 4 && '2' || '15' }}
           KNOWLEDGE_CONVERSION_ENABLED: "true"
           KNOWLEDGE_CONVERSION_FILE_TYPES: "pdf"
           CHUNK_STORAGE_ENABLED: "true"
@@ -1235,12 +1376,13 @@ jobs:
           MINERU_API_BASE_URL: http://localhost:9999/mineru
           MINERU_POLL_INTERVAL_SECONDS: "1"
           KNOWLEDGE_CONVERSION_QUEUE: knowledge_conversion
+          KNOWLEDGE_CONVERSION_LOCK_RETRY_DELAY_SECONDS: ${{ matrix.shardIndex == 4 && '1' || '30' }}
           LOG_FILE_ENABLED: "false"
         run: |
           nohup uv run --project knowledge_doc_converter --no-sync celery \
             -A knowledge_doc_converter.celery_app worker \
             --queues=knowledge_conversion \
-            --concurrency=1 \
+            --concurrency=${{ matrix.shardIndex == 4 && '2' || '1' }} \
             --loglevel=INFO > knowledge_doc_converter/ci.log 2>&1 &
           echo $! > knowledge_doc_converter/ci.pid
 
@@ -1313,6 +1455,7 @@ jobs:
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           REDIS_URL: redis://redis:6379/0
+          EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER: "X-Full-Forwarded-For"
           SECRET_KEY: test-secret-key-for-ci-testing
           ALGORITHM: HS256
           ENVIRONMENT: development
@@ -1381,7 +1524,7 @@ jobs:
           name: attachment-upload-replica-e2e
           path: .ci-artifacts/attachment-upload-replica/
       - name: Run subscription execution notification directives E2E
-        if: matrix.shardIndex == 1
+        if: matrix.subscriptionExecutionNotifications
         working-directory: ./backend
         env:
           DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
@@ -1391,7 +1534,7 @@ jobs:
           E2E_REPORT_DIR: ${{ github.workspace }}/.ci-artifacts/subscription-execution-notification-directives
           E2E_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           E2E_PYTHON_LOG: ${{ github.workspace }}/backend/backend.log
-          E2E_DEVICE_ID: e2e-platform-device-1
+          E2E_DEVICE_ID: e2e-platform-device-${{ matrix.shardIndex }}
           E2E_EXECUTOR_IMAGE: wegent/e2e-claudecode-executor:latest
           PYTHONPATH: ..:.
         run: |
@@ -1403,7 +1546,7 @@ jobs:
             2>&1 | tee "$E2E_REPORT_DIR/e2e.log"
 
       - name: Upload subscription execution notification directives E2E report
-        if: always() && matrix.shardIndex == 1
+        if: always() && matrix.subscriptionExecutionNotifications
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: subscription-execution-notification-directives-e2e
@@ -1427,6 +1570,7 @@ jobs:
           E2E_QDRANT_URL: http://qdrant:6333
           E2E_MILVUS_URL: http://milvus:19530
           E2E_KNOWLEDGE_RUNTIME_LOG: ../knowledge_runtime/ci.log
+          E2E_CONVERSION_RESULT_BACKEND: redis://redis:6379/1
           MOCK_MODEL_SERVER_URL: http://localhost:9999
           E2E_BOOTSTRAP_ADMIN_USER: admin
           E2E_DOCKER_NETWORK: ${{ job.container.network }}
@@ -1449,7 +1593,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # Run 41478921743: OAuth took 162s on the 862s shard 1; shard 2 took 545s.
+      # Run 46458639799: OAuth took 158s on the 675s shard 2; shard 5 took 340s.
       # Keep its HTTPS fixture, sole NET_ADMIN grant and report on the same runner.
       - name: Run DingTalk document protocol integration tests
         id: dingtalk_oauth_e2e
@@ -1521,6 +1665,7 @@ jobs:
         timeout-minutes: 15
         working-directory: ./frontend
         env:
+          DATABASE_URL: mysql+pymysql://root:test123@mysql:3306/wegent_test
           E2E_BASE_URL: http://localhost:3000
           E2E_API_URL: http://localhost:8000
           MOCK_MODEL_SERVER_URL: http://localhost:9999
@@ -1653,18 +1798,33 @@ jobs:
           retention-days: 7
 
   executor-e2e-tests:
-    name: Executor E2E Tests
+    name: Executor E2E Tests (${{ matrix.name }})
     permissions:
       actions: read
       contents: read
       packages: read
-    needs:
-      [
-        build-executor-e2e-runtime,
-        prepare-platform-e2e-image,
-      ]
+    needs: [build-executor-e2e-runtime, prepare-platform-e2e-image]
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: device
+            project: executor-device-chromium
+            name: device-conversations
+            spec: 'agent-conversation-regression\.spec\.ts$'
+            deviceChecks: false
+          - suite: device
+            project: executor-device-chromium
+            name: device-lifecycle
+            spec: '^(?!.*agent-conversation-regression\.spec\.ts$).*\.spec\.ts$'
+            deviceChecks: true
+          - suite: sandbox
+            project: executor-chromium
+            name: sandbox
+            spec: ''
+            deviceChecks: false
 
     services:
       mysql:
@@ -1877,29 +2037,6 @@ jobs:
           FRONTEND_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/restore-frontend-e2e-build.sh
 
-      - name: Download fork Executor E2E runtime
-        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          .github/scripts/download-actions-artifact.sh \
-            executor-e2e-runtime \
-            .ci-artifacts
-
-      - name: Restore fork Executor E2E runtime
-        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
-        run: .github/scripts/restore-executor-e2e-runtime.sh
-
-      - name: Verify Executor E2E image against the same-head binary manifest
-        env:
-          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          EXECUTOR_E2E_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.image }}
-          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
-        run: |
-          image="$EXECUTOR_E2E_IMAGE"
-          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then image=wegent/e2e-claudecode-executor:latest; fi
-          .github/scripts/verify-executor-e2e-image.sh "$image" "$EXECUTOR_E2E_IMAGE"
-
       - name: Run database migrations
         working-directory: ./backend
         env:
@@ -1927,11 +2064,43 @@ jobs:
           ACTIONS_ARTIFACT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ACTIONS_ARTIFACT_JOB: Build Backend Rust E2E Runtime
           GITHUB_TOKEN: ${{ github.token }}
+          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
         run: |
+          # The Backend and fork image artifacts have independent producers.
           .github/scripts/download-actions-artifact.sh \
             backend-rs-e2e-runtime \
-            .ci-artifacts
+            .ci-artifacts &
+          pids=("$!")
+          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then
+            for part in 0 1 2 3; do
+              ACTIONS_ARTIFACT_JOB= ACTIONS_ARTIFACT_HEAD_SHA= ACTIONS_ARTIFACT_WAIT_SECONDS=0 \
+                .github/scripts/download-actions-artifact.sh \
+                  "executor-e2e-runtime-part-$part" .ci-artifacts &
+              pids+=("$!")
+            done
+          fi
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=$?
+          done
+          if ((status != 0)); then exit "$status"; fi
           chmod 0755 .ci-artifacts/wegent-backend-rs
+
+      - name: Restore fork Executor E2E runtime
+        if: needs.build-executor-e2e-runtime.outputs.artifact == 'true'
+        run: |
+          node .github/scripts/wework-core-e2e-transport.mjs join .ci-artifacts/e2e-claudecode-executor-image.tar.zst
+          .github/scripts/restore-executor-e2e-runtime.sh
+
+      - name: Verify Executor E2E image against the same-head binary manifest
+        env:
+          RUNTIME_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXECUTOR_E2E_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.image }}
+          USE_EXECUTOR_ARTIFACT: ${{ needs.build-executor-e2e-runtime.outputs.artifact }}
+        run: |
+          image="$EXECUTOR_E2E_IMAGE"
+          if [[ "$USE_EXECUTOR_ARTIFACT" == "true" ]]; then image=wegent/e2e-claudecode-executor:latest; fi
+          .github/scripts/verify-executor-e2e-image.sh "$image" "$EXECUTOR_E2E_IMAGE"
 
       - name: Start backend server
         env:
@@ -2015,6 +2184,7 @@ jobs:
             executor/local-executor.pid
 
       - name: Start Claude Code Compaction Executor
+        if: matrix.suite == 'device'
         env:
           EXECUTOR_MODE: local
           WEGENT_BACKEND_URL: http://localhost:8000
@@ -2097,15 +2267,8 @@ jobs:
             && wait_for_url http://localhost:8191/health \
             || (cat backend/backend.log && cat backend/chat_shell.log && cat frontend/next-dev.log && cat frontend/mock-model-server.log && cat executor/local-executor.log && cat executor_manager/executor_manager.log && cat backend/executor-recovery.log && exit 1)
 
-      - name: Verify backend is running
-        run: |
-          curl -f http://localhost:8000/api/docs > /dev/null 2>&1 || (cat backend/backend.log && exit 1)
-
-      - name: Verify Chat Shell is running
-        run: |
-          curl -f http://localhost:8100/health > /dev/null 2>&1 || (cat backend/chat_shell.log && exit 1)
-
       - name: Run Executor Manager resilience E2E tests
+        if: matrix.deviceChecks
         working-directory: ./executor_manager
         env:
           E2E_REDIS_URL: redis://localhost:6379/15
@@ -2114,6 +2277,7 @@ jobs:
         run: uv run pytest e2e_tests/ --no-cov -v
 
       - name: Verify retired artifact revision against real MySQL
+        if: matrix.deviceChecks
         working-directory: ./backend
         env:
           WEGENT_MIGRATION_TEST_DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
@@ -2122,6 +2286,8 @@ jobs:
 
       - name: Run Executor E2E tests
         env:
+          E2E_EXECUTOR_PROJECT: ${{ matrix.project }}
+          E2E_EXECUTOR_SPEC_FILTER: ${{ matrix.spec }}
           DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
           PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
           E2E_BASE_URL: http://localhost:3000
@@ -2131,12 +2297,33 @@ jobs:
           E2E_LOCAL_CLAUDE_MODEL_SERVER_URL: http://localhost:9999
           E2E_CLAUDE_EXECUTOR_IMAGE: ${{ needs.build-executor-e2e-runtime.outputs.artifact == 'true' && 'wegent/e2e-claudecode-executor:latest' || needs.build-executor-e2e-runtime.outputs.image }}
           E2E_DEVICE_ID: e2e-claudecode-device
+          E2E_COMPACTION_DEVICE_ID: e2e-claudecode-compaction-device
+          E2E_DEVICE_BACKEND_URL: http://localhost:8000
           E2E_EXECUTOR_RECOVERY_URL: http://localhost:8191
           CI: true
         run: |
+          # Exercise the SDK against the same Manager and envd image while browser tests run.
+          sandbox_probe_pid=
+          if [[ "${{ matrix.suite }}" == sandbox ]]; then
+            (
+              cd backend
+              uv run --no-sync python -m tests.e2e.sandbox_command_deadline &&
+                uv run --no-sync python -m tests.e2e.sandbox_shared_skill
+            ) &
+            sandbox_probe_pid=$!
+          fi
+
           # Sandbox veth changes must not invalidate the browser's network stack.
           repository_name="${GITHUB_REPOSITORY##*/}"
           container_workspace="/__w/$repository_name/$repository_name"
+          # Browser fixtures use an isolated Python environment, sharing only
+          # the dependency cache populated by the runner's uv sync.
+          uv_cache_dir="$(uv cache dir)"
+          playwright_status=0
+          spec_arguments=()
+          if [[ -n "$E2E_EXECUTOR_SPEC_FILTER" ]]; then
+            spec_arguments+=("$E2E_EXECUTOR_SPEC_FILTER")
+          fi
           docker run --rm \
             --network bridge \
             --add-host wegent-e2e-runner:host-gateway \
@@ -2144,6 +2331,9 @@ jobs:
             --ipc host \
             --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             --volume "$GITHUB_WORKSPACE:$container_workspace" \
+            --volume "$uv_cache_dir:/opt/e2e-uv-cache" \
+            --env UV_CACHE_DIR=/opt/e2e-uv-cache \
+            --env UV_LINK_MODE=copy \
             --workdir "$container_workspace/frontend" \
             --env E2E_INTERNAL_SERVICE_TOKEN \
             --env INTERNAL_SERVICE_TOKEN \
@@ -2156,6 +2346,7 @@ jobs:
             --env E2E_BASE_URL \
             --env E2E_API_URL \
             --env E2E_USE_ISOLATED_USERS \
+            --env E2E_EXECUTOR_PROJECT \
             --env MOCK_MODEL_SERVER_URL \
             --env E2E_CLAUDE_MODEL_SERVER_URL \
             --env E2E_CODEX_MODEL_SERVER_URL \
@@ -2163,15 +2354,24 @@ jobs:
             --env E2E_CLAUDE_EXECUTOR_IMAGE \
             --env DATABASE_URL \
             --env E2E_DEVICE_ID \
+            --env E2E_COMPACTION_DEVICE_ID \
+            --env E2E_DEVICE_BACKEND_URL \
             --env E2E_EXECUTOR_RECOVERY_URL \
             --env E2E_EXECUTOR_RECOVERY_GATEWAY_LOG="$container_workspace/logs/backend/rust/info.log" \
             --env GITHUB_RUN_ID \
             --env GITHUB_RUN_ATTEMPT \
             --env CI \
             "$PLATFORM_E2E_IMAGE" \
-            node ./node_modules/@playwright/test/cli.js test --project=executor-chromium
+            node ./node_modules/@playwright/test/cli.js test --project="$E2E_EXECUTOR_PROJECT" "${spec_arguments[@]}" || playwright_status=$?
+
+          sandbox_probe_status=0
+          if [[ -n "$sandbox_probe_pid" ]]; then
+            wait "$sandbox_probe_pid" || sandbox_probe_status=$?
+          fi
+          [[ "$playwright_status" == 0 && "$sandbox_probe_status" == 0 ]]
 
       - name: Run Responses device cancellation E2E
+        if: matrix.deviceChecks
         working-directory: ./backend
         env:
           E2E_API_URL: http://127.0.0.1:8000
@@ -2180,9 +2380,22 @@ jobs:
           REDIS_URL: redis://127.0.0.1:6379/0
         run: uv run --no-sync python -m tests.e2e.responses_device_cancel
 
+      - name: Run cloud model gateway Goal recovery E2E
+        if: matrix.deviceChecks
+        working-directory: ./backend
+        env:
+          E2E_API_URL: http://127.0.0.1:8000
+          E2E_MODEL_URL: http://127.0.0.1:9999
+          E2E_EXECUTOR_BINARY: ${{ github.workspace }}/executor/target/release/wegent-executor
+          CODEX_BINARY_PATH: ${{ github.workspace }}/wework/resources/binaries/codex/x86_64-unknown-linux-gnu/vendor/x86_64-unknown-linux-musl/bin/codex
+          SECRET_KEY: test-secret-key-for-ci-testing
+          ALGORITHM: HS256
+        run: uv run --no-sync python -m tests.e2e.cloud_gateway_goal_recovery
+
       # Keep normal executor coverage on production thresholds. Replace only the
       # Backend after that suite, retaining its binaries, ports and dependencies.
       - name: Restart Backend for stalled Chat SSE regression
+        if: matrix.suite == 'sandbox'
         env:
           DATABASE_URL: mysql+pymysql://root:test123@localhost:3306/wegent_test
           RS_DATABASE_URL_COLLATION: utf8mb4_0900_ai_ci
@@ -2231,6 +2444,7 @@ jobs:
           exit 1
 
       - name: Run stalled Chat SSE regression
+        if: matrix.suite == 'sandbox'
         env:
           PLATFORM_E2E_IMAGE: ${{ needs.prepare-platform-e2e-image.outputs.image }}
           E2E_BASE_URL: http://localhost:3000
@@ -2346,12 +2560,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: blob-report-executor
+          name: blob-report-executor-${{ matrix.name }}
           path: frontend/blob-report/
           retention-days: 14
 
       - name: Upload stalled Chat SSE test results
-        if: always()
+        if: always() && matrix.suite == 'sandbox'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: blob-report-executor-stalled
@@ -2362,7 +2576,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: playwright-traces-executor
+          name: playwright-traces-executor-${{ matrix.name }}
           path: |
             frontend/test-results/
             frontend/test-results-stalled/
@@ -2372,7 +2586,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: backend-logs-executor
+          name: backend-logs-executor-${{ matrix.name }}
           path: |
             backend/backend.log
             backend/executor-recovery.log
@@ -2404,12 +2618,13 @@ jobs:
     steps:
       - name: Check Platform E2E results
         env:
-          RUN_E2E: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && needs.changes.outputs.platform_e2e == 'true') }}
+          RUN_E2E: ${{ needs.changes.outputs.platform_e2e == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           FRONTEND_BUILD_RESULT: ${{ needs.build-frontend-e2e.result }}
+          RUN_EXECUTOR_BUILD: ${{ (needs.changes.outputs.platform_e2e == 'true' || ((github.event_name == 'merge_group' && needs.changes.outputs.wework_desktop_e2e == 'true' || github.event_name == 'pull_request' && needs.changes.outputs.wework_desktop_e2e == 'true' && github.event.pull_request.head.repo.full_name != github.repository))) && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
           EXECUTOR_BUILD_RESULT: ${{ needs.build-executor-e2e-runtime.result }}
           RUN_DELIVERY: ${{ needs.changes.outputs.backend_delivery_image == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
-          RUN_BACKEND_RUNTIME: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (needs.changes.outputs.platform_e2e == 'true' || needs.changes.outputs.wework_desktop_e2e == 'true')) }}
+          RUN_BACKEND_RUNTIME: ${{ (needs.changes.outputs.platform_e2e == 'true' || needs.changes.outputs.wework_desktop_e2e == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
           BACKEND_BUILD_RESULT: ${{ needs.build-backend-rs-e2e-runtime.result }}
           DELIVERY_BUILD_RESULT: ${{ needs.verify-backend-delivery-image.result }}
           PLATFORM_E2E_RESULT: ${{ needs.e2e-tests.result }}
@@ -2437,12 +2652,15 @@ jobs:
             assert_success "$BACKEND_BUILD_RESULT" "Backend Rust E2E runtime"
           fi
 
+          if [[ "$RUN_EXECUTOR_BUILD" == "true" ]]; then
+            assert_success "$EXECUTOR_BUILD_RESULT" "Executor E2E build"
+          fi
+
           if [[ "$RUN_E2E" != "true" ]]; then
-            echo "Platform E2E is not required for this pull request"
+            echo "Platform E2E is not required for this event"
             exit 0
           fi
 
           assert_success "$FRONTEND_BUILD_RESULT" "Frontend E2E build"
-          assert_success "$EXECUTOR_BUILD_RESULT" "Executor E2E build"
           assert_success "$PLATFORM_E2E_RESULT" "Platform E2E"
           assert_success "$EXECUTOR_E2E_RESULT" "Executor E2E"

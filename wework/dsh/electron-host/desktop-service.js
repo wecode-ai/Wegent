@@ -61,6 +61,10 @@ export function createWeworkDesktopService(client) {
       getState: () => invoke('rendererHealth.getState'),
     }),
     runtime: Object.freeze({
+      approveTemporaryConnection: (source, scope, account) =>
+        invoke('runtime.approveTemporaryConnection', { source, scope, account }),
+      temporaryConnectionApproval: (action, scope, sha256, account) =>
+        invoke('runtime.temporaryConnectionApproval', { action, scope, sha256, account }),
       restartCoreDsh: () => invoke('runtime.restartCoreDsh'),
     }),
     weworkSync: Object.freeze({

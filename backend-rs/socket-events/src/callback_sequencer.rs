@@ -138,6 +138,14 @@ impl InFlightRegistry {
 
 type SeriesSenders = Arc<Mutex<HashMap<SeriesKey, mpsc::UnboundedSender<SequencedCallback>>>>;
 
+/// Whether a Runtime call verifies a remote role request on its source device.
+///
+/// Verification must return independently: a start can wait on reverse
+/// verification while the same device handles another start.
+pub fn is_role_verification_method(method: &str) -> bool {
+    method == "runtime.stand_in.role_task.verify"
+}
+
 /// One process-owned sequencer shared by every RPC worker.
 pub struct CallbackSequencer {
     series: SeriesSenders,

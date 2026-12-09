@@ -6,7 +6,7 @@ const MAX_EVENTS = 20_000
 
 type Target = Pick<
   WebContents,
-  'id' | 'debugger' | 'isDestroyed' | 'getURL' | 'getTitle' | 'getType' | 'emit'
+  'id' | 'debugger' | 'isDestroyed' | 'getURL' | 'getTitle' | 'getOSProcessId' | 'getType' | 'emit'
 >
 interface ProtocolEvent {
   sequence: number
@@ -38,6 +38,7 @@ export class VerificationDevtools {
         .filter(target => !target.isDestroyed())
         .map(target => ({
           id: target.id,
+          pid: target.getOSProcessId(),
           type: target.getType(),
           title: target.getTitle(),
           url: target.getURL(),

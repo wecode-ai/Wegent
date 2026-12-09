@@ -80,6 +80,7 @@ export interface LocalExecutorBackendConnection {
   authToken: string
   runtimeAuthToken?: string | null
   authenticatedUserId?: number
+  authenticatedUserName?: string
   deviceType: 'app' | 'remote'
 }
 
@@ -119,7 +120,9 @@ const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
 const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
-let bundledPluginRetryListener: UnlistenFn | null = null
+const bundledPluginInitialRetryMs = 2_000
+const bundledPluginMaxRetryMs = 30_000
+let bundledPluginRetryMs = bundledPluginInitialRetryMs
 let bundledPluginRetryTimer: ReturnType<typeof setTimeout> | null = null
 let bundledPluginUpdateEpoch = 0
 export const BUNDLED_PLUGIN_UPDATED_EVENT = 'wework:local-plugin-skills-changed'
@@ -199,16 +202,15 @@ async function synchronizeBundledPlugin(
     })
     .finally(() => {
       if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
+      if (
+        !bundledPluginUpdateTasks.size &&
+        ![...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
+      ) {
+        bundledPluginRetryMs = bundledPluginInitialRetryMs
+      }
     })
   bundledPluginUpdateTasks.set(name, task)
   return task
-}
-
-function watchDeferredBundledPlugins(): void {
-  if (bundledPluginRetryListener) return
-  bundledPluginRetryListener = subscribeDshExecutorEvents(event => {
-    if (event.event === 'runtime.work.changed') scheduleDeferredBundledPlugins()
-  })
 }
 
 function scheduleDeferredBundledPlugins(): void {
@@ -221,6 +223,7 @@ function scheduleDeferredBundledPlugins(): void {
     bundledPluginRetryTimer = null
     const marketplace = initializedBundledPluginMarketplace
     if (!marketplace) return
+    bundledPluginRetryMs = Math.min(bundledPluginRetryMs * 2, bundledPluginMaxRetryMs)
     for (const [name, state] of bundledPluginUpdates) {
       if (state.status === 'deferred') {
         void synchronizeBundledPlugin(name, marketplace).catch(error =>
@@ -228,7 +231,7 @@ function scheduleDeferredBundledPlugins(): void {
         )
       }
     }
-  }, 2_000)
+  }, bundledPluginRetryMs)
 }
 let nextLocalExecutorRequestFailure: {
   method: string
@@ -359,17 +362,18 @@ function bundledMarketplaceManifestPath(path: string): string {
 }
 
 async function installBundledMarketplaceDefaults(
-  marketplace: BundledPluginMarketplace
+  marketplace: BundledPluginMarketplace,
+  epoch: number
 ): Promise<void> {
-  const defaultPluginNames = marketplace.defaultPluginNames ?? []
-  if (defaultPluginNames.length === 0) return
-  watchDeferredBundledPlugins()
-  const results = await Promise.allSettled(
-    defaultPluginNames.map(name => synchronizeBundledPlugin(name, marketplace))
-  )
-  const failure = results.find(result => result.status === 'rejected')
-  if (failure?.status === 'rejected')
-    console.warn('[local-ipc] bundled plugin update failed', failure.reason)
+  // Keep the other background transport lane available for workbench reads.
+  for (const name of marketplace.defaultPluginNames ?? []) {
+    if (epoch !== bundledPluginUpdateEpoch) return
+    try {
+      await synchronizeBundledPlugin(name, marketplace)
+    } catch (error) {
+      console.warn('[local-ipc] bundled plugin update failed', error)
+    }
+  }
 }
 
 async function reconcileBundledPluginMarketplace(
@@ -382,6 +386,7 @@ async function reconcileBundledPluginMarketplace(
     marketplace.contentHash,
   ].join(':')
   if (reconciledBundledPluginMarketplaceKey === reconciliationKey) return
+  const epoch = bundledPluginUpdateEpoch
   const reconciled = await requestLocalExecutor<{ marketplaceName: string; action: string }>(
     'runtime.codex.plugin.reconcile_bundled_marketplace',
     {
@@ -389,12 +394,13 @@ async function reconcileBundledPluginMarketplace(
       source: marketplace.path,
     }
   )
+  if (epoch !== bundledPluginUpdateEpoch) return
   if (reconciled.marketplaceName !== marketplace.id) {
     throw new Error(
       `Bundled plugin marketplace resolved to ${reconciled.marketplaceName || 'an unknown name'}`
     )
   }
-  void installBundledMarketplaceDefaults(marketplace).catch(error => {
+  void installBundledMarketplaceDefaults(marketplace, epoch).catch(error => {
     console.warn('[local-ipc] bundled plugin updates failed', error)
   })
   reconciledBundledPluginMarketplaceKey = reconciliationKey
@@ -449,7 +455,7 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
     )
   }
   const current = bundledPluginUpdates.get(normalizedPluginName)?.status
-  if (current !== 'ready' && current !== 'deferred') {
+  if (current !== 'ready') {
     await synchronizeBundledPlugin(normalizedPluginName, marketplace)
   }
   if (pausedBundledPluginUpdates.has(normalizedPluginName)) {
@@ -475,6 +481,14 @@ export function getKnownLocalExecutorDeviceId(): string | null {
   return (
     initializedLocalExecutorStatus?.deviceId?.trim() ||
     availableLocalExecutorStatus?.deviceId?.trim() ||
+    null
+  )
+}
+
+export function getKnownLocalExecutorRuntimeInstanceId(): string | null {
+  return (
+    initializedLocalExecutorStatus?.runtimeInstanceId ||
+    availableLocalExecutorStatus?.runtimeInstanceId ||
     null
   )
 }
@@ -602,6 +616,14 @@ function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalExecutorS
   return ensureLocalExecutorConfiguredPromise
 }
 
+/** Re-push runtime configuration after the Executor restarts in place with the same identity. */
+export function reconfigureLocalExecutor(): Promise<LocalExecutorStatus> {
+  ensureLocalExecutorConfiguredPromise = null
+  initializedLocalExecutorStatus = null
+  ensureLocalExecutorStartedPromise = null
+  return ensureLocalExecutorConfigured()
+}
+
 export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
   if (initializedLocalExecutorStatus && isExecutorHealthy(initializedLocalExecutorStatus)) {
     return Promise.resolve(initializedLocalExecutorStatus)
@@ -645,8 +667,7 @@ export function resetLocalExecutorStateForTests(): void {
   backendConnectionWrite = Promise.resolve()
   localExecutorIdentityEpoch += 1
   bundledPluginUpdateEpoch += 1
-  bundledPluginRetryListener?.()
-  bundledPluginRetryListener = null
+  bundledPluginRetryMs = bundledPluginInitialRetryMs
   if (bundledPluginRetryTimer) clearTimeout(bundledPluginRetryTimer)
   bundledPluginRetryTimer = null
   bundledPluginUpdates.clear()
@@ -718,6 +739,9 @@ export function connectLocalExecutorToBackend(
     ...(connection.authenticatedUserId === undefined
       ? {}
       : { authenticated_user_id: connection.authenticatedUserId }),
+    ...(connection.authenticatedUserName
+      ? { authenticated_user_name: connection.authenticatedUserName }
+      : {}),
     device_type: connection.deviceType,
   })
 }

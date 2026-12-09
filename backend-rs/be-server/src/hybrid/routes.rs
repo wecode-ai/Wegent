@@ -72,6 +72,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
+    fn plugin_sync_device_selects_the_registered_post_handler() {
+        const PATH: &str = "/api/plugins/installed/sync-device";
+        const POST: u16 = 1 << 5;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let table = load(&path).expect("route table loads");
+        assert!(table.matches(&Method::POST, PATH));
+        assert!(!table.matches(&Method::GET, PATH));
+        assert!(!table.matches(&Method::POST, "/api/plugins/installed/71/sync-device"));
+        assert_eq!(
+            wegent_plugin_runtime::registered_routes()
+                .into_iter()
+                .filter(|(path, methods)| *path == PATH && methods & POST != 0)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn workspace_list_route_table_selects_the_registered_get_handler() {
         const PATH: &str = "/api/v1/workspaces";
         const GET: u16 = 1 << 1;
@@ -434,16 +452,22 @@ mod tests {
 
         assert!(table.matches(&Method::POST, "/api/v1/responses"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/"));
-        // `/socket.io/` is now Rust-owned for both transports; the collection
-        // path without the trailing slash stays on the Python fallback.
-        assert!(!table.matches(&Method::GET, "/socket.io"));
-        assert!(!table.matches(&Method::POST, "/socket.io"));
-        assert!(table.matches(&Method::GET, "/socket.io/"));
-        assert!(table.matches(&Method::POST, "/socket.io/"));
         assert!(!table.matches(&Method::POST, "/api/v1/responses/resp_123/cancel"));
         assert!(table.matches(&Method::GET, "/api/v1/responses/resp_123"));
         assert!(table.matches(&Method::DELETE, "/api/v1/responses/resp_123"));
         assert!(table.matches(&Method::POST, "/api/internal/callback"));
+    }
+
+    #[test]
+    fn socketio_path_aliases_select_the_same_rust_service() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let table = load(&path).unwrap();
+        for method in [Method::GET, Method::POST] {
+            assert!(table.matches(&method, "/socket.io"));
+            assert!(table.matches(&method, "/socket.io/"));
+            assert!(!table.matches(&method, "/socket.io-other"));
+            assert!(!table.matches(&method, "/socket.io/child"));
+        }
     }
 
     /// The doubled-prefix skills download cutover must keep its Rust handler

@@ -1,7 +1,11 @@
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import { roleIncludesProject, type PersonalStandInSettings } from '@/api/personalStandIn'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
-import { standInOrigin, standInState } from '@/features/notifications/standInNotifications'
+import {
+  standInIndependentIssueOrigin,
+  standInOrigin,
+  standInState,
+} from '@/features/notifications/standInNotifications'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
@@ -19,11 +23,13 @@ import {
   Settings,
 } from 'lucide-react'
 import { useState } from 'react'
+import { resolveAssistantExecutionDevice } from './personalAssistantDeviceSettings'
 import { StandInConversation } from './StandInConversation'
 import { StandInHomeSetupPrompt } from './StandInHomeSetup'
 import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
 import { useStandInInbox } from './useStandInInbox'
 import type { PersonalHomeCollaborationWork } from './WeworkPersonalHome'
+import type { PersonalAssistantAccount } from '@/api/personalAssistantAccount'
 
 type Props = {
   services: WorkbenchServices
@@ -32,6 +38,8 @@ type Props = {
   localDeviceId: string
   active: boolean
   settings: PersonalStandInSettings
+  account?: PersonalAssistantAccount
+  isKnownAssistantDevice?: (id: string) => boolean
   projects: CollaborationProject[]
   collaborationWork?: PersonalHomeCollaborationWork
   onOpenTask?(address: RuntimeTaskAddress): Promise<void> | void
@@ -40,6 +48,11 @@ type Props = {
 /** Share the personal assistant identity while keeping collaboration history separate. */
 export function StandInHomeWorkspace(props: Props) {
   const { services, userId, deviceId, active, settings, projects } = props
+  const definition = props.account?.definitions.find(item => item.roleId === '@primary')
+  const configured = definition?.bot.spec?.execution_policy?.environment_id
+  const conversationDevice = props.isKnownAssistantDevice
+    ? resolveAssistantExecutionDevice(configured, undefined, deviceId, props.isKnownAssistantDevice)
+    : (configured ?? deviceId)
   const { t } = useTranslation('common')
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const [view, setView] = useState('conversation')
@@ -54,6 +67,8 @@ export function StandInHomeWorkspace(props: Props) {
   >([])
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, projects)
     .filter(item => {
+      const independent = standInIndependentIssueOrigin(item)
+      if (independent) return independent.userId === userId && item.address.deviceId === deviceId
       const origin = standInOrigin(item)
       return (
         origin &&
@@ -70,19 +85,20 @@ export function StandInHomeWorkspace(props: Props) {
   const connected = [settings.primary, ...settings.roles].some(
     identity =>
       identity?.enabled &&
-      identity.collaboration &&
-      projects.some(project =>
-        roleIncludesProject(
-          { collaboration: identity.collaboration! },
-          { id: project.id, store: project.project_store === 'local' ? 'local' : 'cloud' }
-        )
-      )
+      identity.collaboration?.enabled &&
+      (identity.collaboration.includeIndependentIssues ||
+        projects.some(project =>
+          roleIncludesProject(
+            { collaboration: identity.collaboration! },
+            { id: project.id, store: project.project_store === 'local' ? 'local' : 'cloud' }
+          )
+        ))
   )
   const roleIds = [...new Set(items.map(item => standInWorkRole(item)!))]
   const runningCount = items.filter(item => standInState(item).status === 'running').length
   const pendingCount = props.collaborationWork?.pendingIssues.length ?? 0
   const roleName = (id: string) =>
-    id === '@primary' || id === 'default'
+    id === '@primary'
       ? t('personalHome.assistantRole')
       : settings.roles.find(role => role.id === id)?.name || t('personalHome.otherRole')
   const openTask = (address: RuntimeTaskAddress, title: string) => {
@@ -163,8 +179,9 @@ export function StandInHomeWorkspace(props: Props) {
               api={services.standInApi}
               services={services}
               userId={userId}
-              deviceId={deviceId}
-              settings={settings.primary}
+              deviceId={conversationDevice}
+              settings={conversationDevice === deviceId ? settings.primary : undefined}
+              definition={definition}
               scope="collaboration"
               active={active && view === 'conversation'}
               onOpenTask={props.onOpenTask}
@@ -258,6 +275,9 @@ export function StandInHomeWorkspace(props: Props) {
                     </h4>
                     {grouped.map(item => {
                       const taskState = standInState(item).status
+                      const sourceName = standInIndependentIssueOrigin(item)
+                        ? t('independentIssues.independent')
+                        : item.projectName
                       const Icon =
                         taskState === 'completed'
                           ? CheckCircle2
@@ -291,10 +311,10 @@ export function StandInHomeWorkspace(props: Props) {
                             <span className="block truncate font-medium">{item.task.title}</span>
                             <span className="mt-1 flex min-w-0 items-center gap-1.5 text-xs text-text-secondary">
                               <span className="shrink-0">{status}</span>
-                              {item.projectName && (
+                              {sourceName && (
                                 <>
                                   <span aria-hidden="true">·</span>
-                                  <span className="truncate">{item.projectName}</span>
+                                  <span className="truncate">{sourceName}</span>
                                 </>
                               )}
                             </span>

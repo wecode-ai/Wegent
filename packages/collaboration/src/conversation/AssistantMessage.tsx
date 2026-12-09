@@ -4,7 +4,9 @@ import type {
   RequestUserInputResponse,
   TurnFileChangesSummary,
 } from '@wegent/chat-core/runtime'
+import { recordComponentRenderDiagnostic } from './conversationDiagnostics'
 import type {
+  ProcessingBlock,
   RuntimeConversationTurn,
   SubagentBlock,
   WorkbenchMessage,
@@ -15,6 +17,7 @@ import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { AttachmentImageServices } from '../issue-detail/AttachmentImageView'
 import { AssistantMarkdown, type AssistantMarkdownProps } from '../markdown/AssistantMarkdown'
 import { Button as ControlButton } from '../markdown/Button'
+import { MarkdownOutputActionContext, useMarkdownServices } from '../markdown/MarkdownServices'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { AssistantErrorCard } from './AssistantErrorCard'
 import type { AssistantPlanOpenRequest } from './AssistantPlanCard'
@@ -22,15 +25,16 @@ import { AssistantThinkingIndicator } from './AssistantThinkingIndicator'
 import { CodexMemoryCitations, CodexReferenceList } from './CodexTurnArtifacts'
 import { useConversationTranslation } from './ConversationTranslation'
 import { FileChangesCard } from './FileChangesCard'
-import { GeneratedImageGallery, getGeneratedImages } from './GeneratedImageGallery'
+import { GeneratedImageGallery } from './GeneratedImageGallery'
+import { prepareToolImageGallery, projectAssistantMarkdownImages } from './assistantImageGallery'
 import { MessageHoverActions } from './MessageHoverActions'
 import { ProcessingDurationLabel } from './ProcessingDurationLabel'
 import { useToolInteractionServices } from './ToolInteractionServices'
 import {
   getAssistantRenderProjection,
   getMessageDisplayStateKey,
+  getLastAssistantTextItemId,
   getMessageTimestampMs,
-  getProcessingPhase,
   getProcessingSummaryStartMs,
   getStoppedElapsedDuration,
   getWebSearchToolBlocks,
@@ -39,6 +43,7 @@ import {
   isCancelledAssistantMessage,
   shouldShowAssistantThinkingIndicator,
   splitProcessingBlocks,
+  type RuntimeDisplaySegment,
 } from './assistantMessagePresentation'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import { WebSearchSourcesChip } from './blocks/WebSearchSources'
@@ -52,40 +57,15 @@ import {
 import { getWebSearchSourceItems } from './blocks/webSearchActivity'
 import { getAssistantReferences } from './codexReferences'
 
-export function AssistantMessage({
-  imageServices,
-  renderVisualization,
-  assistantMessageStyle = 'plain',
-  showProcessingStatus = true,
-  message,
-  runtimeTurn,
-  conversationKey,
-  isActiveTurn = false,
-  isHistoricalTurn = false,
-  forceExpanded = false,
-  devices,
-  onRetryFailedMessage,
-  onSwitchModelForFailedMessage,
-  onLoadFileChangesDiff,
-  onRevertFileChanges,
-  onOpenFileChangesReview,
-  fileChangesDiffPreviewDisabledSubtaskId,
-  onOpenWorkspaceFile,
-  onRequestUserInputSubmit,
-  onRequestUserInputIgnore,
-  onOpenAssistantPlan,
-  onOpenSubagent,
-  hideRequestUserInputBlocks,
-  hiddenRequestUserInputIds,
-  onFork,
-}: {
+export type RenderMessageVisualization = (
+  part: Parameters<NonNullable<AssistantMarkdownProps['renderVisualization']>>[0],
+  fileChanges: TurnFileChangesSummary | undefined
+) => ReactNode
+
+interface AssistantMessageProps {
   imageServices: AttachmentImageServices<Attachment>
-  assistantMessageStyle?: 'plain' | 'bubble'
   showProcessingStatus?: boolean
-  renderVisualization?: (
-    part: { file: string; mode?: 'wide'; title?: string },
-    message: WorkbenchMessage
-  ) => ReactNode
+  renderVisualization?: RenderMessageVisualization
   message: WorkbenchMessage
   runtimeTurn?: RuntimeConversationTurn
   conversationKey?: string | number | null
@@ -93,6 +73,7 @@ export function AssistantMessage({
   isHistoricalTurn?: boolean
   forceExpanded?: boolean
   devices: Array<{ device_id: string; status: string }>
+  onContinueInNewConversation?: () => void
   onRetryFailedMessage?: (message: WorkbenchMessage) => void
   onSwitchModelForFailedMessage?: (message: WorkbenchMessage) => void
   onLoadFileChangesDiff?: (
@@ -119,30 +100,154 @@ export function AssistantMessage({
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
   onFork?: () => Promise<void> | void
+}
+
+const splitDisplayBlocks = new WeakMap<
+  ProcessingBlock[],
+  ReturnType<typeof splitProcessingBlocks>
+>()
+
+function splitDisplayProcessingBlocks(blocks: ProcessingBlock[]) {
+  const cached = splitDisplayBlocks.get(blocks)
+  if (cached) return cached
+  // These view-owned arrays and their canonical blocks are immutable between updates.
+  const segments = splitProcessingBlocks(blocks)
+  splitDisplayBlocks.set(blocks, segments)
+  return segments
+}
+
+function retainProcessingSegments(
+  next: RuntimeDisplaySegment[],
+  previous: RuntimeDisplaySegment[]
+): RuntimeDisplaySegment[] {
+  const previousById = new Map(
+    previous.flatMap(segment =>
+      segment.kind === 'processing' ? [[segment.id, segment] as const] : []
+    )
+  )
+  return next.map(segment => {
+    if (segment.kind !== 'processing') return segment
+    const prior = previousById.get(segment.id)
+    return prior &&
+      prior.blocks.length === segment.blocks.length &&
+      prior.blocks.every((block, index) => block === segment.blocks[index])
+      ? prior
+      : segment
+  })
+}
+
+function projectProcessingSegments(
+  blocks: ProcessingBlock[],
+  previous: ReturnType<typeof splitProcessingBlocks> = []
+): ReturnType<typeof splitProcessingBlocks> {
+  const segments = splitDisplayProcessingBlocks(blocks)
+  if (!previous.length || segments === previous) return segments
+  const previousByBlock = new Map(previous.map(segment => [segment.blocks[0]?.id, segment]))
+  return segments.map(segment => {
+    const prior = previousByBlock.get(segment.blocks[0]?.id)
+    return prior?.kind === segment.kind &&
+      prior.blocks.length === segment.blocks.length &&
+      prior.blocks.every((block, index) => block === segment.blocks[index])
+      ? prior
+      : segment
+  })
+}
+
+export function AssistantMessage(props: AssistantMessageProps) {
+  recordComponentRenderDiagnostic('assistant-message')
+  const { message } = props
+  const [projected, setProjected] = useState(() => {
+    const result = getAssistantRenderProjection(message)
+    return {
+      message,
+      result,
+      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
+    }
+  })
+  // Reasoning is rendered separately. Keep the tool and prose projections
+  // stable when the only thing that changed was the current reasoning text.
+  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
+    const result = getAssistantRenderProjection(message, false, projected.result)
+    setProjected({
+      message,
+      processingSegments: result.interleaved
+        ? []
+        : !projected.result.interleaved && result.blocks === projected.result.blocks
+          ? projected.processingSegments
+          : projectProcessingSegments(result.blocks, projected.processingSegments),
+      result: result.interleaved
+        ? {
+            ...result,
+            segments: retainProcessingSegments(result.segments, projected.result.segments),
+          }
+        : result,
+    })
+    // React retries this render before committing the updated projection.
+    return null
+  }
+  const thinkingContent =
+    !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
+      ? getRuntimeMessageActiveThinking(message)
+      : ''
+  return (
+    <AssistantMessageContent
+      {...props}
+      renderProjection={projected.result}
+      processingSegments={projected.processingSegments}
+      thinkingContent={thinkingContent}
+    />
+  )
+}
+
+function AssistantMessageContent({
+  imageServices,
+  renderVisualization,
+  showProcessingStatus = true,
+  message,
+  runtimeTurn,
+  conversationKey,
+  isActiveTurn = false,
+  isHistoricalTurn = false,
+  forceExpanded = false,
+  devices,
+  onContinueInNewConversation,
+  onRetryFailedMessage,
+  onSwitchModelForFailedMessage,
+  onLoadFileChangesDiff,
+  onRevertFileChanges,
+  onOpenFileChangesReview,
+  fileChangesDiffPreviewDisabledSubtaskId,
+  onOpenWorkspaceFile,
+  onRequestUserInputSubmit,
+  onRequestUserInputIgnore,
+  onOpenAssistantPlan,
+  onOpenSubagent,
+  hideRequestUserInputBlocks,
+  hiddenRequestUserInputIds,
+  onFork,
+  renderProjection,
+  processingSegments,
+  thinkingContent,
+}: AssistantMessageProps & {
+  renderProjection: ReturnType<typeof getAssistantRenderProjection>
+  processingSegments: ReturnType<typeof splitProcessingBlocks>
+  thinkingContent: string
 }) {
   const { t } = useConversationTranslation()
   const interactions = useToolInteractionServices()
+  const markdownServices = useMarkdownServices()
   const isCancelled = isCancelledAssistantMessage(message)
   const stoppedElapsedDuration =
     showProcessingStatus && isCancelled && message.stoppedNotice !== false
       ? getStoppedElapsedDuration(message, runtimeTurn)
       : null
   const shouldShowStoppedNotice = isCancelled && message.stoppedNotice !== false
-  const [projected, setProjected] = useState(() => ({
-    message,
-    result: getAssistantRenderProjection(message),
-  }))
-  let renderProjection = projected.result
-  // Reasoning is rendered separately. Keep the tool and prose projections
-  // stable when the only thing that changed was the current reasoning text.
-  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    renderProjection = getAssistantRenderProjection(message)
-    setProjected({ message, result: renderProjection })
-  }
   const {
     content: visibleContent,
     hidden: shouldHideContent,
     blocks: displayBlocks,
+    interleaved: hasProcessingAfterContent,
+    segments: orderedRuntimeSegments,
   } = renderProjection
   const hiddenErrorContent =
     message.status === 'failed' && shouldHideContent ? message.content.trim() : undefined
@@ -150,13 +255,15 @@ export function AssistantMessage({
     () => getFileEditDurationsBySourceBlock(displayBlocks),
     [displayBlocks]
   )
-  const processingSegments = useMemo(() => splitProcessingBlocks(displayBlocks), [displayBlocks])
+  const lastIndex = processingSegments.length - 1
+  const endsWithTool = processingSegments[lastIndex]?.kind === 'tool'
+  const lastToolSegment = endsWithTool ? lastIndex : lastIndex - 1
+  const lastNarrativeSegment = endsWithTool ? lastIndex - 1 : lastIndex
   const hasBlocks = displayBlocks.length > 0
   const hasProcessingActivity =
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const activeThinkingContent = isStreaming ? getRuntimeMessageActiveThinking(message) : ''
   const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
@@ -177,13 +284,11 @@ export function AssistantMessage({
   const hasPlanResponse = displayBlocks.some(
     block => block.type === 'plan' && Boolean(block.content.trim())
   )
-  const orderedRuntimeSegments = renderProjection.segments
-  const hasProcessingAfterContent = renderProjection.interleaved
   const orderedProcessingSegments = useMemo(
     () =>
       hasProcessingAfterContent
         ? orderedRuntimeSegments.map(segment =>
-            segment.kind === 'content' ? [] : splitProcessingBlocks(segment.blocks)
+            segment.kind === 'content' ? [] : splitDisplayProcessingBlocks(segment.blocks)
           )
         : [],
     [hasProcessingAfterContent, orderedRuntimeSegments]
@@ -216,66 +321,118 @@ export function AssistantMessage({
     }
     setFinalProcessingExpanded(true)
   }
-  const shouldShowThinking = shouldShowAssistantThinkingIndicator({
-    isStreaming,
-    blocks: displayBlocks,
-    hasVisibleContent,
-  })
-  const webSearchSources = isStreaming
-    ? []
-    : getWebSearchSourceItems(getWebSearchToolBlocks(displayBlocks))
-  const memoryCitations = message.memoryCitations ?? []
-  const generatedImages = useMemo(
-    () => getGeneratedImages(displayBlocks, t('tool_activity.image_generation_alt')),
-    [displayBlocks, t]
+  const shouldShowThinking = useMemo(
+    () =>
+      shouldShowAssistantThinkingIndicator({
+        isStreaming,
+        blocks: displayBlocks,
+        hasVisibleContent,
+      }),
+    [displayBlocks, hasVisibleContent, isStreaming]
   )
+  const webSearchSources =
+    canShowFinalArtifacts && hasVisibleContent
+      ? getWebSearchSourceItems(getWebSearchToolBlocks(displayBlocks))
+      : []
+  const memoryCitations = message.memoryCitations ?? []
+  const resolveImageArtifact =
+    markdownServices.readMarkdownImage || markdownServices.resolveImageUrl
+      ? undefined
+      : markdownServices.resolveImageArtifact
+  const fallbackImageAlt = useMemo(() => t('tool_activity.image_generation_alt'), [t])
+  const toolGallery = useMemo(
+    () => prepareToolImageGallery(displayBlocks, fallbackImageAlt),
+    [displayBlocks, fallbackImageAlt]
+  )
+  const { images: generatedImages, contentBySource } = useMemo(() => {
+    const contents = !resolveImageArtifact
+      ? []
+      : hasProcessingAfterContent
+        ? orderedRuntimeSegments.flatMap(segment =>
+            segment.kind === 'content' && segment.content.includes('![') ? [segment.content] : []
+          )
+        : visibleContent.includes('![')
+          ? [visibleContent]
+          : []
+    return projectAssistantMarkdownImages(toolGallery, {
+      contents,
+      resolveImageArtifact,
+    })
+  }, [
+    hasProcessingAfterContent,
+    orderedRuntimeSegments,
+    resolveImageArtifact,
+    toolGallery,
+    visibleContent,
+  ])
   const [areHoverActionsVisible, setAreHoverActionsVisible] = useState(false)
 
+  const { fileChanges } = message
   const renderMessageVisualization = useMemo<AssistantMarkdownProps['renderVisualization']>(
-    () => (renderVisualization ? part => renderVisualization(part, message) : undefined),
-    [renderVisualization, message]
+    () => (renderVisualization ? part => renderVisualization(part, fileChanges) : undefined),
+    [renderVisualization, fileChanges]
   )
-  const references = getAssistantReferences(message.references, visibleContent, message.fileChanges)
+  const references =
+    canShowFinalArtifacts && onOpenWorkspaceFile
+      ? getAssistantReferences(message.references, visibleContent, message.fileChanges)
+      : []
   const showProcessingTimeline =
     shouldShowProcessingSummary &&
+    (hasBlocks || isStreaming) &&
     !hasProcessingAfterContent &&
     (!usesFinalProcessingShell || isFinalProcessingExpanded)
   const processingTimeline = showProcessingTimeline
-    ? processingSegments.map((segment, index) => (
-        <ToolBlocksDisplay
-          key={`${segment.kind}:${segment.blocks[0]?.id}`}
-          blocks={segment.blocks}
-          fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
-          isStreaming={isStreaming}
-          startedAt={getProcessingSummaryStartMs(message, segment.blocks, isStreaming)}
-          forceExpanded={segment.kind === 'narrative'}
-          processingPhase={
-            segment.blocks.length === 0
-              ? 'live'
-              : usesFinalProcessingShell
-                ? 'intermediate'
-                : getProcessingPhase(processingSegments, index, hasVisibleContent)
-          }
-          showInterToolThinking={
-            isStreaming &&
-            !hasVisibleContent &&
-            segment.kind === 'tool' &&
-            !processingSegments.slice(index + 1).some(candidate => candidate.kind === 'tool')
-          }
-          thinkingContent={activeThinkingContent}
-          showSummary={segment.kind === 'tool'}
-          stateKey={`${processingStateKey}:${segment.blocks[0]?.id}`}
-          detailStateScopeKey={processingItemScopeKey}
-          onOpenWorkspaceFile={onOpenWorkspaceFile}
-          onRequestUserInputSubmit={onRequestUserInputSubmit}
-          onRequestUserInputIgnore={onRequestUserInputIgnore}
-          onOpenAssistantPlan={onOpenAssistantPlan}
-          onOpenSubagent={onOpenSubagent}
-          hideRequestUserInputBlocks={hideRequestUserInputBlocks}
-          hiddenRequestUserInputIds={hiddenRequestUserInputIds}
-        />
-      ))
+    ? processingSegments.map((segment, index) => {
+        const processingPhase =
+          segment.blocks.length === 0
+            ? 'live'
+            : usesFinalProcessingShell
+              ? 'intermediate'
+              : hasVisibleContent && index >= lastToolSegment
+                ? 'final'
+                : index < lastNarrativeSegment
+                  ? 'intermediate'
+                  : 'live'
+        const showInterToolThinking = isStreaming && !hasVisibleContent && index === lastToolSegment
+        return (
+          <ToolBlocksDisplay
+            key={`${segment.kind}:${segment.blocks[0]?.id}`}
+            blocks={segment.blocks}
+            fileEditDurationsBySourceBlock={fileEditDurationsBySourceBlock}
+            isStreaming={isStreaming}
+            startedAt={getProcessingSummaryStartMs(message, segment.blocks, isStreaming)}
+            forceExpanded={segment.kind === 'narrative'}
+            processingPhase={processingPhase}
+            showInterToolThinking={showInterToolThinking}
+            thinkingContent={
+              isStreaming && (processingPhase === 'live' || showInterToolThinking)
+                ? thinkingContent
+                : undefined
+            }
+            showSummary={segment.kind === 'tool'}
+            stateKey={`${processingStateKey}:${segment.blocks[0]?.id}`}
+            detailStateScopeKey={processingItemScopeKey}
+            onOpenWorkspaceFile={onOpenWorkspaceFile}
+            onRequestUserInputSubmit={onRequestUserInputSubmit}
+            onRequestUserInputIgnore={onRequestUserInputIgnore}
+            onOpenAssistantPlan={onOpenAssistantPlan}
+            onOpenSubagent={onOpenSubagent}
+            hideRequestUserInputBlocks={hideRequestUserInputBlocks}
+            hiddenRequestUserInputIds={hiddenRequestUserInputIds}
+          />
+        )
+      })
     : null
+  const renderMessageContent = (content: string) => (
+    <MarkdownOutputActionContext.Provider value={interactions.onOutputAction}>
+      <AssistantMarkdown
+        content={contentBySource.get(content) ?? content}
+        isStreaming={isStreaming}
+        onOpenFile={onOpenWorkspaceFile}
+        renderVisualization={renderMessageVisualization}
+      />
+    </MarkdownOutputActionContext.Provider>
+  )
   const orderedRuntimeTimeline = hasProcessingAfterContent
     ? orderedRuntimeSegments.map((segment, segmentIndex) => {
         if (segment.kind === 'content') {
@@ -285,19 +442,9 @@ export function AssistantMessage({
               data-runtime-item-id={segment.id}
               data-message-selectable-text
               data-testid="assistant-message-content"
-              className={
-                assistantMessageStyle === 'bubble'
-                  ? 'w-fit max-w-full rounded-3xl bg-muted px-4 py-3'
-                  : undefined
-              }
               data-search-region-id={segment.id}
             >
-              <AssistantMarkdown
-                content={segment.content}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(segment.content)}
             </div>
           )
         }
@@ -326,7 +473,11 @@ export function AssistantMessage({
                   processingSegment.kind === 'tool' &&
                   processingIndex === segments.length - 1
                 }
-                thinkingContent={activeThinkingContent}
+                thinkingContent={
+                  isStreaming && segmentIndex === orderedRuntimeSegments.length - 1
+                    ? thinkingContent
+                    : undefined
+                }
                 showSummary={processingSegment.kind === 'tool'}
                 stateKey={`${processingStateKey}:ordered:${processingSegment.blocks[0]?.id}`}
                 detailStateScopeKey={processingItemScopeKey}
@@ -438,32 +589,19 @@ export function AssistantMessage({
             ) : null
           )}
           {showProcessingStatus && shouldShowThinking && !hasVisibleContent && (
-            <AssistantThinkingIndicator content={activeThinkingContent} />
+            <AssistantThinkingIndicator content={thinkingContent} />
           )}
           {generatedImages.length > 0 ? (
             <GeneratedImageGallery services={imageServices} images={generatedImages} />
           ) : null}
           {hasVisibleContent && !hasProcessingAfterContent ? (
             <div
-              data-runtime-item-id={
-                message.runtimeDisplayItems?.filter(item => item.type === 'assistant_text').at(-1)
-                  ?.id
-              }
+              data-runtime-item-id={getLastAssistantTextItemId(message.runtimeDisplayItems)}
               data-message-selectable-text
               data-testid="assistant-message-content"
-              className={
-                assistantMessageStyle === 'bubble'
-                  ? 'w-fit max-w-full rounded-3xl bg-muted px-4 py-3'
-                  : undefined
-              }
               data-search-region-id={renderProjection.finalRegion.id}
             >
-              <AssistantMarkdown
-                content={visibleContent}
-                isStreaming={isStreaming}
-                onOpenFile={onOpenWorkspaceFile}
-                renderVisualization={renderMessageVisualization}
-              />
+              {renderMessageContent(visibleContent)}
             </div>
           ) : null}
           {canShowFinalArtifacts && hasVisibleContent && webSearchSources.length > 0 && (
@@ -482,6 +620,7 @@ export function AssistantMessage({
               errorInfo={message.errorInfo}
               rawError={hiddenErrorContent}
               message={message}
+              onContinueInNewConversation={onContinueInNewConversation}
               onRetry={onRetryFailedMessage}
               onSwitchModel={onSwitchModelForFailedMessage}
             />

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
   const project = {
@@ -111,10 +111,6 @@ describe('default workbench project-space services', () => {
     vi.mocked(isLocalFirstAppRuntime).mockReturnValue(false)
   })
 
-  afterEach(() => {
-    vi.unstubAllEnvs()
-  })
-
   test('preserves local participation scope alongside cloud-first desktop services', () => {
     const services = createDefaultWorkbenchServices()
 
@@ -137,57 +133,6 @@ describe('default workbench project-space services', () => {
     expect(services.localProjectChatClient).toBe(mocks.localServices.localProjectChatClient)
     expect(services.issueHumanRequestsApi).not.toBe(mocks.backendServices.issueHumanRequestsApi)
     expect(services.projectChatClient).not.toBe(mocks.backendServices.projectChatClient)
-  })
-
-  test('adds build-time feedback submission to an offline local workbench', () => {
-    vi.mocked(isLocalFirstAppRuntime).mockReturnValue(true)
-    vi.stubEnv('VITE_WEWORK_FEEDBACK_URL', 'https://feedback.example.com/v1/reports')
-
-    const services = createDefaultWorkbenchServices()
-
-    expect(services.feedbackApi).toBeDefined()
-  })
-
-  test('adds build-time feedback submission to a connected local workbench', () => {
-    vi.mocked(isLocalFirstAppRuntime).mockReturnValue(true)
-    vi.stubEnv('VITE_WEWORK_FEEDBACK_URL', 'https://feedback.example.com/v1/reports')
-
-    const services = createDefaultWorkbenchServices({
-      isConnected: true,
-      backendUrl: 'https://backend.example.com',
-      apiBaseUrl: 'https://backend.example.com/api',
-      socketBaseUrl: 'https://backend.example.com',
-      socketPath: '/socket.io',
-      token: 'token',
-      user: {
-        id: 9,
-        user_name: 'hongyu9',
-        email: 'hongyu9@example.com',
-      },
-    })
-
-    expect(services.feedbackApi).toBeDefined()
-  })
-
-  test('hides feedback submission in an unconfigured connected local workbench', () => {
-    vi.mocked(isLocalFirstAppRuntime).mockReturnValue(true)
-    vi.stubEnv('VITE_WEWORK_FEEDBACK_URL', '')
-
-    const services = createDefaultWorkbenchServices({
-      isConnected: true,
-      backendUrl: 'https://backend.example.com',
-      apiBaseUrl: 'https://backend.example.com/api',
-      socketBaseUrl: 'https://backend.example.com',
-      socketPath: '/socket.io',
-      token: 'token',
-      user: {
-        id: 9,
-        user_name: 'hongyu9',
-        email: 'hongyu9@example.com',
-      },
-    })
-
-    expect(services.feedbackApi).toBeUndefined()
   })
 
   test('rejects a connected cloud runtime without authenticated user identity', () => {

@@ -205,6 +205,7 @@ pub async fn assert_http_reads(
             bytes.len()
         );
     }
+    assert_create_access(&client, address, task_ids[0], user_id + 1).await;
     session_auth::assert_session_compatibility(&client, address, task_ids[0], user_id + 1).await;
     session_auth::assert_skill_identity_compatibility(&client, address, &mysql, user_id).await;
     if !long_conversation {
@@ -457,6 +458,44 @@ pub fn runtime_config() -> HybridConfig {
         "http://127.0.0.1:1".parse().unwrap(),
         RouteTable::empty(),
     )
+}
+
+async fn assert_create_access(
+    client: &brz_http::Client,
+    address: std::net::SocketAddr,
+    task_id: i64,
+    non_owner: i32,
+) {
+    let url = format!("http://{address}/api/v1/responses");
+    let previous = format!("resp_{task_id}");
+    let input = json!({
+        "model": "default#example",
+        "input": "continue",
+        "previous_response_id": previous,
+    });
+    let unauthenticated = client
+        .post(&url)
+        .unwrap()
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status().as_u16(), 401);
+
+    let denied = client
+        .post(&url)
+        .unwrap()
+        .header("authorization", format!("Bearer {}", token_for(non_owner)))
+        .json(&input)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status().as_u16(), 404);
+    let body: Value = serde_json::from_slice(&denied.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        body["detail"],
+        format!("Previous response '{previous}' not found"),
+    );
 }
 
 fn token_for(user_id: i32) -> String {

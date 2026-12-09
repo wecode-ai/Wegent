@@ -43,6 +43,44 @@ fn personal_runtime_credentials_are_only_issued_for_remote_personal_turns() {
 }
 
 #[test]
+fn personal_create_uses_the_authorized_owner_and_initial_message_for_recovery() {
+    let mut payload = json!({
+        "schemaVersion": 2,
+        "taskId": "personal-task",
+        "runtime": "codex",
+        "clientUserMessageId": "initial-message",
+        "executionRequest": {"user_id": 0},
+    });
+    bind_personal_create_command(&mut payload, 23);
+    let envelope = runtime_request_envelope(RUNTIME_TASK_CREATE_METHOD, payload, 23, "runner")
+        .expect("an authorized personal create");
+    assert_eq!(envelope["payload"]["commandId"], "initial-message");
+    assert_eq!(envelope["payload"]["executionRequest"]["user_id"], 23);
+}
+
+#[test]
+fn personal_create_preserves_legacy_automated_and_explicit_commands() {
+    let ordinary = json!({
+        "schemaVersion": 2,
+        "taskId": "personal-task",
+        "runtime": "codex",
+        "clientUserMessageId": "initial-message",
+        "executionRequest": {"user_id": 0},
+    });
+    let mut legacy = ordinary.clone();
+    legacy.as_object_mut().unwrap().remove("schemaVersion");
+    let mut automated = ordinary.clone();
+    automated["executionRequest"]["automation_info"] = json!({"runId": "automation-run"});
+    let mut explicit = ordinary;
+    explicit["commandId"] = json!("explicit-command");
+    for mut payload in [legacy, automated, explicit] {
+        let expected = payload.clone();
+        bind_personal_create_command(&mut payload, 23);
+        assert_eq!(payload, expected);
+    }
+}
+
+#[test]
 fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
     let config = json!({"wework_model_kind":"model-interface","model_id":"local-model:test","model_provider":"test"});
     let payload = json!({"executionRequest":{"user_id":23,"model_config":config},
@@ -55,7 +93,21 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         json!({
             "kind":"submitted_interface", "actorUserId":23, "deviceId":"runner",
             "taskId":"existing-task", "commandId":"existing-command", "modelConfig":config,
+            "generatedCommandId":false,
         })
+    );
+    let pending = json!({"executionRequest":{"user_id":23,"model_config":config},
+        "address":{"taskId":"existing-task"},"clientUserMessageId":"owner-input"});
+    let envelope = runtime_request_envelope("runtime.tasks.send", pending.clone(), 23, "runner")
+        .expect("the executor assigns the send command");
+    assert_eq!(envelope["modelBinding"]["generatedCommandId"], true);
+    assert_eq!(
+        envelope["modelBinding"]["commandId"],
+        envelope["payload"]["commandId"]
+    );
+    assert_eq!(
+        envelope["payload"]["clientUserMessageId"],
+        pending["clientUserMessageId"]
     );
     let create = runtime_request_envelope(
         "runtime.tasks.create",
@@ -64,6 +116,7 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         "runner",
     )
     .expect("task and command IDs are generated for creation");
+    assert_eq!(create["modelBinding"]["generatedCommandId"], true);
     assert!(
         create["payload"]["taskId"]
             .as_str()
@@ -280,6 +333,25 @@ fn app_worktree_response_uses_the_verified_installation_identity() {
 }
 
 #[test]
+fn compact_resolves_account_proxy_only_for_remote_model_payloads() {
+    let method = "runtime.tasks.compact";
+    let payload = json!({"taskId": "task", "modelConfig": {"base_url": "http://provider"}});
+    for device_type in [DeviceType::Cloud, DeviceType::Remote] {
+        assert!(needs_account_runtime_proxy(device_type, method, &payload));
+    }
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &json!({"taskId": "task"}),
+    ));
+}
+
+#[test]
 fn model_configs_nested_in_the_payload_receive_the_account_proxy() {
     let mut payload = json!({
         "modelConfig": {"base_url": "http://provider"},
@@ -341,4 +413,43 @@ fn archived_items_keep_the_selected_installation_route() {
         "app-record-11"
     );
     assert_eq!(projected["items"][1]["deviceId"], "another-host");
+}
+
+#[test]
+fn optional_reads_can_return_null_without_accepting_invalid_runtime_responses() {
+    let proposal = "runtime.stand_in.proposal.get";
+    let mcp = mcp_app_ownership::METHOD;
+    let discover = json!({"method":"discover"});
+    let no_params = json!({});
+    let project = |result, method, params: &Value| {
+        project_runtime_result(
+            result,
+            method,
+            "runtime",
+            "device",
+            accepts_null_result(method, params),
+        )
+    };
+    for (method, params) in [
+        (proposal, &no_params),
+        (mcp, &discover),
+        (mcp, &no_params),
+        (mcp, &json!({"method":null})),
+    ] {
+        assert_eq!(project(Value::Null, method, params).unwrap(), Value::Null);
+        assert_eq!(
+            project(json!([]), method, params).unwrap_err().code,
+            "runtime_rpc_invalid_response"
+        );
+    }
+    for (method, params) in [
+        ("runtime.tasks.get", &no_params),
+        (mcp, &json!({"method":"initialize"})),
+        (mcp, &json!({"method":"tools/call"})),
+    ] {
+        assert_eq!(
+            project(Value::Null, method, params).unwrap_err().code,
+            "runtime_rpc_invalid_response"
+        );
+    }
 }

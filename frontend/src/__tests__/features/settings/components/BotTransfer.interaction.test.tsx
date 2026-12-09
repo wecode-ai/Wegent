@@ -6,14 +6,16 @@ import '@testing-library/jest-dom'
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { Bot, PipelineContextPassing } from '@/types/api'
 import BotTransfer from '@/features/settings/components/team-modes/BotTransfer'
+import LeaderModeEditor from '@/features/settings/components/team-modes/LeaderModeEditor'
 
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: (key: string) =>
+    t: (key: string, options?: { members?: string }) =>
       ({
         'common:team.bots': 'Bots',
         'common:team.candidates': 'Candidates',
         'common:team.in_team': 'Team members',
+        'common:team.member_shell_mismatch': `Different execution type: ${options?.members}`,
         'common:team.prompts_link': 'Team prompt add-ons',
         'common:team.prompts_tooltip': 'Add team-only guidance.',
         'common:team.prompts_tag_none': 'None',
@@ -56,6 +58,40 @@ const makeBot = (id: number, name: string): Bot => ({
   is_active: true,
   created_at: '2026-06-16T00:00:00Z',
   updated_at: '2026-06-16T00:00:00Z',
+})
+
+it('keeps an existing member visible when its execution type differs from the leader', () => {
+  const leader = makeBot(1, 'leader')
+  const member = { ...makeBot(2, 'existing-reviewer'), shell_type: 'Codex' }
+  const candidate = { ...makeBot(3, 'other-candidate'), shell_type: 'Codex' }
+
+  render(
+    <LeaderModeEditor
+      bots={[leader, member, candidate]}
+      shells={[]}
+      selectedBotKeys={['1', '2']}
+      setSelectedBotKeys={jest.fn()}
+      leaderBotId={leader.id}
+      setLeaderBotId={jest.fn()}
+      unsavedPrompts={{}}
+      teamPromptMap={new Map()}
+      isDifyLeader={false}
+      selectedShellType={null}
+      leaderOptions={[leader]}
+      toast={jest.fn()}
+      onEditBot={jest.fn()}
+      onCreateBot={jest.fn()}
+      onCloneBot={jest.fn()}
+      onOpenPromptDrawer={jest.fn()}
+      onLeaderChange={jest.fn()}
+    />
+  )
+
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Different execution type: existing-reviewer'
+  )
+  expect(screen.getByText('existing-reviewer', { exact: true })).toBeInTheDocument()
+  expect(screen.queryByText('other-candidate', { exact: true })).not.toBeInTheDocument()
 })
 
 function renderPipelineTransfer({

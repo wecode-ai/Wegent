@@ -63,10 +63,12 @@ export interface NormalizedRuntimeMessage {
   stopped_notice?: boolean | null;
   runtimeGuidance?: boolean | null;
   runtime_guidance?: boolean | null;
+  suppressedUserMessage?: boolean | null;
+  suppressed_user_message?: boolean | null;
   runtimeGoalRequest?: boolean | null;
   runtime_goal_request?: boolean | null;
   source?: RuntimeMessageSource | null;
-  attachments?: Attachment[];
+  attachments?: RuntimeTranscriptAttachment[];
   blocks?: ChatBlock[];
   fileChanges?: TurnFileChangesSummary | null;
   file_changes?: TurnFileChangesSummary | null;
@@ -344,6 +346,11 @@ export interface Attachment {
   ui_group_id?: string;
   ui_group_role?: "primary" | "companion";
   ui_kind?: "appshot" | "pasted-text";
+}
+
+type RuntimeTranscriptAttachment = Omit<Attachment, 'mime_type' | 'file_extension'> & {
+  mime_type?: string | null
+  file_extension?: string | null
 }
 
 export interface ImageMarkupComment {

@@ -1,7 +1,7 @@
 import {
   COLLABORATION_EXP_TAB_ID,
   isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+} from '../../../dsh/ui-collaboration-exp/routing'
 
 export type WorkspaceTabKind = 'task' | 'board' | 'agent' | 'auxiliary'
 
@@ -25,6 +25,7 @@ const WORKSPACE_TAB_PARAM = 'workspaceTab'
 const WORKSPACE_TAB_TITLE_PARAM = 'workspaceTabTitle'
 const WORKSPACE_TABS_STORAGE_PREFIX = 'wework.workspaceTabs.v3:'
 export const WORKSPACE_TABS_CLOSED_EVENT = 'wework:workspace-tabs-closed'
+export const WORKSPACE_TAB_LIST_ID = 'wework-workspace-tabs'
 
 export interface WorkspaceTabsClosedEventDetail {
   tabIds: string[]

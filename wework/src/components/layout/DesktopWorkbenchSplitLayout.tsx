@@ -1,0 +1,73 @@
+import type { ReactNode } from 'react'
+import { WorkbenchBackground } from '@/features/appearance'
+import { DesktopSidebarFrame } from './DesktopSidebarFrame'
+import { DesktopWindowControls } from './DesktopWindowControls'
+import { DesktopWorkbenchFrame } from './DesktopWorkbenchFrame'
+import {
+  useDesktopSidebarCollapsed,
+  useDesktopSidebarToggleRequest,
+} from './useDesktopSidebarCollapsed'
+import { useResizableSidebar } from './useResizableSidebar'
+
+export function DesktopWorkbenchSplitLayout({
+  children: [sidebar, main],
+  wide,
+  active,
+  className,
+  sidebarTestId,
+  resizeTestId,
+  expandTestId,
+  frameTestId,
+}: {
+  children: [sidebar: ReactNode, main: ReactNode]
+  wide: boolean
+  active: boolean
+  className: string
+  sidebarTestId: string
+  resizeTestId: string
+  expandTestId: string
+  frameTestId?: string
+}) {
+  const { sidebarCollapsed, setSidebarCollapsed } = useDesktopSidebarCollapsed()
+  useDesktopSidebarToggleRequest(() => setSidebarCollapsed(!sidebarCollapsed), active && wide)
+  const { sidebarWidth, resizing, handleResizeStart } = useResizableSidebar({
+    onCollapse: () => setSidebarCollapsed(true),
+  })
+
+  return (
+    <div className={className}>
+      {wide && <WorkbenchBackground />}
+      <DesktopSidebarFrame
+        as="div"
+        containerTestId={sidebarTestId}
+        resizeTestId={resizeTestId}
+        width={sidebarWidth}
+        collapsed={sidebarCollapsed}
+        resizing={resizing}
+        onResizeStart={handleResizeStart}
+        frameless={!wide}
+      >
+        <div className={wide ? 'h-full overflow-hidden' : 'contents'}>
+          <div
+            className={wide ? 'h-full' : 'contents'}
+            style={wide ? { width: sidebarWidth } : undefined}
+          >
+            {sidebar}
+          </div>
+        </div>
+      </DesktopSidebarFrame>
+      <DesktopWorkbenchFrame frameless={!wide} testId={frameTestId}>
+        {wide && sidebarCollapsed && (
+          <div className="flex h-[38px] shrink-0 items-center px-2">
+            <DesktopWindowControls
+              sidebarCollapsed
+              onToggleSidebar={() => setSidebarCollapsed(false)}
+              toggleTestId={expandTestId}
+            />
+          </div>
+        )}
+        {main}
+      </DesktopWorkbenchFrame>
+    </div>
+  )
+}

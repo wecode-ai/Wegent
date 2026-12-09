@@ -4,15 +4,17 @@
 
 """User-facing connector app catalog and authorization endpoints."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
-from app.core.security import get_current_user
+from app.api.endpoints.connector_oauth_page import connector_oauth_result_page
+from app.core.security import RuntimeAccount, get_current_user, get_runtime_account
 from app.models.user import User
 from app.schemas.connector import (
     ConnectorAppResponse,
+    ConnectorOAuthSessionCreateRequest,
     ConnectorOAuthSessionCreateResponse,
     ConnectorOAuthSessionPollResponse,
 )
@@ -24,12 +26,10 @@ router = APIRouter()
 
 @router.get("", response_model=list[ConnectorAppResponse])
 def list_connector_apps(
-    db: Session = Depends(get_db), user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    account: RuntimeAccount = Depends(get_runtime_account),
 ) -> list[ConnectorAppResponse]:
-    return [
-        connector_app_service.user_response(db, app, user)
-        for app in connector_app_service.list_visible_apps(db, user)
-    ]
+    return connector_app_service.list_user_responses(db, account.user)
 
 
 @router.post(
@@ -38,6 +38,7 @@ def list_connector_apps(
 )
 async def create_connector_oauth_session(
     slug: str,
+    request: ConnectorOAuthSessionCreateRequest | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> ConnectorOAuthSessionCreateResponse:
@@ -52,7 +53,13 @@ async def create_connector_oauth_session(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "Connector app does not use OAuth",
         )
-    return await connector_oauth_service.create_session(db, slug=slug, user_id=user.id)
+    return await connector_oauth_service.create_session(
+        db,
+        slug=slug,
+        user_id=user.id,
+        authorization_ticket=request.authorization_ticket if request else None,
+        wework_desktop=request is not None and request.source == "wework_desktop",
+    )
 
 
 @router.get(
@@ -75,20 +82,20 @@ async def poll_connector_oauth_session(
 
 @router.get("/oauth/callback", response_class=HTMLResponse)
 async def connector_oauth_callback(
+    request: Request,
     state: str = Query(...),
     code: str | None = Query(default=None),
     error: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> HTMLResponse:
-    message = await connector_oauth_service.complete_callback(
+    outcome = await connector_oauth_service.complete_callback(
         db,
         code=code,
         state_token=state,
         provider_error=error,
     )
-    return HTMLResponse(
-        "<!doctype html><html><body><p>" + message + "</p></body></html>",
-        headers={"Cache-Control": "no-store"},
+    return connector_oauth_result_page(
+        outcome, request.headers.get("accept-language", "")
     )
 
 

@@ -207,8 +207,10 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 detail="Team name already exists, please modify the name",
             )
 
-        # Validate bots
-        self._validate_bots(db, obj_in.bots, user_id)
+        collaboration_model = (obj_in.workflow or {}).get("mode", "pipeline")
+        self._validate_bots(
+            db, obj_in.bots, user_id, collaboration_model=collaboration_model
+        )
 
         # Convert bots to members format
         members = []
@@ -251,11 +253,6 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 "contextPassing": normalize_context_passing(context_passing),
             }
             members.append(member)
-
-        # Extract collaboration model from workflow
-        collaboration_model = "pipeline"
-        if obj_in.workflow and "mode" in obj_in.workflow:
-            collaboration_model = obj_in.workflow["mode"]
 
         # Build spec with bind_mode and description if provided
         spec = {"members": members, "collaborationModel": collaboration_model}
@@ -1386,6 +1383,11 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
 
         # Update team based on update_data
         team_crd = Team.model_validate(team.json)
+        previous_collaboration_model = team_crd.spec.collaborationModel
+        if "workflow" in update_data:
+            team_crd.spec.collaborationModel = (update_data["workflow"] or {}).get(
+                "mode", "pipeline"
+            )
 
         if "name" in update_data:
             team.name = new_name
@@ -1400,7 +1402,13 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
 
         if "bots" in update_data:
             # Validate bots
-            self._validate_bots(db, update_data["bots"], user_id, team=team)
+            self._validate_bots(
+                db,
+                update_data["bots"],
+                user_id,
+                collaboration_model=team_crd.spec.collaborationModel,
+                team=team,
+            )
 
             # Convert bots to members format
             from app.schemas.kind import BotTeamRef, TeamMember
@@ -1450,14 +1458,14 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
                 )
                 members.append(member)
             team_crd.spec.members = members
-
-        if "workflow" in update_data:
-            # Extract collaboration model from workflow
-            collaboration_model = "pipeline"
-            if update_data["workflow"] and "mode" in update_data["workflow"]:
-                collaboration_model = update_data["workflow"]["mode"]
-
-            team_crd.spec.collaborationModel = collaboration_model
+        elif (
+            team_crd.spec.collaborationModel != previous_collaboration_model
+            and team_crd.spec.collaborationModel != "pipeline"
+            and len(team_crd.spec.members) > 1
+        ):
+            self._validate_member_shells(
+                self._shells_for_saved_members(db, team, team_crd)
+            )
 
         # Handle bind_mode update - directly from update_data (not from workflow)
         if "bind_mode" in update_data:
@@ -1636,6 +1644,7 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         bots: List[BotInfo],
         user_id: int,
         *,
+        collaboration_model: str,
         team: Optional[Kind] = None,
     ) -> None:
         """
@@ -1671,36 +1680,69 @@ class TeamKindsService(BaseService[Kind, TeamCreate, TeamUpdate]):
         if any(not can_reference_bot(db, bot, user_id, team) for bot in bots_in_db):
             raise HTTPException(status_code=403, detail="Bot access denied")
 
-        # Validate external API shell constraint: must have exactly one bot
+        shells = {}
         for bot in bots_in_db:
-            bot_crd = Bot.model_validate(bot.json)
-
-            # Get shell type using utility function
-            shell_type = get_shell_type(
-                db,
-                bot_crd.spec.shellRef.name,
-                bot_crd.spec.shellRef.namespace,
-                bot.user_id,
-            )
-
-            if shell_type == "external_api":
-                # Get shell for error message (with public fallback)
-                shell = kindReader.get_by_name_and_namespace(
-                    db,
-                    bot.user_id,
-                    KindType.SHELL,
-                    bot_crd.spec.shellRef.namespace,
-                    bot_crd.spec.shellRef.name,
+            shell = self._resolve_member_shell(db, bot)
+            runtime = shell.spec.shellType
+            if (shell.metadata.labels or {}).get("type") == "external_api" and len(
+                bots
+            ) > 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Teams using external API shells ({runtime}) must have exactly one bot. Found {len(bots)} bots.",
                 )
+            shells[bot.id] = (bot.name, runtime)
+        # Pipeline dispatches each stage through the stage Bot's own Shell.
+        if collaboration_model != "pipeline":
+            self._validate_member_shells([shells[bot_id] for bot_id in bot_id_list])
 
-                if shell:
-                    shell_crd = Shell.model_validate(shell.json)
-                    # External API shells (like Dify) can only have one bot per team
-                    if len(bots) > 1:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Teams using external API shells ({shell_crd.spec.shellType}) must have exactly one bot. Found {len(bots)} bots.",
-                        )
+    def _shells_for_saved_members(
+        self, db: Session, team: Kind, team_crd: Team
+    ) -> list[tuple[str, str]]:
+        shells = []
+        for member in team_crd.spec.members:
+            ref = member.botRef
+            bot = kindReader.get_by_name_and_namespace(
+                db, team.user_id, KindType.BOT, ref.namespace, ref.name
+            )
+            if bot is None:
+                raise HTTPException(
+                    status_code=400, detail=f"Bot '{ref.name}' not found"
+                )
+            shells.append(
+                (bot.name, self._resolve_member_shell(db, bot).spec.shellType)
+            )
+        return shells
+
+    @staticmethod
+    def _resolve_member_shell(db: Session, bot: Kind) -> Shell:
+        ref = Bot.model_validate(bot.json).spec.shellRef
+        shell = get_shell_by_name(db, ref.name, bot.user_id, ref.namespace)
+        if shell is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Shell '{ref.name}' for Bot '{bot.name}' not found",
+            )
+        return Shell.model_validate(shell.json)
+
+    @staticmethod
+    def _validate_member_shells(shells: list[tuple[str, str]]) -> None:
+        if len(shells) < 2:
+            return
+        leader, leader_shell = shells[0]
+        conflicts = [
+            f"{name} ({runtime})"
+            for name, runtime in shells[1:]
+            if runtime.casefold() != leader_shell.casefold()
+        ]
+        if conflicts:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Team members must use the same Shell as {leader} "
+                    f"({leader_shell}). Change the Shell or replace: {', '.join(conflicts)}."
+                ),
+            )
 
     def get_team_by_name_and_namespace(
         self, db: Session, team_name: str, team_namespace: str, user_id: int

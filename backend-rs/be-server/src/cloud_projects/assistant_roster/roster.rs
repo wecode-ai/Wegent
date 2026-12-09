@@ -169,6 +169,14 @@ async fn upsert_project_assistant_roster(
     let version = state
         .mysql
         .with_transaction(async |tx| {
+            if input.enabled && matches!(endpoint_kind(&input.endpoint_ref), Some("local_wework" | "cloud_device")) {
+                crate::stand_in_account::lock_account_owner(tx, input.user_id).await?;
+                if crate::stand_in_account::role_is_retired(tx, input.user_id, &input.role_id).await? {
+                    return Err(brz_mysql::MysqlError::InvalidQuery {
+                        reason: "Personal assistant has been retired".into(),
+                    });
+                }
+            }
             let existing = store::locked(tx, "project_assistant_roster", &id).await?;
             if let Some(existing) = existing {
                 if input.version != existing.version {

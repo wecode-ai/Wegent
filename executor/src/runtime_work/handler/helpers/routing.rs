@@ -113,11 +113,19 @@ fn apply_local_execution_state(
 }
 
 fn settle_pending_native_admission(link: &mut RuntimeTaskLink, outcome: &str) {
+    settle_pending_native_admission_at(link, outcome, now_ms());
+}
+
+fn settle_pending_native_admission_at(
+    link: &mut RuntimeTaskLink,
+    outcome: &str,
+    completed_at: i64,
+) {
     if crate::runtime_work::lifecycle::native_execution_state(link).is_some_and(|state| {
         state.phase == crate::runtime_work::lifecycle::NativeExecutionPhase::Starting
             && state.process_generation.is_none()
     }) {
-        crate::runtime_work::lifecycle::settle_native_execution(link, outcome);
+        crate::runtime_work::lifecycle::settle_native_execution_at(link, outcome, completed_at);
     }
 }
 
@@ -130,7 +138,7 @@ fn apply_local_task_failure_at(
     error: &AppIpcError,
     failed_at: i64,
 ) -> i64 {
-    settle_pending_native_admission(link, "failed");
+    settle_pending_native_admission_at(link, "failed", failed_at);
     link.running = false;
     link.status = "failed".to_owned();
     link.thread_status = "failed".to_owned();
@@ -416,9 +424,63 @@ fn runtime_task_uses_ephemeral_codex_thread(link: &RuntimeTaskLink) -> bool {
     request.uses_ephemeral_codex_thread()
 }
 
-/// Fill omitted native Home identity from the conversation's persisted request.
-fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeTaskLink) {
+/// Restore the sanitized Team definition on an ordinary owner reply.
+fn restore_personal_conversation_team(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+) -> Option<ExecutionRequest> {
+    if link.runtime_handle["origin"]["type"] != "stand_in_identity"
+        || request
+            .extra
+            .get("team_ref")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        return None;
+    }
     let saved = runtime_event_request_from_link(link);
+    saved.extra.get("team_ref").and_then(Value::as_str)?;
+    // Grants are rebound at dispatch. Pipeline state owns the full roster;
+    // its last persisted native turn only represents one participant.
+    request.bot = saved.bot.clone();
+    request.system_prompt = saved.system_prompt.clone();
+    for key in ["team_ref", "user_id", "team_id", "collaboration_model"] {
+        if let Some(value) = saved.extra.get(key) {
+            request.extra.insert(key.into(), value.clone());
+        }
+    }
+    restore_pipeline_definition(request, link, &saved);
+    Some(saved)
+}
+
+fn restore_pipeline_definition(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+    saved: &ExecutionRequest,
+) {
+    if let (Some(reference), Some(members)) = (
+        saved.extra.get("team_ref"),
+        link.runtime_handle["personalPipeline"]["members"].as_array(),
+    ) {
+        request.extra.insert("team_ref".into(), reference.clone());
+        request
+            .extra
+            .insert("collaboration_model".into(), json!("pipeline"));
+        request.bot = json!(members);
+        if let Some(instructions) = link.runtime_handle["personalPipeline"]["instructions"].as_str()
+        {
+            request.system_prompt = instructions.to_owned();
+        }
+    }
+}
+
+/// Fill omitted native Home identity when replaying a saved turn.
+fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeTaskLink) {
+    let saved = restore_personal_conversation_team(request, link).unwrap_or_else(|| {
+        let saved = runtime_event_request_from_link(link);
+        restore_pipeline_definition(request, link, &saved);
+        saved
+    });
     if crate::agents::instance_home::request_home(&saved).is_none() {
         return;
     }
@@ -463,6 +525,77 @@ fn restore_request_home_identity(request: &mut ExecutionRequest, link: &RuntimeT
             }
         }
     }
+}
+
+/// Bind a generic Codex follow-up to the backend Team Home that owns its thread.
+fn restore_bound_team_home(
+    request: &mut ExecutionRequest,
+    link: &RuntimeTaskLink,
+) -> Result<(), AppIpcError> {
+    let Some(team_id) = link.runtime_handle["wegentTeam"]["id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+    else {
+        return Ok(());
+    };
+    if request.extra.get("team_id") != Some(&json!(0))
+        || !is_codex_runtime(&link.runtime)
+        || link.thread_id.is_none()
+    {
+        return Ok(());
+    }
+    let invalid_home = || {
+        AppIpcError::new(
+            "permission_denied",
+            "The saved Team Home does not match this conversation",
+        )
+    };
+    let saved = execution_request(&link.runtime_handle).ok_or_else(invalid_home)?;
+    let owner = runtime_owner::request_user_id(request);
+    if saved.extra.get("team_id") != Some(&json!(team_id))
+        || !owner.is_some_and(|id| id > 0 && Some(id) == runtime_owner::request_user_id(&saved))
+        || request.user_name != saved.user_name
+        || request.resolved_shell_type() != saved.resolved_shell_type()
+    {
+        return Err(invalid_home());
+    }
+    let home = crate::agents::instance_home::request_home(&saved)
+        .filter(|home| home.is_absolute())
+        .ok_or_else(invalid_home)?;
+    let saved_bot = saved
+        .bot
+        .as_array()
+        .and_then(|bots| bots.first())
+        .unwrap_or(&saved.bot);
+    let target = if request.bot.is_array() {
+        request.bot.get_mut(0)
+    } else {
+        Some(&mut request.bot)
+    }
+    .filter(|bot| bot.get("id") == Some(&json!(0)))
+    .ok_or_else(invalid_home)?;
+    if let Some(id) = saved_bot.get("id") {
+        target["id"] = id.clone();
+    }
+    request.team_namespace = saved.team_namespace.clone();
+    request.extra.insert("team_id".into(), json!(team_id));
+    request
+        .extra
+        .insert("team_name".into(), saved.extra["team_name"].clone());
+    if saved
+        .extra
+        .get("collaboration_model")
+        .and_then(Value::as_str)
+        == Some("pipeline")
+    {
+        request
+            .extra
+            .insert("collaboration_model".into(), json!("pipeline"));
+    }
+    if crate::agents::instance_home::request_home(request) != Some(home) {
+        return Err(invalid_home());
+    }
+    Ok(())
 }
 
 fn runtime_event_request_from_link(link: &RuntimeTaskLink) -> ExecutionRequest {
@@ -529,8 +662,31 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
     persisted.auth_token = None;
     persisted.runtime_auth_token = None;
     persisted.skill_identity_token = None;
+    if persisted
+        .extra
+        .get("team_ref")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("stand-in-team-"))
+    {
+        personal_pipeline::strip_personal_bot_mcp(&mut persisted.bot);
+    }
     redact_execution_profile_secrets(&mut persisted.bot);
     redact_execution_profile_secrets(&mut persisted.model_config);
+    // Output budgets are numeric model settings, even though their names contain "token".
+    for field in ["max_output_tokens", "maxOutputTokens"] {
+        if let Some(limit) = request
+            .model_config
+            .get(field)
+            .and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_str()?.trim().parse().ok())
+            })
+            .filter(|limit| *limit > 0)
+        {
+            persisted.model_config[field] = json!(limit);
+        }
+    }
     for server in &mut persisted.mcp_servers {
         redact_execution_profile_secrets(server);
     }
@@ -547,6 +703,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "issue_comment_trigger_id"
                 | "collaborationMode"
                 | "collaboration_mode"
+                | "team_ref"
                 | "collaboration_model"
                 | "conversationContext"
                 | "modelSelection"
@@ -568,6 +725,7 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "standInOwnerRequest"
                 | "standInReportTo"
                 | "standInRoleResultRoot"
+                | "standInRoleResultTaskId"
                 | "standInSchedule"
                 | "standInSourceBindings"
                 | "team_id"
@@ -577,6 +735,9 @@ fn store_runtime_execution_request(runtime_handle: &mut Value, request: &Executi
                 | "user_selected_skills"
         )
     });
+    if request.project_group_execution() {
+        persisted.retain_project_group_scope();
+    }
     for value in persisted.extra.values_mut() {
         redact_execution_profile_secrets(value);
     }
@@ -624,12 +785,41 @@ mod stand_in_request_snapshot_tests {
     }
 
     #[test]
+    fn project_group_scope_survives_resume_without_persisting_personal_task_data() {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "task_data".into(),
+            json!({"project_group_execution":true,"user_mcps":{"private":"secret"}}),
+        );
+        let mut handle = json!({});
+        store_runtime_execution_request(&mut handle, &request);
+        let mut resumed = ExecutionRequest {
+            auth_token: Some("personal".into()),
+            model_config: json!({"api_key":"personal"}),
+            ..Default::default()
+        };
+        restore_origin(&mut resumed, &handle);
+        assert!(resumed.auth_token.is_none());
+        assert!(resumed.model_config["api_key"].is_null());
+        assert!(resumed.project_group_execution());
+        assert_eq!(
+            handle["executionRequest"]["task_data"],
+            json!({"project_group_execution":true})
+        );
+    }
+
+    #[test]
     fn stand_in_bindings_and_request_identity_survive_snapshots_without_one_time_permission() {
         let mut request = ExecutionRequest {
             task_id: "work".into(),
             subtask_id: "transient-subtask".into(),
             auth_token: Some("SYNTHETIC_SECRET".into()),
-            model_config: json!({"model_id":"model","api_key":"SYNTHETIC_SECRET"}),
+            model_config: json!({
+                "model_id":"model",
+                "api_key":"SYNTHETIC_SECRET",
+                "max_output_tokens":16384,
+                "maxOutputTokens":"SYNTHETIC_SECRET",
+            }),
             ..Default::default()
         };
         let fields = json!({"user_id":7,"runtime_command_id":"command-1", "client_user_message_id":"message-1",
@@ -667,6 +857,8 @@ mod stand_in_request_snapshot_tests {
         assert!(execution.get("standInManualConfirmation").is_none());
         assert!(execution.get("runtime_command_input").is_none());
         assert_eq!(execution["subtask_id"], "");
+        assert_eq!(execution["model_config"]["max_output_tokens"], 16_384);
+        assert!(execution["model_config"].get("maxOutputTokens").is_none());
         assert!(!saved.to_string().contains("SYNTHETIC_SECRET"));
     }
 }
@@ -747,17 +939,10 @@ fn payload_runtime_is_codex(payload: &Value) -> bool {
         .unwrap_or(true)
 }
 
-fn is_cached_codex_link_hidden(
-    link: &RuntimeTaskLink,
-    discovered_thread_ids: &HashSet<String>,
-) -> bool {
-    is_codex_runtime(&link.runtime)
-        && !link.running
-        && link
-            .thread_id
-            .as_ref()
-            .is_some_and(|thread_id| discovered_thread_ids.contains(thread_id))
-        && link.status != "archived"
+fn thread_already_listed(link: &RuntimeTaskLink, thread_ids: &HashSet<String>) -> bool {
+    link.thread_id
+        .as_ref()
+        .is_some_and(|id| thread_ids.contains(id))
 }
 
 fn is_claude_runtime(runtime: &str) -> bool {

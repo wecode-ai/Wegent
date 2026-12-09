@@ -6,6 +6,20 @@ sidebar_position: 33
 
 Wework includes an opt-in frontend performance diagnostics switch for investigating release builds that become slow after running for a while. The diagnostics code only runs after it is explicitly enabled; when disabled, the app does not install React Profiler and does not collect interval samples.
 
+## Desktop E2E database budgets
+
+Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`. Groups use their members' budgets. Local cases use `"local"`, with zero MySQL statements, rows examined, and Redis commands. Cloud cases declare integer `expected` and `max` values for `mysqlStatements`, `mysqlRowsExamined`, and `redisCommands`. The `reason` records the expected operations and data size.
+
+The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests with normalized statement text, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
+
+Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
+
+## Local SQLite operation budgets
+
+The executor local task store and DSH transcript outbox CI tests exercise real SQLite and enforce separate limits on read and write statements. Fixture setup and transaction control are outside the measurement window or excluded from the counts. A bulk update counts as one write. Rows affected and disk bytes require separate measurement.
+
+`board_operations_have_bounded_sqlite_io` covers board listing, reordering and archive pagination. `dsh/transcript-sync/outbox.test.mjs` covers appending to an existing offline session and forking its queue. Both exercise 2 and 64 records. To budget another hot operation, measure its normal entry point in the existing suite and verify the result and persisted state.
+
 ## Debugging Multiple Instances
 
 For everyday development, `pnpm --filter wework dev:mac` shares development history under `~/.wegent/development/workbench` across worktrees, separately from release data. Window state, logs, device identity, and IPC remain separate per worktree. The retained `--executor-isolation` argument is accepted; development data isolation is always enabled.
@@ -48,6 +62,10 @@ An idle task starts only when all of these conditions hold:
 
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.
 
+The scheduler reserves a single execution slot for both the system-pressure probe and the maintenance task. Requests arriving during the probe stay queued. Temporary-image cleanup processes one directory at a time, and log retention filters entries by name before reading their metadata.
+
+The `idle-filesystem-io` desktop E2E checkpoint measures request counts and peak concurrency from the real Electron filesystem trace. In isolated fixtures, cleanup must scan the temp root once, check the age of each managed directory once, and remove expired images serially. Log retention must preserve fresh logs and leave unrelated file metadata unread. CI retains the count summary in `idle-filesystem-io.json`. These counts measure Electron filesystem requests. Physical disk throughput and system-wide I/O pressure require separate sampling.
+
 After first paint, the bundled plugin marketplace computes a deterministic content SHA-256. When `.wework-content-sha256` in the destination matches the current content, Wework skips the copy. Changed content is replaced through a staging directory, and the hash participates in the Codex local-marketplace registration key. Bundled plugins therefore refresh after a Wework upgrade without recopied content on every launch of the same version.
 
 ## Local RPC Queueing
@@ -55,6 +73,24 @@ After first paint, the bundled plugin marketplace computes a deterministic conte
 When `/wework/executor/v1/rpc` and `/wework/electron-host/v1/invoke` slow down together, inspect Timing in DevTools Network. If most time is spent in `Blocked` before sending, group the requests in that interval by the RPC body's `method` and correlate `x-request-id` with the Core DSH `RPC HTTP response` log. The log's `elapsed_ms` starts when DSH handles the request, which helps distinguish browser queueing from runtime processing.
 
 Concurrent task reads in the hybrid workbench share an in-flight local device discovery when their device routes are missing. Once discovery settles, a later route miss can still read live state. The `idle-executor-requests` desktop E2E checks that 30 concurrent reads send one `runtime.worktrees.capabilities` request and retain their individual task results.
+
+### macOS Renderer and Executor CPU Gates
+
+`node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
+
+The gate records a bounded renderer thread trace during the ten-task Pending Issues phase. The CI artifact `renderer-threshold-measurements.json` includes those thread CPU lower bounds and trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run. A separate diagnostic capture provides full native stacks.
+
+Bound Issue refresh permits at most two SQLite statements for status projection. The gate measures the whole refresh by RPC request ID across store readiness, status projection, and board listing. The local baseline used 2,633 Issues, with 480 on the measured board. A refresh reconciled 10 running tasks and two completed tasks and executed 30 statements and 52,844 SQLite virtual machine instructions. The desktop gate explicitly binds the 10 concurrent tasks to the measured board. The warmup and single-task runs finish earlier and are automatically bound to the default work-item board by the Executor, so reconciliation also considers them. The limits are six statements and 10,568 instructions. SQLite reports executed instructions through its statement status counter. The measurements exclude transaction control and the Codex subprocess’s database.
+
+Both performance checks use the local workbench and a simulated model service. Before sampling idle CPU, the scenario verifies that the Executor has no Backend connection configured. This keeps the model service from triggering unrelated cloud polling and reconnection.
+
+`node wework/scripts/profile-renderer.mjs --check --executor-only` runs an isolated performance scenario with a built desktop app and Executor. Set `WEWORK_E2E_APP_BIN`, `WEWORK_E2E_EXECUTOR_BIN`, and `WEWORK_E2E_CODEX_BIN` to compare two Executor binaries on the same machine.
+
+The scenario seeds 156 conversations with history and issues 48 bundled-plugin sync requests while a real Codex turn is running. Every request must return `deferred`, and Executor process CPU time for the batch must stay below 125 milliseconds. The scenario then sends 12 task-list requests and verifies that the initial response exceeds 1 MiB to exercise local IPC gzip. Executor process CPU time for the 12 requests must stay below 195 milliseconds. The reports `executor-plugin-sync-performance.json` and `executor-task-list-performance.json` record CPU time, elapsed time, local Issue SQLite statements, and executed virtual machine instructions for each batch. Both SQLite metrics must be zero on these two paths. macOS CI runs `--check` and `--check --executor-only` separately against the same build so the renderer gate retains its lightweight task inventory.
+
+Each task-list request recomputes the visible tasks, their order, and their current state. Local IPC can reuse the compressed JSON response when subscription event histories are unchanged. Concurrent terminal transcript reads share reconciliation only when the device, conversation, Issue authorization scope, and execution outcome match.
+
+The desktop Renderer can receive complete Executor events from the same upstream read in one SSE message. It delivers events in order and advances the reconnect cursor for each event. When a tool completion includes a block snapshot and a patch, the conversation applies both in order and publishes the combined state within the same delivery.
 
 ## Diagnosing Runtime Task Creation
 
@@ -197,7 +233,7 @@ Acceptance targets, not measured local-script performance claims:
 
 The local executor keeps Codex delta details enabled by default so developers can diagnose streaming order, phase classification, and final-content overwrite issues. By default, it records raw Codex delta events and run-state classification summaries.
 
-The **Enable Stream Logs** / **Disable Stream Logs** command in the Developer Commands menu toggles both frontend local chat stream logs and Codex executor stream logs. Prefer this command during live investigation; it keeps frontend `console.debug` stream subscription/event logs and executor Codex stream details under the same switch.
+The **Enable Stream Logs** / **Disable Stream Logs** command in Developer Commands toggles both frontend local chat stream logs and Codex executor stream logs. Desktop frontend stream diagnostics are off by default. When enabled, correlate `runtime-stream-native-event`, `runtime-terminal-received`, `runtime-terminal-projected`, and `pane-assistant-published` in `runtime-launch.log` by task and turn ID to compare event receipt, terminal reply projection, and pane publication. Frontend diagnostics record event metadata, status, and content lengths without storing message text.
 
 To avoid excessive logs in debug builds during long responses or high-frequency token output, runtime work cache/emit mapping logs are disabled by default. Those logs add extra records for the cache path and UI event dispatch path of the same delta, and are only needed when diagnosing local runtime work routing.
 
@@ -211,7 +247,7 @@ WEGENT_CODEX_STREAM_MAPPING_DEBUG=1  # enable runtime work cache/emit mapping de
 
 ## Streaming Message Rendering
 
-The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown passes each published prefix directly to Streamdown. Terminal and interactive updates publish immediately.
+The desktop conversation cache keeps the full executor text as deltas arrive and coalesces high-frequency presentation notifications. Shared Markdown batches appended text before passing it to Streamdown. Terminal and interactive updates publish immediately. The inline visualization callback changes only when its renderer or file-change summary changes, so text deltas do not cause extra Markdown renders.
 
 Live process-text, thinking, and plan block updates carry only `content_delta`; they must not resend cumulative `content` after every delta or at the completion boundary. A completion update normally carries only `status: done`. If the provider completion snapshot contains only an unstreamed suffix, the executor sends that suffix as one final delta. Wework coalesces consecutive updates for the same block in a 16 ms window at the runtime event boundary, preventing quadratic IPC copying and rendering pressure during long-running tasks. Streaming block updates are droppable bulk events: terminal events retain priority under app IPC backpressure, and transcript reconciliation restores authoritative content. The Electron main process must not write every `response.*` delta to stdout; a synchronous console write can block the Browser main thread and all window input when a terminal or parent process does not consume output promptly.
 
@@ -268,7 +304,7 @@ window.__WEWORK_PERF__.snapshot();
 
 The snapshot includes the current URL, page visibility, DOM node count, memory snapshot, navigation timing, resource count, recent events, and Wework process-group data. macOS reparents Chromium XPC processes to PID 1; diagnostics use LaunchServices to associate the current Wework instance with its Web Content, GPU, and Networking processes.
 
-Performance Diagnostics deliberately keeps its own collector. It still reads macOS `ps` RSS through `wework/electron/src/host/process-diagnostics.ts`, while the Process Explorer reads Electron metrics plus `systeminformation` and uses Electron `workingSetSize` for Electron-owned processes. The numbers are close but not interchangeable: do not reuse one surface's memory thresholds for the other, and treat a consolidation as a separate change that re-baselines the memory E2E suites.
+Performance Diagnostics deliberately keeps its own collector. It still reads macOS `ps` RSS through `wework/electron/src/host/process-diagnostics.ts`, while the Process Explorer reads Electron metrics plus the system process table (`ps` directly on macOS, `systeminformation` on Windows and Linux, with the kernel `comm` correcting Linux names) and uses Electron `workingSetSize` for Electron-owned processes. The numbers are close but not interchangeable: do not reuse one surface's memory thresholds for the other, and treat a consolidation as a separate change that re-baselines the memory E2E suites.
 
 Each process group reports both `rss_kib` and `physical_footprint_kib`. RSS includes shared mappings and reclaimable resident pages and is commonly much larger than actual memory pressure. Prefer `physical_footprint_kib` when investigating leaks or system resource usage, and treat RSS as a secondary residency metric. When comparing multiple snapshots, focus on:
 

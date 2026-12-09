@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 4434,
+      "max": 6651
+    },
+    "mysqlRowsExamined": {
+      "expected": 799,
+      "max": 1199
+    },
+    "redisCommands": {
+      "expected": 45919,
+      "max": 68879
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 146210,
   "scenario": "./scenarios/conversation-event-remote-docker.scenario.mjs",
   "scenarioOnly": true,
@@ -17,6 +33,11 @@
     "wework/e2e/desktop/fixtures/event-remote-device/Dockerfile",
     "wework/scripts/package-connection-runtime.mjs",
     "wework/dsh/connection-host/**",
+    "wework/dsh/coordination-runtime/instructions.js",
+    "wework/dsh/coordination-runtime/package.json",
+    "wework/dsh/coordination-runtime/remote-worker.js",
+    "wework/dsh/coordination-runtime/router.js",
+    "wework/dsh/coordination-runtime/runtime.js",
     "wework/src/api/executorAccess*",
     "wework/src/api/hybrid/hybridServices*",
     "wework/src/lib/workbench-device*",

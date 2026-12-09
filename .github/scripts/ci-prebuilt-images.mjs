@@ -15,9 +15,6 @@ const definitions = {
       "executor/Cargo.lock",
       "executor/crates",
       "shared/rust",
-      "shared/assets",
-      "sdk/plugin-creator",
-      "sdk/plugin-auth",
       "executor/vendor",
       ".github/ci/rust-toolchain",
     ],
@@ -92,9 +89,16 @@ export function prebuiltImage(kind, owner, baseImage = "", directory = root) {
   const paths = kind === "backend-rs-deps"
     ? [...definition.inputs, ...backendLibraries(directory)]
     : definition.inputs;
-  const inputs = [definition.dockerfile, ...paths].flatMap(
+  let inputs = [definition.dockerfile, ...paths].flatMap(
     (input) => files(directory, input),
   );
+  if (kind === "executor-deps") {
+    // Match the source exclusions in the Executor dependency build stage.
+    inputs = inputs.filter(
+      (input) =>
+        !/^(executor\/crates|shared\/rust)\/[^/]+\/(src|tests|examples)\//.test(input),
+    );
+  }
   for (const input of [...new Set(inputs)].sort()) {
     hash
       .update(input)

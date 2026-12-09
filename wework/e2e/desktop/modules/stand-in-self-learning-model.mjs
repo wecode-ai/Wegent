@@ -25,7 +25,8 @@ export const DEMONSTRATIONS = [
 ]
 
 /** The model proposes and compares answers; collection, evidence, and approvals run in the app. */
-export function createTrainingModel() {
+export function createTrainingModel(demonstrations = DEMONSTRATIONS, compare) {
+  const evaluationModels = new Set()
   const sources = new Set()
   const fitted = new Set()
   const replayed = new Map()
@@ -70,13 +71,13 @@ export function createTrainingModel() {
         if (result.nextCursor) return next(body, call.name, { cursor: result.nextCursor })
         assert.equal(
           sources.size,
-          DEMONSTRATIONS.length,
+          demonstrations.length,
           'Each authorized conversation is discoverable'
         )
         return nextSource(body)
       case 'next_memory_page': {
         const messages = result.page.messages
-        const demo = DEMONSTRATIONS.find(([, scene]) =>
+        const demo = demonstrations.find(([, scene]) =>
           messages.some(message => message.content === scene)
         )
         assert.ok(demo, 'Scheduled review must read the actual connected history')
@@ -85,6 +86,8 @@ export function createTrainingModel() {
           assert.ok(message, 'Both halves of the demonstration must come from the provider page')
           return { id: message.id, excerpt: content, readArguments: result.readArguments }
         }
+        // The reviewer may overlook a demonstration. The native quote still supplies evidence.
+        if (demo[0] === 'gamma') return next(body, 'complete_memory_source', { taskId: current })
         return next(body, 'save_training_case', {
           taskId: current,
           kind: 'demonstration',
@@ -103,8 +106,10 @@ export function createTrainingModel() {
     }
   }
   function offline(body, message, type) {
+    evaluationModels.add(body.model)
     assertMemoryReviewToolBoundary(body)
     const payload = JSON.parse(message.slice(message.indexOf('\n{') + 1))
+    if (compare) return compare(type, payload)
     let reply
     if (type === 'propose') {
       assert.equal(payload.currentPrompt, ORIGINAL)
@@ -172,6 +177,7 @@ export function createTrainingModel() {
         typeof body.input === 'string'
           ? body.input
           : modelMessageText((body.input ?? []).filter(item => item.role === 'user').at(-1))
+      if (input.includes('stand-in-patch')) return [assistantMessage('No recorded cases yet.')]
       for (const [prefix, type] of [
         ['Propose one narrow revision', 'propose'],
         ['Replay one historical decision', 'replay'],
@@ -184,7 +190,8 @@ export function createTrainingModel() {
         return review(body)
       return null
     },
-    verify() {
+    verify(expectedModel) {
+      assert.deepEqual([...evaluationModels], [expectedModel])
       assert.ok(reviewComplete)
       assert.equal(fitted.size, 1)
       assert.equal(judged.size, 2)

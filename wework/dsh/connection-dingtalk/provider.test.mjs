@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { activeAccountIdentity } from './delegated-reads.js'
 import { createProvider, normalizeMessages } from './provider.js'
 const conversation = (id, direct, sender) => ({
   openConversationId: id,
@@ -306,6 +307,367 @@ test('discovers authorization identity from the exact installed dependency', asy
   })
   assert.equal(status.status, 'auth_required')
   assert.deepEqual(status.authTarget, target)
+})
+
+function readinessFixture() {
+  const provider = createProvider()
+  const calls = []
+  const accounts = [
+    {
+      profile: 'org-a:owner',
+      userId: 'owner',
+      userName: 'Owner',
+      corpId: 'org-a',
+      corpName: 'Organization A',
+      status: 'active',
+      isCurrent: true,
+      isOrgCurrent: true,
+    },
+    {
+      profile: 'org-b:owner',
+      userId: 'owner',
+      userName: 'Owner',
+      corpId: 'org-b',
+      corpName: 'Organization B',
+      status: 'active',
+      isCurrent: false,
+      isOrgCurrent: false,
+    },
+  ]
+  const state = {}
+  const authTarget = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk-local' }
+  const ctx = {
+    cli: {
+      describe: async () => authTarget,
+      async callTool(_alias, input) {
+        calls.push(input)
+        if (input.tool === 'componentInfo') {
+          if (state.componentError) throw state.componentError
+          return { componentSource: 'managed', version: '1.0.57' }
+        }
+        if (input.tool === 'listProfiles')
+          return { currentProfile: accounts[0].profile, profiles: accounts }
+        if (input.tool === 'authStatus') {
+          const selected = accounts.find(account => account.profile === input.arguments.profile)
+          assert.ok(selected)
+          if (state.credentialFailure) {
+            return {
+              authenticated: false,
+              token_valid: false,
+              reason: state.credentialFailure,
+            }
+          }
+          return {
+            authenticated: true,
+            token_valid: true,
+            user_id: selected.userId,
+            corp_id: state.tokenOrganization ?? selected.corpId,
+          }
+        }
+        if (input.tool === 'conversationInfo')
+          return {
+            success: true,
+            result: state.conversationInfo ?? { openConversationId: 'direct' },
+          }
+        if (input.tool === 'listMentions' || input.tool === 'searchMessages') {
+          if (state.denied)
+            throw Object.assign(new Error('Read permission missing'), {
+              code: 'dingtalk_permissions_required',
+            })
+          state.afterMessageRead?.()
+          if (
+            typeof state.scopedSearch === 'function' ||
+            (input.tool === 'searchMessages' && state.scopedSearch)
+          )
+            return typeof state.scopedSearch === 'function'
+              ? state.scopedSearch(input)
+              : state.scopedSearch
+          return {
+            success: true,
+            result: {
+              conversationMessagesList: state.unexpected
+                ? [conversation('unexpected', false, 'p')]
+                : [],
+              hasMore: false,
+              nextCursor: '0',
+            },
+          }
+        }
+        if (input.tool === 'searchUsers') {
+          return { result: [{ userId: 'owner', openDingTalkId: 'owner-id', name: 'Owner' }] }
+        }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+  return { ctx, provider, calls, accounts, authTarget, state }
+}
+
+test('reuses the W90 account fingerprint and only selects an unambiguous current profile', async () => {
+  const { ctx, provider, accounts, calls, authTarget } = readinessFixture()
+  const baseIdentity = activeAccountIdentity({
+    currentProfile: accounts[0].profile,
+    profiles: accounts,
+  })
+  const ready = await provider.check(ctx, { readiness: true })
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.identity.accountId, baseIdentity.accountId)
+  assert.equal(ready.identity.organizationId, 'org-a')
+  assert.equal(ready.identity.userId, undefined)
+  assert.deepEqual(ready.component, { source: 'managed', version: '1.0.57' })
+  assert.deepEqual(ready.authTarget, authTarget)
+  assert.deepEqual(ready.permissions, { read: 'unchecked', reply: 'unverified' })
+  accounts[1].isCurrent = true
+  calls.length = 0
+  const ambiguous = await provider.check(ctx, { readiness: true })
+  assert.equal(ambiguous.status, 'identity_required')
+  assert.deepEqual(
+    ambiguous.candidates.map(row => row.organizationName),
+    ['Organization A', 'Organization B']
+  )
+  assert.deepEqual(
+    calls.map(call => call.tool),
+    ['componentInfo', 'listProfiles']
+  )
+})
+
+for (const reason of ['dek_missing', 'ciphertext_key_mismatch', 'keychain_unavailable']) {
+  test(`offers reauthorization when DingTalk credentials cannot be read (${reason})`, async () => {
+    const { ctx, provider, calls, authTarget, state } = readinessFixture()
+    state.credentialFailure = reason
+
+    const result = await provider.check(ctx, { readiness: true })
+
+    assert.equal(result.status, 'auth_required')
+    assert.equal(result.code, 'dingtalk_credentials_unavailable')
+    assert.deepEqual(result.authTarget, authTarget)
+    assert.deepEqual(
+      calls.map(call => call.tool),
+      ['componentInfo', 'listProfiles', 'authStatus']
+    )
+  })
+}
+test('keeps component readiness failures distinct and preserves the available host context', async () => {
+  for (const code of [
+    'connection_cli_unavailable',
+    'connection_cli_request_failed',
+    'dependency_missing',
+    'component_update_failed',
+  ]) {
+    const { ctx, provider, authTarget, state } = readinessFixture()
+    state.componentError = Object.assign(new Error('Plugin runtime is unavailable'), { code })
+
+    const readiness = await provider.check(ctx, { readiness: true })
+
+    assert.equal(readiness.status, 'component_unavailable')
+    assert.equal(readiness.code, code)
+    assert.deepEqual(readiness.authTarget, authTarget)
+    assert.equal(readiness.component, undefined)
+  }
+})
+
+test('probes only selected conversations and reports denied reads and mismatched profile tokens', async () => {
+  const { ctx, provider, calls, state } = readinessFixture()
+  const profile = 'org-b:owner'
+  const input = {
+    readiness: true,
+    profile,
+    sources: [
+      { id: 'group', kind: 'group' },
+      { id: 'peer', kind: 'direct' },
+    ],
+  }
+  const result = await provider.check(ctx, input)
+  assert.equal(result.status, 'ready')
+  assert.equal(result.permissions.read, 'verified')
+  assert.equal(result.identity.organizationId, 'org-b')
+  assert.equal(calls.find(call => call.tool === 'listMentions').arguments.group, 'group')
+  assert.equal(calls.find(call => call.tool === 'conversationInfo').arguments.peer, 'peer')
+  const read = calls.find(call => call.tool === 'searchMessages').arguments
+  assert.equal(read.profile, profile)
+  assert.equal(read.conversationIds, 'direct')
+  assert.equal(read.senderIds, 'peer')
+
+  state.denied = true
+  const denied = await provider.check(ctx, input)
+  assert.equal(denied.status, 'permissions_required')
+  assert.equal(denied.permissions, undefined)
+  state.denied = false
+  state.unexpected = true
+  assert.equal((await provider.check(ctx, input)).status, 'error')
+
+  state.unexpected = false
+  state.afterMessageRead = () => {
+    state.tokenOrganization = 'org-a'
+  }
+  calls.length = 0
+  assert.equal((await provider.check(ctx, input)).status, 'identity_required')
+  assert.equal(calls.at(-1).tool, 'authStatus')
+
+  state.tokenOrganization = 'org-a'
+  calls.length = 0
+  assert.equal((await provider.check(ctx, input)).status, 'identity_required')
+  assert.deepEqual(
+    calls.map(call => call.tool),
+    ['componentInfo', 'listProfiles', 'authStatus']
+  )
+})
+
+test('search and collection keep using the explicitly selected organization profile', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-24T00:10:00Z') })
+  const { ctx, provider, calls, state } = readinessFixture()
+  const profile = 'org-b:owner'
+  const { identity } = await provider.check(ctx, { readiness: true, profile })
+  const page = await provider.listResources(ctx, { kind: 'direct', query: 'Owner', profile })
+  assert.equal(page.items[0].accountId, identity.accountId)
+  assert.equal(page.items[0].profile, profile)
+  const source = {
+    providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+    profile,
+    accountId: identity.accountId,
+    organizationId: identity.organizationId,
+    id: 'peer',
+    kind: 'direct',
+    enabledAfter: '2026-11-24T00:00:00Z',
+  }
+  assert.deepEqual((await provider.collect(ctx, { source })).events, [])
+  assert.equal(calls.find(call => call.tool === 'searchMessages').arguments.profile, profile)
+  state.tokenOrganization = 'org-a'
+  await assert.rejects(provider.listResources(ctx, { kind: 'direct', query: 'Owner', profile }), {
+    code: 'dingtalk_account_changed',
+  })
+})
+
+test('inquiry collection verifies the exact chat and receives group quotes without mentions', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-24T00:10:00Z') })
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const direct = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-11-24T00:00:00Z',
+  }
+  const response = conversation('direct', true, 'peer')
+  response.messages[0].quotedMessage = { openMessageId: 'outbound' }
+  state.scopedSearch = {
+    success: true,
+    result: { conversationMessagesList: [response], hasMore: false, nextCursor: '0' },
+  }
+  const page = await provider.collect(ctx, { source: direct })
+  assert.equal(page.events[0].quotedMessageId, 'outbound')
+  assert.equal(
+    calls.find(call => call.tool === 'searchMessages').arguments.conversationIds,
+    'direct'
+  )
+  response.openConversationId = 'foreign'
+  await assert.rejects(provider.collect(ctx, { source: direct }), /verify its exact conversation/)
+  const group = {
+    ...direct,
+    kind: 'group',
+    id: 'group',
+    collectionKey: 'all-messages',
+    inquiryRecipientId: 'peer',
+  }
+  const groupMessage = conversation('group', false, 'peer')
+  groupMessage.messages[0].quotedMessage = { openMessageId: 'group-outbound' }
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [groupMessage, conversation('group', false, 'other')],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const groupPage = await provider.collect(ctx, { source: group })
+  assert.deepEqual(
+    groupPage.events.map(event => event.quotedMessageId),
+    ['group-outbound']
+  )
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.senderIds,
+    'peer'
+  )
+  assert.ok(!calls.some(call => call.tool === 'listMentions'))
+  state.afterMessageRead = () => {
+    state.tokenOrganization = 'org-b'
+  }
+  await assert.rejects(provider.collect(ctx, { source: group }), {
+    code: 'dingtalk_account_changed',
+  })
+})
+
+test('rejects a saved automatic delegation before calling the DingTalk connector', async () => {
+  const { provider, ctx, calls } = readinessFixture()
+  const source = { providerId: '@wegent/dsh-connection-dingtalk/dingtalk', delegated: true }
+  await assert.rejects(provider.collect(ctx, { source }), {
+    message: 'DingTalk delegation has been removed',
+  })
+  assert.deepEqual(calls, [])
+})
+
+test('verifies private scope using the conversation ID nested by native DWS', async () => {
+  const { ctx, provider, calls, state } = readinessFixture()
+  const profile = 'org-a:owner'
+  const input = { readiness: true, profile, sources: [{ id: 'peer', kind: 'direct' }] }
+  state.conversationInfo = { conversationInfo: { openConversationId: 'native-direct' } }
+
+  const ready = await provider.check(ctx, input)
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.permissions.read, 'verified')
+  assert.deepEqual(calls.find(call => call.tool === 'conversationInfo').arguments, {
+    profile,
+    peer: 'peer',
+  })
+  const read = calls.find(call => call.tool === 'searchMessages').arguments
+  assert.equal(read.profile, profile)
+  assert.equal(read.conversationIds, 'native-direct')
+  assert.equal(read.senderIds, 'peer')
+
+  calls.length = 0
+  state.conversationInfo.conversationInfo.openConversationId = '*'
+  const invalid = await provider.check(ctx, input)
+  assert.equal(invalid.status, 'error')
+  assert.equal(invalid.code, 'dingtalk_response_invalid')
+  assert.ok(!calls.some(call => call.tool === 'searchMessages'))
+})
+
+test('verifies complete scoped pages from the native DingTalk search', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-24T00:10:00Z') })
+  const { ctx, provider, state } = readinessFixture()
+  const input = {
+    readiness: true,
+    profile: 'org-a:owner',
+    sources: [{ id: 'peer', kind: 'direct' }],
+  }
+  state.scopedSearch = {
+    result: {
+      complete: true,
+      conversationMessagesList: [],
+      hasMore: false,
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      filterMode: 'local',
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: true,
+      targetsValidated: true,
+    },
+  }
+
+  const ready = await provider.check(ctx, input)
+  assert.equal(ready.status, 'ready')
+  assert.equal(ready.permissions.read, 'verified')
+
+  state.scopedSearch.result.complete = false
+  const incomplete = await provider.check(ctx, input)
+  assert.equal(incomplete.status, 'error')
+  assert.equal(incomplete.code, 'dingtalk_response_invalid')
 })
 
 test('requires reauthorization before contact search when the legacy token cannot refresh', async () => {
@@ -672,4 +1034,682 @@ test('read operations preserve collection checkpoints and actual native errors',
       value => value === error
     )
   }
+})
+
+test('resolves own identity through getSelf when listProfiles omits userName', async () => {
+  const calls = []
+  const ctx = {
+    cli: {
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(structuredClone(input))
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf')
+          return {
+            success: true,
+            result: [{ orgEmployeeModel: { openDingTalkId: 'own-from-get-self' } }],
+          }
+        if (input.tool === 'listMentions')
+          return {
+            result: {
+              conversationMessagesList: [
+                conversation('selected', false, 'alice'),
+                conversation('selected', false, 'own-from-get-self'),
+              ],
+              hasMore: false,
+              nextCursor: '0',
+            },
+          }
+        if (input.tool === 'listConversation')
+          return {
+            contractVersion: 'im.message-list.v1',
+            paginationKnown: true,
+            hasMore: false,
+            complete: true,
+            failedCount: 0,
+            failures: [],
+            messages: [
+              nativeMessage('own-msg', { senderId: 'own-from-get-self' }),
+              nativeMessage('other-msg', { senderId: 'alice' }),
+            ],
+          }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+  const source = readSource('group')
+  const provider = createProvider()
+  assert.deepEqual(await provider.validate(ctx, source), source)
+  const collected = await provider.collect(ctx, {
+    source,
+    checkpoint: { after: source.enabledAfter, until: '2026-10-25T00:00:00Z', cursor: '0' },
+  })
+  assert.equal(collected.events.length, 1)
+  assert.equal(collected.events[0].senderId, 'alice')
+  const history = await provider.readSource(ctx, { source, query: { limit: 2 } })
+  assert.equal(history.items.length, 2)
+  assert.equal(history.items.find(item => item.id === 'own-msg')?.isOwn, true)
+  assert.equal(history.items.find(item => item.id === 'other-msg')?.isOwn, false)
+  assert.equal(calls.filter(call => call.tool === 'searchUsers').length, 0)
+  assert.equal(calls.filter(call => call.tool === 'getSelf').length, 1)
+})
+
+test('check and readiness enrich missing account display names via getSelf with cache and fallback', async () => {
+  const authTarget = { pluginKey: 'dingtalk', connectorSlug: 'dingtalk-access' }
+  const calls = []
+  let failGetSelf = false
+  const ctx = {
+    cli: {
+      async describe(alias) {
+        assert.equal(alias, 'dingtalk')
+        return authTarget
+      },
+      async callTool(alias, input) {
+        assert.equal(alias, 'dingtalk')
+        calls.push(input.tool)
+        if (input.tool === 'componentInfo') return { version: '1.0.58', componentSource: 'managed' }
+        if (input.tool === 'authStatus')
+          return {
+            success: true,
+            authenticated: true,
+            token_valid: true,
+            corp_id: 'corp',
+            user_id: 'user',
+          }
+        if (input.tool === 'listProfiles')
+          return {
+            currentProfile: 'corp:user',
+            profiles: [
+              {
+                profile: 'corp:user',
+                corpId: 'corp',
+                userId: 'user',
+                isCurrent: true,
+                isOrgCurrent: true,
+                status: 'active',
+              },
+            ],
+          }
+        if (input.tool === 'getSelf') {
+          if (failGetSelf) throw new Error('temporary network error')
+          return {
+            success: true,
+            result: [
+              {
+                orgEmployeeModel: {
+                  openDingTalkId: 'own-from-get-self',
+                  orgUserName: 'Alice Zhang',
+                  orgName: 'Acme Corp',
+                },
+              },
+            ],
+          }
+        }
+        assert.fail(`Unexpected operation: ${input.tool}`)
+      },
+    },
+  }
+
+  const provider = createProvider()
+  const first = await provider.check(ctx)
+  assert.equal(first.status, 'ready')
+  assert.equal(first.profile, 'corp:user')
+  assert.equal(first.accountName, 'Alice Zhang')
+  assert.equal(first.organizationName, 'Acme Corp')
+
+  const second = await provider.check(ctx)
+  assert.equal(second.accountName, 'Alice Zhang')
+  assert.equal(second.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  const readiness = await provider.check(ctx, { readiness: true })
+  assert.equal(readiness.status, 'ready')
+  assert.equal(readiness.identity.accountName, 'Alice Zhang')
+  assert.equal(readiness.identity.organizationName, 'Acme Corp')
+  assert.equal(calls.filter(tool => tool === 'getSelf').length, 1)
+
+  failGetSelf = true
+  const fallback = await createProvider().check(ctx)
+  assert.equal(fallback.status, 'ready')
+  assert.equal(fallback.profile, 'corp:user')
+  assert.equal(fallback.accountName, undefined)
+  assert.equal(fallback.organizationName, undefined)
+})
+
+test('direct inquiry collection overlaps recent windows to catch delayed search indexing and deduplicates replies', async t => {
+  const startMs = Date.parse('2026-12-07T07:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: startMs + 15_000 })
+  const log = t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const source = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const emptyScoped = {
+    result: {
+      complete: true,
+      conversationMessagesList: [],
+      hasMore: false,
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: true,
+      targetsValidated: true,
+    },
+  }
+  const delayedMessage = {
+    openMessageId: 'delayed-reply-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'Confidential reply text',
+    createTime: '2026-12-07T07:00:25.000Z',
+  }
+  const withReply = {
+    ...emptyScoped,
+    result: {
+      ...emptyScoped.result,
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [delayedMessage],
+        },
+      ],
+    },
+  }
+
+  let checkpoint = await provider.initialize(ctx, source)
+  state.scopedSearch = emptyScoped
+  const poll1 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll1.events, [])
+  assert.equal(poll1.nextCheckpoint.after, '2026-12-07T07:00:15.000Z')
+  assert.equal(poll1.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
+  assert.equal(log.mock.calls.length, 0)
+  checkpoint = poll1.nextCheckpoint
+
+  // Reply is sent at 07:00:25, but search index is still empty during the 07:00:30 poll.
+  t.mock.timers.tick(15_000)
+  const poll2 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll2.events, [])
+  assert.equal(poll2.nextCheckpoint.after, '2026-12-07T07:00:30.000Z')
+  assert.equal(poll2.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
+  assert.equal(log.mock.calls.length, 0)
+  checkpoint = poll2.nextCheckpoint
+
+  // Reply becomes searchable at 07:00:45 — after watermark 07:00:30 already passed 07:00:25.
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = withReply
+  const poll3 = await provider.collect(ctx, { source, checkpoint })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.deepEqual(
+    poll3.events.map(event => event.id),
+    ['delayed-reply-1']
+  )
+  assert.ok(poll3.nextCheckpoint.seen['delayed-reply-1'])
+  assert.equal(log.mock.calls.length, 1)
+  const receivedLog = JSON.parse(log.mock.calls.at(-1).arguments[1])
+  assert.equal(receivedLog.kind, 'direct')
+  assert.equal(receivedLog.targetId, 'peer')
+  assert.equal(receivedLog.conversationId, 'direct')
+  assert.equal(receivedLog.inquiryScope, true)
+  assert.deepEqual(receivedLog.acceptedMessageIds, ['delayed-reply-1'])
+  assert.ok(!JSON.stringify(receivedLog).includes('Confidential reply text'))
+  checkpoint = poll3.nextCheckpoint
+
+  // Next poll still overlaps 07:00:25; provider deduplicates silently without idle log noise.
+  t.mock.timers.tick(15_000)
+  const poll4 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll4.events, [])
+  assert.equal(log.mock.calls.length, 1)
+  checkpoint = poll4.nextCheckpoint
+
+  // After a 20-minute sleep, persisted overlapAfter still covers pre-sleep delayed messages.
+  t.mock.timers.tick(20 * 60_000)
+  const preSleepDelayed = {
+    openMessageId: 'pre-sleep-reply',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'Arrived right before sleep',
+    createTime: '2026-12-07T07:00:55.000Z',
+  }
+  state.scopedSearch = {
+    ...emptyScoped,
+    result: {
+      ...emptyScoped.result,
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [delayedMessage, preSleepDelayed],
+        },
+      ],
+    },
+  }
+  const pollAfterWake = await provider.collect(ctx, { source, checkpoint })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.deepEqual(
+    pollAfterWake.events.map(event => event.id),
+    ['pre-sleep-reply']
+  )
+  const wakeLog = JSON.parse(log.mock.calls.at(-1).arguments[1])
+  assert.equal(wakeLog.alreadyCollectedCount, 1)
+  assert.deepEqual(wakeLog.acceptedMessageIds, ['pre-sleep-reply'])
+  // Both old messages are older than (07:21:00 - 5m - 1m = 07:15:00), so seen is pruned cleanly.
+  assert.equal(pollAfterWake.nextCheckpoint.seen, undefined)
+  assert.equal(pollAfterWake.nextCheckpoint.overlapAfter, '2026-12-07T07:16:00.000Z')
+})
+
+test('hot pagination preserves window bounds and caps checkpoint seen entries by count and bytes', async t => {
+  const { MAX_SEEN_BYTES, MAX_SEEN_IDS } = await import('./collection-window.js')
+  const baseMs = Date.parse('2026-12-07T07:10:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const source = {
+    profile,
+    kind: 'direct',
+    id: 'peer',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+
+  // Page 1 returns 2 messages with hasMore=true; page 2 repeats one message and finishes.
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [
+            {
+              openMessageId: 'p1-a',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'first',
+              createTime: '2026-12-07T07:09:00.000Z',
+            },
+            {
+              openMessageId: 'p1-b',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'second',
+              createTime: '2026-12-07T07:09:10.000Z',
+            },
+          ],
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'page-2',
+    },
+  }
+  const page1 = await provider.collect(ctx, {
+    source,
+    checkpoint: {
+      after: '2026-12-07T07:09:45.000Z',
+      overlapAfter: '2026-12-07T07:04:45.000Z',
+      cursor: '0',
+    },
+  })
+  assert.deepEqual(
+    page1.events.map(event => event.id),
+    ['p1-a', 'p1-b']
+  )
+  assert.equal(page1.nextCheckpoint.after, '2026-12-07T07:04:45.000Z')
+  assert.equal(page1.nextCheckpoint.until, '2026-12-07T07:10:00.000Z')
+  assert.equal(page1.nextCheckpoint.cursor, 'page-2')
+
+  // Page 2 keeps exact [start, until] and deduplicates p1-b across pages.
+  t.mock.timers.tick(5_000)
+  const overflowMessages = Array.from({ length: MAX_SEEN_IDS + 5 }, (_, index) => ({
+    openMessageId: `burst-${index}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: `msg ${index}`,
+    createTime: new Date(baseMs - (MAX_SEEN_IDS + 5 - index) * 100).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [
+            {
+              openMessageId: 'p1-b',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'second',
+              createTime: '2026-12-07T07:09:10.000Z',
+            },
+            ...overflowMessages,
+          ],
+        },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const page2 = await provider.collect(ctx, { source, checkpoint: page1.nextCheckpoint })
+  const lastSearch = calls.filter(call => call.tool === 'searchMessages').at(-1).arguments
+  assert.equal(lastSearch.start, '2026-12-07T07:04:45.000Z')
+  assert.equal(lastSearch.end, '2026-12-07T07:10:00.000Z')
+  assert.equal(lastSearch.cursor, 'page-2')
+  assert.ok(!page2.events.some(event => event.id === 'p1-b'))
+  assert.equal(page2.events.length, MAX_SEEN_IDS + 5)
+  assert.equal(Object.keys(page2.nextCheckpoint.seen).length, MAX_SEEN_IDS)
+  assert.ok(Buffer.byteLength(JSON.stringify(page2.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  // Capping seen and paginating both preserve the full 5-minute lookback window so late-indexed messages are not skipped.
+  assert.equal(page2.nextCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
+
+  // Broad wildcard direct scope uses a narrower 60s overlap and honors MAX_SEEN_BYTES for long IDs.
+  const longMessages = Array.from({ length: 80 }, (_, index) => ({
+    openMessageId: `long-${String(index).padStart(3, '0')}-${'x'.repeat(400)}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'msg',
+    createTime: new Date(baseMs - (80 - index) * 200).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        { openConversationId: 'direct', singleChat: true, messages: longMessages },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const broad = await provider.collect(ctx, {
+    source: { ...source, id: '*', scope: 'all' },
+    checkpoint: { after: '2026-12-07T07:09:50.000Z', cursor: '0' },
+  })
+  assert.ok(Buffer.byteLength(JSON.stringify(broad.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  assert.ok(Object.keys(broad.nextCheckpoint.seen).length < longMessages.length)
+
+  // Escaped characters in message IDs still stay strictly within MAX_SEEN_BYTES.
+  const escapedMessages = Array.from({ length: 80 }, (_, index) => ({
+    openMessageId: `esc-${String(index).padStart(3, '0')}-${'"\\'.repeat(120)}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'msg',
+    createTime: new Date(baseMs - (80 - index) * 200).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        { openConversationId: 'direct', singleChat: true, messages: escapedMessages },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const escaped = await provider.collect(ctx, {
+    source: { ...source, id: '*', scope: 'all' },
+    checkpoint: { after: '2026-12-07T07:09:50.000Z', cursor: '0' },
+  })
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(escaped.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES
+  )
+})
+
+test('multi-page drain across 30s preserves seen and seen-cap overflow still catches late same-timestamp messages', async t => {
+  const { MAX_SEEN_BYTES, MAX_SEEN_IDS } = await import('./collection-window.js')
+  const t0 = Date.parse('2026-12-07T07:05:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: t0 })
+  t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const broadSource = {
+    profile,
+    kind: 'direct',
+    id: '*',
+    scope: 'all',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+
+  // Case 1: 3-page broad drain taking 30s (== PAGINATED_OVERLAP_MS, < BROAD_SOURCE_OVERLAP_MS).
+  const p1Msg = {
+    openMessageId: 'broad-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'one',
+    createTime: '2026-12-07T07:04:50.000Z',
+  }
+  const p2Msg = {
+    openMessageId: 'broad-2',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'two',
+    createTime: '2026-12-07T07:04:55.000Z',
+  }
+  const p3Msg = {
+    openMessageId: 'broad-3',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'three',
+    createTime: '2026-12-07T07:04:59.000Z',
+  }
+  const wrap = (messages, hasMore, nextCursor) => ({
+    success: true,
+    result: {
+      conversationMessagesList: [{ openConversationId: 'direct', singleChat: true, messages }],
+      hasMore,
+      nextCursor,
+    },
+  })
+
+  state.scopedSearch = wrap([p1Msg], true, 'c1')
+  const b1 = await provider.collect(ctx, {
+    source: broadSource,
+    checkpoint: { after: '2026-12-07T07:04:45.000Z', cursor: '0' },
+  })
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = wrap([p2Msg], true, 'c2')
+  const b2 = await provider.collect(ctx, { source: broadSource, checkpoint: b1.nextCheckpoint })
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = wrap([p3Msg], false, '0')
+  const b3 = await provider.collect(ctx, { source: broadSource, checkpoint: b2.nextCheckpoint })
+  // Must remain hot (< 60s activeOverlapMs) and keep the full 60s overlapAfter and seen.
+  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:04:00.000Z')
+  assert.deepEqual(Object.keys(b3.nextCheckpoint.seen).sort(), ['broad-1', 'broad-2', 'broad-3'])
+  // Next poll 15s later re-receives broad-1..3 and deduplicates all of them.
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = wrap([p1Msg, p2Msg, p3Msg], false, '0')
+  const b4 = await provider.collect(ctx, { source: broadSource, checkpoint: b3.nextCheckpoint })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:04:00.000Z'
+  )
+  assert.deepEqual(b4.events, [])
+
+  // Case 2: 4 pages totaling 301 same-timestamp messages overflow MAX_SEEN_IDS; overlapAfter must
+  // stay before that timestamp so a late-indexed 302nd message with the same timestamp is caught.
+  const burstNow = Date.parse('2026-12-07T07:10:00.000Z')
+  t.mock.timers.setTime(burstNow)
+  const exactSource = {
+    profile,
+    kind: 'direct',
+    id: 'peer',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const sharedTimestamp = '2026-12-07T07:09:50.000Z'
+  const sameTsBatch = Array.from({ length: MAX_SEEN_IDS + 1 }, (_, index) => ({
+    openMessageId: `same-ts-${index}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: `msg ${index}`,
+    createTime: sharedTimestamp,
+  }))
+  const pages = [
+    sameTsBatch.slice(0, 100),
+    sameTsBatch.slice(100, 200),
+    sameTsBatch.slice(200, 300),
+    sameTsBatch.slice(300),
+  ]
+
+  let burstCheckpoint = { after: '2026-12-07T07:09:45.000Z', cursor: '0' }
+  for (let index = 0; index < pages.length; index++) {
+    const hasMore = index < pages.length - 1
+    state.scopedSearch = wrap(pages[index], hasMore, hasMore ? `page-${index + 2}` : '0')
+    const pageResult = await provider.collect(ctx, {
+      source: exactSource,
+      checkpoint: burstCheckpoint,
+    })
+    burstCheckpoint = pageResult.nextCheckpoint
+    if (hasMore) t.mock.timers.tick(1_000)
+  }
+
+  assert.equal(Object.keys(burstCheckpoint.seen).length, MAX_SEEN_IDS)
+  assert.ok(Buffer.byteLength(JSON.stringify(burstCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  assert.equal(burstCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
+  assert.ok(Date.parse(burstCheckpoint.overlapAfter) <= Date.parse(sharedTimestamp))
+
+  // Next poll: a late-indexed message sharing the exact same timestamp arrives and must be collected.
+  t.mock.timers.tick(15_000)
+  const lateMessage = {
+    openMessageId: 'same-ts-late-301',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'delayed index message at shared timestamp',
+    createTime: sharedTimestamp,
+  }
+  state.scopedSearch = wrap([lateMessage], false, '0')
+  const followUp = await provider.collect(ctx, {
+    source: exactSource,
+    checkpoint: burstCheckpoint,
+  })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:05:00.000Z'
+  )
+  assert.deepEqual(
+    followUp.events.map(event => event.id),
+    ['same-ts-late-301']
+  )
+
+  // Case 3: Exact direct inquiry pagination must keep its full 5-minute lookback window so a reply
+  // sent 90 seconds before window end that enters the search index after pagination is still caught.
+  const inquiryUntilMs = Date.parse('2026-12-07T07:20:00.000Z')
+  t.mock.timers.setTime(inquiryUntilMs)
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const inquirySource = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const scopedWrap = (messages, hasMore, nextCursor) => ({
+    result: {
+      complete: !hasMore,
+      conversationMessagesList: messages.length
+        ? [{ openConversationId: 'direct', singleChat: true, messages }]
+        : [],
+      hasMore,
+      ...(hasMore ? { nextCursor } : {}),
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: !hasMore,
+      targetsValidated: true,
+    },
+  })
+  const page1Reply = {
+    openMessageId: 'inq-page-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 1 message',
+    createTime: '2026-12-07T07:19:50.000Z',
+  }
+  const page2Reply = {
+    openMessageId: 'inq-page-2',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 2 message',
+    createTime: '2026-12-07T07:19:40.000Z',
+  }
+  const delayed90sReply = {
+    openMessageId: 'inq-delayed-90s',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'sent 90s before window end, indexed after pagination',
+    createTime: '2026-12-07T07:18:30.000Z',
+  }
+
+  state.scopedSearch = scopedWrap([page1Reply], true, 'inq-cursor-2')
+  const iq1 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: {
+      after: '2026-12-07T07:19:45.000Z',
+      overlapAfter: '2026-12-07T07:14:45.000Z',
+      cursor: '0',
+    },
+  })
+  t.mock.timers.tick(2_000)
+  state.scopedSearch = scopedWrap([page2Reply], false, '0')
+  const iq2 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq1.nextCheckpoint,
+  })
+  assert.equal(iq2.nextCheckpoint.after, '2026-12-07T07:20:00.000Z')
+  assert.equal(iq2.nextCheckpoint.overlapAfter, '2026-12-07T07:15:00.000Z')
+  assert.ok(Date.parse(iq2.nextCheckpoint.overlapAfter) <= Date.parse(delayed90sReply.createTime))
+
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = scopedWrap([page1Reply, page2Reply, delayed90sReply], false, '0')
+  const iq3 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq2.nextCheckpoint,
+  })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:15:00.000Z'
+  )
+  assert.deepEqual(
+    iq3.events.map(event => event.id),
+    ['inq-delayed-90s']
+  )
+
+  // Follow-up overlap poll re-fetches all 3 messages and emits zero duplicates.
+  t.mock.timers.tick(15_000)
+  const iq4 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq3.nextCheckpoint,
+  })
+  assert.deepEqual(iq4.events, [])
 })

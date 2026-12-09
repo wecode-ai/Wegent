@@ -6,7 +6,8 @@ import { CloudTodoWorkspaceSidebar } from './CloudTodoWorkspaceSidebar'
 import { createCloudTodoBoardSlots } from './cloudTodoBoardSlots'
 import { CloudTodoIssuePanel } from './CloudTodoIssuePanel'
 import type { ProjectView, LocatedCloudProject } from './cloudTodoWorkspaceTypes'
-import { toWeworkCloudProject, cloudProjectRequestError } from './cloudTodoWorkspaceSupport'
+import { toWeworkCloudProject } from './cloudTodoWorkspaceSupport'
+import { formatOperationError } from '@/lib/operation-error'
 import { RuntimeConfigurationProvider } from '@wegent/collaboration'
 import { Bot, ChevronDown, Cloud, Ellipsis, Grid3X3, HardDrive, Plus, Search } from 'lucide-react'
 import { isDefaultWorkItemProject } from '@/api/deliveries'
@@ -611,7 +612,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                 </Modal>
               ),
               parseDingTalkAITableLink,
-              formatError: cloudProjectRequestError,
+              formatError: formatOperationError,
               track: event => {
                 if (event === 'created') {
                   track('feature_action_completed', {

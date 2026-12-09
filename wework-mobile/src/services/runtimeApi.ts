@@ -1,4 +1,12 @@
 import type {
+  AssistantConfigurationProposal,
+  AssistantDefinitionInput,
+  PersonalAssistantAccount,
+  PersonalStandInSettings,
+} from '@/domain/mobileAssistant'
+import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
+import type { RuntimeTaskSummary } from '@/types/runtime'
+import type {
   RuntimeLocalProjectUpsertRequest,
   RuntimeLocalProjectUpsertResponse,
   RuntimeWorkspaceRenameRequest,
@@ -24,9 +32,13 @@ import type { RuntimeGuidanceResponse } from '../../../packages/chat-core/src/ru
 import { loadRuntimeFileChangesDiff } from '../../../packages/chat-core/src/runtime-file-changes'
 import type { TurnFileChangesSummary } from '../../../packages/chat-core/src/runtime'
 import type { RuntimeTranscriptResponse as CoreTranscript } from '../../../packages/chat-core/src/runtime'
-import { readRuntimeTranscript } from '../../../packages/chat-core/src/runtime-transcript-transport'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
-import { decodeMobileTranscriptGzip } from './mobileTranscriptTransfer'
+import {
+  readMobileRuntimeTranscript,
+  TRANSCRIPT_PAGE_SIZE,
+  TRANSCRIPT_TIMEOUT_MS,
+} from './mobileTranscriptTransfer'
+import { recordMobileDiagnostic } from './mobileDiagnostics'
 import { mobileAbortError, throwIfAborted } from './mobileAbort'
 import type { RuntimeStream } from './runtimeStream'
 import type { LocalRuntimeApi } from './localRuntimeApi'
@@ -125,7 +137,7 @@ export class RuntimeApi {
     private readonly uploadFile: RuntimeFileUploader = uploadRuntimeFile,
     getAccessToken: (() => string) | undefined = undefined,
     private readonly runtime?: Pick<RuntimeStream, 'executeCommand' | 'request'> &
-      Partial<Pick<RuntimeStream, 'isAppDevice'>>,
+      Partial<Pick<RuntimeStream, 'getTranscript' | 'isAppDevice'>>,
     private readonly local?: LocalRuntimeApi
   ) {
     this.getAccessToken = getAccessToken ?? (() => this.config?.accessToken ?? '')
@@ -764,6 +776,149 @@ export class RuntimeApi {
     return this.requestRuntime('runtime.tasks.archive', { ...address }, address.deviceId)
   }
 
+  async assistantAccount(signal?: AbortSignal): Promise<PersonalAssistantAccount | null> {
+    const response = await this.request<{ assistant: PersonalAssistantAccount | null }>(
+      '/v1/personal-assistant',
+      { signal }
+    )
+    return response.assistant
+  }
+
+  async saveAssistantDefinitions(definitions: AssistantDefinitionInput[], revision?: string) {
+    const response = await this.request<{ assistant: PersonalAssistantAccount }>(
+      '/v1/personal-assistant',
+      {
+        method: revision === undefined ? 'POST' : 'PATCH',
+        body: JSON.stringify(
+          revision === undefined ? { definitions } : { revision, desired: { definitions } }
+        ),
+      }
+    )
+    return response.assistant
+  }
+
+  assistantSettings(ownerId: number, deviceId: string) {
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.personal.get',
+      { userId: ownerId },
+      deviceId
+    )
+  }
+
+  saveAssistantSettings(settings: PersonalStandInSettings, deviceId: string) {
+    const {
+      cloudDefinitionRevision,
+      bindableTeams,
+      portableTeam,
+      teamImportVersion,
+      teamCopyVersion,
+      ...configuration
+    } = settings
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.personal.save',
+      {
+        userId: settings.userId,
+        settings: configuration,
+      },
+      deviceId
+    )
+  }
+
+  startAssistantConversation(
+    ownerId: number,
+    deviceId: string,
+    roleId: string,
+    message: string,
+    options: Record<string, unknown>
+  ) {
+    return this.requestRuntime<RuntimeTaskAddress>(
+      'runtime.stand_in.conversation',
+      {
+        userId: ownerId,
+        ...(roleId !== '@primary' ? { roleId } : {}),
+        message,
+        options,
+      },
+      deviceId
+    )
+  }
+
+  async assistantRuntimeWork(deviceId: string, deviceName: string) {
+    const work = await this.requestRuntime<unknown>('runtime.tasks.list', {}, deviceId)
+    return adaptRuntimeWorkListResponse(work, deviceId, deviceName)
+  }
+
+  async assistantWork(ownerId: number, deviceId: string, deviceName: string) {
+    const [work, inbox] = await Promise.all([
+      this.assistantRuntimeWork(deviceId, deviceName),
+      this.assistantInbox(ownerId, deviceId),
+    ])
+    return { work, inbox }
+  }
+
+  assistantInbox(ownerId: number, deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{
+        taskId: string
+        roleId: string
+        title: string
+        updatedAt: string
+        status: 'pending' | 'needs_grouping' | 'sending' | 'sent' | 'failed'
+        messageCount: number
+        source?: { name?: string }
+        task?: RuntimeTaskSummary | null
+      }>
+      sourceErrors: Array<{ error: { code: string; message: string } }>
+    }>('runtime.stand_in.work.list', { userId: ownerId }, deviceId)
+  }
+
+  assistantProposal(userId: number, deviceId: string, roleId?: string) {
+    return this.requestRuntime<AssistantConfigurationProposal | null>(
+      'runtime.stand_in.proposal.get',
+      { userId, roleId },
+      deviceId
+    )
+  }
+
+  resolveAssistantProposal(userId: number, deviceId: string, proposalId: string, accept: boolean) {
+    return this.requestRuntime<PersonalStandInSettings>(
+      'runtime.stand_in.proposal.resolve',
+      { userId, proposalId, accept },
+      deviceId
+    )
+  }
+
+  assistantConnectionProviders(deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{
+        id: string
+        displayName: string
+        availability: { status: string; accountName?: string }
+      }>
+    }>('runtime.connections.catalog', {}, deviceId)
+  }
+
+  assistantMemories(ownerId: number, deviceId: string) {
+    return this.requestRuntime<{
+      items: Array<{ id: string; content: string; scope: { kind: string; roleId?: string } }>
+    }>('runtime.stand_in.memory.list', { userId: ownerId }, deviceId)
+  }
+
+  assistantLearningReport(ownerId: number, deviceId: string, roleId: string) {
+    return this.requestRuntime<{
+      iterations: number
+      latest: { status: string; evaluatedAt: string; sampleCount: number | null } | null
+    }>(
+      'runtime.stand_in.proposal.get',
+      { userId: ownerId, ...(roleId === '@primary' ? {} : { roleId }), learningReport: true },
+      deviceId
+    )
+  }
+
+  assistantModels(deviceId: string) {
+    return this.requestRuntime<{ models: RunnerModel[] }>('runtime.runner.catalog', {}, deviceId)
+  }
+
   private async requestRuntime<T>(
     method: string,
     params: Record<string, unknown>,
@@ -774,6 +929,34 @@ export class RuntimeApi {
     return this.runtime.request<T>(method, params, deviceId)
   }
 
+  async getTranscript(
+    address: RuntimeTaskAddress,
+    options: { beforeCursor?: string } = {}
+  ): Promise<RuntimeTranscriptResponse> {
+    if (this.runtime?.isAppDevice?.(address.deviceId)) {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), TRANSCRIPT_TIMEOUT_MS)
+      try {
+        const response = await this.readBackendTranscript(
+          { ...address, limit: TRANSCRIPT_PAGE_SIZE, ...options },
+          controller.signal
+        )
+        recordMobileDiagnostic('[MobileTranscript] App page received', {
+          turns: response.turns?.length,
+          before: Boolean(options.beforeCursor),
+        })
+        return projectMobileRuntimeTranscript(response)
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error('读取会话记录超时')
+        throw error
+      } finally {
+        clearTimeout(timeout)
+      }
+    }
+    if (!this.runtime?.getTranscript) throw new Error('Runtime connection is unavailable')
+    return this.runtime.getTranscript(address, options)
+  }
+
   /** An isolated child-thread read never changes the parent's active conversation. */
   async getSubagentTranscript(
     address: RuntimeTaskAddress,
@@ -782,27 +965,45 @@ export class RuntimeApi {
   ): Promise<RuntimeTranscriptResponse> {
     if (!threadId.trim()) throw new Error('A thread view requires an explicit thread identity')
     throwIfAborted(signal)
-    const response = await readRuntimeTranscript<CoreTranscript & { taskId: string }>(
-      { ...address, threadId, includeFullContent: true },
-      query =>
-        this.local?.runtime.ownsDevice(address.deviceId)
-          ? this.local.runtime.request<CoreTranscript & { taskId: string }>(
-              'runtime.tasks.transcript',
-              {
-                ...query,
-              }
-            )
-          : this.request('/runtime-work/transcript', {
-              method: 'POST',
-              body: JSON.stringify(query),
-              signal,
-            }),
-      decodeMobileTranscriptGzip
-    )
+    const params = { ...address, threadId, includeFullContent: true }
+    const local = this.local?.runtime
+    const response = local?.ownsDevice(address.deviceId)
+      ? await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(params, query =>
+          local.request('runtime.tasks.transcript', query)
+        )
+      : await this.readBackendTranscript(params, signal)
     throwIfAborted(signal)
     if (response.threadId !== threadId)
       throw new Error('Runtime returned a different thread for the requested view')
     return projectMobileRuntimeTranscript(response)
+  }
+
+  private async readBackendTranscript(
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<CoreTranscript & { taskId: string }> {
+    const generation = this.backendGeneration
+    try {
+      const response = await readMobileRuntimeTranscript<CoreTranscript & { taskId: string }>(
+        params,
+        query => {
+          this.assertBackendGeneration(generation)
+          return this.request('/runtime-work/transcript', {
+            method: 'POST',
+            body: JSON.stringify(query),
+            signal,
+          })
+        }
+      )
+      this.assertBackendGeneration(generation)
+      return response
+    } catch (error) {
+      recordMobileDiagnostic('[MobileTranscript] Backend read failed', {
+        status: error instanceof RuntimeApiError ? error.status : undefined,
+        errorType: error instanceof Error ? error.name : typeof error,
+      })
+      throw error
+    }
   }
 
   deleteWorktree(input: RuntimeWorktreeDeleteRequest): Promise<RuntimeWorktreeMutationResponse> {

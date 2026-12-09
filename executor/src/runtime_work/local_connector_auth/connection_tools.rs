@@ -4,6 +4,45 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
+pub(crate) struct PreparedPluginTool {
+    command: Command,
+    tool: PathBuf,
+    plugin_key: String,
+    connector_slug: String,
+    dws: bool,
+}
+
+impl PreparedPluginTool {
+    pub(crate) async fn run(self, args: &[String]) -> Result<Value, AppIpcError> {
+        let mut result = run_tool_command(
+            self.command,
+            &self.tool,
+            args,
+            &self.plugin_key,
+            &self.connector_slug,
+        )
+        .await?;
+        if self.dws && args == ["version", "--format", "json"] {
+            let source = dws_component_source(
+                &self.tool,
+                env::var_os("DWS_BINARY_PATH").as_deref().map(Path::new),
+                env::var_os("WEWORK_COMPONENT_DWS_PATH")
+                    .as_deref()
+                    .map(Path::new),
+                env::var("WEWORK_COMPONENT_DWS_SOURCE").ok().as_deref(),
+            );
+            let fields = result.as_object_mut().ok_or_else(|| {
+                AppIpcError::new(
+                    "connection_cli_response_invalid",
+                    "DWS version must be a JSON object",
+                )
+            })?;
+            fields.insert("componentSource".to_owned(), json!(source));
+        }
+        Ok(result)
+    }
+}
+
 pub(crate) fn connection_auth_target(
     root: &Path,
     plugin_key: &str,
@@ -16,10 +55,14 @@ pub(crate) fn connection_auth_target(
             "Installed plugin manifest identity does not match",
         ));
     }
-    let matches: Vec<&Value> = manifest["connectors"]
+    let connectors: Vec<&Value> = manifest["connectors"]
         .as_array()
         .into_iter()
         .flatten()
+        .collect();
+    let local_matches: Vec<&Value> = connectors
+        .iter()
+        .copied()
         .filter(|connector| {
             connector["localAuth"].is_object()
                 && if let Some(tool) = declaration["toolId"].as_str() {
@@ -29,6 +72,24 @@ pub(crate) fn connection_auth_target(
                 }
         })
         .collect();
+    let matches = if !local_matches.is_empty() {
+        local_matches
+    } else {
+        let declared_slug = declaration["connectorSlug"]
+            .as_str()
+            .filter(|slug| !slug.is_empty());
+        let dingtalk_dws =
+            plugin_key == "dingtalk" && declaration["toolId"].as_str() == Some("dws");
+        connectors
+            .into_iter()
+            .filter(|connector| {
+                connector["accountAuth"].is_object()
+                    && !connector["localAuth"].is_object()
+                    && (declared_slug.is_some_and(|slug| connector["slug"].as_str() == Some(slug))
+                        || (dingtalk_dws && connector["slug"].as_str() == Some("dingtalk")))
+            })
+            .collect()
+    };
     if matches.len() != 1 {
         return Err(AppIpcError::new(
             "connection_tool_unavailable",
@@ -39,16 +100,26 @@ pub(crate) fn connection_auth_target(
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?;
-    parse_local_auth_spec(&manifest, Some(slug))?;
+    if matches[0]["localAuth"].is_object() {
+        parse_local_auth_spec(&manifest, Some(slug))?;
+    }
     Ok(json!({"pluginKey":plugin_key,"connectorSlug":slug}))
 }
 
 // Replies retain the existing source-bound permission checks in the caller.
-pub(crate) fn run_declared_plugin_tool<'a>(
+pub(crate) async fn run_declared_plugin_tool(
+    plugin_key: &str,
+    tool_id: &str,
+    args: &[String],
+) -> Result<Value, AppIpcError> {
+    let (root, connector_slug) = resolve_declared_plugin_target(plugin_key, tool_id).await?;
+    run_connection_tool(&root, plugin_key, &connector_slug, args).await
+}
+
+fn resolve_declared_plugin_target<'a>(
     plugin_key: &'a str,
     tool_id: &'a str,
-    args: &'a [String],
-) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+) -> futures_util::future::BoxFuture<'a, Result<(PathBuf, String), AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
         let client =
@@ -72,8 +143,9 @@ pub(crate) fn run_declared_plugin_tool<'a>(
         let target = connection_auth_target(&root, plugin_key, &json!({"toolId":tool_id}))?;
         let connector_slug = target["connectorSlug"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?;
-        run_connection_tool(&root, plugin_key, connector_slug, args).await
+            .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?
+            .to_owned();
+        Ok((root, connector_slug))
     })
 }
 
@@ -90,7 +162,26 @@ pub(crate) async fn run_connection_tool(
             "Installed plugin manifest identity does not match",
         ));
     }
-    let spec = parse_local_auth_spec(&manifest, Some(connector_slug))?;
+    if plugin_key == "dingtalk" {
+        if let Some(result) =
+            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args).await
+        {
+            return result;
+        }
+    }
+    prepare_connection_tool_from_manifest(root, &manifest, plugin_key, connector_slug)
+        .await?
+        .run(args)
+        .await
+}
+
+pub(super) async fn prepare_connection_tool_from_manifest(
+    root: &Path,
+    manifest: &Value,
+    plugin_key: &str,
+    connector_slug: &str,
+) -> Result<PreparedPluginTool, AppIpcError> {
+    let spec = parse_local_auth_spec(manifest, Some(connector_slug))?;
     let tool = resolve_auth_tool(spec.tool.as_ref(), false)
         .await?
         .ok_or_else(|| {
@@ -99,9 +190,37 @@ pub(crate) async fn run_connection_tool(
                 "The dependency must declare a localAuth tool",
             )
         })?;
-    run_tool_json(root, &tool, args, plugin_key, connector_slug).await
+    Ok(PreparedPluginTool {
+        command: prepare_tool_command(root, &tool).await?,
+        tool,
+        plugin_key: plugin_key.to_owned(),
+        connector_slug: connector_slug.to_owned(),
+        dws: plugin_key == "dingtalk"
+            && spec.tool.as_ref().map(LocalAuthToolSpec::id) == Some("dws"),
+    })
 }
 
+fn dws_component_source(
+    actual: &Path,
+    configured: Option<&Path>,
+    component: Option<&Path>,
+    component_source: Option<&str>,
+) -> &'static str {
+    if component == Some(actual) {
+        match component_source {
+            Some("managed") => return "managed",
+            Some("bundled") => return "bundled",
+            _ => {}
+        }
+    }
+    if configured == Some(actual) {
+        "external"
+    } else {
+        "bundled"
+    }
+}
+
+#[cfg(test)]
 async fn run_tool_json(
     root: &Path,
     tool: &Path,
@@ -109,6 +228,11 @@ async fn run_tool_json(
     plugin_key: &str,
     connector_slug: &str,
 ) -> Result<Value, AppIpcError> {
+    let command = prepare_tool_command(root, tool).await?;
+    run_tool_command(command, tool, args, plugin_key, connector_slug).await
+}
+
+async fn prepare_tool_command(root: &Path, tool: &Path) -> Result<Command, AppIpcError> {
     let requires_python = tool
         .to_str()
         .is_some_and(crate::python_runtime::is_python_program);
@@ -139,7 +263,6 @@ async fn run_tool_json(
     }
     crate::process::hide_windows_console(&mut command);
     command
-        .args(args)
         .current_dir(root)
         .envs(crate::plugin_account_auth::broker::environment())
         .stdin(Stdio::null())
@@ -150,7 +273,17 @@ async fn run_tool_json(
         crate::python_runtime::isolate_python_environment(&mut command)
             .map_err(|message| AppIpcError::new("python_runtime_unavailable", message))?;
     }
-    let mut child = command.spawn().map_err(|_cause| {
+    Ok(command)
+}
+
+async fn run_tool_command(
+    mut command: Command,
+    tool: &Path,
+    args: &[String],
+    plugin_key: &str,
+    connector_slug: &str,
+) -> Result<Value, AppIpcError> {
+    let mut child = command.args(args).spawn().map_err(|_cause| {
         #[cfg(test)]
         eprintln!(
             "Connection tool spawn failed: kind={:?} os_error={:?}",
@@ -254,6 +387,16 @@ fn parse_connection_tool_streams(
     let use_stderr = !success
         && !stdout_value.as_ref().is_some_and(declared_tool_failure)
         && stderr_value.as_ref().is_some_and(declared_tool_failure);
+    if plugin_key == "dingtalk"
+        && !success
+        && stderr_value.is_none()
+        && !stdout_value.as_ref().is_some_and(declared_tool_failure)
+        && stderr.split(|byte| *byte == b'\n').any(|line| {
+            serde_json::from_slice::<Value>(line).is_ok_and(|value| dws_permission_missing(&value))
+        })
+    {
+        return Err(dws_permission_error());
+    }
     parse_connection_tool_output(
         if use_stderr { stderr } else { stdout },
         success,
@@ -274,6 +417,19 @@ fn declared_tool_failure(value: &Value) -> bool {
         || value["ok"] == false
         || value["error"].is_object()
         || tool_error_code(value).is_some()
+}
+
+fn dws_permission_missing(value: &Value) -> bool {
+    value["success"] == false
+        && value["code"] == "PAT_SCOPE_AUTH_REQUIRED"
+        && value["data"]["errorType"] == "missing_scope"
+}
+
+fn dws_permission_error() -> AppIpcError {
+    AppIpcError::new(
+        "dingtalk_permissions_required",
+        "DingTalk requires additional permission for this action",
+    )
 }
 
 // Only structural metadata may leave the CLI boundary; never include output or arguments.
@@ -323,7 +479,7 @@ async fn read_tool_stdout(
     Ok(bytes)
 }
 
-fn parse_connection_tool_output(
+pub(super) fn parse_connection_tool_output(
     bytes: &[u8],
     success: bool,
     plugin_key: &str,
@@ -350,6 +506,9 @@ fn parse_connection_tool_output(
         )
     })?;
     if !success || value["success"] == false || value["ok"] == false || value["error"].is_object() {
+        if plugin_key == "dingtalk" && dws_permission_missing(&value) {
+            return Err(dws_permission_error());
+        }
         let code = tool_error_code(&value).unwrap_or("request_failed");
         if matches!(
             code,
@@ -399,6 +558,48 @@ fn retryable_tool_request(code: &str) -> bool {
 #[cfg(test)]
 mod connection_tool_tests {
     use super::*;
+
+    #[test]
+    fn reports_the_component_source_of_the_selected_binary() {
+        let managed = Path::new("components/managed/dws");
+        let standalone = Path::new("tools/dws");
+        assert_eq!(
+            dws_component_source(managed, Some(managed), Some(managed), Some("managed")),
+            "managed"
+        );
+        assert_eq!(
+            dws_component_source(standalone, Some(standalone), Some(managed), Some("managed")),
+            "external"
+        );
+        assert_eq!(
+            dws_component_source(Path::new("bin/dws"), Some(standalone), None, None),
+            "bundled"
+        );
+    }
+
+    #[test]
+    fn distinguishes_missing_dingtalk_permission_from_expired_authentication() {
+        let permission = br#"{"success":false,"code":"PAT_SCOPE_AUTH_REQUIRED","data":{"errorType":"missing_scope"}}"#;
+        assert_eq!(
+            parse_connection_tool_streams(b"", permission, false, "dingtalk", "dingtalk")
+                .unwrap_err()
+                .code,
+            "dingtalk_permissions_required"
+        );
+        let noisy = [b"warning\n", permission.as_slice()].concat();
+        assert_eq!(
+            parse_connection_tool_streams(b"", &noisy, false, "dingtalk", "dingtalk")
+                .unwrap_err()
+                .code,
+            "dingtalk_permissions_required"
+        );
+        assert_ne!(
+            parse_connection_tool_streams(b"", b"403 Forbidden", false, "dingtalk", "dingtalk")
+                .unwrap_err()
+                .code,
+            "dingtalk_permissions_required"
+        );
+    }
 
     #[cfg(unix)]
     fn tool_fixture(root: &Path, name: &str) -> PathBuf {

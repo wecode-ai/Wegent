@@ -31,14 +31,16 @@ describe("IssueConversationDrawers", () => {
     else Reflect.deleteProperty(Element.prototype, "getAnimations");
   });
 
-  it("releases the active tab while keeping an Issue drawer mounted", async () => {
+  it("keeps an outside workspace control clickable while an Issue drawer is mounted", async () => {
     const close = vi.fn();
-    const render = (active: boolean) => (
-      <>
-        <button data-testid="outside-task">Task search</button>
-        <section hidden={!active}>
+    const switchWorkspaceTab = vi.fn();
+    await act(async () =>
+      root.render(
+        <>
+          <button data-testid="outside-task" onClick={switchWorkspaceTab}>
+            Agents
+          </button>
           <IssueConversationDrawers
-            active={active}
             label="Issue detail"
             conversation={null}
             onClose={close}
@@ -46,25 +48,17 @@ describe("IssueConversationDrawers", () => {
           >
             {() => <input data-testid="issue-draft" defaultValue="Draft" />}
           </IssueConversationDrawers>
-        </section>
-      </>
+        </>
+      )
     );
-    await act(async () => root.render(render(true)));
     const outside = container.querySelector('[data-testid="outside-task"]')!;
     const draft = container.querySelector('[data-testid="issue-draft"]')!;
     await act(async () => {
-      await vi.waitFor(() => expect(outside.closest("[inert]")).not.toBeNull());
-    });
-    await act(async () => root.render(render(false)));
-    await act(async () => {
       await vi.waitFor(() => expect(outside.closest("[inert]")).toBeNull());
     });
-    expect(container.querySelector('[data-testid="issue-draft"]')).toBe(draft);
+    await act(async () => outside.click());
+    expect(switchWorkspaceTab).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
-    await act(async () => root.render(render(true)));
-    await act(async () => {
-      await vi.waitFor(() => expect(outside.closest("[inert]")).not.toBeNull());
-    });
     expect(container.querySelector('[data-testid="issue-draft"]')).toBe(draft);
   });
 
@@ -105,6 +99,41 @@ describe("IssueConversationDrawers", () => {
 
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the Issue open when a new request arrives during dismissal', async () => {
+    const close = vi.fn()
+    const exit = Promise.withResolvers<void>()
+    const animation = { playState: 'running', finished: exit.promise }
+    const draw = (openRequestKey: string) => (
+      <IssueConversationDrawers
+        label="Issue detail"
+        conversation={null}
+        openRequestKey={openRequestKey}
+        onClose={close}
+        onCloseConversation={vi.fn()}
+      >
+        {requestClose => <button onClick={requestClose}>Close</button>}
+      </IssueConversationDrawers>
+    )
+    await act(async () => root.render(draw('first-request')))
+    Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
+
+    await act(async () => container.querySelector('button')?.click())
+    const drawer = container.querySelector('[data-testid="issue-conversation-drawers"]')
+    expect(drawer?.hasAttribute('inert')).toBe(true)
+
+    await act(async () => root.render(draw('second-request')))
+    expect(drawer?.hasAttribute('inert')).toBe(false)
+
+    await act(async () => {
+      animation.playState = 'finished'
+      exit.resolve()
+    })
+    expect(close).not.toHaveBeenCalled()
+
+    await act(async () => container.querySelector('button')?.click())
+    expect(close).toHaveBeenCalledOnce()
+  })
 
   it("commits a dismiss once when the parent supplies a new onClose on every render", async () => {
     const close = vi.fn();

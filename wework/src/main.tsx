@@ -7,7 +7,9 @@ import '@xyflow/react/dist/style.css'
 import '@wegent/collaboration/styles.css'
 import './styles/globals.css'
 import App from './App.tsx'
-import { FeedbackDialogHost } from '@/features/feedback/FeedbackDialogHost'
+import { canonicalizeBrowserLocation } from './appLocation'
+import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
+import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { WorkbenchErrorPage } from '@/components/common/WorkbenchErrorPage'
 import { installAppLogging } from './lib/app-logging'
@@ -82,14 +84,12 @@ const performanceDiagnostics = isSystemDragPanel ? null : installPerformanceDiag
 
 async function mountApp(container: HTMLElement, context: Context | null): Promise<() => void> {
   logRendererStartupStep('react-mount', 'started')
+  canonicalizeBrowserLocation()
   const root = createRoot(container)
   root.render(
     <StrictMode>
-      {/* Keep feedback outside the workbench boundary: reporting must remain
-          available when the workbench itself fails to render. */}
-      <FeedbackDialogHost />
-      <WorkbenchErrorBoundary onError={reportRendererFailure}>
-        <DshClientContextProvider context={context}>
+      <DshClientContextProvider context={context}>
+        <WorkbenchErrorBoundary onError={reportRendererFailure}>
           {performanceDiagnostics ? (
             <Profiler id="wework-root" onRender={recordReactCommit}>
               <App />
@@ -97,8 +97,16 @@ async function mountApp(container: HTMLElement, context: Context | null): Promis
           ) : (
             <App />
           )}
-        </DshClientContextProvider>
-      </WorkbenchErrorBoundary>
+        </WorkbenchErrorBoundary>
+        <WorkbenchErrorBoundary onError={reportRendererFailure}>
+          <div className="pointer-events-none fixed inset-0 z-system-popover">
+            <DshContributionSlotSurface
+              attachedClassName="contents"
+              slot={WEWORK_DSH_SLOTS.shellOverlay}
+            />
+          </div>
+        </WorkbenchErrorBoundary>
+      </DshClientContextProvider>
     </StrictMode>
   )
   logRendererStartupStep('react-mount', 'completed')

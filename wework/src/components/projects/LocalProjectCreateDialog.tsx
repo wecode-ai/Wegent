@@ -150,7 +150,7 @@ function LocalProjectCreateDialogContent({
             value={name}
             disabled={submitting}
             onChange={event => setName(event.target.value)}
-            className="min-w-0 flex-1 text-base placeholder:text-text-muted"
+            className="min-w-0 flex-1 px-3 text-base placeholder:text-text-muted"
           />
         </label>
 

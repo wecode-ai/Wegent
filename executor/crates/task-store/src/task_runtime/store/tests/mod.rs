@@ -6,6 +6,66 @@ use tempfile::TempDir;
 use super::*;
 use crate::task_runtime::{BinaryInput, DeliveryCreate, DeliveryFinalize};
 
+#[cfg(unix)]
+#[test]
+fn pool_does_not_reuse_a_busy_or_replaced_database() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("current");
+    let path = directory.join("tasks.sqlite");
+    drop(LocalTaskStore::open(&path).unwrap());
+    let pool = LocalTaskStorePool::default();
+    let first = pool.open(&path).unwrap();
+    first
+        .connection()
+        .unwrap()
+        .execute_batch("CREATE TEMP TABLE marker (id)")
+        .unwrap();
+    let concurrent = pool.open(&path).unwrap();
+    let has_marker = |store: &LocalTaskStore| -> bool {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name = 'marker')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert!(!has_marker(&concurrent));
+    let concurrent_connection = Arc::downgrade(&concurrent.connection);
+    drop(concurrent);
+    // While the first connection is still checked out, reuse the second one.
+    let reused = pool.open(&path).unwrap();
+    assert!(Arc::ptr_eq(
+        &concurrent_connection.upgrade().unwrap(),
+        &reused.connection
+    ));
+    drop(reused);
+    drop(first);
+    assert!(has_marker(&pool.open(&path).unwrap()));
+    std::fs::rename(&directory, root.path().join("previous")).unwrap();
+    assert!(!has_marker(&pool.open(&path).unwrap()));
+}
+
+#[cfg(unix)]
+#[test]
+fn pool_repairs_a_migration_table_removed_from_the_current_database() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("tasks.sqlite");
+    let pool = LocalTaskStorePool::default();
+    let separate_connection = LocalTaskStore::open(&path).unwrap();
+    drop(pool.open(&path).unwrap());
+    separate_connection
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TABLE schema_migrations")
+        .unwrap();
+
+    let repaired = pool.open(&path).unwrap();
+    assert!(schema_is_current(&repaired.connection().unwrap()).unwrap());
+}
+
 fn chat_agent_store() -> (TempDir, LocalTaskStore, LoopItem) {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
@@ -361,8 +421,9 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
     );
     assert_eq!(payload["executionRequest"]["bot"][0]["id"], leader.id);
     assert_eq!(payload["origin"]["dispatchRole"], "manager");
-    assert_eq!(payload["origin"]["dispatchId"], issue.id);
-    assert!(payload.get("collaboration_model").is_none());
+    let dispatch_id = payload["origin"]["dispatchId"].clone();
+    assert!(Uuid::parse_str(dispatch_id.as_str().unwrap()).is_ok());
+    assert_eq!(payload["collaboration_model"], "solo");
     let mut explicit = claimed.clone();
     explicit.execution_payload.as_mut().unwrap()["runtimePayload"] =
         json!({"collaboration_model":"single"});
@@ -478,6 +539,17 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         .submit_collaboration_round(runtime_task_id, &plan)
         .unwrap();
     assert_eq!(round["state"], "dispatched");
+    assert_eq!(
+        store
+            .submit_collaboration_round(runtime_task_id, &plan)
+            .unwrap(),
+        round
+    );
+    let mut changed = plan.clone();
+    changed["items"][0]["instructions"] = json!("changed");
+    assert!(store
+        .submit_collaboration_round(runtime_task_id, &changed)
+        .is_err());
     assert_eq!(round["assignments"][0]["agent_name"], "Evidence Bot");
     assert_eq!(round["assignments"][1]["agent_name"], "Review Bot");
     let human_task_id = round["assignments"][2]["human_assignment_id"]
@@ -508,7 +580,7 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         manager.metadata["dispatch_assignments"][0]["agent_name"],
         "Evidence Bot"
     );
-    assert_eq!(manager.metadata["dispatch_id"], issue.id);
+    assert_eq!(manager.metadata["dispatch_id"], dispatch_id);
     assert_eq!(manager.metadata["activity_type"], "manager_assignment");
     if has_human {
         assert_eq!(
@@ -563,12 +635,10 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         first_member_execution.execution_payload.as_ref().unwrap()["message"],
         "任务标题：采集运行证据\n\n执行要求：Collect verifiable evidence."
     );
-    assert!(first_member_execution
-        .execution_payload
-        .as_ref()
-        .unwrap()
-        .get("collaboration_model")
-        .is_none());
+    assert_eq!(
+        first_member_execution.execution_payload.as_ref().unwrap()["collaboration_model"],
+        "solo"
+    );
     let member_system_prompt = first_member_execution.execution_payload.as_ref().unwrap()
         ["executionRequest"]["system_prompt"]
         .as_str()
@@ -733,12 +803,10 @@ fn assert_collaboration_round_completion(has_human: bool, retry_member: bool, te
         resumed_manager.execution_payload.as_ref().unwrap()["origin"]["dispatchRole"],
         "manager"
     );
-    assert!(resumed_manager
-        .execution_payload
-        .as_ref()
-        .unwrap()
-        .get("collaboration_model")
-        .is_none());
+    assert_eq!(
+        resumed_manager.execution_payload.as_ref().unwrap()["collaboration_model"],
+        "solo"
+    );
     assert!(
         resumed_manager.execution_payload.as_ref().unwrap()["message"]
             .as_str()

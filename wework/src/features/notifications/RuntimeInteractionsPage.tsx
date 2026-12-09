@@ -1,10 +1,10 @@
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
+import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { cn } from '@/lib/utils'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { issueNeedsUser, issueWaitingSince, pendingIssueHumanRequests } from '@wegent/collaboration'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -17,15 +17,8 @@ import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalSto
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import {
-  hasRecordedIssueResolution,
-  issueHumanInteraction,
-  issueQuestionHandoff,
-  issueQuestionIdentity,
-} from './issueHumanInteractions'
 import { IssueWaitingTime } from './IssueWaitingTime'
 import { NotificationEntitySurface } from './NotificationEntitySurface'
-import { projectIssueAssignedAfter, projectIssueNeedsInput } from './pendingProjectWork'
 import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import {
   INTERACTION_SOURCES,
@@ -37,7 +30,13 @@ import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
-import { usePendingProjectIssues } from './usePendingProjectIssues'
+import {
+  projectDismissalId,
+  projectItemId,
+  type PendingProjectIssueWithAge,
+} from './usePendingProjectIssues'
+
+const EMPTY_PROJECT_ROWS: PendingProjectIssueWithAge[] = []
 
 interface PendingWorkRow {
   id: string
@@ -147,7 +146,8 @@ export function RuntimeInteractionsPage({
   active?: boolean
 }) {
   const interactions = useRuntimeInteractions()
-  const projectIssues = usePendingProjectIssues(active)
+  const projectIssues = interactions?.projectIssues
+  const projectRows = projectIssues?.items ?? EMPTY_PROJECT_ROWS
   const discussion = useQuestionDiscussion()
   const { t } = useTranslation('common')
   const twoPanes = useIsDesktop()
@@ -155,84 +155,14 @@ export function RuntimeInteractionsPage({
   const list = useRef<HTMLElement>(null)
   const detailFocus = useRef<HTMLElement>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
-  const [page] = useState(() =>
-    createRuntimeInteractionsPageState(selectedId, twoPanes, interactions)
-  )
-  const projectItemId = ({ item, store }: (typeof projectIssues.items)[number]) =>
-    `project-issue:${store}:${item.cloud_project_id}:${item.id}`
-  const projectRequests = (row: (typeof projectIssues.items)[number]) =>
-    pendingIssueHumanRequests(row.item).filter(request =>
-      issueNeedsUser({ ...row.item, human_requests: [request] }, row.userId)
-    )
-  const projectDismissalId = (row: (typeof projectIssues.items)[number]) => {
-    const requests = projectRequests(row)
-    const scope = requests.length
-      ? ':' +
-        JSON.stringify(
-          requests.map(request => [request.id, request.waiting_since ?? request.created_at]).sort()
-        )
-      : ''
-    return `${projectItemId(row)}:${issueWaitingSince(row.item, row.userId) ?? 'untracked'}${scope}`
-  }
-  const projectItems = projectIssues.items.map(row => {
-    let handledAt: number | undefined
-    const requests = row.item.human_requests?.filter(request => {
-      if (request.status !== 'pending' && request.status !== 'answering') return true
-      const question = issueHumanInteraction(request, row.store)
-      const resolution = interactions?.history.find(entry =>
-        hasRecordedIssueResolution(question, [entry])
-      )
-      if (!resolution) return true
-      handledAt = Math.max(handledAt ?? 0, resolution.answeredAt)
-      return false
-    })
-    return {
-      ...row,
-      item: requests ? { ...row.item, human_requests: requests } : row.item,
-      handledAt,
-    }
-  })
-  const projectRows = projectItems.filter(row => {
-    if (
-      row.handledAt !== undefined &&
-      !pendingIssueHumanRequests(row.item).length &&
-      (!projectIssueAssignedAfter(row.item, row.userId, row.handledAt) ||
-        !projectIssueNeedsInput(row.item, row.userId))
-    )
-      return false
-    if (interactions?.isDismissed?.(projectDismissalId(row))) return false
-    const requests = projectRequests(row)
-    if (
-      requests.length > 0 &&
-      requests.every(request => {
-        const interaction = issueHumanInteraction(request, row.store)
-        return interactions?.isDismissed?.(
-          interaction.id,
-          issueQuestionIdentity(interaction),
-          issueQuestionHandoff(interaction)
-        )
-      })
-    )
-      return false
-    return !interactions?.pending.some(
-      request =>
-        request.project?.store === row.store &&
-        String(request.project.projectId) === String(row.item.cloud_project_id) &&
-        request.project.issueId === row.item.id
-    )
-  })
-  const projectCountKnown =
-    active && !projectIssues.loading && !Object.values(projectIssues.errors).some(Boolean)
-  const projectCount = projectCountKnown ? projectRows.length : null
-  const refreshProjects = projectIssues.refresh
+  const [defaultRowId, setDefaultRowId] = useState<string | null>(null)
+  const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
   const view = page.observe({
     owner,
     active,
     selectedId,
     twoPanes,
     interactions,
-    projectCount,
-    refreshProjects,
   })
   const {
     history,
@@ -257,46 +187,67 @@ export function RuntimeInteractionsPage({
     enabled: !twoPanes && showList && focusListRequested,
     selector: 'button[aria-pressed="true"], :scope:not(:has(button[aria-pressed="true"])) h2',
   })
-  const pending = interactions?.pending ?? []
-  const loading = interactions?.loading || projectIssues.loading
-  const rows: PendingWorkRow[] = history
-    ? (interactions?.history ?? []).map(item => ({
-        ...item,
-        source: interactionSource(item),
-        timestamp: item.answeredAt,
-        waitingSince: undefined as string | undefined,
-      }))
-    : [
-        ...pending.map(item => ({
-          id: item.id,
-          source: interactionSource(item),
-          timestamp: item.createdAt,
-          title: item.task.task.title,
-          question: item.question,
-          address: item.task.address,
-          originalUrl: interactionOriginalScheme(item),
-          sourceMessageIds: item.sourceMessageIds,
-          waitingSince:
-            item.sharedRequest?.waiting_since ??
-            (item.sharedRequest?.recipient_user_id == null
-              ? item.sharedRequest?.created_at
-              : undefined),
-        })),
-        ...projectRows.map(projectRow => {
-          const { item, store, userId } = projectRow
-          return {
-            id: projectItemId(projectRow),
-            dismissalId: projectDismissalId(projectRow),
-            source: 'project' as const,
-            timestamp: Date.parse(issueWaitingSince(item, userId) ?? item.updated_at),
-            title: item.project_name,
-            question: item.title,
-            originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
-            waitingSince: issueWaitingSince(item, userId),
-            projectItem: true,
-          }
-        }),
-      ]
+  const pendingEntries = interactions?.pending
+  const historyEntries = interactions?.history
+  const pending = pendingEntries ?? []
+  const loading = interactions?.loading || projectIssues?.loading
+  const projectEntries = useMemo<PendingWorkRow[]>(
+    () =>
+      projectRows.map(projectRow => {
+        const { item, store, waitingSince } = projectRow
+        return {
+          id: projectItemId(projectRow),
+          dismissalId: projectDismissalId(projectRow),
+          source: 'project' as const,
+          timestamp: Date.parse(waitingSince ?? item.updated_at),
+          title: item.project_name,
+          question: item.title,
+          originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
+          waitingSince,
+          projectItem: true,
+        }
+      }),
+    [projectRows]
+  )
+  const rows = useMemo<PendingWorkRow[]>(
+    () =>
+      history
+        ? (historyEntries ?? []).map(item => ({
+            ...item,
+            source: interactionSource(item),
+            timestamp: item.answeredAt,
+            waitingSince: undefined as string | undefined,
+          }))
+        : [
+            ...(pendingEntries ?? []).map(item => ({
+              id: item.id,
+              source: interactionSource(item),
+              timestamp: item.createdAt,
+              title: item.task.task.title,
+              question: item.question,
+              address: item.task.address,
+              originalUrl: interactionOriginalScheme(item),
+              sourceMessageIds: item.sourceMessageIds,
+              waitingSince:
+                item.sharedRequest?.waiting_since ??
+                (item.sharedRequest?.recipient_user_id == null
+                  ? item.sharedRequest?.created_at
+                  : undefined),
+            })),
+            ...projectEntries,
+          ],
+    [history, historyEntries, pendingEntries, projectEntries]
+  )
+  const rowGroups = useMemo(
+    () =>
+      INTERACTION_SOURCES.map(source => ({
+        source,
+        entries: rows
+          .filter(entry => entry.source === source)
+          .sort((a, b) => b.timestamp - a.timestamp),
+      })),
+    [rows]
+  )
   const dismissRows = async (entries: PendingWorkRow[]) => {
     if (!interactions || !page.beginDismiss()) return
     const isCurrent = page.capture()
@@ -305,33 +256,21 @@ export function RuntimeInteractionsPage({
         if (!isCurrent()) return
         if (interactions.busy.has(entry.id)) continue
         const request = pending.find(item => item.id === entry.id)
-        const projectRow = projectRows.find(item => projectItemId(item) === entry.id)
-        const questions = projectRow
-          ? projectRequests(projectRow).map(item => issueHumanInteraction(item, projectRow.store))
-          : []
-        const targets = request
-          ? [request]
-          : questions.length
-            ? questions
-            : [
-                {
-                  id: entry.dismissalId ?? entry.id,
-                  source: entry.source,
-                  title: entry.title,
-                  question: entry.question,
-                  originalUrl: entry.originalUrl,
-                  answeredAt: Date.now(),
-                },
-              ]
         let failed = false
-        for (const target of targets) {
-          if (!isCurrent()) return
-          try {
-            await interactions.dismiss(target)
-          } catch {
-            failed = true
-            if (isCurrent()) page.failDismiss()
-          }
+        try {
+          await interactions.dismiss(
+            request ?? {
+              id: entry.dismissalId ?? entry.id,
+              source: entry.source,
+              title: entry.title,
+              question: entry.question,
+              originalUrl: entry.originalUrl,
+              answeredAt: Date.now(),
+            }
+          )
+        } catch {
+          failed = true
+          if (isCurrent()) page.failDismiss()
         }
         if (isCurrent() && !failed) setSelected(current => (current === entry.id ? null : current))
       }
@@ -352,7 +291,20 @@ export function RuntimeInteractionsPage({
     if (entry) void dismissRows([entry])
   })
   const dismissLabel = t('interactions.skip')
-  const row = selected ? rows.find(item => item.id === selected) : rows[0]
+  const defaultRow =
+    !selected && !history && defaultRowId ? rows.find(item => item.id === defaultRowId) : undefined
+  // Keep the currently displayed default project issue stable when background tasks finish
+  // and re-enter the top of the queue, avoiding repeated detail-pane remounts and lost drafts.
+  const keepDefaultRow = Boolean(defaultRow?.projectItem && rows[0]?.projectItem)
+  const row = selected
+    ? rows.find(item => item.id === selected)
+    : keepDefaultRow
+      ? defaultRow
+      : rows[0]
+  const nextDefaultRowId = !selected && !history && row?.projectItem ? row.id : null
+  if (nextDefaultRowId !== defaultRowId) {
+    setDefaultRowId(nextDefaultRowId)
+  }
   const pendingQuestion = row ? pending.find(item => item.id === row.id) : undefined
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
   const quickReply = liveQuestion && canReplyToInteraction(liveQuestion) ? liveQuestion : null
@@ -405,15 +357,26 @@ export function RuntimeInteractionsPage({
   return (
     <main
       data-testid="runtime-interactions-page"
-      className="flex h-full min-h-0 min-w-0 flex-col bg-background text-text-primary"
+      className={cn(
+        'flex h-full min-h-0 min-w-0 flex-col text-text-primary',
+        twoPanes ? 'bg-transparent' : 'bg-background'
+      )}
     >
-      <div className="flex min-h-0 min-w-0 flex-1">
+      <DesktopWorkbenchSplitLayout
+        wide={twoPanes}
+        active={active}
+        className={cn('flex min-h-0 min-w-0 flex-1', twoPanes && 'relative overflow-hidden')}
+        sidebarTestId="interactions-sidebar-frame"
+        resizeTestId="interactions-sidebar-resize-handle"
+        expandTestId="interactions-expand-sidebar"
+        frameTestId="interactions-workbench-frame"
+      >
         <section
           ref={list}
           aria-label={t(history ? 'interactions.history' : 'interactions.pending')}
           className={cn(
-            'interaction-queue flex min-h-0 w-full shrink-0 flex-col bg-[rgb(var(--color-bg-subtle))]',
-            twoPanes && 'w-[clamp(17rem,27%,21rem)] border-r border-border',
+            'interaction-queue flex min-h-0 min-w-0 w-full shrink-0 flex-col',
+            twoPanes ? 'h-full' : 'bg-[rgb(var(--color-bg-subtle))]',
             !twoPanes && !showList && 'hidden'
           )}
         >
@@ -425,7 +388,7 @@ export function RuntimeInteractionsPage({
               data-testid="interactions-refresh"
               disabled={loading}
               aria-label={t('notifications.refresh')}
-              onClick={() => void Promise.all([interactions.refresh(), projectIssues.refresh()])}
+              onClick={() => void interactions.refresh()}
               className="shrink-0 text-text-secondary"
             >
               <RefreshCw aria-hidden="true" className={cn('h-4 w-4', loading && 'animate-spin')} />
@@ -476,10 +439,7 @@ export function RuntimeInteractionsPage({
                 {t('interactions.dismiss_failed')}
               </p>
             )}
-            {INTERACTION_SOURCES.map(source => {
-              const entries = rows
-                .filter(entry => entry.source === source)
-                .sort((a, b) => b.timestamp - a.timestamp)
+            {rowGroups.map(({ source, entries }) => {
               if (!entries.length) return null
               return (
                 <div
@@ -534,7 +494,7 @@ export function RuntimeInteractionsPage({
                 </p>
               ))}
             {!history &&
-              Object.entries(projectIssues.errors)
+              Object.entries(projectIssues?.errors ?? {})
                 .filter(([, error]) => error)
                 .map(([store, error]) => (
                   <CollapsibleRoot key={store} className="px-3 py-2 text-sm text-status-error">
@@ -695,7 +655,7 @@ export function RuntimeInteractionsPage({
             </div>
           )}
         </section>
-      </div>
+      </DesktopWorkbenchSplitLayout>
     </main>
   )
 }

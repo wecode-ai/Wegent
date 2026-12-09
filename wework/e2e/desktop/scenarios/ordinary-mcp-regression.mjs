@@ -61,7 +61,10 @@ export function createOrdinaryMcpRegression({ uiTimeoutMs, modelResponseTimeoutM
       response.end(createSse([responseCreated('ordinary-mcp'), ...events]))
       return true
     },
-    async verify(control) {
+    async verify(
+      control,
+      rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+    ) {
       active = true
       await control.command('fill', composer, { value: prompt })
       await control.command('waitFor', `${ACTIVE_SEND_BUTTON_SELECTOR}:not(:disabled)`)
@@ -80,8 +83,7 @@ export function createOrdinaryMcpRegression({ uiTimeoutMs, modelResponseTimeoutM
         'model_only',
         uiTimeoutMs
       )
-      const discover = () =>
-        requestExecutor(control, 'runtime.mcp_apps.request', { address, callId }, uiTimeoutMs)
+      const discover = () => rpc('runtime.mcp_apps.request', { address, callId })
       assert.equal(await discover(), null)
       const messages = JSON.parse(
         await control.command('getRuntimeConversationMessages', 'body', {
@@ -93,12 +95,7 @@ export function createOrdinaryMcpRegression({ uiTimeoutMs, modelResponseTimeoutM
       const turnId = messages.find(message => containsCall(message.blocks))?.turnId
       assert.ok(turnId, 'Native MCP calls must retain their owning turn for bounded discovery')
       assert.equal(
-        await requestExecutor(
-          control,
-          'runtime.mcp_apps.request',
-          { address, callId, turnId, method: 'discover' },
-          uiTimeoutMs
-        ),
+        await rpc('runtime.mcp_apps.request', { address, callId, turnId, method: 'discover' }),
         null
       )
       assert.equal(Number(await control.command('getElementCount', '[data-testid="mcp-app"]')), 0)
@@ -112,20 +109,15 @@ export function createOrdinaryMcpRegression({ uiTimeoutMs, modelResponseTimeoutM
           configPath,
           config.replace('[mcp_servers.counter]', '[mcp_servers.counter]\nenabled = false')
         )
-        await requestExecutor(control, 'runtime.codex.app_server.restart', {}, uiTimeoutMs)
+        await rpc('runtime.codex.app_server.restart', {})
         assert.equal(await discover(), null)
         await assert.rejects(
-          requestExecutor(
-            control,
-            'runtime.mcp_apps.request',
-            {
-              address,
-              callId,
-              method: 'tools/call',
-              params: { name: 'model_only', arguments: {} },
-            },
-            uiTimeoutMs
-          )
+          rpc('runtime.mcp_apps.request', {
+            address,
+            callId,
+            method: 'tools/call',
+            params: { name: 'model_only', arguments: {} },
+          })
         )
         await control.command('click', '[data-testid="new-chat-button"]')
         await control.command('waitFor', composer)

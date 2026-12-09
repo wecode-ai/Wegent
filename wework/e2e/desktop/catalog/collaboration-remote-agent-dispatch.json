@@ -1,7 +1,27 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 8410,
+      "max": 12615
+    },
+    "mysqlRowsExamined": {
+      "expected": 12161,
+      "max": 18242
+    },
+    "redisCommands": {
+      "expected": 20635,
+      "max": 30953
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 57000,
   "scenario": "./scenarios/collaboration-remote-agent-dispatch.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/e2e/desktop/modules/stand-in-assignment-first-review.mjs",
+    "wework/e2e/desktop/modules/stand-in-role-fixture.mjs"
+  ],
   "ci": {
     "core": {
       "order": 50000,

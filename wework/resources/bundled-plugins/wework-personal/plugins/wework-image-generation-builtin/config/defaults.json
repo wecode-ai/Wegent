@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "default_provider": "openai",
+  "providers": {
+    "openai": {
+      "adapter": "openai-images",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-image-2.6-flare",
+      "api_key_env": "OPENAI_API_KEY",
+      "defaults": { "n": 1, "size": "auto" }
+    },
+    "seedream": {
+      "adapter": "seedream",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "model": "doubao-seedream-5-0-pro-260628",
+      "api_key_env": "ARK_API_KEY",
+      "defaults": { "size": "2K", "watermark": true }
+    }
+  }
+}

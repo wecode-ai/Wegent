@@ -1,0 +1,23 @@
+{
+  "revision": "d91c4a7e2b50",
+  "parents": [
+    "c83a91d6e427"
+  ],
+  "source": "20261202_d91c4a7e2b50_index_comment_stream_activation.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_loop_items_parent_type_created ON loop_items (parent_id, resource_type, created_at, sort_order)",
+        "CREATE INDEX idx_loop_items_user_type_item ON loop_items (user_id, resource_type, loop_item_id)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_loop_items_user_type_item ON loop_items",
+        "DROP INDEX idx_loop_items_parent_type_created ON loop_items"
+      ]
+    }
+  ]
+}

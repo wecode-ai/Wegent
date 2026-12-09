@@ -39,6 +39,7 @@ pub(super) struct Reconciler {
     failures: HashMap<(u64, String), (u32, Instant)>,
     owner_revision: u64,
     pending_logins: Arc<PendingLogins>,
+    cloud: bool,
     inventory: HashMap<u64, Value>,
     retry_signal: Option<PathBuf>,
     retry_signal_value: Option<Vec<u8>>,
@@ -46,17 +47,18 @@ pub(super) struct Reconciler {
 
 impl Default for Reconciler {
     fn default() -> Self {
-        Self::new(Arc::default())
+        Self::new(Arc::default(), false)
     }
 }
 
 impl Reconciler {
-    pub(super) fn new(pending_logins: Arc<PendingLogins>) -> Self {
+    pub(super) fn new(pending_logins: Arc<PendingLogins>, cloud: bool) -> Self {
         Self {
             retries: HashMap::new(),
             failures: HashMap::new(),
             owner_revision: pending_logins.revision(),
             pending_logins,
+            cloud,
             inventory: HashMap::new(),
             retry_signal: super::e2e_retry_signal(),
             retry_signal_value: None,
@@ -72,6 +74,17 @@ impl Reconciler {
         let mut ids: Vec<_> = inventory.keys().copied().collect();
         ids.sort_unstable();
         self.inventory = inventory;
+        if self.cloud && ids.is_empty() {
+            self.retries.clear();
+            self.failures.clear();
+            NativeAuthGateway::new(transport.clone())
+                .call(
+                    "plugin.auth.automatic",
+                    json!({"installed_plugin_ids": [], "prepare_only": true}),
+                )
+                .await?;
+            return Ok(());
+        }
         self.reconcile_selected(transport, home, &ids).await
     }
 

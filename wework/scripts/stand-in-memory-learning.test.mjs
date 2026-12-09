@@ -173,13 +173,13 @@ test('memory review checks top-level and incremental tool definitions', () => {
   }
 })
 
-test('memory learning is independently selectable and assigned to the existing core CI lane', () => {
+test('memory learning is independently selectable and assigned to the existing cloud CI lane', () => {
   const catalog = loadDesktopCheckpointCatalog()
   const name = 'stand-in-memory-learning'
   assert.ok(catalog.DESKTOP_CHECKPOINTS.includes(name))
   assert.ok(catalog.SCENARIO_ONLY_CHECKPOINTS.has(name))
-  assert.ok(catalog.ci.core_segments.includes(name))
-  assert.equal(catalog.ci.core_shards.filter(shard => shard.split(',').includes(name)).length, 1)
+  assert.ok(catalog.ci.cloud_segments.includes(name))
+  assert.equal(catalog.ci.cloud_shards.filter(shard => shard.split(',').includes(name)).length, 1)
   assert.equal(
     catalog.CHECKPOINT_SCENARIO_MODULES[name],
     './scenarios/stand-in-memory-learning.scenario.mjs'

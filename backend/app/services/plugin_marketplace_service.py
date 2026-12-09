@@ -50,6 +50,7 @@ from app.schemas.installed_plugin import (
     PluginDeleteImpactResponse,
     PluginMarketplaceItem,
     PluginMarketplaceListResponse,
+    PluginReleaseConfirmation,
     PluginReleaseItem,
     PluginReleaseListResponse,
     PluginSubmissionInitRequest,
@@ -483,6 +484,7 @@ class PluginMarketplaceService:
         release_id: int | None = None,
         commit: bool = True,
         restore_deleted: bool = False,
+        confirmed_release: PluginReleaseConfirmation | None = None,
     ) -> InstalledPlugin:
         if commit:
             if restore_deleted:
@@ -533,12 +535,18 @@ class PluginMarketplaceService:
                     detail="New installs must use the latest marketplace release",
                 )
         release = self._installable_release(db, plugin, release_id)
+        confirmation = self._verify_release_confirmation(
+            release, confirmed_release, existing
+        )
         installed = existing
         payload = (
             self._installed_release_payload(installed, plugin=plugin, release=release)
             if installed and installed.is_active
             else self._installed_payload(plugin, release)
         )
+        if confirmation is not None:
+            payload["spec"]["updatePolicy"] = "manual"
+            payload["spec"]["sourcePayload"]["confirmedRelease"] = confirmation
         if installed:
             replace_installed_kind(db, installed, payload, is_active=True)
         else:
@@ -596,6 +604,7 @@ class PluginMarketplaceService:
         release_id: int,
         expected_current_release_id: int | None = None,
         commit: bool = True,
+        confirmed_release: PluginReleaseConfirmation | None = None,
     ) -> InstalledPlugin:
         acquire_plugin_write_lock(db, user_id, installed_id=installed_id)
         installed = self._owned_install(db, user_id=user_id, installed_id=installed_id)
@@ -612,9 +621,15 @@ class PluginMarketplaceService:
         ):
             raise HTTPException(409, "PLUGIN_UPDATE_RELEASE_CHANGED")
         release = self._installable_release(db, plugin, release_id)
+        confirmation = self._verify_release_confirmation(
+            release, confirmed_release, installed
+        )
         payload = self._installed_release_payload(
             installed, plugin=plugin, release=release
         )
+        if confirmation is not None:
+            payload["spec"]["updatePolicy"] = "manual"
+            payload["spec"]["sourcePayload"]["confirmedRelease"] = confirmation
         replace_installed_kind(db, installed, payload)
         if commit:
             db.commit()
@@ -1704,6 +1719,8 @@ class PluginMarketplaceService:
         }
         if provenance:
             report["provenance"] = provenance
+        if parsed.connectionBundle:
+            report["connectionBundle"] = True
         return report
 
     def create_upstream(
@@ -2257,6 +2274,18 @@ class PluginMarketplaceService:
                 grant.entity_type == "namespace" for grant in grants
             ),
             latestReleaseId=release.id,
+            connectionReleaseSha256=(
+                release.sha256
+                if self._is_connection_release(release)
+                or (
+                    installed
+                    and (installed_spec.get("sourcePayload") or {}).get(
+                        "confirmedRelease"
+                    )
+                    is not None
+                )
+                else None
+            ),
             listingType=plugin.listing_type,
             sourceProvider=source_provider,
             sourceLabel=self._source_label(plugin),
@@ -2377,10 +2406,50 @@ class PluginMarketplaceService:
                     "checksum": f"sha256:{release.sha256}",
                     "sizeBytes": release.size_bytes,
                 },
-                "sourcePayload": {"releaseId": release.id},
+                "sourcePayload": {
+                    "releaseId": release.id,
+                    **(
+                        {"connectionBundle": True}
+                        if self._is_connection_release(release)
+                        else {}
+                    ),
+                },
             },
             "status": {"state": "PendingSync"},
         }
+
+    @staticmethod
+    def _is_connection_release(release: PluginRelease) -> bool:
+        return (release.scan_report_json or {}).get("connectionBundle") is True
+
+    @staticmethod
+    def _verify_release_confirmation(
+        release: PluginRelease,
+        confirmation: PluginReleaseConfirmation | None,
+        installed: Kind | None,
+    ) -> dict | None:
+        previous = (
+            (installed.json["spec"].get("sourcePayload") or {}).get("confirmedRelease")
+            if installed is not None
+            else None
+        )
+        if (
+            previous is None
+            and confirmation is None
+            and not PluginMarketplaceService._is_connection_release(release)
+        ):
+            return None
+        expected = {"version": release.version, "sha256": release.sha256}
+        if confirmation is not None:
+            if confirmation.model_dump() != expected:
+                raise HTTPException(409, "PLUGIN_RELEASE_CONFIRMATION_CHANGED")
+        elif (
+            previous != expected
+            or installed is None
+            or installed.json["spec"]["releaseId"] != release.id
+        ):
+            raise HTTPException(409, "PLUGIN_RELEASE_CONFIRMATION_REQUIRED")
+        return expected
 
     def _installable_release(self, db, plugin, release_id):
         selected_id = release_id or plugin.latest_release_id
@@ -3288,6 +3357,22 @@ class PluginMarketplaceService:
                 and release.scan_status == "passed"
             ):
                 target_release = release
+            confirmation = (spec.get("sourcePayload") or {}).get("confirmedRelease")
+            if confirmation is not None and (
+                target_release is None
+                or confirmation
+                != {
+                    "version": target_release.version,
+                    "sha256": target_release.sha256,
+                }
+            ):
+                target_release = None
+            if (
+                confirmation is None
+                and target_release is not None
+                and self._is_connection_release(target_release)
+            ):
+                target_release = None
             if not target_release:
                 if dry_run:
                     return True

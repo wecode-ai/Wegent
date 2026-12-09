@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { createDeliveryApi } from './deliveries'
 import { createDeviceApi } from './devices'
 import { ApiError, createHttpClient } from './http'
+import {
+  armRuntimeTransportGate,
+  readRuntimeTransportGate,
+  releaseRuntimeTransportGate,
+  resetRuntimeTransportGates,
+} from '@/e2e/runtime-transport-gates'
 import { registerRunnerSelectionHandler } from '@/lib/runner-selection'
 
 describe('createHttpClient', () => {
@@ -31,6 +37,38 @@ describe('createHttpClient', () => {
       expect(warn).toHaveBeenCalledOnce()
     } finally {
       warn.mockRestore()
+    }
+  })
+
+  test('can hold the background cloud context response in E2E mode', async () => {
+    vi.stubEnv('VITE_WEWORK_E2E', 'true')
+    try {
+      const result = { loop_item: { id: 'issue' } }
+      fetchMock.mockResolvedValue(new Response(JSON.stringify(result), { status: 200 }))
+      const deliveries = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      armRuntimeTransportGate({
+        id: 'cloud-context',
+        kind: 'response',
+        name: 'runtime_tasks.cloud_context',
+        where: [{ path: 'params.task_id', equals: 'task' }],
+      })
+      const delivered = vi.fn()
+      const pending = deliveries
+        .findCloudContextForTask({ deviceId: 'cloud', taskId: 'task' })
+        .then(delivered)
+      await vi.waitFor(() => {
+        expect(readRuntimeTransportGate('cloud-context')?.value).toEqual({
+          params: { device_id: 'cloud', task_id: 'task' },
+          result,
+        })
+      })
+      expect(delivered).not.toHaveBeenCalled()
+      releaseRuntimeTransportGate('cloud-context')
+      await pending
+      expect(delivered).toHaveBeenCalledWith(result)
+    } finally {
+      resetRuntimeTransportGates()
+      vi.unstubAllEnvs()
     }
   })
 

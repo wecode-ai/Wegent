@@ -63,6 +63,7 @@ REMOTE_READ_ONLY_COMMAND_KEYS = frozenset(
         "git_branch_diff_shortstat",
         "git_status_porcelain",
         "git_remote_url",
+        "git_push_remote_url",
         "git_github_cli_status",
         "git_gitlab_cli_status",
         "git_github_pull_requests",
@@ -473,7 +474,14 @@ def is_builtin_native_git_command(
 ) -> bool:
     """Identify native Git commands while preserving explicit overrides."""
     return (
-        command_key in {"git_branch", "git_branch_list", "git_clone"}
+        command_key
+        in {
+            "git_branch",
+            "git_branch_list",
+            "git_clone",
+            "git_remote_url",
+            "git_push_remote_url",
+        }
         and command_key not in configured_commands
     )
 

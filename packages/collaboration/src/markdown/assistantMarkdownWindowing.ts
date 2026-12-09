@@ -20,7 +20,12 @@ export function isOversizedAtomicMarkdownChunk(content: string): boolean {
 }
 
 export function splitStaticMarkdownChunks(content: string): string[] {
-  if (content.length < STATIC_MARKDOWN_WINDOW_THRESHOLD) return [content];
+  if (
+    content.length < STATIC_MARKDOWN_WINDOW_THRESHOLD ||
+    !/^#{1,3}\s/m.test(content)
+  ) {
+    return [content];
+  }
 
   const chunks: string[] = [];
   let current = "";

@@ -11,11 +11,93 @@ printf 'executor binary\n' >"$temp_dir/fixture/wegent-executor"
 printf 'backend binary\n' >"$temp_dir/fixture/wegent-backend-rs"
 (cd "$temp_dir/fixture" && zip -q "$temp_dir/artifact.zip" wegent-executor wegent-backend-rs)
 
+# Reproduce a real interrupted JSON response followed by curl's existing retry.
+node --input-type=module - "$script_dir" "$temp_dir" <<'JS'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+
+const [scriptDir, root] = process.argv.slice(2)
+const artifactName = 'executor-e2e-binary'
+const archive = readFileSync(join(root, 'artifact.zip'))
+let discoveryRequests = 0
+const server = createServer((request, response) => {
+  const pathname = new URL(request.url, 'http://localhost').pathname
+  let body
+  if (pathname.endsWith('/workflows/e2e-tests.yml/runs')) {
+    body = JSON.stringify({
+      workflow_runs: [{ id: 42, head_sha: 'target', event: 'pull_request', status: 'completed' }],
+    })
+    if (++discoveryRequests === 1) {
+      response.writeHead(200, { 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
+      response.end(body.slice(0, 22))
+      return
+    }
+  } else if (pathname.endsWith('/runs/7')) {
+    body = JSON.stringify({
+      head_branch: 'feature/custom-workspace-openers',
+      head_sha: 'target',
+      event: 'pull_request',
+    })
+  } else if (pathname.endsWith('/runs/42/artifacts')) {
+    body = JSON.stringify({ artifacts: [{ id: 201, name: artifactName }] })
+  } else if (pathname.endsWith('/artifacts/201/zip')) {
+    body = archive
+  } else {
+    response.writeHead(404).end()
+    return
+  }
+  response.writeHead(200, { 'Content-Length': Buffer.byteLength(body), Connection: 'close' })
+  response.end(body)
+})
+
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+try {
+  const destination = join(root, 'interrupted-response')
+  const child = spawn(join(scriptDir, 'download-actions-artifact.sh'), [artifactName, destination], {
+    env: {
+      ...process.env,
+      GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      GITHUB_REPOSITORY: 'example/repo',
+      GITHUB_RUN_ID: '7',
+      GITHUB_TOKEN: 'test-token',
+      GITHUB_EVENT_NAME: 'pull_request',
+      ACTIONS_ARTIFACT_WORKFLOW: 'e2e-tests.yml',
+      ACTIONS_ARTIFACT_HEAD_SHA: 'target',
+      ACTIONS_ARTIFACT_WAIT_SECONDS: '0',
+      ACTIONS_ARTIFACT_JOB: '',
+    },
+    stdio: 'inherit',
+  })
+  const [code] = await once(child, 'exit')
+  assert.equal(code, 0)
+  assert.equal(discoveryRequests, 2)
+  assert.deepEqual(
+    readFileSync(join(destination, 'wegent-executor')),
+    readFileSync(join(root, 'fixture/wegent-executor')),
+  )
+} finally {
+  server.close()
+}
+JS
+
 cat >"$temp_dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 url="${@: -1}"
 printf '%s\n' "$url" >>"$TEST_TEMP_DIR/requests"
+output=""
+previous=""
+for argument in "$@"; do
+  if [[ "$previous" == "--output" ]]; then output="$argument"; fi
+  previous="$argument"
+done
+: "${output:?curl response output is required}"
+if [[ "$url" != */zip ]]; then exec >"$output"; fi
 case "$url" in
   */runs/7)
     if [[ "$TEST_CASE" == "current-wrong-sha" ]]; then
@@ -23,7 +105,7 @@ case "$url" in
     elif [[ "$TEST_CASE" == "current-wrong-event" ]]; then
       printf '{"head_sha":"target","event":"push"}'
     else
-      printf '{"head_sha":"target","event":"pull_request"}'
+      printf '{"head_branch":"feature/custom-workspace-openers","head_sha":"target","event":"pull_request","created_at":"2026-12-05T17:56:00Z"}'
     fi
     ;;
   */runs/7/jobs*)
@@ -58,20 +140,25 @@ case "$url" in
     fi
     ;;
   */workflows/e2e-tests.yml/runs*)
-    if [[ "$TEST_CASE" == "queued" && ! -f "$TEST_TEMP_DIR/producer-seen" ]]; then
+    if [[ "$url" != *"branch=feature%2Fcustom-workspace-openers&event=pull_request"* ]]; then
+      printf 'Unexpected workflow run discovery query: %s\n' "$url" >&2
+      exit 1
+    elif [[ "$TEST_CASE" == "queued" && ! -f "$TEST_TEMP_DIR/producer-seen" ]]; then
       touch "$TEST_TEMP_DIR/producer-seen"
       printf '{"workflow_runs":[]}'
     elif [[ "$TEST_CASE" == "wrong-sha" ]]; then
       printf '{"workflow_runs":[{"id":99,"head_sha":"wrong","event":"pull_request","status":"completed"}]}'
     elif [[ "$TEST_CASE" == producer-* ]]; then
-      printf '{"workflow_runs":[{"id":43,"head_sha":"target","event":"pull_request","status":"completed"},{"id":42,"head_sha":"target","event":"pull_request","status":"in_progress"}]}'
+      printf '{"workflow_runs":[{"id":43,"head_sha":"target","event":"pull_request","status":"completed","display_title":"E2E Tests · PR #5341 · synchronize","created_at":"2026-12-05T17:56:02Z"},{"id":42,"head_sha":"target","event":"pull_request","status":"in_progress"}]}'
     else
       printf '{"workflow_runs":[{"id":99,"head_sha":"wrong","event":"pull_request","status":"completed"},{"id":42,"head_sha":"target","event":"pull_request","status":"completed"},{"id":100,"head_sha":"target","event":"push","status":"completed"}]}'
     fi
     ;;
   */runs/43/jobs*)
     if [[ "$TEST_CASE" == "producer-failed" ]]; then
-      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure"}]}' "$TEST_PRODUCER_JOB"
+      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure","steps":[{"name":"Publish image","status":"completed","conclusion":"failure"}]}]}' "$TEST_PRODUCER_JOB"
+    elif [[ "$TEST_CASE" == producer-upload-failed ]]; then
+      printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"failure","steps":[{"name":"Publish image","status":"completed","conclusion":"success"},{"name":"Upload artifact","status":"completed","conclusion":"failure"}]}]}' "$TEST_PRODUCER_JOB"
     else
       printf '{"jobs":[{"name":"%s","status":"completed","conclusion":"skipped"}]}' "$TEST_PRODUCER_JOB"
     fi
@@ -89,14 +176,7 @@ case "$url" in
     fi
     ;;
   */artifacts/201/zip)
-    while (($#)); do
-      if [[ "$1" == "--output" ]]; then
-        cp "$TEST_TEMP_DIR/artifact.zip" "$2"
-        exit 0
-      fi
-      shift
-    done
-    exit 1
+    cp "$TEST_TEMP_DIR/artifact.zip" "$output"
     ;;
   *) echo "Unexpected request: $url" >&2; exit 1 ;;
 esac
@@ -154,6 +234,32 @@ for artifact_spec in executor-e2e-binary:wegent-executor backend-rs-e2e-runtime:
   fi
   test ! -e "$destination/failed-producer/$binary"
   grep -Fq 'ended with failure' "$temp_dir/error"
+
+  probe_status=0
+  TEST_CASE=producer-failed ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' \
+    ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+    "$script_dir/download-actions-artifact.sh" --check-producer 2>"$temp_dir/producer-error" || probe_status=$?
+  test "$probe_status" -eq 42
+  grep -Fq 'in run 43 ended with failure' "$temp_dir/producer-error"
+  for probe_case in producer-skipped producer-upload-failed wrong-sha success; do
+    TEST_CASE="$probe_case" ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+      ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+      "$script_dir/download-actions-artifact.sh" --check-producer
+  done
+  TEST_CASE=producer-failed ACTIONS_ARTIFACT_JOB="$TEST_PRODUCER_JOB" \
+    ACTIONS_ARTIFACT_PUBLISH_STEP='Publish image' ACTIONS_ARTIFACT_RUN_TITLE='E2E Tests · PR #5341 · reopened' \
+    "$script_dir/download-actions-artifact.sh" --check-producer
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$temp_dir/bin/skopeo"
+  chmod 0755 "$temp_dir/bin/skopeo"
+  restore_status=0
+  TEST_CASE=producer-failed OCI_RUNTIME_WAIT_SECONDS=1800 \
+    OCI_RUNTIME_PRODUCER_JOB="$TEST_PRODUCER_JOB" OCI_RUNTIME_PRODUCER_STEP='Publish image' \
+    RUNTIME_HEAD_SHA=target RUNTIME_PRODUCER_RUN_TITLE='E2E Tests · PR #5341 · synchronize' \
+    timeout 10s "$script_dir/restore-oci-runtime-binary.sh" \
+    ghcr.io/example/runtime:test /app/executor "$destination/failed-oci" 2>"$temp_dir/oci-error" || restore_status=$?
+  test "$restore_status" -eq 1
+  grep -Fq 'in run 43 ended with failure' "$temp_dir/oci-error"
+  test ! -e "$destination/failed-oci"
 
   for failure_case in wrong-sha missing duplicate; do
     export TEST_CASE="$failure_case"

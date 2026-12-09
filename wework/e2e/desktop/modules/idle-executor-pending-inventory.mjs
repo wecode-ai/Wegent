@@ -51,7 +51,8 @@ export async function verifyPendingInventoryProjection(control, { executorHome, 
   const taskIds = response =>
     response.workspaces.flatMap(row => row.tasks.map(task => task.taskId)).sort()
   const pending = await list({ preferCached: true, pendingOnly: true })
-  assert.deepEqual(taskIds(pending), ['inventory-reply', 'inventory-waiting'])
+  // A cold Codex index cannot restore a native input request.
+  assert.deepEqual(taskIds(pending), ['inventory-reply'])
   const finished = await waitForValue(
     async () =>
       (await readFile(logPath, 'utf8'))
@@ -61,13 +62,13 @@ export async function verifyPendingInventoryProjection(control, { executorHome, 
           line =>
             line.includes('runtime work list finished') &&
             line.includes('pending_only=true') &&
-            /\btasks=2\b/.test(line)
+            /\btasks=1\b/.test(line)
         ),
     Boolean,
-    'Executor did not record the pending inventory request with two waiting tasks',
+    'Executor did not record the one restorable pending reply',
     10_000
   )
-  assert.match(finished, /\bcandidate_tasks=2\b/, 'Unrelated tasks reached the summary stage')
+  assert.match(finished, /\bcandidate_tasks=1\b/, 'Unrelated tasks reached the summary stage')
   assert.deepEqual(taskIds(await list({ preferCached: true })), [
     'inventory-ordinary',
     'inventory-reply',

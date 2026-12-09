@@ -1,4 +1,11 @@
 import type { EmbeddedBrowserBounds } from '@/lib/embedded-browser'
+import {
+  BROWSER_DEVICE_MAX_DIMENSION,
+  BROWSER_DEVICE_MIN_HEIGHT,
+  BROWSER_DEVICE_MIN_WIDTH,
+} from '../../electron/src/shared/browser-viewport'
+
+export { BROWSER_DEVICE_MAX_DIMENSION, BROWSER_DEVICE_MIN_HEIGHT, BROWSER_DEVICE_MIN_WIDTH }
 
 // Device presets mirror the Codex in-app browser device toolbar.
 export interface BrowserDevicePreset {
@@ -64,11 +71,6 @@ export const BROWSER_DEVICE_PRESETS: BrowserDevicePreset[] = [
   },
   { id: '4k', labelKey: 'workbench.browser_device_preset_4k', width: 2560, height: 1440 },
 ]
-
-// Input ranges match the Codex device toolbar.
-export const BROWSER_DEVICE_MIN_WIDTH = 240
-export const BROWSER_DEVICE_MIN_HEIGHT = 160
-export const BROWSER_DEVICE_MAX_DIMENSION = 4096
 
 // Page-zoom options offered by the device toolbar zoom select, as in Codex.
 export const BROWSER_DEVICE_ZOOM_OPTIONS = [50, 75, 100, 125, 150, 200] as const

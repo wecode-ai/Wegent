@@ -40,34 +40,79 @@ pub(super) fn configure_task_mcp(
     // Saved MCP definitions are validated and rebound through thread RPC.
     // Prevent their unbound or malformed table from being loaded at child startup.
     launch.config_overrides.push("mcp_servers={}".to_owned());
-    if super::super::instance_home::request_home(request).is_none() {
+    configure_managed_wework_mcp(request, launch)?;
+    let member_request;
+    let request = if launch.manager.is_some() {
+        // Bot connectors bind only their own credentials. Host-owned manager
+        // tokens must never enter native process arguments, environment or MCP.
+        member_request = super::manager_tools::shell_request(request);
+        &member_request
+    } else {
+        request
+    };
+    let manual_native_team =
+        coordinate_team(request) && request.bot[0]["capability_mode"] != "follow_device";
+    if !manual_native_team
+        && !request.project_group_execution()
+        && super::super::instance_home::request_home(request).is_none()
+    {
         launch.mcp_unavailable = configure_global_mcps(request, &mut launch.thread_config)?;
     }
     launch
         .config_overrides
-        .extend(computer_use_mcp_config_overrides(&request.task_id));
+        .extend(computer_use_mcp_config_overrides(
+            super::super::task_identity::effective_local_task_id(request),
+        ));
     let (overrides, environment) = cdp_browser_mcp_config_overrides(request)?;
     launch.config_overrides.extend(overrides);
     launch.env.extend(environment);
-    configure_managed_wework_mcp(request, launch)?;
+    configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    if crate::runtime_work::stand_in_requires_confirmation(request)
-        && !external_work::applies(request)
-    {
-        let home =
-            super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
-        launch
-            .config_overrides
-            .extend(stand_in_mcp_approval_overrides(
-                request,
-                &home,
-                &launch.config_overrides,
-                &launch.thread_config,
-            )?);
-    }
     super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
+}
+
+fn configure_diagnostics_mcp(request: &ExecutionRequest, launch: &mut CodexLaunchConfig) {
+    if launch.manager.is_some()
+        || crate::workbench_control::ControlContext::from_request(request).is_none()
+    {
+        return;
+    }
+    let Some((address, _)) = diagnostics_mcp_endpoint() else {
+        return;
+    };
+    let key = toml_key_path(&["mcp_servers", "wework_diagnostics"]);
+    launch.config_overrides.extend([
+        format!("{key}.enabled=true"),
+        format!("{key}.required=false"),
+        format!("{key}.url={}", toml_value(&address)),
+        format!("{key}.tool_timeout_sec=120"),
+        format!(
+            "{key}.env_http_headers.Authorization={}",
+            toml_value(DIAGNOSTICS_MCP_AUTH_ENV)
+        ),
+        format!("{key}.default_tools_approval_mode={}", toml_value("writes")),
+    ]);
+}
+
+pub(super) const DIAGNOSTICS_MCP_AUTH_ENV: &str = "WEGENT_CODEX_DIAGNOSTICS_MCP_AUTHORIZATION";
+
+pub(super) fn diagnostics_mcp_endpoint() -> Option<(String, String)> {
+    let path = env::var_os("WEWORK_DIAGNOSTICS_MCP_FILE")?;
+    let bytes = std::fs::read(path).ok()?;
+    let record: Value = serde_json::from_slice(&bytes).ok()?;
+    let address = record["url"].as_str()?;
+    let token = record["token"].as_str()?;
+    let url = reqwest::Url::parse(address).ok()?;
+    if url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.path() != "/diagnostics"
+        || token.is_empty()
+    {
+        return None;
+    }
+    Some((address.to_owned(), token.to_owned()))
 }
 
 impl CodexAppServerClient {

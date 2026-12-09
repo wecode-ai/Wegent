@@ -53,13 +53,27 @@ export async function readLocalSourceMap(
   return readFile(path, 'utf8')
 }
 
-export async function readProtocolStream(command, handle) {
+export async function readProtocolStream(command, handle, { maxBytes = Infinity } = {}) {
   const chunks = []
+  let bytes = 0
   try {
+    if (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 0))
+      throw new RangeError('A protocol stream byte limit must be a nonnegative safe integer')
     for (;;) {
-      const part = await command('IO.read', { handle, size: 1024 * 1024 })
-      chunks.push(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'))
-      if (part.eof) return Buffer.concat(chunks).toString('utf8')
+      const part = await command('IO.read', {
+        handle,
+        size: Math.min(1024 * 1024, maxBytes - bytes + 1),
+      })
+      const encoding = part.base64Encoded ? 'base64' : 'utf8'
+      if (bytes + Buffer.byteLength(part.data, encoding) > maxBytes) {
+        const error = new Error('The protocol stream exceeded its byte limit')
+        error.code = 'PROTOCOL_STREAM_MAX_BYTES'
+        throw error
+      }
+      const chunk = Buffer.from(part.data, encoding)
+      bytes += chunk.length
+      chunks.push(chunk)
+      if (part.eof) return Buffer.concat(chunks, bytes).toString('utf8')
     }
   } finally {
     await command('IO.close', { handle })
@@ -96,9 +110,12 @@ export async function startPerformanceRecording(
   let profiling = false
   let tracing = false
   try {
-    for (const domain of ['Runtime', 'Log', 'Network', 'Debugger', 'Performance', 'Profiler']) {
+    for (const domain of ['Runtime', 'Log', 'Network', 'Performance', 'Profiler']) {
       await command(`${domain}.enable`)
     }
+    // Retain execution contexts and other enablement events before recording traffic
+    // fills the event buffer. Script metadata is replayed after measurement.
+    const enabled = await collectProtocolEvents(client, target, initial.cursor)
     const baseline = await command('Performance.getMetrics')
     if (samplingIntervalUs !== undefined) {
       await command('Profiler.setSamplingInterval', { interval: samplingIntervalUs })
@@ -120,11 +137,13 @@ export async function startPerformanceRecording(
     tracing = true
     await writeDiagnosticFile(statePath, {
       target,
-      after: initial.cursor,
-      metadata: initial.events.filter(event =>
+      after: enabled.cursor,
+      events: enabled.events,
+      lostEvents: enabled.lost,
+      metadata: [...initial.events, ...enabled.events].filter(event =>
         ['Debugger.scriptParsed', 'Runtime.executionContextCreated'].includes(event.method)
       ),
-      metadataLostEvents: initial.lost,
+      metadataLostEvents: initial.lost + enabled.lost,
       baseline,
       startedAt: Date.now(),
     })
@@ -325,7 +344,7 @@ export function analyzeNetwork(events) {
   }
 }
 
-export async function stopPerformanceRecording(client, directory, target, outputPath) {
+export async function stopPerformanceRecording(client, directory, target, outputPath, formatTrace) {
   const statePath = join(directory, `performance-${target}.json`)
   const state = JSON.parse(await readFile(statePath, 'utf8'))
   const command = (method, params) => client({ action: 'command', target, method, params })
@@ -335,7 +354,15 @@ export async function stopPerformanceRecording(client, directory, target, output
   try {
     await command('Tracing.end')
     tracingEnded = true
-    return await finishPerformanceRecording(client, command, target, state, profile, outputPath)
+    return await finishPerformanceRecording(
+      client,
+      command,
+      target,
+      state,
+      profile,
+      outputPath,
+      formatTrace
+    )
   } catch (error) {
     failure = error
     throw error
@@ -347,10 +374,10 @@ export async function stopPerformanceRecording(client, directory, target, output
   }
 }
 
-async function finishPerformanceRecording(client, command, target, state, profile, outputPath) {
-  const events = []
+export async function waitForCompletedPerformanceTrace(client, target, state) {
+  const events = [...(state.events ?? [])]
   let cursor = state.after
-  let lost = 0
+  let lost = state.lostEvents ?? 0
   let complete
   const deadline = Date.now() + 30_000
   while (!complete) {
@@ -364,14 +391,57 @@ async function finishPerformanceRecording(client, command, target, state, profil
     if (!complete) await new Promise(resolve => setTimeout(resolve, 50))
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
-  const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
-  const metrics = await command('Performance.getMetrics')
-  await writeDiagnosticFile(outputPath + '.evidence.json', {
-    profile,
-    trace,
+  return {
+    stream: complete.params.stream,
+    traceDataLoss: complete.params.dataLossOccurred ?? false,
     events,
-    metadata: state.metadata,
-  })
+    cursor,
+    lost,
+  }
+}
+
+export async function readCompletedPerformanceTrace(client, command, target, state, options) {
+  const { stream, ...completed } = await waitForCompletedPerformanceTrace(client, target, state)
+  const trace = JSON.parse(await readProtocolStream(command, stream, options))
+  return { trace, ...completed }
+}
+
+async function finishPerformanceRecording(
+  client,
+  command,
+  target,
+  state,
+  profile,
+  outputPath,
+  formatTrace
+) {
+  const completed = await readCompletedPerformanceTrace(client, command, target, state)
+  const { trace, traceDataLoss, events, cursor } = completed
+  let { lost } = completed
+  if (formatTrace) {
+    const report = {
+      ...(await formatTrace(trace, profile)),
+      traceDataLoss,
+    }
+    await writeDiagnosticFile(outputPath, report)
+    return report
+  }
+  const metrics = await command('Performance.getMetrics')
+  // Read source maps after measurement so the debugging domain does not affect
+  // the recorded workload or lose its script metadata to later stream traffic.
+  try {
+    await command('Debugger.enable')
+    const scripts = await collectProtocolEvents(client, target, cursor)
+    events.push(...scripts.events)
+    lost += scripts.lost
+  } finally {
+    await writeDiagnosticFile(outputPath + '.evidence.json', {
+      profile,
+      trace,
+      events,
+      metadata: state.metadata,
+    })
+  }
   const { maps, errors } = await loadSourceMaps(command, [...state.metadata, ...events], profile)
   const report = {
     target,
@@ -379,7 +449,7 @@ async function finishPerformanceRecording(client, command, target, state, profil
     finishedAt: Date.now(),
     evidence: {
       lostEvents: lost,
-      traceDataLoss: complete.params.dataLossOccurred ?? false,
+      traceDataLoss,
       sourceMapErrors: errors,
       metadataLostEvents: state.metadataLostEvents,
     },

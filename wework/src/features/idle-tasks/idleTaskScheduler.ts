@@ -43,6 +43,7 @@ export class IdleTaskScheduler {
   private running = false
   private idleHandle: number | null = null
   private timerHandle: number | null = null
+  private idleRevision = 0
   private lastUserActivityAt: number
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
@@ -60,10 +61,12 @@ export class IdleTaskScheduler {
 
   stop(): void {
     this.started = false
+    this.idleRevision++
     this.cancelScheduledDrain()
   }
 
   recordUserActivity(): void {
+    this.idleRevision++
     this.lastUserActivityAt = this.host.now()
     if (!this.running) {
       this.cancelScheduledDrain()
@@ -130,40 +133,42 @@ export class IdleTaskScheduler {
       return
     }
 
-    const activitySnapshot = this.lastUserActivityAt
-    const pressure = await this.host.probeSystemPressure().catch(error => {
-      this.lastProbeError = error instanceof Error ? error.message : String(error)
-      console.warn('[IdleTasks] Failed to inspect system pressure', error)
-      return null
-    })
-    this.lastPressure = pressure
-    if (pressure) this.lastProbeError = null
-    if (
-      !this.started ||
-      this.running ||
-      activitySnapshot !== this.lastUserActivityAt ||
-      !pressure ||
-      (pressure.enforceSystemLoadLimits !== false &&
-        (pressure.cpuLoadRatio > MAX_CPU_LOAD_RATIO ||
-          pressure.freeMemoryRatio < MIN_FREE_MEMORY_RATIO)) ||
-      pressure.userIdleSeconds < MIN_SYSTEM_IDLE_SECONDS
-    ) {
-      this.scheduleDrain(PRESSURE_RETRY_DELAY_MS)
-      return
-    }
-
-    const next = this.tasks.entries().next().value as [string, QueuedIdleTask] | undefined
-    if (!next) return
-    const [id, task] = next
-    this.tasks.delete(id)
+    const revision = this.idleRevision
+    let retryDelay = 0
     this.running = true
     try {
-      await task.run()
-    } catch (error) {
-      console.error(`[IdleTasks] ${id} failed`, error)
+      const pressure = await this.host.probeSystemPressure().catch(error => {
+        this.lastProbeError = error instanceof Error ? error.message : String(error)
+        console.warn('[IdleTasks] Failed to inspect system pressure', error)
+        return null
+      })
+      this.lastPressure = pressure
+      if (pressure) this.lastProbeError = null
+      if (
+        !this.started ||
+        revision !== this.idleRevision ||
+        !pressure ||
+        (pressure.enforceSystemLoadLimits !== false &&
+          (pressure.cpuLoadRatio > MAX_CPU_LOAD_RATIO ||
+            pressure.freeMemoryRatio < MIN_FREE_MEMORY_RATIO)) ||
+        pressure.userIdleSeconds < MIN_SYSTEM_IDLE_SECONDS
+      ) {
+        retryDelay = PRESSURE_RETRY_DELAY_MS
+        return
+      }
+
+      const next = this.tasks.entries().next().value
+      if (!next) return
+      const [id, task] = next
+      this.tasks.delete(id)
+      try {
+        await task.run()
+      } catch (error) {
+        console.error(`[IdleTasks] ${id} failed`, error)
+      }
     } finally {
       this.running = false
-      this.scheduleDrain()
+      this.scheduleDrain(retryDelay)
     }
   }
 

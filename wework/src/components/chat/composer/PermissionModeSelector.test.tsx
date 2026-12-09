@@ -94,7 +94,8 @@ describe('PermissionModeSelector', () => {
     const manual = screen.getByTestId('command-approval-confirm-option-manual')
     const ai = screen.getByTestId('command-approval-confirm-option-ai')
     const automatic = screen.getByTestId('command-approval-confirm-option-automatic')
-    expect(manual).toBeChecked()
+    expect(manual).not.toBeChecked()
+    expect(ai).toBeChecked()
     expect(ai).toBeVisible()
     expect(automatic).toBeVisible()
 
@@ -103,6 +104,27 @@ describe('PermissionModeSelector', () => {
     await user.click(screen.getByTestId('full-access-confirm-submit'))
     expect(onChange).toHaveBeenCalledWith('full-access', 'automatic')
     expect(onCommandApprovalChange).not.toHaveBeenCalled()
+  })
+
+  test('reconfirming full access can apply the assistant approval default', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        commandApproval="manual"
+        defaultFullAccessCommandApproval="automatic"
+        onChange={onChange}
+        onCommandApprovalChange={vi.fn()}
+      />
+    )
+
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    await user.click(screen.getByTestId('permission-mode-full-access'))
+    expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onChange).toHaveBeenCalledWith('full-access', 'automatic')
   })
 
   test('allows changing the approval choice inside the automatic execution confirmation', async () => {

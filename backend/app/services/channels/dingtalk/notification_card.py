@@ -10,7 +10,11 @@ from collections.abc import Sequence
 from app.schemas.dingtalk_card import BUILTIN_NOTIFICATION_CARD_TEMPLATE_ID
 from app.schemas.wework_navigation import validate_wework_url
 from app.services.channels.dingtalk.markdown import escape_markdown
-from app.services.notification_copy import NotificationLink, PushNotification
+from app.services.notification_copy import (
+    NotificationLink,
+    PushNotification,
+    detail_preview,
+)
 
 TITLE_KEY = "title"
 MARKDOWN_KEY = "markdown"
@@ -19,8 +23,6 @@ BUTTONS_KEY = "msgButtons"
 
 # One colour per destination: the first button is the primary way in.
 BUTTON_COLORS = ("blue", "gray")
-MAX_CARD_DETAIL_CHARS = 240
-
 KIND_PRESENTATION = {
     "mention": ("评论提及", "blue"),
     "assignment": ("任务分配", "blue"),
@@ -91,12 +93,13 @@ def _custom_card_param_map(
         secondary_url = validate_wework_url(secondary.url) if secondary else ""
     except ValueError:
         secondary_url = ""
-    detail = _card_detail(push.detail)
+    detail = detail_preview(push.detail)
+    is_dispatch_assignment = push.kind == "issue_dispatch_assignment"
     return {
         "kindLabel": kind_label,
         "tone": tone,
-        "headline": push.headline,
-        "itemTitle": _payload_text(push, "itemTitle"),
+        "headline": push.card_headline if is_dispatch_assignment else push.headline,
+        "itemTitle": _dispatch_task_title(push) or _payload_text(push, "itemTitle"),
         "itemKey": _payload_text(push, "itemKey"),
         "metaLine": _meta_line(push),
         "detailLabel": push.detail_label,
@@ -120,10 +123,10 @@ def _payload_text(push: PushNotification, key: str) -> str:
     return str(push.payload.get(key) or "")
 
 
-def _card_detail(detail: str) -> str:
-    if len(detail) <= MAX_CARD_DETAIL_CHARS:
-        return detail
-    return f"{detail[: MAX_CARD_DETAIL_CHARS - 1]}…"
+def _dispatch_task_title(push: PushNotification) -> str:
+    if push.kind == "issue_dispatch_assignment":
+        return _payload_text(push, "taskTitle").strip()
+    return ""
 
 
 def _meta_line(push: PushNotification) -> str:
@@ -146,7 +149,14 @@ def _body(push: PushNotification) -> str:
     a value — a comment, a failure reason — is whatever a member typed.
     """
 
-    lines = [f"**{label}**：{escape_markdown(value)}" for label, value in push.facts]
+    task_title = _dispatch_task_title(push)
+    lines = [
+        f"**{label}**：{escape_markdown(value)}"
+        for label, value in push.facts
+        if not task_title or label != "任务标题"
+    ]
+    if task_title:
+        lines.insert(0, f"**任务标题**：{escape_markdown(task_title)}")
     if push.detail:
         if lines:
             # Keep the detail — a comment, a result — apart from the facts it

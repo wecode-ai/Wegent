@@ -32,6 +32,11 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| request.extra.get("clientUserMessageId"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let inquiry = request.extra.get("dingtalkInquiryFeedback").cloned();
+        let issue_feedback = request
+            .extra
+            .contains_key("issueFeedbackId")
+            .then(|| request.clone());
         Some(Box::new(move || {
             let _guard = handler
                 .stand_in_lifecycle_gate
@@ -41,6 +46,28 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .get_task_summary(&task)
                 .ok_or("Automatic input conversation is unavailable")?;
+            if let Some(marker) = &inquiry {
+                handler
+                    .validate_dingtalk_feedback_admission(&link, marker, operation.as_deref())
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
+            if let Some(request) = &issue_feedback {
+                handler
+                    .validate_issue_feedback_binding(request)
+                    .map_err(|error| {
+                        if error.code == "subscription_cancelled" {
+                            CODEX_APP_SERVER_TURN_CANCELLED.to_owned()
+                        } else {
+                            error.message
+                        }
+                    })?;
+            }
             if source_input {
                 handler
                     .validate_event_input_session(&task, operation.as_deref(), &link)
@@ -105,7 +132,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
         let _guard = gate.lock().await;
         if let Err(error) = self.validate_automatic_turn(&turn).await {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -113,7 +143,10 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) =
             self.refresh_stand_in_confirmation(&turn.local_task_id, &mut turn.request)
         {
-            self.retain_failed_runtime_task(&turn.local_task_id, &error);
+            let _ =
+                self.with_reservation_owner(&turn.local_task_id, turn.reservation_owner(), || {
+                    self.retain_failed_runtime_task(&turn.local_task_id, &error);
+                });
             self.finish_prepared_command(&turn, super::command_journal::CommandState::Failed)
                 .await;
             return;
@@ -138,7 +171,52 @@ impl RuntimeWorkRpcHandler {
                 )
             })?;
         if self.backend_connection_snapshot()?.is_some() {
-            self.verify_runtime_user(&json!({"userId":user})).await?;
+            // A durable completion carries the model selection without its bearer.
+            // Bind the verified device owner before the launch path restores it.
+            let saved_cloud_result = super::stand_in_task_results::is_stand_in_result_command(
+                turn.request
+                    .extra
+                    .get("runtime_command_id")
+                    .unwrap_or(&Value::Null),
+            ) && turn.request.model_config["wework_model_kind"] == "cloud"
+                && turn.request.model_config["api_key"].is_null();
+            if saved_cloud_result {
+                if self.resolve_or_initialize_runtime_owner().await? != user {
+                    return Err(super::stand_in_role_delegation::denied());
+                }
+            } else {
+                self.verify_runtime_user(&json!({"userId":user})).await?;
+            }
+        }
+        if turn.request.extra.get("issueFeedbackId").is_some()
+            || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
+        {
+            let link = self.local_task_link(&turn.local_task_id).ok_or_else(|| {
+                AppIpcError::new("not_found", "Feedback conversation is unavailable")
+            })?;
+            if link.runtime_handle["executionRequest"]["user_id"] != user
+                && link.runtime_handle["origin"]["userId"] != user
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Feedback belongs to another user",
+                ));
+            }
+            if let Some(marker) = turn.request.extra.get("dingtalkInquiryFeedback") {
+                let operation = turn
+                    .request
+                    .extra
+                    .get("client_user_message_id")
+                    .or_else(|| turn.request.extra.get("clientUserMessageId"))
+                    .and_then(Value::as_str);
+                self.validate_dingtalk_feedback_current(&link, marker, operation)
+                    .await?;
+            }
+            if turn.request.extra.get("issueFeedbackId").is_some() {
+                self.validate_issue_feedback_admission(&turn.request)
+                    .await?;
+            }
+            return Ok(());
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
@@ -193,6 +271,28 @@ impl RuntimeWorkRpcHandler {
                 "Automatic work belongs to another user",
             ));
         }
+        if let Some(delegation) = turn
+            .request
+            .extra
+            .get("standInDelegation")
+            .filter(|delegation| delegation["followupSourcePolicy"] == true)
+        {
+            let row = store
+                .stand_in_role_request(&turn.local_task_id, user)
+                .map_err(super::stand_in::settings_error)?
+                .filter(|row| {
+                    row["intent"]["followupSourcePolicy"] == true
+                        && row["attempt"].is_u64()
+                        && row["attempt"] == delegation["attempt"]
+                        && row["intent"]["followupRequestId"] == delegation["followupRequestId"]
+                        && row["cancelRequested"] != true
+                        && row["cancelGroup"] != true
+                        && row["terminalError"].is_null()
+                })
+                .ok_or_else(super::stand_in_role_delegation::denied)?;
+            self.validate_local_role_attempt_binding(&link, &row["intent"], user)?;
+            self.validate_local_primary_followup(&row["intent"])?;
+        }
         if source_authorized {
             return Ok(());
         }
@@ -211,11 +311,11 @@ impl RuntimeWorkRpcHandler {
                 })
     }
 
-    pub(super) async fn park_waiting_automatic_turn(&self, turn: SpawnTurnRequest) {
+    pub(super) async fn park_waiting_prepared_turn(&self, turn: SpawnTurnRequest) {
         let task = turn.local_task_id.clone();
         if let Err(error) = self.park_automatic_turn(turn, None).await {
             log_executor_event(
-                "Automatic input queue persistence failed",
+                "Prepared turn queue persistence failed",
                 &[("task_id", task), ("code", error.code)],
             );
         }
@@ -226,7 +326,22 @@ impl RuntimeWorkRpcHandler {
         turn: SpawnTurnRequest,
         execution: Option<u64>,
     ) -> Result<bool, AppIpcError> {
-        let operation = self.turn_queue_operation.lock().await;
+        let issue_send =
+            if execution.is_none() && self.issue_grant_preparation_cancelled(&turn).is_some() {
+                Some(self.task_send_gate(&turn.local_task_id).lock_owned().await)
+            } else {
+                None
+            };
+        let operation = self.turn_queue_operation.clone().lock_owned().await;
+        if self
+            .turn_scheduler
+            .lock()
+            .expect("turn scheduler poisoned")
+            .reservation_owner(&turn.local_task_id)
+            != turn.reservation_owner()
+        {
+            return Ok(false);
+        }
         if execution.is_some_and(|id| {
             !self.is_local_task_execution_accepting_notifications(&turn.local_task_id, id)
         }) {
@@ -244,6 +359,13 @@ impl RuntimeWorkRpcHandler {
                     CODEX_APP_SERVER_TURN_CANCELLED,
                 ));
             }
+            if issue_send.is_some() {
+                self.cancel_preparing_turn(&turn.local_task_id);
+                drop(operation);
+                drop(issue_send);
+                self.finish_cancelled_issue_grant(&turn).await;
+                return Ok(true);
+            }
             self.preparing_turns
                 .lock()
                 .expect("preparation map poisoned")
@@ -260,11 +382,24 @@ impl RuntimeWorkRpcHandler {
                 .await;
             return Ok(true);
         }
+        let issue_preparation = if issue_send.is_some() {
+            match self.claim_issue_grant_parking(&turn) {
+                Ok(preparation) => preparation,
+                Err(()) => {
+                    drop(operation);
+                    drop(issue_send);
+                    self.finish_cancelled_issue_grant(&turn).await;
+                    return Ok(true);
+                }
+            }
+        } else {
+            None
+        };
         let (previous, ready, queued) = {
             let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             let previous = scheduler.clone();
-            scheduler.active_task_ids.remove(&turn.local_task_id);
-            scheduler.queued_turns.push_front(turn.clone());
+            scheduler.release_session(&turn.local_task_id);
+            scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
             (previous, ready, scheduler.queued_turns.clone())
@@ -274,6 +409,12 @@ impl RuntimeWorkRpcHandler {
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
+            if issue_preparation.is_some() {
+                // This preparation has no worker once parking fails.
+                drop(operation);
+                self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
+                    .await;
+            }
             return Err(error);
         }
         if let Some(execution) = execution {
@@ -296,13 +437,7 @@ impl RuntimeWorkRpcHandler {
             .lock()
             .expect("preparation map poisoned")
             .remove(&turn.local_task_id);
-        for next in &ready {
-            self.reserve_turn_preparation(next);
-        }
-        drop(operation);
-        for next in ready {
-            self.start_queued_turn(next);
-        }
+        self.dispatch_queued_turns(operation, ready);
         Ok(true)
     }
 }
@@ -322,6 +457,8 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: "waiting-work".into(),
             runtime: "codex".into(),
@@ -333,6 +470,103 @@ mod tests {
             resume_thread_id: None,
             initial_thread_goal: None,
         }
+    }
+
+    #[tokio::test]
+    async fn saved_cloud_result_restores_the_verified_device_bearer() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend = format!("http://{}", listener.local_addr().unwrap());
+        let (lookup_started, started) = tokio::sync::oneshot::channel();
+        let (release, lookup_release) = tokio::sync::oneshot::channel();
+        let first_lookup = Arc::new(Mutex::new(Some((lookup_started, lookup_release))));
+        let server = tokio::spawn(async move {
+            let router = Router::new().route(
+                "/api/devices/runtime-owner",
+                get(move |headers: HeaderMap| {
+                    let first_lookup = first_lookup.lock().unwrap().take();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer wg-result-device");
+                        if let Some((started, release)) = first_lookup {
+                            started.send(()).unwrap();
+                            release.await.unwrap();
+                        }
+                        Json(json!({"id":7,"user_name":"owner"}))
+                    }
+                }),
+            );
+            axum::serve(listener, router).await.unwrap();
+        });
+        let (mut handler, root) = isolated_runtime_work_handler("automatic-result-cloud-bearer");
+        handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend.clone(),
+            auth_token: "wg-result-device".into(),
+            ..Default::default()
+        });
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let mut settings = store.personal_stand_in(7, "device-1").unwrap();
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+        store
+            .save_personal_stand_in(7, "device-1", settings)
+            .unwrap();
+        let settings = store.personal_stand_in(7, "device-1").unwrap();
+        let origin = json!({"type":"stand_in_identity","userId":7,"deviceId":"device-1"});
+        handler.upsert_local_task(RuntimeTaskLink {
+            local_task_id: "waiting-work".into(),
+            status: "active".into(),
+            runtime_handle: json!({"origin":origin,"executionRequest":{"user_id":7}}),
+            ..Default::default()
+        });
+        let mut turn = automatic_turn();
+        turn.request.extra.extend(Map::from_iter([
+            ("origin".into(), origin),
+            ("runtime_command_id".into(), json!("stand-in-role-result:test")),
+            ("standInAutomaticVersion".into(), json!(LocalTaskStore::coordination_configuration_version(&settings))),
+            ("modelSelection".into(), json!({"modelName":"test-model","modelType":"public","options":{"weworkCloudModelNamespace":"default","weworkCloudModelResourceUserId":"0"}})),
+        ]));
+        turn.request.model_config = json!({
+            "model_id":"test-model","wework_model_kind":"cloud",
+            "base_url":format!("{backend}/api/runtime-work/llm-responses-proxy"),
+            "runtime_config":{"codex":{"configured":true}}
+        });
+
+        {
+            let initializing = handler.connection_owner_initialization.lock().await;
+            let mut validation = std::pin::pin!(handler.validate_automatic_turn(&turn));
+            tokio::select! {
+                biased;
+                result = &mut validation => panic!("Validation did not wait for the owner: {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            let (owner, ()) = tokio::join!(handler.initialize_connection_service_owner(), async {
+                tokio::time::timeout(Duration::from_secs(2), started)
+                    .await
+                    .expect("the account lookup must start before refreshing credentials")
+                    .unwrap();
+                handler
+                    .backend_connection
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .runtime_auth_token = "refreshed-runtime-credential".into();
+                release.send(()).unwrap();
+            });
+            assert_eq!(owner.unwrap(), 7);
+            drop(initializing);
+            validation.await.unwrap();
+        }
+        handler.apply_backend_connection(&mut turn.request);
+
+        assert_eq!(turn.request.model_config["api_key"], "wg-result-device");
+        assert_eq!(
+            turn.request.model_config["default_headers"]["X-Wegent-Model-Type"],
+            "public"
+        );
+        server.abort();
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -371,11 +605,12 @@ mod tests {
         let (cancel, _cancelled) = oneshot::channel();
         let (_stopped, stopped) = oneshot::channel();
         let execution = handler.start_local_task_execution("waiting-work".into(), cancel, stopped);
-        let mut completion = ScheduledTurnGuard::new(
+        let completion = ScheduledTurnGuard::new(
             handler.clone(),
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.register_thread_event_route(
             "original-thread",
@@ -405,7 +640,7 @@ mod tests {
             next_request,
             true,
         );
-        completion.transferred = true;
+        completion.transfer();
         drop(completion);
         tokio::task::yield_now().await;
         {
@@ -481,11 +716,12 @@ mod tests {
         let (cancel, _cancelled) = oneshot::channel();
         let (_stopped, stopped) = oneshot::channel();
         let execution = handler.start_local_task_execution("waiting-work".into(), cancel, stopped);
-        let mut completion = ScheduledTurnGuard::new(
+        let completion = ScheduledTurnGuard::new(
             handler.clone(),
             "waiting-work".into(),
             execution,
             Some("automatic-followup".into()),
+            turn.reservation_owner(),
         );
         handler.set_interaction_status("waiting-work", Some("awaitingUserReply"));
         let admit = handler
@@ -499,7 +735,7 @@ mod tests {
             .defer_automatic_input("waiting-work", &turn.request, execution)
             .await
             .unwrap());
-        completion.transferred = true;
+        completion.transfer();
         drop(completion);
         tokio::task::yield_now().await;
         let receipt = handler
@@ -614,7 +850,7 @@ mod tests {
             .lock()
             .unwrap()
             .active_task_ids
-            .insert("waiting-work".into(), RuntimeTaskKind::Personal);
+            .insert("waiting-work".into(), RuntimeTaskKind::Personal.into());
         handler.queue_turn(automatic_turn()).await.unwrap();
         handler.set_interaction_status("waiting-work", Some("waitingForUserInput"));
         handler.finish_scheduled_turn("waiting-work").await;

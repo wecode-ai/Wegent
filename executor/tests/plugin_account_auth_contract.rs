@@ -492,7 +492,11 @@ SECRET = "synthetic-native-secret"
 def export():
     print(SECRET)
     print(SECRET, file=sys.stderr)
-    assert "WEGENT_AUTH_TOKEN" not in os.environ
+    for name in ("WEGENT_AUTH_TOKEN", "GH_TOKEN", "WEGENT_PLUGIN_AUTH_BROKER_TOKEN"):
+        assert name not in os.environ
+    if Path("use-runtime-home").is_file():
+        home = Path(os.environ.get("WEGENT_EXECUTOR_HOME", str(Path.home())))
+        return json.loads((home / "native-credential.json").read_text())
     return {"username":"alice","password":SECRET}
 def execute(value, args):
     if len(args) > 1: assert Path(args[1]).read_text() == "workspace-input"
@@ -515,7 +519,44 @@ raise SystemExit(adapter.main(sys.argv[1:]))
 
 #[tokio::test]
 async fn native_adapter_exports_and_executes_without_secret_output() {
+    const EXECUTOR_HOME: &str = "WEGENT_TEST_ADAPTER_EXECUTOR_HOME";
+    let Some(home) = std::env::var_os(EXECUTOR_HOME) else {
+        // Isolate process-wide configuration from other native contract tests.
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("os-home")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native_adapter_exports_and_executes_without_secret_output",
+            ])
+            .env(EXECUTOR_HOME, home.path())
+            .env("HOME", home.path().join("os-home"))
+            .env("USERPROFILE", home.path().join("os-home"))
+            .env("WEGENT_AUTH_TOKEN", "synthetic-host-secret")
+            .env("GH_TOKEN", "synthetic-host-secret")
+            .env("WEGENT_PLUGIN_AUTH_BROKER_TOKEN", "synthetic-host-secret")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let home = PathBuf::from(home);
+    let _home = wegent_executor_test_support::ScalarEnv::set(
+        "WEGENT_EXECUTOR_HOME",
+        home.to_str().unwrap(),
+    );
+    fs::write(
+        home.join("native-credential.json"),
+        r#"{"username":"alice","password":"synthetic-native-secret"}"#,
+    )
+    .unwrap();
     let root = fixture();
+    fs::write(root.path().join("use-runtime-home"), "").unwrap();
     let adapter = NativeAdapter::load(root.path(), "mail", &definition()).unwrap();
     let exported = adapter
         .export(&python(), Duration::from_secs(10))

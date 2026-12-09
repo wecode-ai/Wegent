@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
+  assistantMessage,
   createSse,
   functionCall,
   requestContainsToolOutput,
@@ -103,16 +104,64 @@ export function createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs }) {
     return transcript
   }
 
+  const stoppedPrompt = 'WEWORK_STOPPED_QUESTION_REPLY'
+  let stoppedAnswerRequests = 0
+
   return {
+    async verifyStoppedQuestion(control) {
+      await openNewChatWithE2EModel(control, uiTimeoutMs)
+      await control.command('fill', COMPOSER_SELECTOR, { value: stoppedPrompt })
+      await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
+      const card = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
+      await control.command('waitFor', card, { visible: true, text: QUESTION, timeoutMs: 15000 })
+      const state = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      const { taskId } = state.workbench.currentRuntimeTask
+      await requestExecutor(control, 'runtime.tasks.cancel', { taskId }, 10000)
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          snapshot.pane?.status?.taskExecution?.status === 'cancelled' &&
+          snapshot.pane.status.isBusy === false,
+        'The question-producing turn must have stopped before answering',
+        10000
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${card} [data-testid="request-user-input-option-question_1-0"]`
+      )
+      await control.command('waitFor', ASSISTANT_CONTENT_SELECTOR, {
+        text: COMPLETE,
+        timeoutMs: 15000,
+      })
+      assert.equal(
+        stoppedAnswerRequests,
+        1,
+        'The stopped conversation must receive exactly one answer'
+      )
+    },
     cleanup() {
       releaseCompletion()
       for (const response of held) response.end()
     },
     async handleModelRequest(body, response, id) {
-      if (!JSON.stringify(body.input).includes(PROMPT)) return false
-      requests += 1
-      assert.ok(requests <= 3, 'Async guidance invoked a duplicate model request')
+      const input = JSON.stringify(body.input)
+      const stopped = input.includes(stoppedPrompt)
+      if (!stopped && !input.includes(PROMPT)) return false
+      if (!stopped) {
+        requests += 1
+        assert.ok(requests <= 3, 'Async guidance invoked a duplicate model request')
+      }
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      const answered = body.input.some(
+        item => item.role === 'user' && JSON.stringify(item).includes(ANSWER)
+      )
+      if (stopped && answered) {
+        stoppedAnswerRequests += 1
+        response.end(
+          createSse([responseCreated(id), assistantMessage(COMPLETE), responseCompleted(id)])
+        )
+        return true
+      }
       if (!requestContainsToolOutput(body, CALL)) {
         const tool = selectTool(body, 'request_user_input_async', {
           questions: [{ title: QUESTION, options: [ANSWER, 'Use this computer'] }],
@@ -122,9 +171,6 @@ export function createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs }) {
         )
         return true
       }
-      const answered = body.input.some(
-        item => item.role === 'user' && JSON.stringify(item).includes(ANSWER)
-      )
       if (!answered) {
         const stream = streamingTextEvents(id, PREFIX, 'final_answer')
         response.write(createSse([...stream.start, delta(stream, PREFIX)]))

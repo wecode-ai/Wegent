@@ -4,6 +4,7 @@
 
 """Device identity checks and user-scoped alias resolution."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import update
@@ -242,6 +243,139 @@ def validate_persistent_runtime_instance_id(
         )
 
 
+@dataclass(frozen=True)
+class RegistrationTarget:
+    device: Kind | None
+    name: str
+
+
+def _registration_type(row: Kind) -> str:
+    return device_kind_type(row).value
+
+
+def _can_restore_as_app(row: Kind) -> bool:
+    return _registration_type(row) in {
+        DeviceType.LOCAL.value,
+        DeviceType.APP.value,
+        DeviceType.REMOTE.value,
+    }
+
+
+def _row_runtime(row: Kind) -> str | None:
+    spec = row.json.get("spec", {}) if isinstance(row.json, dict) else {}
+    value = str(spec.get("runtimeInstanceId") or "").strip()
+    return value or None
+
+
+def _row_app_device(row: Kind) -> str | None:
+    spec = row.json.get("spec", {}) if isinstance(row.json, dict) else {}
+    value = str(spec.get("appDeviceId") or "").strip()
+    return value or None
+
+
+def _runtime_matches(row: Kind, runtime: str | None) -> bool:
+    return _row_runtime(row) == runtime
+
+
+def _app_matches(row: Kind, app_device_id: str | None) -> bool:
+    return _row_app_device(row) == app_device_id
+
+
+def _best_registration_row(
+    rows: list[Kind], preferred_name: str | None = None
+) -> Kind | None:
+    if not rows:
+        return None
+    named = [row for row in rows if row.name == preferred_name]
+    candidates = named or rows
+    active = [row for row in candidates if row.is_active]
+    return min(active or candidates, key=lambda row: row.id)
+
+
+def _sole_registration_row(rows: list[Kind]) -> Kind | None:
+    active = [row for row in rows if row.is_active]
+    if len(active) == 1:
+        return active[0]
+    if not active and len(rows) == 1:
+        return rows[0]
+    return None
+
+
+def _short_identity_suffix(value: str) -> str:
+    hash_value = 0xCBF29CE484222325
+    for byte in value.encode("utf-8"):
+        hash_value ^= byte
+        hash_value = (hash_value * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{hash_value:016x}"[:12]
+
+
+def _truncate_chars(value: str, max_chars: int) -> str:
+    return value[:max_chars]
+
+
+def _unique_device_name(device_id: str, identity: str, attempt: int = 0) -> str:
+    suffix = _short_identity_suffix(f"{identity}:{attempt}")
+    return f"{_truncate_chars(device_id, 100 - len(suffix) - 1)}-{suffix}"
+
+
+def _registration_rows_by_name(db: Session, user_id: int, name: str) -> list[Kind]:
+    return (
+        db.query(Kind)
+        .filter_by(
+            user_id=user_id,
+            kind="Device",
+            namespace="default",
+            name=name,
+        )
+        .populate_existing()
+        .order_by(Kind.id)
+        .all()
+    )
+
+
+def _select_existing_registration(
+    rows: list[Kind],
+    preferred_name: str,
+    runtime: str | None,
+    app_device_id: str | None,
+    device_type: str | None,
+) -> Kind | None:
+    if not rows:
+        return None
+    if device_type == DeviceType.CLOUD.value:
+        exact = [
+            row
+            for row in rows
+            if _runtime_matches(row, runtime) and _app_matches(row, app_device_id)
+        ]
+        return _best_registration_row(exact, preferred_name)
+
+    def compatible(row: Kind) -> bool:
+        if device_type == DeviceType.APP.value:
+            return _can_restore_as_app(row)
+        return _registration_type(row) != DeviceType.CLOUD.value
+
+    exact = [
+        row
+        for row in rows
+        if compatible(row)
+        and _runtime_matches(row, runtime)
+        and _app_matches(row, app_device_id)
+    ]
+    if exact:
+        return _best_registration_row(exact, preferred_name)
+
+    if runtime:
+        same_runtime = [
+            row for row in rows if compatible(row) and _runtime_matches(row, runtime)
+        ]
+        if same_runtime:
+            return _best_registration_row(same_runtime, preferred_name)
+
+    legacy = [row for row in rows if compatible(row) and _row_runtime(row) is None]
+    return _sole_registration_row(legacy)
+
+
 def find_registration_device(
     db: Session,
     user_id: int,
@@ -249,55 +383,52 @@ def find_registration_device(
     runtime_instance_id: str | None,
     app_device_id: str | None = None,
     device_type: str | None = None,
-) -> Kind | None:
-    """Read the scoped identity after serializing registration on its owner."""
+) -> RegistrationTarget:
+    """Resolve or allocate one owned Device record without blocking registration."""
 
     if device_id.startswith(RECORD_ROUTE_PREFIX):
         raise DeviceIdentityConflictError("Device ID uses a reserved routing prefix")
     lock_device_owner(db, user_id)
-    # The owner lock already serializes creation and removal. Locking an absent
-    # Kind range would also block inserts by unrelated owners through gap locks.
-    devices = (
-        db.query(Kind)
-        .filter_by(user_id=user_id, kind="Device", namespace="default", name=device_id)
-        .populate_existing()
-        .order_by(Kind.id)
-        .all()
+    runtime = (runtime_instance_id or "").strip() or None
+    app_device_id = (app_device_id or "").strip() or None
+
+    rows = _registration_rows_by_name(db, user_id, device_id)
+    selected = _select_existing_registration(
+        rows,
+        device_id,
+        runtime,
+        app_device_id,
+        device_type,
     )
-    exact = [
-        device
-        for device in devices
-        if runtime_instance_id
-        and device.json.get("spec", {}).get("runtimeInstanceId") == runtime_instance_id
-        and device.json.get("spec", {}).get("appDeviceId") == app_device_id
-    ]
-    if exact:
-        # Reuse a stable record, including a previously removed installation.
-        return next((device for device in exact if device.is_active), exact[0])
-    if device_type == "app":
-        # A distinct Wework installation owns an independent record-scoped route.
-        return None
-    active = [device for device in devices if device.is_active]
-    if len(active) > 1:
-        raise DeviceIdentityConflictError(
-            f"Ambiguous device identity {device_id}; "
-            "select or reconnect the original installation"
-        )
-    if active:
-        return active[0]
-    if len(devices) > 1:
-        devices = [
-            device
-            for device in devices
-            if device.json.get("spec", {}).get("runtimeInstanceId")
-            == runtime_instance_id
+    if selected is not None:
+        return RegistrationTarget(selected, device_id)
+    if not rows:
+        return RegistrationTarget(None, device_id)
+
+    identity = runtime or app_device_id or device_id
+    candidate = device_id
+    for attempt in range(32):
+        candidate = _unique_device_name(device_id, identity, attempt)
+        candidate_rows = _registration_rows_by_name(db, user_id, candidate)
+        matching_rows = [
+            row
+            for row in candidate_rows
+            if (row.json.get("spec", {}) or {}).get("deviceId") == device_id
         ]
-        if len(devices) != 1:
-            raise DeviceIdentityConflictError(
-                f"Ambiguous inactive device identity {device_id}; "
-                "reconnect using the original installation identity"
-            )
-    return devices[0] if devices else None
+        selected = _select_existing_registration(
+            matching_rows,
+            candidate,
+            runtime,
+            app_device_id,
+            device_type,
+        )
+        if selected is not None:
+            return RegistrationTarget(selected, candidate)
+        if not candidate_rows:
+            return RegistrationTarget(None, candidate)
+    raise DeviceIdentityConflictError(
+        "Unable to allocate a unique device registration name"
+    )
 
 
 def owned_active_device(db: Session, user_id: int, device_id: str) -> Kind | None:

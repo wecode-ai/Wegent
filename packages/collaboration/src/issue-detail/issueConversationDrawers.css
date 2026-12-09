@@ -175,7 +175,36 @@
         .issue-conversation-drawers-embedded
       )
     )
-    > .collaboration-platform-sidebar {
+    .collaboration-platform-sidebar {
     display: none;
+  }
+}
+
+.issue-conversation-drawers-backdrop:not(.issue-conversation-drawers-embedded)
+  .issue-drawer-viewport:has(.desktop-issue-detail):not(
+    :has(.task-detail-workspace-panel-shell.is-expanded)
+  ) {
+  --issue-drawer-width: min(720px, 100cqw);
+}
+
+@container issue-workspace (min-width: 1024px) {
+  .issue-conversation-drawers-backdrop:not(.issue-conversation-drawers-embedded)
+    .issue-drawer-viewport:has(.desktop-issue-detail):has([data-retains-conversation='true']):not(
+      :has(.task-detail-workspace-panel-shell.is-expanded)
+    ) {
+    --issue-drawer-gap: 12px;
+    --issue-drawer-width: 560px;
+    --issue-conversation-width: 440px;
+  }
+
+  .issue-drawer-viewport:has(.desktop-issue-detail)
+    .issue-conversation-drawers[data-has-conversation='true']:not([data-dismissing='true']) {
+    transform: translateX(
+      calc(-1 * var(--issue-conversation-width, 100%) - var(--issue-drawer-gap))
+    );
+  }
+
+  .issue-drawer-viewport:has(.desktop-issue-detail) .issue-drawer-conversation {
+    flex-basis: var(--issue-conversation-width, 100%);
   }
 }

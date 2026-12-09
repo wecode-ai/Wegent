@@ -97,7 +97,11 @@ coverage/
 
 # claude
 .claude/
-!.claude/settings.json
+!/.claude/
+/.claude/*
+!/.claude/agents/
+/.claude/agents/*
+!/.claude/agents/performance-review.md
 .gstack/
 .history
 .omo/

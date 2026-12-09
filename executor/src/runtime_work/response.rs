@@ -6,11 +6,14 @@ use std::{
     cmp::Reverse,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+mod connection_subscriptions;
+pub(crate) use connection_subscriptions::task_connection_subscriptions;
 mod task_workspace;
 mod workspaces;
-pub(crate) use workspaces::workspace_response;
+pub(crate) use workspaces::{workspace_response, workspace_response_with_events};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -47,10 +50,79 @@ pub(crate) struct RuntimeSupervisorState {
     pub last_content_hash: Option<String>,
     pub last_error: Option<String>,
     pub suggestions: Vec<RuntimeSupervisorSuggestion>,
+    #[serde(default = "legacy_supervisor_completion_review")]
+    pub completion_review: Option<RuntimeSupervisorCompletionReview>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum RuntimeSupervisorCompletionReview {
+    Legacy,
+    Reviewed {
+        completion_id: String,
+        approved: bool,
+    },
+}
+
+fn legacy_supervisor_completion_review() -> Option<RuntimeSupervisorCompletionReview> {
+    Some(RuntimeSupervisorCompletionReview::Legacy)
+}
+
+impl RuntimeSupervisorState {
+    pub fn reviewed_completion(&self, completion_id: &str) -> Option<bool> {
+        match &self.completion_review {
+            Some(RuntimeSupervisorCompletionReview::Reviewed {
+                completion_id: reviewed,
+                approved,
+            }) if reviewed == completion_id => Some(*approved),
+            _ => None,
+        }
+    }
 }
 
 fn default_supervisor_interval_seconds() -> u64 {
     30
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct ExecutionBackend {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub url: String,
+    pub owner: i64,
+    pub device: String,
+}
+
+pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TaskListEventHistory {
+    shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
+    projected: Option<Arc<Value>>,
+}
+
+impl TaskListEventHistory {
+    fn project(&self, subscriptions: &[Value]) -> Self {
+        // Only an in-flight response or a bounded wire cache owns the copy.
+        let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
+        let projected = shared.upgrade().unwrap_or_else(|| {
+            let value = Arc::new(Value::Array(task_connection_subscriptions(subscriptions)));
+            *shared = Arc::downgrade(&value);
+            value
+        });
+        Self {
+            projected: Some(projected),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_projection(&mut self) -> Option<Arc<Value>> {
+        self.projected.take()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -80,11 +152,19 @@ pub(crate) struct RuntimeTaskLink {
     pub completed_at: Option<i64>,
     pub runtime_handle: Value,
     #[serde(skip)]
+    pub task_list_connection_events: TaskListEventHistory,
+    #[serde(skip)]
     pub execution_state: Option<super::lifecycle::NativeExecutionState>,
+    #[serde(skip)]
+    pub gateway_binding: Option<crate::agents::model_gateway::GatewayBinding>,
+    #[serde(skip)]
+    pub execution_backend: Option<ExecutionBackend>,
     pub parent: Option<Value>,
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
     pub runtime_workspace_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_worktree_paths: Vec<String>,
     pub project_instructions: String,
     pub project_plugin_ids: Vec<String>,
     #[serde(skip)]
@@ -104,6 +184,64 @@ pub(crate) struct RuntimeTaskLink {
 }
 
 impl RuntimeTaskLink {
+    pub fn supervisor_completion_id(&self) -> Option<String> {
+        let supervisor = self.supervisor.as_ref()?;
+        let completed_at = self.completed_at?;
+        if supervisor.mode != "auto"
+            || supervisor.status == "disabled"
+            || self.running
+            || self.status != "done"
+        {
+            return None;
+        }
+        Some(
+            self.runtime_handle["lastTurnId"]
+                .as_str()
+                .map(|turn_id| format!("turn:{turn_id}"))
+                .unwrap_or_else(|| format!("completed-at:{completed_at}")),
+        )
+    }
+
+    fn supervisor_completion_pending(&self) -> bool {
+        self.supervisor_completion_id()
+            .is_some_and(|completion_id| {
+                self.supervisor
+                    .as_ref()
+                    .and_then(|supervisor| supervisor.reviewed_completion(&completion_id))
+                    != Some(true)
+            })
+    }
+
+    pub fn restore_legacy_supervisor_review(&mut self) {
+        let completion_id = self.supervisor_completion_id();
+        let completed_at = self.completed_at;
+        let Some(supervisor) = self.supervisor.as_mut() else {
+            return;
+        };
+        if !matches!(
+            supervisor.completion_review,
+            Some(RuntimeSupervisorCompletionReview::Legacy)
+        ) {
+            return;
+        }
+        // Keep already checked idle tasks idle across upgrades. New task snapshots
+        // persist an explicit null until the specific completed turn is reviewed.
+        supervisor.completion_review = completion_id
+            .filter(|_| {
+                completed_at
+                    .zip(supervisor.last_evaluated_at)
+                    .is_some_and(|(completed, evaluated)| evaluated >= completed)
+                    && supervisor.last_content_hash.is_some()
+                    && supervisor.last_error.is_none()
+            })
+            .map(
+                |completion_id| RuntimeSupervisorCompletionReview::Reviewed {
+                    completion_id,
+                    approved: true,
+                },
+            );
+    }
+
     pub fn new_pending(local_task_id: String, workspace_path: String, title: String) -> Self {
         Self::new_pending_with_runtime(local_task_id, workspace_path, title, "codex")
     }
@@ -137,12 +275,16 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({ "runtime": runtime }),
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -185,12 +327,16 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle,
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: Some(parent),
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -320,6 +466,12 @@ impl RuntimeTaskLink {
             execution_state: local_link
                 .as_ref()
                 .and_then(|link| link.execution_state.clone()),
+            execution_backend: local_link
+                .as_ref()
+                .and_then(|link| link.execution_backend.clone()),
+            gateway_binding: local_link
+                .as_ref()
+                .and_then(|link| link.gateway_binding.clone()),
             parent: local_link.as_ref().and_then(|link| link.parent.clone()),
             ephemeral: local_link.as_ref().is_some_and(|link| link.ephemeral),
             runtime_project_key: local_link
@@ -328,6 +480,10 @@ impl RuntimeTaskLink {
             runtime_workspace_roots: local_link
                 .as_ref()
                 .map(|link| link.runtime_workspace_roots.clone())
+                .unwrap_or_default(),
+            managed_worktree_paths: local_link
+                .as_ref()
+                .map(|link| link.managed_worktree_paths.clone())
                 .unwrap_or_default(),
             project_instructions: local_link
                 .as_ref()
@@ -344,13 +500,66 @@ impl RuntimeTaskLink {
             preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
+            task_list_connection_events: local_link
+                .as_ref()
+                .map(|link| link.task_list_connection_events.clone())
+                .unwrap_or_default(),
             runtime_handle: local_link
                 .map(|link| link.runtime_handle)
                 .unwrap_or_else(|| json!({})),
         }
     }
 
+    pub(crate) fn associated_worktree_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::new();
+        let source = if !self.managed_worktree_paths.is_empty() {
+            self.managed_worktree_paths.as_slice()
+        } else {
+            std::slice::from_ref(&self.workspace_path)
+        };
+        for path in source {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = super::util::normalize_workspace_path(trimmed);
+            if seen.insert(key) {
+                paths.push(trimmed.to_owned());
+            }
+        }
+        paths
+    }
+
+    pub(crate) fn references_worktree_path(&self, path: &str) -> bool {
+        self.associated_worktree_paths()
+            .iter()
+            .any(|candidate| super::worktrees::same_path(candidate, path))
+    }
+
+    pub(crate) fn has_platform_history(&self) -> bool {
+        self.execution_backend
+            .as_ref()
+            .is_some_and(|binding| binding.task_id.is_some())
+    }
+
     pub fn list_summary(&self) -> Self {
+        self.project_list_summary(false)
+    }
+
+    pub(super) fn task_list_summary(&self) -> Self {
+        self.project_list_summary(true)
+    }
+
+    fn project_list_summary(&self, share_connection_events: bool) -> Self {
+        let events = if share_connection_events {
+            self.runtime_handle
+                .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+                .and_then(Value::as_array)
+                .map(|subscriptions| self.task_list_connection_events.project(subscriptions))
+        } else {
+            None
+        };
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
@@ -372,12 +581,19 @@ impl RuntimeTaskLink {
             updated_at: self.updated_at,
             recency_at: self.recency_at,
             completed_at: self.completed_at,
-            runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
+            runtime_handle: Value::Object(project_runtime_handle_list(
+                &self.runtime_handle,
+                events.is_some(),
+            )),
+            task_list_connection_events: events.unwrap_or_default(),
             execution_state: self.execution_state.clone(),
+            gateway_binding: self.gateway_binding.clone(),
+            execution_backend: self.execution_backend.clone(),
             parent: self.parent.clone(),
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
             runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            managed_worktree_paths: self.managed_worktree_paths.clone(),
             project_instructions: self.project_instructions.clone(),
             project_plugin_ids: self.project_plugin_ids.clone(),
             list_order: self.list_order,
@@ -409,10 +625,29 @@ fn git_workspace_info(workspace_path: &str) -> (Option<String>, Option<String>) 
 }
 
 pub(crate) fn git_info_for_workspace(
-    mut git_info: Option<Value>,
+    git_info: Option<Value>,
     workspace_path: &str,
 ) -> Option<Value> {
-    let (current_branch, origin_url) = git_workspace_info(workspace_path);
+    apply_workspace_git_info(git_info, &git_workspace_info(workspace_path))
+}
+
+fn apply_workspace_git_info(
+    mut git_info: Option<Value>,
+    (current_branch, origin_url): &(Option<String>, Option<String>),
+) -> Option<Value> {
+    if let Some(fields) = git_info.as_mut().and_then(Value::as_object_mut) {
+        // Thread metadata can supply a Git URL when no local origin is found.
+        // Apply the same projection rule to every key used by the workbench.
+        for key in ["originUrl", "origin_url", "repoUrl", "repo_url"] {
+            let Some(value) = fields.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            match crate::local::command::strip_http_userinfo(value) {
+                Some(value) => fields.insert(key.to_owned(), Value::String(value)),
+                None => fields.remove(key),
+            };
+        }
+    }
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
     }
@@ -421,10 +656,13 @@ pub(crate) fn git_info_for_workspace(
     }
     let fields = git_info.as_mut().and_then(Value::as_object_mut)?;
     if let Some(current_branch) = current_branch {
-        fields.insert("currentBranch".to_owned(), Value::String(current_branch));
+        fields.insert(
+            "currentBranch".to_owned(),
+            Value::String(current_branch.clone()),
+        );
     }
     if let Some(origin_url) = origin_url {
-        fields.insert("originUrl".to_owned(), Value::String(origin_url));
+        fields.insert("originUrl".to_owned(), Value::String(origin_url.clone()));
     }
     git_info
 }
@@ -460,23 +698,106 @@ fn git_directories_at_workspace(workspace_path: &str) -> Option<(PathBuf, PathBu
 
 fn git_origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
-    for line in config.lines() {
-        let line = line.trim();
+    let mut lines = config.strip_prefix('\u{feff}').unwrap_or(config).lines();
+    while let Some(line) = lines.next() {
+        let mut line = line.trim_start();
         if line.starts_with('[') {
-            in_origin = line.eq_ignore_ascii_case("[remote \"origin\"]");
-            continue;
+            in_origin = false;
+            let Some((origin, rest)) = read_git_config_section(line) else {
+                continue;
+            };
+            in_origin = origin;
+            line = rest.trim_start();
         }
-        if !in_origin {
+        if line.starts_with(['#', ';']) {
             continue;
         }
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        if key.trim().eq_ignore_ascii_case("url") {
-            return Some(value.trim().to_owned()).filter(|value| !value.is_empty());
+        if in_origin && key.trim().eq_ignore_ascii_case("url") {
+            let value = read_git_config_value(value, &mut lines)?;
+            return crate::local::command::strip_http_userinfo(&value)
+                .filter(|value| !value.is_empty());
+        }
+        if value.ends_with('\\') {
+            // Do not mistake a continuation of another value for a section.
+            read_git_config_value(value, &mut lines)?;
         }
     }
     None
+}
+
+fn read_git_config_section(line: &str) -> Option<(bool, &str)> {
+    let header = line.strip_prefix('[')?;
+    let separator =
+        header.find(|character: char| character == ']' || character.is_ascii_whitespace())?;
+    let (section, rest) = header.split_at(separator);
+    if let Some(rest) = rest.strip_prefix(']') {
+        // Git lowercases subsections only in its deprecated dotted form.
+        return Some((section.eq_ignore_ascii_case("remote.origin"), rest));
+    }
+
+    let quoted = rest.trim_start().strip_prefix('"')?;
+    let mut subsection = String::new();
+    let mut chars = quoted.char_indices();
+    while let Some((index, character)) = chars.next() {
+        match character {
+            '"' => {
+                let rest = quoted[index + 1..].strip_prefix(']')?;
+                return Some((
+                    section.eq_ignore_ascii_case("remote") && subsection == "origin",
+                    rest,
+                ));
+            }
+            '\\' => subsection.push(chars.next()?.1),
+            character => subsection.push(character),
+        }
+    }
+    None
+}
+
+fn read_git_config_value<'a>(mut line: &'a str, lines: &mut std::str::Lines<'a>) -> Option<String> {
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut end = 0;
+    'logical: loop {
+        let mut chars = line.chars();
+        while let Some(character) = chars.next() {
+            match character {
+                '\\' => {
+                    let escaped = match chars.next() {
+                        Some('n') => '\n',
+                        Some('t') => '\t',
+                        Some('b') => '\u{8}',
+                        Some(character @ ('\\' | '"')) => character,
+                        Some(_) => return None,
+                        None => {
+                            line = lines.next()?;
+                            continue 'logical;
+                        }
+                    };
+                    value.push(escaped);
+                    end = value.len();
+                }
+                '"' => quoted = !quoted,
+                '#' | ';' if !quoted => break 'logical,
+                character if !quoted && value.is_empty() && character.is_ascii_whitespace() => {}
+                character => {
+                    value.push(character);
+                    if quoted || !character.is_ascii_whitespace() {
+                        end = value.len();
+                    }
+                }
+            }
+        }
+        break;
+    }
+    if quoted {
+        return None;
+    }
+    value.truncate(end);
+    Some(value)
 }
 
 impl Default for RuntimeTaskLink {
@@ -503,12 +824,16 @@ impl Default for RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({}),
             execution_state: None,
+            gateway_binding: None,
+            execution_backend: None,
             parent: None,
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -669,15 +994,38 @@ pub(crate) fn search_result_item(
     })
 }
 
-pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
-    let workspace_kind = link.workspace_kind();
-    let worktree_id = link.worktree_id();
-    if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
-        crate::runtime_work::lifecycle::project_native_execution(&mut link, &state);
-    }
+pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
+    let location = link.workspace_location();
+    local_task_json_with_location(link, location)
+}
+
+fn local_task_json_with_location(
+    mut link: RuntimeTaskLink,
+    (workspace_kind, worktree_id): (&'static str, Option<String>),
+) -> Value {
     let native_state = crate::runtime_work::lifecycle::native_execution_state(&link);
-    let runtime_handle = runtime_handle_with_thread_id(&link);
+    if let Some(state) = &native_state {
+        crate::runtime_work::lifecycle::project_native_execution(&mut link, state);
+    }
+    let supervisor_completion_pending = link.supervisor_completion_pending();
+    let queue_position = link
+        .runtime_handle
+        .get("queuePosition")
+        .and_then(Value::as_u64);
+    let permissions = super::stand_in_task_permissions::task_permissions(&link);
+    let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true);
+    let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
+        Value::Object(handle) => handle,
+        _ => Map::new(),
+    };
+    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key));
+    apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
+    apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
     let mut task = Map::new();
+    task.insert(
+        "supervisorCompletionPending".to_owned(),
+        Value::Bool(supervisor_completion_pending),
+    );
     task.insert(
         "modelSelection".to_owned(),
         runtime_handle
@@ -707,11 +1055,7 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
     if let Some(revision) = link.snapshot_revision {
         task.insert("snapshotRevision".to_owned(), json!(revision));
     }
-    if let Some(queue_position) = link
-        .runtime_handle
-        .get("queuePosition")
-        .and_then(Value::as_u64)
-    {
+    if let Some(queue_position) = queue_position {
         task.insert("queuePosition".to_owned(), json!(queue_position));
     }
     task.insert("running".to_owned(), Value::Bool(link.running));
@@ -786,6 +1130,19 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
 fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
     let project_key = archived_conversation_project_key(link);
     let project_name = workspace_label(&project_key);
+    let selection = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"));
+    let model_name = selection.and_then(|selection| {
+        string_field(selection, "modelName").or_else(|| string_field(selection, "model_name"))
+    });
+    let model_provider = selection.and_then(|selection| {
+        let options = selection.get("options")?;
+        string_field(options, "weworkCloudModelNamespace")
+            .or_else(|| string_field(options, "codexProviderId"))
+            .or_else(|| string_field(options, "runnerModelProvider"))
+    });
     json!({
         "id": link.local_task_id,
         "taskId": link.local_task_id,
@@ -796,6 +1153,8 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
         "workspacePath": link.workspace_path,
         "workspaceKind": link.workspace_kind(),
         "runtimeHandle": archived_cleanup_runtime_handle(link),
+        "modelName": model_name,
+        "modelProvider": model_provider,
         "deviceId": device_id,
         "deviceName": device_id,
         "source": "local",
@@ -875,9 +1234,22 @@ fn runtime_task_address(link: &RuntimeTaskLink, device_id: &str) -> Value {
 
 fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     let mut runtime_handle = runtime_handle_list_summary_map(&link.runtime_handle);
-    use super::stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+    apply_runtime_handle_identity(
+        &mut runtime_handle,
+        link,
+        super::stand_in_task_permissions::task_permissions(link),
+    );
+    runtime_handle
+}
+
+fn apply_runtime_handle_identity(
+    runtime_handle: &mut Map<String, Value>,
+    link: &RuntimeTaskLink,
+    permissions: Option<crate::protocol::StandInTaskPermissions>,
+) {
+    use super::stand_in_task_permissions::TASK_PERMISSIONS;
     runtime_handle.remove(TASK_PERMISSIONS);
-    if let Some(permissions) = task_permissions(link) {
+    if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
     }
     runtime_handle.remove("modelProviderRouting");
@@ -891,10 +1263,16 @@ fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
             .map(|thread_id| Value::String(thread_id.clone()))
             .unwrap_or(Value::Null),
     );
-    runtime_handle
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
+    project_runtime_handle_list(runtime_handle, false)
+}
+
+fn project_runtime_handle_list(
+    runtime_handle: &Value,
+    share_connection_events: bool,
+) -> Map<String, Value> {
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
@@ -905,15 +1283,53 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(presentations) = runtime_handle["userMessagePresentations"].as_array() {
-        summary.remove("latestUserMessageSource");
+    apply_runtime_handle_list_summary_fields(
+        &mut summary,
+        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
+    );
+    summary
+}
+
+struct RuntimeHandleListSummaryFields {
+    fields: Map<String, Value>,
+    replace_user_source: bool,
+}
+
+fn runtime_handle_list_summary_fields(
+    runtime_handle: &Value,
+    include_connection_events: bool,
+) -> RuntimeHandleListSummaryFields {
+    let mut fields = Map::new();
+    if let Some(subscriptions) = runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS]
+        .as_array()
+        .filter(|_| include_connection_events)
+    {
+        fields.insert(
+            CONNECTION_EVENT_SUBSCRIPTIONS.into(),
+            Value::Array(task_connection_subscriptions(subscriptions)),
+        );
+    }
+    let presentations = runtime_handle["userMessagePresentations"].as_array();
+    if let Some(state) = runtime_handle.get("personalPipeline") {
+        let count = state["members"]
+            .as_array()
+            .map(|members| members.len() as u64)
+            .or_else(|| state["count"].as_u64());
+        fields.insert(
+            "personalPipeline".into(),
+            json!({
+                "root":state["root"], "stage":state["stage"], "phase":state["phase"], "count":count
+            }),
+        );
+    }
+    if let Some(presentations) = presentations {
         if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
             if let Some(source) = presentations.iter().rev().find_map(|presentation| {
                 (presentation["turnId"] == turn)
                     .then(|| presentation["source"]["source"].as_str())
                     .flatten()
             }) {
-                summary.insert(
+                fields.insert(
                     "latestUserMessageSource".into(),
                     json!({"source":source,"turnId":turn}),
                 );
@@ -921,7 +1337,7 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
         }
     }
     if let Some(transcript) = runtime_handle["cloudTranscript"].as_object() {
-        summary.insert(
+        fields.insert(
             "cloudTranscript".into(),
             Value::Object(
                 transcript
@@ -932,7 +1348,20 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
             ),
         );
     }
-    summary
+    RuntimeHandleListSummaryFields {
+        fields,
+        replace_user_source: presentations.is_some(),
+    }
+}
+
+fn apply_runtime_handle_list_summary_fields(
+    summary: &mut Map<String, Value>,
+    fields: RuntimeHandleListSummaryFields,
+) {
+    if fields.replace_user_source {
+        summary.remove("latestUserMessageSource");
+    }
+    summary.extend(fields.fields);
 }
 
 fn runtime_handle_list_payload_key(key: &str) -> bool {
@@ -940,7 +1369,9 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         key,
         "message"
             | "cloudTranscript"
+            | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
+            | "personalPipeline"
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"
@@ -948,6 +1379,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "cached_message"
             | "cached_messages"
             | "completedTranscriptMessages"
+            | "completedTranscriptBackgroundTerminalCount"
             | "transcriptSnapshotMessages"
             | "transcriptSnapshotPagination"
     )

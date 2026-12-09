@@ -1,4 +1,5 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import {
   SelectContent,
@@ -17,6 +18,7 @@ export function StandInDeviceSelect({
   testId = 'stand-in-device',
   ariaLabel,
   readOnly = false,
+  unavailableDevice,
 }: {
   value: string
   currentDeviceId: string
@@ -26,19 +28,22 @@ export function StandInDeviceSelect({
   testId?: string
   ariaLabel?: string
   readOnly?: boolean
+  unavailableDevice?: { id: string; label: string }
 }) {
   const { t } = useTranslation('common')
+  const selectedDevice = findWorkbenchDevice(devices, value)
   if (readOnly) {
     return (
       <span className="px-2 text-sm text-text-secondary">
-        {devices.find(device => device.device_id === value)?.name ??
-          (value === currentDeviceId ? t('standIn.current_device') : value)}
+        {selectedDevice?.name ?? (value === currentDeviceId ? t('standIn.current_device') : value)}
       </span>
     )
   }
   return (
     <SelectRoot
-      value={normalizeSelectValue(value)}
+      value={normalizeSelectValue(
+        value === currentDeviceId ? value : (selectedDevice?.device_id ?? value)
+      )}
       disabled={disabled}
       onValueChange={selectedValue => {
         if (selectedValue !== null) return onChange(selectedValue)
@@ -52,7 +57,14 @@ export function StandInDeviceSelect({
         className="max-w-full"
       />
       <SelectContent>
-        <SelectItem value={String(currentDeviceId)}>{t('standIn.current_device')}</SelectItem>
+        {currentDeviceId && (
+          <SelectItem value={currentDeviceId}>{t('standIn.current_device')}</SelectItem>
+        )}
+        {unavailableDevice && (
+          <SelectItem value={unavailableDevice.id} disabled>
+            {unavailableDevice.label}
+          </SelectItem>
+        )}
         {devices
           .filter(
             device =>

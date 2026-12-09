@@ -62,6 +62,8 @@ export async function observePausedPluginWrites(cloud, installedId, userId = 1) 
   let paused = false
   let pausing
   let pauseOffset
+  const leaseSetCount = () =>
+    monitor.events.slice(pauseOffset).filter(event => event === 'lease-set').length
   const resume = async () => {
     if (!paused) return
     assert.equal(await redis('CLIENT', 'UNPAUSE'), 'OK')
@@ -83,7 +85,7 @@ export async function observePausedPluginWrites(cloud, installedId, userId = 1) 
       assert.ok(paused && pauseOffset > 0, 'The Redis write pause did not reach its barrier')
       await resume()
       await until(
-        () => monitor.events.slice(pauseOffset).filter(event => event === 'lease-set').length,
+        leaseSetCount,
         count => count >= attempts,
         'Redis did not execute the queued Native logout SET attempts after resuming',
         1500
@@ -94,6 +96,10 @@ export async function observePausedPluginWrites(cloud, installedId, userId = 1) 
         'The timed-out Native logout left a Redis lease after its SET was observed',
         1500
       )
+      console.info('[desktop-e2e] Native logout lease cleared', {
+        observedSets: leaseSetCount(),
+        at: new Date().toISOString(),
+      })
     },
     async release() {
       closed = true
@@ -103,6 +109,10 @@ export async function observePausedPluginWrites(cloud, installedId, userId = 1) 
         await resume()
       } finally {
         await monitor.release()
+        console.info('[desktop-e2e] Native logout lease observation finished', {
+          observedSets: pauseOffset === undefined ? null : leaseSetCount(),
+          at: new Date().toISOString(),
+        })
       }
     },
   }

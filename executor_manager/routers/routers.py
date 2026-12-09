@@ -19,6 +19,8 @@ import json
 import os
 import time
 import uuid
+from inspect import signature
+from io import BytesIO
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -35,6 +37,7 @@ from fastapi import (
 )
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from redis import RedisError
 
 from executor_manager.clients.executor_binding import (
     BINDING_SCHEME,
@@ -44,7 +47,10 @@ from executor_manager.clients.executor_binding import (
 from executor_manager.common.config import ROUTE_PREFIX
 from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE
 from executor_manager.executors.dispatcher import ExecutorDispatcher
+from executor_manager.executors.docker.constants import DEFAULT_DOCKER_HOST
+from executor_manager.executors.docker.executor import DockerExecutor
 from executor_manager.executors.docker.utils import get_running_task_details
+from executor_manager.services.sandbox.executor_cleanup import ExecutorCleanupRepository
 from executor_manager.services.sandbox.repository import get_sandbox_repository
 from executor_manager.tasks.task_processor import TaskProcessor
 from shared.logger import setup_logger
@@ -57,6 +63,7 @@ from shared.telemetry.context import (
     set_user_context,
 )
 from shared.telemetry.context.large_data import log_json_body
+from shared.telemetry.decorators import trace_async
 from shared.utils.http_client import traced_async_client
 from shared.utils.ip_util import get_host_ip
 
@@ -90,6 +97,8 @@ def verify_executor_dispatch_service(
 logger = setup_logger(__name__)
 
 WORKSPACE_FILE_TIMEOUT_SECONDS = 130.0
+MAX_WORKSPACE_ARTIFACT_FILE_BYTES = 50 * 1024 * 1024
+MAX_WORKSPACE_ARTIFACT_ERROR_PREVIEW_BYTES = 64 * 1024
 
 # Create FastAPI app
 app = FastAPI(
@@ -126,7 +135,11 @@ task_processor = TaskProcessor()
 
 # Health check paths that should skip logging to reduce overhead
 HEALTH_CHECK_PATHS = {"/", "/health"}
-SENSITIVE_BODY_CAPTURE_PATHS = {f"{ROUTE_PREFIX}/callback", "/callback"}
+SENSITIVE_BODY_CAPTURE_PATHS = {
+    f"{ROUTE_PREFIX}/callback",
+    "/callback",
+    f"{ROUTE_PREFIX}/executor/workspace/artifact",
+}
 
 
 @app.middleware("http")
@@ -275,7 +288,7 @@ async def log_requests(request: Request, call_next):
     return response
 
 
-def verify_executor_callback(event_data: dict, http_request: Request) -> None:
+async def verify_executor_callback(event_data: dict, http_request: Request) -> None:
     """Require the task-scoped credential issued for this callback stream."""
     authorization = http_request.headers.get("Authorization", "")
     scheme, _, provided_token = authorization.partition(" ")
@@ -286,30 +299,29 @@ def verify_executor_callback(event_data: dict, http_request: Request) -> None:
     if type(task_id) is not int or task_id <= 0:
         raise HTTPException(status_code=401, detail="Executor callback task is invalid")
 
-    repository = get_sandbox_repository()
-    expected_token = repository.load_executor_callback_token(task_id)
-    if expected_token and hmac.compare_digest(
-        provided_token.encode(), expected_token.encode()
+    executor_name = event_data.get("executor_name")
+    try:
+        tokens = await get_sandbox_repository().load_callback_auth_tokens(
+            task_id, executor_name if isinstance(executor_name, str) else None
+        )
+    except (RedisError, ValueError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Executor callback credential storage is unavailable",
+        ) from error
+    if any(
+        token and hmac.compare_digest(provided_token.encode(), token.encode())
+        for token in tokens
     ):
         return
-
-    executor_name = event_data.get("executor_name")
-    if isinstance(executor_name, str) and executor_name:
-        sandbox_token = repository.load_executor_callback_token(
-            task_id, expected_executor_name=executor_name, sandbox=True
-        )
-        if sandbox_token and hmac.compare_digest(
-            provided_token.encode(), sandbox_token.encode()
-        ):
-            return
     raise HTTPException(status_code=401, detail="Invalid authentication token")
 
 
-def verify_executor_callback_from_body(
+async def verify_executor_callback_from_body(
     event_data: dict = Body(...), http_request: Request = None
 ) -> None:
     """FastAPI dependency adapter for task-scoped callback authentication."""
-    verify_executor_callback(event_data, http_request)
+    await verify_executor_callback(event_data, http_request)
 
 
 @api_router.post("/callback")
@@ -448,6 +460,8 @@ class DeleteExecutorRequest(BaseModel):
 
 @api_router.post("/executor/delete")
 async def delete_executor(request: DeleteExecutorRequest, http_request: Request):
+    from executor_manager.services.sandbox.repository import get_sandbox_repository
+
     try:
         client_ip = http_request.client.host if http_request.client else "unknown"
         logger.info(
@@ -458,53 +472,81 @@ async def delete_executor(request: DeleteExecutorRequest, http_request: Request)
         )
 
         executor = ExecutorDispatcher.get_executor(EXECUTOR_DISPATCHER_MODE)
+        repository = get_sandbox_repository()
+        cleanup = ExecutorCleanupRepository(
+            repository.redis_client, repository.active_sandboxes_zset
+        )
+        name = request.executor_name
+        namespace = (
+            ""
+            if isinstance(executor, DockerExecutor)
+            else (request.executor_namespace or "")
+        )
+        target = cleanup.get_pending_executor_cleanup(name, namespace)
+        if target is None:
+            if isinstance(executor, DockerExecutor):
+                target = executor.get_executor_cleanup_target(name)
+            else:
+                task_id = executor.get_executor_task_id(name)
+                if task_id:
+                    target = int(task_id), "", False
+            if target is not None:
+                target = cleanup.begin_executor_cleanup(name, namespace, target)
 
-        # Get task_id from executor before deletion (for cleanup)
-        task_id_str = executor.get_executor_task_id(request.executor_name)
-
-        try:
+        if isinstance(executor, DockerExecutor):
             result = executor.delete_executor(
-                request.executor_name,
-                executor_namespace=request.executor_namespace,
+                name, expected_container_id=target[1] if target else ""
             )
-        except TypeError:
-            result = executor.delete_executor(request.executor_name)
-
-        # Clean up running task state and the warm-pool binding if we got task_id.
-        if task_id_str and result.get("status") in ("success", "not_found"):
+        else:
+            delete = executor.delete_executor
+            delete_args = {"executor_namespace": request.executor_namespace}
             try:
-                from executor_manager.services.heartbeat_manager import (
-                    HeartbeatType,
-                    get_heartbeat_manager,
-                )
-                from executor_manager.services.sandbox.repository import (
-                    get_sandbox_repository,
-                )
-                from executor_manager.services.task_heartbeat_manager import (
-                    get_running_task_tracker,
-                )
+                signature(delete).bind(name, **delete_args)
+            except TypeError:
+                delete_args = {}
+            result = delete(name, **delete_args)
 
-                task_id = int(task_id_str)
-                if not get_sandbox_repository().delete_executor_binding(
-                    task_id, expected_executor_name=request.executor_name
-                ):
-                    return result
-                tracker = get_running_task_tracker()
-                heartbeat_mgr = get_heartbeat_manager()
+        if target is None or result.get("status") not in ("success", "not_found"):
+            return result
 
-                await heartbeat_mgr.delete_heartbeat(task_id_str, HeartbeatType.TASK)
-                logger.info(
-                    f"[DeleteExecutor] Removing task {task_id} from RunningTaskTracker "
-                    f"(source: delete_executor, executor_name={request.executor_name})"
-                )
-                tracker.remove_running_task(task_id)
-            except Exception as e:
-                logger.warning(f"Failed to clean up running task tracker: {e}")
-
+        task_id, container_id, sandbox = target
+        revoked = repository.revoke_executor_binding(
+            task_id,
+            expected_executor_name=name,
+            expected_container_id=container_id or result.get("container_id") or "",
+            sandbox=sandbox,
+        )
+        if revoked is None:
+            raise RedisError("Executor callback revocation is unavailable")
+        if revoked:
+            await _clear_deleted_executor_tracking(task_id, sandbox)
+        cleanup.finish_executor_cleanup(name, namespace, target)
+        if result["status"] == "not_found":
+            return {"status": "success", "executor_name": name}
         return result
+    except RedisError as exc:
+        raise HTTPException(
+            status_code=503, detail="Executor cleanup is incomplete; retry deletion"
+        ) from exc
     except Exception as e:
         logger.error(f"Error deleting executor '{request.executor_name}': {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+async def _clear_deleted_executor_tracking(task_id: int, sandbox: bool) -> None:
+    from executor_manager.services.heartbeat_manager import (
+        HeartbeatType,
+        get_heartbeat_manager,
+    )
+    from executor_manager.services.task_heartbeat_manager import (
+        get_running_task_tracker,
+    )
+
+    heartbeat_type = HeartbeatType.SANDBOX if sandbox else HeartbeatType.TASK
+    if not await get_heartbeat_manager().delete_heartbeat(str(task_id), heartbeat_type):
+        raise RedisError("Executor heartbeat cleanup is unavailable")
+    if not sandbox:
+        get_running_task_tracker().remove_running_task(task_id)
 
 
 @api_router.get("/executor/load")
@@ -639,12 +681,32 @@ def _normalize_workspace_entries(payload: Any) -> list[dict[str, Any]]:
 async def _resolve_workspace_runtime_base_url(
     task_id: int,
     executor_name: Optional[str],
+    executor_namespace: Optional[str] = None,
+    *,
+    require_executor_match: bool = False,
 ) -> str:
     from executor_manager.services.sandbox import get_sandbox_manager
 
     sandbox_manager = get_sandbox_manager()
-    sandbox = await sandbox_manager.get_sandbox(str(task_id))
-    if sandbox and sandbox.base_url:
+    if require_executor_match:
+        sandbox = await sandbox_manager.get_sandbox(str(task_id), check_health=False)
+    else:
+        sandbox = await sandbox_manager.get_sandbox(str(task_id))
+    if (
+        sandbox
+        and sandbox.base_url
+        and (
+            not require_executor_match
+            or (
+                getattr(sandbox, "container_name", None) == executor_name
+                and (
+                    not executor_namespace
+                    or getattr(sandbox, "executor_namespace", None)
+                    == executor_namespace
+                )
+            )
+        )
+    ):
         return str(sandbox.base_url).rstrip("/")
 
     if not executor_name:
@@ -659,7 +721,13 @@ async def _resolve_workspace_runtime_base_url(
             status_code=501, detail="Executor address lookup is not supported"
         )
 
-    result = executor.get_container_address(executor_name)
+    try:
+        result = executor.get_container_address(
+            executor_name,
+            executor_namespace=executor_namespace,
+        )
+    except TypeError:
+        result = executor.get_container_address(executor_name)
     status = str(result.get("status", "")).lower()
     base_url = result.get("base_url")
     if status and status != "success":
@@ -671,6 +739,65 @@ async def _resolve_workspace_runtime_base_url(
         raise HTTPException(status_code=404, detail="Executor runtime has no base_url")
 
     return base_url.rstrip("/")
+
+
+def _extract_error_detail(raw_bytes: bytes, limit: int = 200) -> str:
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
+    try:
+        payload = json.loads(raw_text)
+        if isinstance(payload, dict):
+            detail = payload.get("detail")
+            if isinstance(detail, str) and detail.strip():
+                detail = detail[:limit]
+                detail.encode("utf-8")
+                return detail
+    except (ValueError, RecursionError):
+        pass
+    return _to_log_preview(raw_text, limit=limit)
+
+
+async def _read_bounded_artifact_response(
+    response: httpx.Response,
+    max_bytes: Optional[int],
+) -> bytes:
+    if max_bytes is not None:
+        content_length = response.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Artifact exceeds 50 MiB limit",
+                    )
+            except ValueError:
+                pass
+
+    body = BytesIO()
+    total = 0
+    async for chunk in response.aiter_bytes():
+        total += len(chunk)
+        if max_bytes is not None and total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail="Artifact exceeds 50 MiB limit",
+            )
+        body.write(chunk)
+    return body.getvalue()
+
+
+async def _read_artifact_error_preview(
+    response: httpx.Response,
+    max_bytes: int,
+) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in response.aiter_bytes():
+        remaining = max_bytes - total
+        chunks.append(chunk[:remaining])
+        total += min(len(chunk), remaining)
+        if total >= max_bytes:
+            break
+    return b"".join(chunks)
 
 
 @api_router.get("/executor/workspace/tree")
@@ -808,6 +935,129 @@ async def get_executor_workspace_file(
     ):
         raise HTTPException(status_code=404, detail="File not found")
     raise HTTPException(status_code=502, detail="Remote file request failed")
+
+
+@api_router.get("/executor/workspace/artifact")
+@trace_async(
+    span_name="executor_manager.workspace_artifact",
+    tracer_name="executor_manager.routers",
+)
+async def get_executor_workspace_artifact(
+    task_id: int,
+    executor_name: str,
+    binding_id: str,
+    subtask_id: str,
+    executor_namespace: Optional[str] = None,
+    root_path: Optional[str] = None,
+    path: Optional[str] = None,
+    offset: Optional[int] = None,
+    http_request: Request = None,  # FastAPI injects Request
+):
+    client_ip = (
+        http_request.client.host if http_request and http_request.client else "unknown"
+    )
+    base_url = await _resolve_workspace_runtime_base_url(
+        task_id,
+        executor_name,
+        executor_namespace=executor_namespace,
+        require_executor_match=True,
+    )
+    logger.info(
+        "[workspace_proxy] artifact request task_id=%s executor_name=%s namespace=%s path=%s base_url=%s from %s",
+        task_id,
+        executor_name,
+        executor_namespace,
+        path,
+        base_url,
+        client_ip,
+    )
+
+    params: Dict[str, Any] = {
+        "binding_id": binding_id,
+        "task_id": str(task_id),
+        "subtask_id": subtask_id,
+    }
+    if root_path is not None:
+        params["root_path"] = root_path
+    if path is not None:
+        params["path"] = path
+    if offset is not None:
+        params["offset"] = offset
+
+    artifact_url = f"{base_url}/filesystem/artifact"
+    max_bytes = MAX_WORKSPACE_ARTIFACT_FILE_BYTES if path is not None else None
+
+    try:
+        async with traced_async_client(
+            timeout=WORKSPACE_FILE_TIMEOUT_SECONDS
+        ) as client:
+            async with client.stream("GET", artifact_url, params=params) as response:
+                if response.is_success:
+                    body = await _read_bounded_artifact_response(response, max_bytes)
+                    return Response(
+                        content=body,
+                        media_type=response.headers.get(
+                            "content-type", "application/octet-stream"
+                        ),
+                    )
+                status_code = response.status_code
+                try:
+                    raw_error = await _read_artifact_error_preview(
+                        response, MAX_WORKSPACE_ARTIFACT_ERROR_PREVIEW_BYTES
+                    )
+                except httpx.RequestError as exc:
+                    logger.warning(
+                        "[workspace_proxy] artifact error preview read failed "
+                        "task_id=%s status_code=%s error=%s",
+                        task_id,
+                        status_code,
+                        exc,
+                    )
+                    raw_error = None
+    except HTTPException:
+        raise
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "[workspace_proxy] artifact timeout task_id=%s executor_name=%s error=%s",
+            task_id,
+            executor_name,
+            exc,
+        )
+        raise HTTPException(
+            status_code=504, detail="Executor artifact request timed out"
+        ) from exc
+    except httpx.RequestError as exc:
+        logger.warning(
+            "[workspace_proxy] artifact request error task_id=%s executor_name=%s error=%s",
+            task_id,
+            executor_name,
+            exc,
+        )
+        raise HTTPException(
+            status_code=503, detail="Executor artifact endpoint is unavailable"
+        ) from exc
+
+    detail = (
+        _extract_error_detail(raw_error)
+        if raw_error is not None
+        else "Artifact request failed"
+    )
+    if status_code in {400, 403, 404, 413}:
+        logger.info(
+            "[workspace_proxy] artifact rejected task_id=%s status_code=%s detail=%s",
+            task_id,
+            status_code,
+            detail,
+        )
+        raise HTTPException(status_code=status_code, detail=detail)
+
+    logger.warning(
+        "[workspace_proxy] artifact failed task_id=%s status_code=%s detail=%s",
+        task_id,
+        status_code,
+        detail,
+    )
+    raise HTTPException(status_code=502, detail="Remote artifact request failed")
 
 
 class CancelTaskRequest(BaseModel):
@@ -1029,13 +1279,8 @@ async def validate_image(request: ValidateImageRequest, http_request: Request):
             "errors": [f"Unknown shell type: {shell_type}"],
         }
 
-    # Build validation task data
-    # Use a unique negative task_id to distinguish validation tasks from regular tasks
-    import time
-
-    validation_task_id = (
-        int(time.time() * 1000) % 1000000
-    )  # Negative ID for validation tasks
+    # Keep validation bindings separate from normal tasks and the legacy ID JSON-safe.
+    validation_task_id = -(uuid.uuid4().int % (1 << 52) + 1)
 
     # Build validation task in OpenAI Responses API format (same as normal code tasks)
     # Build callback URL from environment variables
@@ -1801,6 +2046,14 @@ async def archive_executor_workspace(
                 headers={"Content-Type": "application/json"},
             )
             response.raise_for_status()
+            if (
+                response.status_code == httpx.codes.NO_CONTENT
+                and request.runtime_type == "sandbox"
+            ):
+                logger.info(
+                    "[Archive] Sandbox has no data for task %s", request.task_id
+                )
+                return Response(status_code=httpx.codes.NO_CONTENT)
             archive_result = response.json()
 
         logger.info(
@@ -1894,14 +2147,6 @@ async def restore_executor_workspace(
         logger.error(f"[Restore] Error restoring task {request.task_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-
-# Load wecode-specific routes if available
-try:
-    from executor_manager.wecode.routers import register as _register_wecode_routes
-
-    _register_wecode_routes(api_router)
-except ImportError:
-    pass
 
 # Mount api_router to app
 app.include_router(api_router)

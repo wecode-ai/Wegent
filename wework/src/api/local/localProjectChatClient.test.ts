@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LocalCommentRecord } from './localProjectChatClient'
 import { createLocalProjectChatClient } from './localProjectChatClient'
-import { timelineMessageKind } from '@/features/collaboration-exp/model/messageLayer'
+import { timelineMessageKind } from '../../../dsh/ui-collaboration-exp/src/model/messageLayer'
 
 const request = vi.fn()
 

@@ -1,4 +1,15 @@
-import { useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
+import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
+import {
+  memo,
+  useLayoutEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+} from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
 import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
@@ -9,8 +20,10 @@ import {
 } from '@/components/chat/requestUserInputMessages'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
+import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
-import { getErrorMessage } from '@/lib/error-message'
+import { createConversationMentionReference } from '@/lib/conversation-mentions'
+import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -35,12 +48,54 @@ import {
 } from './requestUserInputOverlay'
 import { TaskDetailScrollArea } from './TaskDetailScrollArea'
 import { SupervisorSuggestionCards } from './TaskSupervisorControl'
+import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
+import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
+import type { RuntimeTaskAddress } from '@/types/api'
+
+import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
+import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
+
+const PendingInteractionView = memo(function PendingInteractionView({
+  deviceId,
+  taskId,
+  payload,
+  observe,
+}: {
+  deviceId: string | undefined
+  taskId: string | undefined
+  payload: RequestUserInputPayload
+  observe: DesktopWorkbenchPaneRenderModel['observeInteractionView']
+}) {
+  const interactions = useRuntimeInteractions()
+  const owner = useId()
+  const register = interactions?.registerView
+  const key = requestUserInputPayloadKey(payload)
+  const viewedId =
+    key === null
+      ? undefined
+      : interactions?.pending.findLast(item => {
+          if (item.task.address.deviceId !== deviceId || item.task.address.taskId !== taskId)
+            return false
+          const pending = item.payload
+          return (
+            requestUserInputPayloadKey(pending) === key ||
+            (!payload.interactionScope &&
+              (pending.requestId ?? pending.request_id ?? pending.itemId ?? pending.item_id) ===
+                (payload.requestId ?? payload.request_id ?? payload.itemId ?? payload.item_id))
+          )
+        })?.id
+  useLayoutEffect(() => {
+    if (register && viewedId) return observe({ register, owner, id: viewedId })
+  }, [observe, owner, register, viewedId])
+  return null
+})
 
 function DesktopTranscript({
   transcript,
@@ -80,10 +135,12 @@ export function DesktopWorkbenchConversationView({
     loadTurnFileChangesDiff,
     revertTurnFileChanges,
     forkCurrentRuntimeTask,
+    startNewChat,
     services,
     t,
     currentRuntimeTask,
     currentProject,
+    currentRuntimeProjectWork,
     paneModelChat,
     turnNavigationPortalTarget,
     paneSession,
@@ -101,6 +158,7 @@ export function DesktopWorkbenchConversationView({
     currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
+    refreshCurrentEventSubscription,
     cancelCurrentEventSubscription,
     eventCancellationUnsupported,
     activeDeviceUnavailable,
@@ -108,7 +166,7 @@ export function DesktopWorkbenchConversationView({
     runtimeTaskSummary,
     cloudProjectMentionCandidates,
     handleSelectCloudProject,
-    openBoundProjectSpaceTask,
+    openIssueExecutionSource,
     visibleCloudMentionCandidates,
     issueExecutionReadOnly,
     mcpAppConversationServices,
@@ -130,23 +188,23 @@ export function DesktopWorkbenchConversationView({
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
-    setEnvironmentInfoPanelRef,
     chatColumnWidth,
     chatColumnMaxWidth,
-    environmentInfoDocked,
-    environmentInfoPanelExpanded,
+    chatViewportLockedWidth,
+    environmentInfoPanelSpacerActive,
     openSupervisorDialog,
     temporaryChatExpanded,
     chatContentResizing,
     activeDeviceId,
     composerWorkspaceTarget,
-    remoteImageTarget,
+    conversationImageTarget,
     selectedHarnessPreference,
     harnessModelOptions,
     selectedHarnessModel,
     activeNewChatRuntime,
     activeHarnessDisplayError,
     submitWorkbenchInput,
+    canLaunchParallelTasks,
     workbenchTitle,
     pendingRequestUserInput,
     paneQueuedMessages,
@@ -189,10 +247,75 @@ export function DesktopWorkbenchConversationView({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
+  const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const sequenceTask =
+    currentRuntimeTask &&
+    !currentRuntimeTask.projectSession &&
+    !currentRuntimeTask.runtimeHandle?.origin &&
+    !runtimeTaskSummary?.parent &&
+    (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
+      ? currentRuntimeTask
+      : null
+  const messageSequenceTarget = useDesktopPaneMessageSequence({
+    scope: paneSession.scopeKey,
+    draftOwner: paneSession.draftStore,
+    task: sequenceTask,
+    optimistic: runtimeTaskSummary?.optimistic === true,
+    deviceId: activeDeviceId,
+    devices,
+    services,
+    create:
+      !currentRuntimeTask &&
+      (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
+        ? async (batch, prepare, bind, modelSnapshot) => {
+            const first = batch.steps[0]
+            let address: RuntimeTaskAddress | undefined
+            await submitWorkbenchInput(first.content, {
+              initialMessageSequence: batch,
+              initialSequenceCodeComments:
+                first.mode === 'goal' ? undefined : paneSession.codeCommentContexts,
+              prepareInitialMessageSequence: prepare,
+              sequenceDraftScope: paneSession.scopeKey,
+              standaloneAttachments: first.attachments ?? [],
+              ...(modelSnapshot.selection !== undefined
+                ? { modelSelection: modelSnapshot.selection }
+                : {}),
+              onSequenceModelSelection: selection => {
+                modelSnapshot.selection = selection
+              },
+              onRuntimeTaskCreated: bind,
+              onRuntimeTaskReady: ready => {
+                address = ready
+              },
+            })
+            if (!address) throw new Error(t('workbench.message_sequence_submit_failed'))
+            return address
+          }
+        : undefined,
+  })
+
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
+  const parallelComposer = useWorkbenchParallelModels({
+    enabled:
+      canLaunchParallelTasks &&
+      !hasTask &&
+      !paneSession.goalDraftActive &&
+      activeNewChatRuntime === 'codex',
+    projectChat: paneModelChat,
+    submit: submitWorkbenchInput,
+    setError: paneSession.setError,
+  })
+  const newTaskChat = useMemo(
+    () =>
+      parallelComposer.selection
+        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
+        : projectChatWithModelSelectorSignal,
+    [parallelComposer.selection, projectChatWithModelSelectorSignal]
+  )
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
@@ -209,36 +332,47 @@ export function DesktopWorkbenchConversationView({
       ),
     [projectSpaceContext, hasTask, transcriptLoading, selectionSharingMounted]
   )
-  const showPauseButton = !paneSession.subagentStatuses.some(agent => agent.status === 'running')
   return (
     <TaskDetailScrollArea
       viewportRef={workbenchScrollRef}
       scrollbarRef={workbenchScrollbarRef}
       hasConversation={hasConversation}
+      layoutResizing={chatContentResizing}
+      viewportWidth={chatViewportLockedWidth}
       showPageTopBar={showPageTopBar}
       defaultEmbeddedBrowserLabel={defaultEmbeddedBrowserLabel}
-      frameClassName={cn('relative flex h-full min-w-0 flex-none', 'transition-none')}
-      frameStyle={{ maxWidth: chatColumnMaxWidth, width: chatColumnWidth }}
-      overlay={
-        <aside
-          data-testid="environment-info-panel-container"
-          data-docked={environmentInfoDocked}
-          className={cn(
-            'absolute inset-y-0 right-0 z-popover flex w-0 flex-col overflow-hidden',
-            environmentInfoPanelExpanded && 'w-[320px] overflow-visible',
-            showPageTopBar && 'pt-11',
-            'transition-none'
-          )}
-        >
-          <div ref={setEnvironmentInfoPanelRef} className="shrink-0" />
-        </aside>
-      }
+      frameClassName={cn('relative flex h-full min-w-0 flex-1', 'transition-none')}
     >
       <>
+        {pendingRequestUserInput && (
+          <PendingInteractionView
+            deviceId={currentRuntimeTask?.deviceId}
+            taskId={currentRuntimeTask?.taskId}
+            payload={pendingRequestUserInput}
+            observe={model.observeInteractionView}
+          />
+        )}
+        {currentRuntimeTask && (
+          <PersonalPipelineConfirmation
+            handle={runtimeTaskSummary?.runtimeHandle}
+            address={currentRuntimeTask}
+            services={services}
+          />
+        )}
         {selectionSharingMounted && currentRuntimeTask && (
           <TaskIssueShare
             toolbarContainer={issueShareToolbarHost}
             shareRef={issueShareRef}
+            sourceProjectKey={
+              currentRuntimeProjectWork &&
+              (currentRuntimeProjectWork.project.source === 'local_project' ||
+                currentRuntimeProjectWork.project.source === 'remote_project')
+                ? JSON.stringify([
+                    currentRuntimeProjectWork.project.source,
+                    runtimeProjectWorkKey(currentRuntimeProjectWork),
+                  ])
+                : undefined
+            }
             key={`${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`}
             title={workbenchTitle ?? ''}
             readTranscript={transcript.getSnapshot}
@@ -311,9 +445,10 @@ export function DesktopWorkbenchConversationView({
               onClick={focusComposerFromConversationClick}
             >
               <DesktopTranscript
+                trackAssistantMessageCopy={hasTask}
                 mcpApp={mcpAppConversationServices}
                 searchActive={paneActive && paneVisible && workbenchVisible}
-                imageTarget={remoteImageTarget}
+                imageTarget={conversationImageTarget}
                 transcript={transcript}
                 loading={paneSession.transcriptLoading}
                 transcriptError={paneSession.transcriptError}
@@ -347,24 +482,32 @@ export function DesktopWorkbenchConversationView({
                 turnNavigationPortalTarget={turnNavigationPortalTarget}
                 scrollerClassName="h-auto flex-1 overflow-visible"
                 contentClassName={rightPanelExpanded ? 'invisible' : undefined}
-                messageListClassName={cn(
-                  DESKTOP_MESSAGE_LIST_CLASS,
-                  chatContentResizing && 'transition-none'
-                )}
+                messageListClassName={cn(DESKTOP_MESSAGE_LIST_CLASS, 'transition-none')}
+                layoutRevision={`${chatViewportLockedWidth ?? chatColumnWidth}:${chatColumnMaxWidth}:${environmentInfoPanelSpacerActive}`}
                 contentFooter={
                   isCreatingWorktree ? (
                     <WorktreeCreationStatus className="py-8" />
                   ) : issueExecutionReadOnly ? null : (
-                    <PluginWorkspaceConversationResult
-                      taskId={currentRuntimeTask?.taskId}
-                      workspacePath={currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath}
-                      messages={paneMessages}
-                      waiting={paneSession.status.isWaitingForAssistantIndicator}
-                      onOpenFile={path => void openWorkspaceFileFromMessage(path)}
-                      onSendAction={(message, additionalContext) =>
-                        paneSession.send(message, { additionalContext })
-                      }
-                    />
+                    <>
+                      <TemporaryConnectionApprovals
+                        api={services.temporaryConnectionApprovalApi}
+                        address={currentRuntimeTask}
+                        waiting={paneSession.status.isWaitingForAssistantIndicator}
+                        latestMessage={paneMessages.at(-1)}
+                      />
+                      <PluginWorkspaceConversationResult
+                        taskId={currentRuntimeTask?.taskId}
+                        workspacePath={
+                          currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
+                        }
+                        messages={paneMessages}
+                        waiting={paneSession.status.isWaitingForAssistantIndicator}
+                        onOpenFile={path => void openWorkspaceFileFromMessage(path)}
+                        onSendAction={(message, additionalContext) =>
+                          paneSession.send(message, { additionalContext })
+                        }
+                      />
+                    </>
                   )
                 }
                 contentFooterClassName={DESKTOP_MESSAGE_LIST_WIDTH_CLASS}
@@ -433,7 +576,7 @@ export function DesktopWorkbenchConversationView({
                                 variant="unstyled"
                                 type="button"
                                 data-testid="project-execution-open-issue"
-                                onClick={openBoundProjectSpaceTask}
+                                onClick={openIssueExecutionSource}
                                 className="flex h-8 shrink-0 items-center rounded-lg bg-foreground px-3 text-sm font-medium text-background hover:opacity-90"
                               >
                                 {t('workbench.back_to_work_item', '返回 Issue')}
@@ -470,6 +613,8 @@ export function DesktopWorkbenchConversationView({
                                     continuing={paneSession.goalContinuing}
                                     executionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -554,6 +699,7 @@ export function DesktopWorkbenchConversationView({
                                     writeDraft={paneSession.setInputForScope}
                                     onDraftEdit={paneSession.onDraftEdit}
                                     onSubmit={submitPaneInput}
+                                    messageSequenceTarget={messageSequenceTarget}
                                     disabled={composerDisabled || !paneVisible || !workbenchVisible}
                                     showPluginPicker={!hasConversation}
                                     submitDisabled={paneSession.status.isSubmitting}
@@ -578,8 +724,8 @@ export function DesktopWorkbenchConversationView({
                                     }
                                     onSelectCloudProject={handleSelectCloudProject}
                                     contextHeader={composerContextHeader}
+                                    allowContextHeaderCollapse
                                     isStreaming={paneIsBusy}
-                                    showPauseButton={showPauseButton}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
                                       currentRuntimeUsesCodex ||
@@ -591,6 +737,8 @@ export function DesktopWorkbenchConversationView({
                                     goalContinuing={paneSession.goalContinuing}
                                     goalExecutionStatus={paneSession.goalExecutionStatus}
                                     eventSubscriptionScope={eventSubscriptionScope}
+                                    showLocalGitSettings={activeDevice?.device_type === 'local'}
+                                    onRefreshEventSubscription={refreshCurrentEventSubscription}
                                     onCancelEventSubscription={cancelCurrentEventSubscription}
                                     eventCancellationUnsupported={eventCancellationUnsupported}
                                     eventCancellationUnavailable={
@@ -650,6 +798,17 @@ export function DesktopWorkbenchConversationView({
                 }
                 scrollButtonClassName={DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS}
                 devices={devices}
+                onContinueInNewConversation={
+                  !issueExecutionReadOnly && currentRuntimeTask
+                    ? () => {
+                        const reference = createConversationMentionReference(
+                          runtimeTaskSummary?.title ?? workbenchTitle ?? currentRuntimeTask.taskId,
+                          currentRuntimeConversationSource ?? currentRuntimeTask
+                        )
+                        startNewChat({ initialInput: `${reference} ` })
+                      }
+                    : undefined
+                }
                 onRetryFailedMessage={
                   issueExecutionReadOnly
                     ? undefined
@@ -706,7 +865,7 @@ export function DesktopWorkbenchConversationView({
                   })
                 }}
                 fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
-                onOpenWorkspaceFile={openWorkspaceFileFromMessage}
+                onOpenWorkspaceFile={openConversationWorkspaceFile}
                 onOpenLocalSkillFile={openLocalSkillFile}
                 onRequestUserInputSubmit={
                   issueExecutionReadOnly ? undefined : paneSession.sendRequestUserInputResponse
@@ -743,7 +902,7 @@ export function DesktopWorkbenchConversationView({
                           )
                         } catch (error) {
                           paneSession.setError(
-                            getErrorMessage(error, t('workbench.task_fork_failed'))
+                            formatOperationError(error, t('workbench.task_fork_failed'))
                           )
                         }
                       }
@@ -758,7 +917,7 @@ export function DesktopWorkbenchConversationView({
                 }
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}
-                onOpenSubagent={openSubagentConversation}
+                onOpenSubagent={openConversationSubagent}
               />
             </div>
           ) : rightPanelExpanded ? null : (
@@ -797,7 +956,8 @@ export function DesktopWorkbenchConversationView({
                         paneSession.onDraftEdit()
                         setCentralHarnessError(null)
                       }}
-                      onSubmit={submitWorkbenchInput}
+                      onSubmit={parallelComposer.submit}
+                      messageSequenceTarget={messageSequenceTarget}
                       disabled={
                         centralHarnessStarting ||
                         ((activeNewChatRuntime === 'codex' ||
@@ -830,7 +990,7 @@ export function DesktopWorkbenchConversationView({
                           : t('workbench.input_placeholder', '随心输入')
                       }
                       variant="desktop"
-                      projectChat={projectChatWithModelSelectorSignal}
+                      projectChat={newTaskChat}
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={
@@ -890,7 +1050,6 @@ export function DesktopWorkbenchConversationView({
                       }
                       onSelectCloudProject={handleSelectCloudProject}
                       isStreaming={paneIsBusy}
-                      showPauseButton={showPauseButton}
                       onPause={pauseCurrentResponse}
                       onCompactContext={
                         activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code'
@@ -901,6 +1060,8 @@ export function DesktopWorkbenchConversationView({
                       goalContinuing={paneSession.goalContinuing}
                       goalExecutionStatus={paneSession.goalExecutionStatus}
                       eventSubscriptionScope={eventSubscriptionScope}
+                      showLocalGitSettings={activeDevice?.device_type === 'local'}
+                      onRefreshEventSubscription={refreshCurrentEventSubscription}
                       onCancelEventSubscription={cancelCurrentEventSubscription}
                       eventCancellationUnsupported={eventCancellationUnsupported}
                       eventCancellationUnavailable={activeDeviceUnavailable || !deviceApi}
@@ -949,7 +1110,7 @@ export function DesktopWorkbenchConversationView({
             data-testid="environment-info-panel-spacer"
             className={cn(
               'w-0 shrink-0',
-              environmentInfoPanelExpanded && 'w-[320px]',
+              environmentInfoPanelSpacerActive && 'w-[320px]',
               'transition-none'
             )}
           />

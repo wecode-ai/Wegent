@@ -111,7 +111,7 @@ Focused verification results for this adjustment are recorded in the change hand
 
 ## Complete conversation creation options (2026-10-27)
 
-`get_conversation_creation_options` returns the actual parameter schema, local projects, native/configured models, skills and plugins; `include_remote` adds authorized execution environments and cloud models. `create_conversation.options` derives its fields from the shared V2 producer contract, excluding credentials, execution identity, raw thread handles and dispatch origin.
+Creation context is split by user intent. `list_devices` returns only device identity, status and runtime capability, `list_projects` returns local code projects, and `resolve_model` resolves one model for a device into the exact `modelSelection` accepted by creation. `create_conversation.options` derives its fields from the shared V2 producer contract, excluding credentials, execution identity, raw thread handles and dispatch origin.
 
 Supported creation settings include Codex/Claude Code, model selection, reasoning/service tier, permissions and plan mode, device and code-project/workspace selection, local-path/Worktree execution, branch selection or local branch creation, attachments, skills/plugins, typed context, initial goal/supervisor and ephemeral sessions. The outer `project_space: {space_id, store, item_id?}` binds a project or Issue before dispatch; local spaces retain local executors. `reference_conversation_id` resolves an authorized native Codex side-conversation reference, with the existing same-device constraint and delegated-target rejection. Files must be accessible on the target device; remote attachments use existing uploaded `attachmentIds`.
 

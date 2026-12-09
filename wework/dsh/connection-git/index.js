@@ -16,7 +16,8 @@ export async function apply(ctx) {
     bindGitProvider(
       `@wegent/dsh-connection-git/${platform}`,
       createProvider(platform),
-      (method, input, options) => client.request(method, input, undefined, undefined, options),
+      (method, input, options) =>
+        client.request(method, input, undefined, options.requestId, options),
       manifest.wework.connections.providers.find(provider => provider.id === platform)?.authTarget
     )
   await ctx.weworkConnections.register(ctx, manifestUrl, {

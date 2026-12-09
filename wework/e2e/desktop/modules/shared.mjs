@@ -26,17 +26,22 @@ import { reservePort } from '../port-reservation.mjs'
 import { appendProcessOutput } from '../process-output.mjs'
 import {
   crashOwnedProcessTree,
+  InvalidOwnedProcessSnapshotError,
   logDesktopE2eSignal,
   processIsAlive,
   stopProcess,
   stopProcessGroup,
+  stopOwnedProcessTree,
+  validateOwnedProcessSnapshot,
 } from '../process-lifecycle.mjs'
 import { resolveDesktopE2EResultRoot } from '../result-retention.mjs'
+import { captureOwnedProcessSnapshot, readNativeProcessIdentity } from '../process-identity.mjs'
 import { loadDesktopScenario } from '../scenario-loader.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 import { sendPrompt } from './conversation-navigation.mjs'
 import { shouldAcceptInitialTelemetryConsent } from './telemetry-consent.mjs'
 import { waitForFolderPathReady, waitForFolderPickerInitialized } from './workspace-flows.mjs'
+import { withTimeout } from './wait.mjs'
 
 const WORKBENCH_READY_TIMEOUT_MS = 180_000
 const DESKTOP_READY_TIMEOUT_MS = readPositiveTimeout(
@@ -49,6 +54,8 @@ const DEFAULT_STEP_TIMEOUT_MS = readPositiveTimeout(
   10_000,
   'WEWORK_E2E_STEP_TIMEOUT_MS'
 )
+// Confirmation waits for both project registration and the workbench inventory refresh.
+const LOCAL_PROJECT_CONFIRM_TIMEOUT_MS = DEFAULT_STEP_TIMEOUT_MS * 2
 const MODEL_REQUEST_TIMEOUT_MS = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
 const DESKTOP_MODEL_SERVER_PORT = readOptionalPort(
   process.env.WEWORK_E2E_MODEL_SERVER_PORT,
@@ -163,6 +170,10 @@ const GUIDANCE_SCROLL_RESPONSE = [
   ),
 ].join('\n\n')
 const GUIDANCE_SCROLL_MESSAGE = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_MESSAGE'
+const GUIDANCE_ATTACHMENT_NAME = 'guidance-notes.txt'
+const GUIDANCE_ATTACHMENT_CONTENT = 'WEWORK_DESKTOP_E2E_GUIDANCE_ATTACHMENT_CONTENT'
+const GUIDANCE_CORRECTION_PROMPT = 'WEWORK_DESKTOP_E2E_GUIDANCE_CORRECTION'
+const GUIDANCE_CORRECTION_COMPLETION = 'WEWORK_DESKTOP_E2E_GUIDANCE_CORRECTION_COMPLETE'
 const GUIDANCE_SCROLL_PRE_TOOL_TEXT = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_PRE_TOOL_TEXT'
 const GUIDANCE_SCROLL_COMPLETION_TEXT = 'WEWORK_DESKTOP_E2E_GUIDANCE_SCROLL_COMPLETE'
 const EMBEDDED_BROWSER_SETUP_PROMPT =
@@ -433,6 +444,14 @@ CLOUD_MODEL_CASES.push({
 })
 const MODEL_PROTOCOL_MATRIX_CASES = [
   ...LOCAL_MODEL_CASES.map(model => ({ ...model, source: 'local' })),
+  {
+    source: 'local',
+    protocol: 'responses',
+    providerProfileId: 'deepseek',
+    optionIds: [LOCAL_VISION_SIDECAR_CASE.mainOptionId],
+    labels: [LOCAL_VISION_SIDECAR_CASE.mainLabel],
+    modelId: LOCAL_VISION_SIDECAR_CASE.mainModelId,
+  },
   ...MODEL_PROTOCOLS.map(protocol => ({
     source: 'codex',
     protocol,
@@ -459,24 +478,15 @@ const CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES = MODEL_PROTOCOL_MATRIX_CASES.
   ...model,
   execution: 'cloud',
 }))
-const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = [
-  ...LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source === 'local'),
-  {
-    execution: 'local',
-    source: 'local',
-    protocol: 'responses',
-    providerProfileId: 'deepseek',
-    optionIds: ['local-model:desktop-e2e-vision-main'],
-    labels: ['Desktop E2E DeepSeek Pro Vision Main'],
-    modelId: 'deepseek-v4-pro',
-  },
-]
+const LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(
+  model => model.source === 'local'
+)
 const MIXED_TOOL_TURN_MODEL_PROTOCOL_MATRIX_CASES = LOCAL_CUSTOM_MODEL_PROTOCOL_MATRIX_CASES.filter(
   model => model.protocol === 'chat' || model.protocol === 'anthropic'
 )
 const LOCAL_CONNECTED_MODEL_PROTOCOL_MATRIX_CASES =
   LOCAL_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES.filter(model => model.source !== 'local')
-const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2 + 1
+const MODEL_PROTOCOL_MATRIX_TOTAL = MODEL_PROTOCOL_MATRIX_CASES.length * 2
 const MODEL_PROTOCOL_MATRIX_TEXT_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TEXT'
 const MODEL_PROTOCOL_MATRIX_TOOL_PREFIX = 'WEWORK_MODEL_PROTOCOL_MATRIX_TOOL'
 const LOCAL_MODEL_SWITCH_INITIAL_PROMPT =
@@ -812,10 +822,10 @@ async function createOfficialPluginMarketplaceFixture({ marketplaceRoot, reposit
     mkdir(marketplaceManifestDir, { recursive: true }),
     mkdir(marketplacePluginsDir, { recursive: true }),
   ])
-  await symlink(
+  await cp(
     join(repositoryRoot, 'plugins', OFFICIAL_PLUGIN_NAME),
     join(marketplacePluginsDir, OFFICIAL_PLUGIN_NAME),
-    'dir'
+    { recursive: true }
   )
   await writeFile(
     join(marketplaceManifestDir, 'marketplace.json'),
@@ -961,14 +971,6 @@ switch ($Action) {
   ])
 }
 
-function withTimeout(promise, timeoutMs, message) {
-  let timeout
-  const timeoutPromise = new Promise((_, reject) => {
-    timeout = setTimeout(() => reject(new Error(message)), timeoutMs)
-  })
-  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timeout))
-}
-
 async function isExecutable(path) {
   try {
     await access(path, constants.X_OK)
@@ -1045,7 +1047,7 @@ function redisCliBinary(
   )
 }
 
-async function stopDesktopAppProcess(app, { forceSnapshot } = {}) {
+async function stopDesktopAppProcess(app, { forceSnapshot, shutdownSnapshot } = {}) {
   if (!app) return
   if (forceSnapshot) {
     await crashOwnedProcessTree(app, forceSnapshot)
@@ -1053,6 +1055,28 @@ async function stopDesktopAppProcess(app, { forceSnapshot } = {}) {
     return
   }
   if (!app.launcher) {
+    if (app.captureShutdownSnapshot) {
+      try {
+        shutdownSnapshot ??= await app.captureShutdownSnapshot()
+      } catch (error) {
+        // Stop the known group, but retain the capture failure and its runtime
+        // files rather than assuming independent writers have exited.
+        await stopKnownGroupAfterFailure(app, error)
+      }
+    }
+    if (shutdownSnapshot) {
+      try {
+        await stopOwnedProcessTree(app, shutdownSnapshot)
+      } catch (error) {
+        if (error instanceof InvalidOwnedProcessSnapshotError) {
+          // Omitted descendants cannot be authorized by a degraded snapshot.
+          // Stop only the known group and retain the ownership failure/home.
+          await stopKnownGroupAfterFailure(app, error)
+        }
+        throw error
+      }
+      return
+    }
     await stopProcessGroup(app)
     return
   }
@@ -1070,6 +1094,90 @@ async function stopDesktopAppProcess(app, { forceSnapshot } = {}) {
     process.kill(app.pid, 'SIGKILL')
   }
   await stopProcess(app.launcher)
+}
+
+async function stopKnownGroupAfterFailure(app, error) {
+  try {
+    const isOwnedGroup =
+      app.captureShutdownSnapshot?.ownerIsAlive ??
+      (() => app.exitCode === null && app.signalCode === null && processIsAlive(app.pid))
+    await stopProcessGroup(app, { isOwnedGroup })
+  } catch (cleanupError) {
+    throw new AggregateError([error, cleanupError], 'Desktop snapshot and group shutdown failed')
+  }
+  throw error
+}
+
+/** Source application teardown must work after its renderer has closed or stopped responding. */
+export function createNativeShutdownCapture(
+  app,
+  resultDir,
+  {
+    capture = captureOwnedProcessSnapshot,
+    write = writeFile,
+    reportError = console.error,
+    readIdentity = readNativeProcessIdentity,
+  } = {}
+) {
+  const applicationIdentity = readIdentity(app.pid)
+  if (!applicationIdentity)
+    throw new Error('The isolated application has no native startup identity')
+  let controlledQuitSnapshot
+  const ownerIsAlive = () => {
+    if (app.exitCode !== null || app.signalCode !== null) return false
+    const current = readIdentity(app.pid)
+    if (current === null) return false
+    if (
+      current.pid !== applicationIdentity.pid ||
+      current.startedAt !== applicationIdentity.startedAt ||
+      current.parentPid !== applicationIdentity.parentPid ||
+      current.processGroupId !== applicationIdentity.processGroupId ||
+      current.instanceToken !== applicationIdentity.instanceToken
+    ) {
+      throw new Error('The isolated application changed identity before shutdown')
+    }
+    return true
+  }
+  const captureCurrent = async () => {
+    if (!ownerIsAlive()) {
+      throw new Error('The isolated application exited before its shutdown capture')
+    }
+    let snapshot
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        snapshot = capture(applicationIdentity)
+        break
+      } catch (error) {
+        const transientOwnershipChange =
+          error instanceof Error && error.message.includes('changed ownership during enumeration')
+        if (attempt >= 2 || !transientOwnershipChange || !ownerIsAlive()) throw error
+        await new Promise(resolvePromise => setTimeout(resolvePromise, 50))
+      }
+    }
+    validateOwnedProcessSnapshot(app, snapshot)
+    if (!ownerIsAlive())
+      throw new Error('The isolated application exited during its shutdown capture')
+    try {
+      await write(join(resultDir, 'shutdown-process-tree.json'), JSON.stringify(snapshot, null, 2))
+    } catch (error) {
+      reportError('[desktop-e2e] Shutdown snapshot diagnostic write failed:', error)
+    }
+    return snapshot
+  }
+  const captureShutdownSnapshot = async () => {
+    if (controlledQuitSnapshot && !ownerIsAlive()) return controlledQuitSnapshot
+    return captureCurrent()
+  }
+  captureShutdownSnapshot.prepareForQuit = async () => {
+    controlledQuitSnapshot = undefined
+    controlledQuitSnapshot = await captureCurrent()
+  }
+  captureShutdownSnapshot.ownerIsAlive = ownerIsAlive
+  return captureShutdownSnapshot
+}
+
+export async function prepareDesktopAppQuit(app) {
+  await app.captureShutdownSnapshot?.prepareForQuit?.()
 }
 
 async function runChecked(command, args, options = {}) {
@@ -1487,7 +1595,8 @@ async function confirmLocalProjectName(control, name) {
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes('local-project-create-dialog'),
-    'The local project create dialog did not close after confirmation'
+    'The local project create dialog did not close after registration and inventory refresh',
+    LOCAL_PROJECT_CONFIRM_TIMEOUT_MS
   )
 }
 
@@ -1642,7 +1751,7 @@ async function selectE2EModel(
       )
     )
   }
-  await waitForE2EModelLabel(control, labels, modelSelectorButton)
+  if (labels.length > 0) await waitForE2EModelLabel(control, labels, modelSelectorButton)
   if (expectedProviderId) {
     assert.equal(
       await control.command('getAttribute', modelSelectorButton, {
@@ -1805,6 +1914,10 @@ export {
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_RESPONSE,
   GUIDANCE_SCROLL_MESSAGE,
+  GUIDANCE_ATTACHMENT_NAME,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_CORRECTION_PROMPT,
+  GUIDANCE_CORRECTION_COMPLETION,
   GUIDANCE_SCROLL_PRE_TOOL_TEXT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   EMBEDDED_BROWSER_SETUP_PROMPT,

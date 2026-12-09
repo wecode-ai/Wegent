@@ -47,11 +47,13 @@ RUN if [ -n "$DEVICE_APT_MIRROR" ]; then \
     pkg-config \
     && rm -rf /var/lib/apt/lists/*
 
+COPY .github/ci/rust-toolchain /tmp/rust-toolchain
+
 RUN if [ -n "$RUSTUP_DIST_SERVER" ]; then export RUSTUP_DIST_SERVER; fi; \
     if [ -n "$RUSTUP_UPDATE_ROOT" ]; then export RUSTUP_UPDATE_ROOT; fi; \
     curl --proto '=https' --tlsv1.2 -fsS --retry 3 --connect-timeout 10 --max-time 60 \
         -o /tmp/wegent-rustup-init.sh "$RUSTUP_INIT_URL" \
-    && sh /tmp/wegent-rustup-init.sh -y --profile minimal --default-toolchain stable \
+    && sh /tmp/wegent-rustup-init.sh -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && rm -f /tmp/wegent-rustup-init.sh \
     && /root/.cargo/bin/cargo --version
 
@@ -162,9 +164,13 @@ COPY --from=connection-runtime-builder /opt/wegent/connection-runtime /connectio
 
 FROM node-runtime AS device-runtime
 
-# Install the agent CLIs from the selected npm registry.
-RUN npm install -g --registry "$NPM_REGISTRY" \
-      @anthropic-ai/claude-code@2.1.310 @openai/codex@0.155.1 \
+# Use the same Codex release as the desktop bundle.
+COPY wework/codex-binaries.lock.json /tmp/wegent-codex-binaries.lock.json
+RUN codex_version="$(node -p 'require("/tmp/wegent-codex-binaries.lock.json").codexVersion')" \
+    && npm install -g --registry "$NPM_REGISTRY" \
+      @anthropic-ai/claude-code@2.1.310 "@openai/codex@$codex_version" \
+    && test "$(codex --version)" = "codex-cli $codex_version" \
+    && rm /tmp/wegent-codex-binaries.lock.json \
     && npm cache clean --force
 
 # Install the GitHub (gh) and GitLab (glab) CLIs used by git hosting features.

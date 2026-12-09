@@ -126,7 +126,7 @@ pub(super) fn remove_superseded_transcript_turns(
 
     messages.retain(|message| {
         transcript_message_turn_id(message)
-            .map_or(true, |turn_id| !superseded_turn_ids.contains(&turn_id))
+            .is_none_or(|turn_id| !superseded_turn_ids.contains(&turn_id))
     });
 }
 
@@ -963,13 +963,25 @@ fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
                 .get("filename")
                 .or_else(|| object.get("original_filename"))
                 .and_then(Value::as_str)
-                .unwrap_or("attachment")
-                .to_owned();
-            normalized.insert("filename".to_owned(), Value::String(filename));
+                .unwrap_or("attachment");
+            let mime_type = object
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("application/octet-stream");
+            let file_extension = object
+                .get("file_extension")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| filename.rfind('.').map_or("", |index| &filename[index..]));
+            normalized.insert("filename".to_owned(), Value::String(filename.to_owned()));
+            normalized.insert("mime_type".to_owned(), Value::String(mime_type.to_owned()));
+            normalized.insert(
+                "file_extension".to_owned(),
+                Value::String(file_extension.to_owned()),
+            );
             copy_attachment_field(object, &mut normalized, "file_size");
-            copy_attachment_field(object, &mut normalized, "mime_type");
             copy_attachment_field(object, &mut normalized, "subtask_id");
-            copy_attachment_field(object, &mut normalized, "file_extension");
             copy_attachment_field(object, &mut normalized, "text_length");
             copy_attachment_field(object, &mut normalized, "text_preview");
             copy_attachment_field_alias(
@@ -998,33 +1010,6 @@ fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
             Some(Value::Object(normalized))
         })
         .collect()
-}
-
-fn guidance_image_inputs(value: Option<&Value>) -> Vec<Value> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|attachment| {
-            let mime_type = string_field(attachment, "mime_type")
-                .or_else(|| string_field(attachment, "mimeType"))?;
-            if !mime_type.starts_with("image/") {
-                return None;
-            }
-            let path = string_field(attachment, "local_path")
-                .or_else(|| string_field(attachment, "localPath"))?;
-            Some(json!({ "type": "localImage", "path": path }))
-        })
-        .collect()
-}
-
-fn guidance_input_items(message: &str, attachments: Option<&Value>) -> Vec<Value> {
-    let mut inputs = Vec::new();
-    if !message.trim().is_empty() {
-        inputs.push(json!({ "type": "text", "text": message }));
-    }
-    inputs.extend(guidance_image_inputs(attachments));
-    inputs
 }
 
 fn codex_guidance_failure_code(error: &str) -> &'static str {
@@ -1092,7 +1077,7 @@ fn runtime_handle_json(link: &RuntimeTaskLink) -> Value {
 
 fn merge_completed_transcript_message(existing: &mut Value, mut completed: Value) {
     // Exit snapshots are authoritative; running commands use their live event buffer.
-    visit_transcript_blocks_mut(&mut completed, |block| {
+    visit_transcript_blocks_mut(&mut completed, |block, _| {
         if block
             .pointer("/render_payload/kind")
             .and_then(Value::as_str)

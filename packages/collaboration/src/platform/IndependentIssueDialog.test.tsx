@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
+import { createIndependentIssueDraft } from './independentIssueDraft'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import {
   createPersonalIssuesApi,
@@ -377,9 +378,61 @@ it.each([false, true])(
   }
 )
 
-it.each([false, true])(
-  'submits the same draft fields with a selected project (share: %s)',
-  async share => {
+it('follows invitation order until the sharer explicitly chooses an assignee', () => {
+  const model = createIndependentIssueDraft(null, 1, { title: 'Share' })
+  const [owner] = model.getSnapshot().people
+  const group = {
+    kind: 'group' as const,
+    key: 'group:2',
+    id: 2,
+    name: 'Group',
+  }
+  const li = { kind: 'human' as const, key: 'human:2', id: 2, name: 'Li' }
+  const wang = { kind: 'human' as const, key: 'human:3', id: 3, name: 'Wang' }
+  const assignee = () => model.getSnapshot().draft.assignee_id
+  model.setPeople([owner, group])
+  expect(assignee()).toBe(owner.id)
+  model.setPeople([owner, group, li, wang])
+  expect(assignee()).toBe(li.id)
+  model.setPeople([owner, group, wang])
+  model.setPeople([owner, group, wang, li])
+  expect(assignee()).toBe(wang.id)
+  model.setPeople([owner, group])
+  expect(assignee()).toBe(owner.id)
+  model.setAssignee(group)
+  model.setPeople([owner, group, li])
+  expect(model.getSnapshot().draft.assignee_resource).toEqual({
+    kind: 'group',
+    id: 2,
+  })
+  model.setPeople([owner, li])
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_resource: null,
+    assignee_id: null,
+  })
+  model.setPeople([owner, li, wang])
+  expect(assignee()).toBeNull()
+})
+
+it('warns before discarding a status edit on a restored project', () => {
+  const draft = createIndependentIssueDraft(null, 1, {
+    title: 'Share',
+    projectPreference: { read: () => '41', save: () => {} },
+  })
+  const reportDirty = vi.fn()
+  const unsubscribe = draft.subscribe(() => {}, reportDirty)
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  draft.setProjectStatus('done')
+  expect(reportDirty).toHaveBeenLastCalledWith(true)
+  draft.setProjectStatus('')
+  expect(reportDirty).toHaveBeenLastCalledWith(false)
+  unsubscribe()
+})
+
+it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
+  'submits the same draft fields with a selected project (%s)',
+  async mode => {
+    const share = mode === 'share' || mode === 'remembered'
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal(
       'ResizeObserver',
@@ -413,9 +466,7 @@ it.each([false, true])(
     const updateDetail = vi
       .fn()
       .mockResolvedValue({ ...saved, description: updatedDescription, version: 2 })
-    const associate = vi
-      .fn()
-      .mockResolvedValue({ project_id: '41', issue_id: 'new' })
+    const associate = vi.fn().mockResolvedValue({ project_id: '41', issue_id: 'new' })
     const createInProject = vi
       .fn()
       .mockRejectedValueOnce(new Error('Project temporarily unavailable'))
@@ -431,6 +482,12 @@ it.each([false, true])(
       }),
       create,
       createInProject,
+      searchUsers: vi.fn().mockResolvedValue({
+        users: [
+          { id: 2, user_name: 'Li' },
+          { id: 3, user_name: 'Lin' },
+        ],
+      }),
       updateDetail,
       associate,
       createShared,
@@ -447,6 +504,15 @@ it.each([false, true])(
         ],
       }),
     }
+    let failProjectLoad: (error: Error) => void
+    if (mode === 'remembered') {
+      api.projects.mockImplementationOnce(
+        () => new Promise((_, reject) => {
+          failProjectLoad = reject
+        })
+      )
+    }
+    const savePreference = vi.fn()
     const host = document.body.appendChild(document.createElement('div'))
     const root = createRoot(host)
     const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
@@ -474,19 +540,23 @@ it.each([false, true])(
                     title,
                     source,
                     requestId: 'share',
+                    projectPreference: {
+                      read: () => (mode === 'remembered' ? '41' : 'missing'),
+                      save: savePreference,
+                    },
                     conversationFiles: [{ id: 'file', name: 'notes.txt', load: loadFile }],
                     excerpts: [excerpt],
                     selectedExcerpt: { excerpt, start: 0, end: 17, followingMessageIds: [] },
                   }
                 : undefined
             }
-            ShareFiles={({ children, onSelectConversationFiles }) => (
+            ShareFiles={({ children, onChange, onSelectConversationFiles }) => (
               <>
                 {children}
                 <button
                   type="button"
                   data-testid="select-source-file"
-                  onClick={() => onSelectConversationFiles(['file'])}
+                  onClick={() => (share ? onSelectConversationFiles(['file']) : onChange([file]))}
                 >
                   Select source file
                 </button>
@@ -499,14 +569,45 @@ it.each([false, true])(
           />
         )
       })
+      if (mode === 'remembered') {
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        expect(find('independent-issue-project')).toHaveProperty('disabled', false)
+        await act(async () => failProjectLoad(new Error('Projects unavailable')))
+        expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+        await act(async () => find('issue-project-retry')?.click())
+      }
+      if (mode === 'share') {
+        await act(async () => find('independent-issue-project')?.click())
+        await act(async () => find('independent-issue-project-option-empty')?.click())
+        expect(savePreference).toHaveBeenCalledWith('')
+      }
       await act(async () => {
         editField('independent-issue-title', title)
         editField('independent-issue-description', description)
-        find('independent-issue-project')?.click()
       })
-      expect(find('independent-issue-project-option-41')).not.toBeNull()
-      await act(async () => find('independent-issue-project-option-41')?.click())
-      if (share) await act(async () => find('select-source-file')?.click())
+      expect(find('independent-issue-project')?.dataset.value).toBe(
+        mode === 'remembered' ? '41' : ''
+      )
+      if (share) {
+        await act(async () => editField('independent-issue-search-people', 'Li'))
+        await act(async () => {
+          await vi.waitFor(() => expect(api.searchUsers).toHaveBeenCalledWith('Li'))
+        })
+        for (const id of [2, 3]) {
+          const invite = find(`independent-issue-invite-${id}`)
+          expect(invite).not.toBeNull()
+          await act(async () => invite!.click())
+        }
+        const assignee = find('issue-participant-assignee-human:2')!
+        expect(assignee.getAttribute('aria-pressed')).toBe('true')
+        if (mode === 'remembered') await act(async () => assignee.click())
+      }
+      if (mode !== 'remembered') {
+        await act(async () => find('independent-issue-project')?.click())
+        expect(find('independent-issue-project-option-41')).not.toBeNull()
+        await act(async () => find('independent-issue-project-option-41')?.click())
+      }
+      if (mode !== 'plain') await act(async () => find('select-source-file')?.click())
       expect(find('independent-issue-title')).toHaveProperty('value', title)
       expect(find('independent-issue-description')).toHaveProperty('value', description)
       await act(async () => find('independent-issue-save')?.click())
@@ -517,6 +618,8 @@ it.each([false, true])(
           expect.objectContaining({
             title,
             description: expect.stringContaining('keep this excerpt'),
+            participants: [2, 3],
+            assignee_id: mode === 'remembered' ? null : 2,
           }),
           [file],
           '41',
@@ -525,6 +628,17 @@ it.each([false, true])(
         expect(createShared.mock.calls[0][2].description).toContain(description)
         expect(createShared.mock.calls[0][2].description).not.toContain('only')
         expect(create).not.toHaveBeenCalled()
+      } else if (mode === 'attachment') {
+        expect(createShared).toHaveBeenCalledExactlyOnceWith(
+          expect.any(String),
+          undefined,
+          expect.objectContaining({ title, description }),
+          [file],
+          '41',
+          'ready'
+        )
+        expect(create).not.toHaveBeenCalled()
+        expect(createInProject).not.toHaveBeenCalled()
       } else {
         expect(host.querySelector('[role="alert"]')?.textContent).toContain(
           'Project temporarily unavailable'
@@ -540,7 +654,12 @@ it.each([false, true])(
         expect(requestId).toEqual(expect.any(String))
         expect(createInProject.mock.calls).toEqual([
           [expect.objectContaining({ title, description }), '41', 'ready', requestId],
-          [expect.objectContaining({ title, description: updatedDescription }), '41', 'ready', requestId],
+          [
+            expect.objectContaining({ title, description: updatedDescription }),
+            '41',
+            'ready',
+            requestId,
+          ],
         ])
         expect(createShared).not.toHaveBeenCalled()
       }

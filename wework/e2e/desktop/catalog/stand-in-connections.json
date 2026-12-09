@@ -1,11 +1,28 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2234,
+      "max": 3351
+    },
+    "mysqlRowsExamined": {
+      "expected": 633,
+      "max": 950
+    },
+    "redisCommands": {
+      "expected": 26719,
+      "max": 40079
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 43000,
   "scenario": "./scenarios/stand-in-connections.scenario.mjs",
   "scenarioOnly": true,
+  "paths": ["wework/e2e/desktop/modules/stand-in-primary-dingtalk-connections.mjs"],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 32000,
-      "shard": 3,
+      "shard": 6,
       "position": 3000
     }
   }

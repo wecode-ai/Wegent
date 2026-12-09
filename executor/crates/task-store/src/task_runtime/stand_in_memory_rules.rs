@@ -33,13 +33,28 @@ pub(super) fn suppress_memory(
     user: i64,
     row: &Value,
 ) -> Result<(), TaskRuntimeError> {
-    if row["evidence"]["trainingCase"].is_object() {
+    let evidence = &row["evidence"];
+    let case = &evidence["trainingCase"];
+    if case.is_object() {
         if let Some(id) = row["id"].as_str() {
             super::super::stand_in_ghost_proposals::forget_evidence(connection, user, id)?;
             super::super::stand_in_rework::withdraw_correction(connection, user, id)?;
         }
     }
-    let case = &row["evidence"]["trainingCase"];
+    let timestamp = now();
+    let fingerprint = forgotten_evidence_key(user, evidence);
+    let remember_fingerprint = |key: &str| {
+        connection.execute(
+            "INSERT OR IGNORE INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_memory_tombstone',?2,?3,?3)",
+            params![key, json!({"userId":user,"forgottenAt":timestamp}).to_string(), timestamp],
+        )
+    };
+    if case["evidenceOnly"] == true {
+        if let Some(key) = fingerprint {
+            remember_fingerprint(&key)?;
+        }
+        return Ok(());
+    }
     let key = memory_forgotten_key(
         user,
         &row["scope"],
@@ -47,9 +62,8 @@ pub(super) fn suppress_memory(
         case,
     );
     let id = key.replace("stand-in-forgotten:", "stand-in-forgetting-rule:");
-    let timestamp = now();
     let mut keys = vec![key];
-    keys.extend(forgotten_evidence_key(user, &row["evidence"]));
+    keys.extend(fingerprint);
     let previous = get_item_from(connection, &id, "stand_in_memory_rule")?;
     if let Some(previous) = &previous {
         for key in previous.metadata["fingerprints"]
@@ -65,10 +79,7 @@ pub(super) fn suppress_memory(
         }
     }
     for key in &keys {
-        connection.execute(
-            "INSERT OR IGNORE INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'stand_in_memory_tombstone',?2,?3,?3)",
-            params![key, json!({"userId":user,"forgottenAt":timestamp}).to_string(), timestamp],
-        )?;
+        remember_fingerprint(key)?;
     }
     // The compact fact is the negative match target, not an active memory.
     // Do not copy sourceTaskId, evidence, excerpts, documents or raw messages.

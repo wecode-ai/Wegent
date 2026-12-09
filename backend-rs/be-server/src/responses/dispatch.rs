@@ -153,9 +153,16 @@ pub(crate) enum DispatchJob<M: Mysql, R: Redis> {
     /// far larger than the executor arm and every dispatch is already an owned
     /// hand-off to the supervisor.
     ChatShell(Box<ChatShellJob<M, R>>),
+    /// Submit a video job off the HTTP request path, then poll its provider.
+    Video {
+        app: Weak<AppState>,
+        request: Box<ExecutionRequest>,
+    },
     /// `chat_session.py:137-170`'s fire-and-forget memory save: the prepared
     /// context goes to the mem0 client off the request path.
     MemorySave(crate::responses::create::memory_context::SaveRequest),
+    /// Post-commit runtime deletion with owned, task-routed services.
+    SubscriptionCleanup(Box<crate::internal_callback::completion::SubscriptionCleanupJob>),
     /// An automatic handoff is acknowledged only after its destination accepts.
     Pipeline(Box<DispatchJob<M, R>>, oneshot::Sender<Result<(), String>>),
     /// A device turn accepted after its callback reader exists. The supervisor
@@ -192,6 +199,18 @@ impl<M: Mysql, R: Redis> DispatchJob<M, R> {
                 request_id: job.request_id.clone(),
                 target: job.target_url.clone(),
             },
+            Self::Video { request, .. } => JobContext {
+                task_id: request.task_id,
+                subtask_id: request.subtask_id,
+                request_id: request.request_id.clone(),
+                target: "video generation".into(),
+            },
+            Self::SubscriptionCleanup(job) => JobContext {
+                task_id: job.task_id,
+                subtask_id: job.subtask_id,
+                request_id: String::new(),
+                target: "subscription runtime cleanup".into(),
+            },
             Self::MemorySave(_) => JobContext {
                 task_id: 0,
                 subtask_id: 0,
@@ -214,6 +233,7 @@ impl<M: Mysql, R: Redis> DispatchJob<M, R> {
 
 pub struct ResponsesDispatch<M: Mysql = MysqlService, R: Redis = RedisService> {
     queue: DispatchQueue<DispatchJob<M, R>>,
+    cleanup_queue: DispatchQueue<DispatchJob<M, R>>,
 }
 
 impl<M: Mysql, R: Redis> ResponsesDispatch<M, R> {
@@ -222,7 +242,15 @@ impl<M: Mysql, R: Redis> ResponsesDispatch<M, R> {
     }
 
     pub(crate) fn submit(&self, job: DispatchJob<M, R>) -> bool {
-        self.queue.submit(job)
+        let mut inner = &job;
+        while let DispatchJob::Pipeline(job, _) = inner {
+            inner = job;
+        }
+        if matches!(inner, DispatchJob::SubscriptionCleanup(_)) {
+            self.cleanup_queue.submit(job)
+        } else {
+            self.queue.submit(job)
+        }
     }
 }
 
@@ -233,6 +261,14 @@ where
 {
     ResponsesDispatch {
         queue: DispatchQueue::spawn(
+            executor_dispatch_http_client,
+            DispatchJob::context,
+            |http, job| Box::pin(run(http, job)),
+        ),
+        // Separate bounded supervisors keep cleanup's permit wait and FIFO
+        // backlog from blocking launches. Both retain the same task ownership,
+        // rejection logging and drain-on-shutdown behavior.
+        cleanup_queue: DispatchQueue::spawn(
             executor_dispatch_http_client,
             DispatchJob::context,
             |http, job| Box::pin(run(http, job)),
@@ -375,6 +411,28 @@ where
         DispatchJob::ChatShell(job) => {
             let _ = run_chat_shell(*job, accepted).await;
         }
+        DispatchJob::Video { app, request } => {
+            let Some(app) = app.upgrade() else { return };
+            let result = if accepted.is_some() {
+                run_pipeline_video(&app, &request).await
+            } else {
+                crate::background_jobs::video::dispatch(&app, &request)
+                    .await
+                    .map_err(|error| error.to_string())
+            };
+            if let Err(error) = &result {
+                tracing::warn!(
+                    %error,
+                    task_id = request.task_id,
+                    subtask_id = request.subtask_id,
+                    "video dispatch failed"
+                );
+            }
+            if let Some(accepted) = accepted {
+                let _ = accepted.send(result);
+            }
+        }
+        DispatchJob::SubscriptionCleanup(job) => job.run().await,
         DispatchJob::Pipeline(..) => unreachable!("nested pipeline dispatch"),
         DispatchJob::MemorySave(save) => {
             crate::responses::create::memory_context::post_save(http, save).await;
@@ -425,7 +483,7 @@ where
     }
 }
 
-async fn send_executor(
+pub(crate) async fn send_executor(
     http: &HttpClient,
     url: &str,
     dispatch: &crate::executor_binding::DispatchRequest,
@@ -563,6 +621,34 @@ pub(crate) async fn finalize_executor_failure<M: Mysql, R: Redis>(
     {
         tracing::warn!(%error, task_id, subtask_id, "executor failure notification failed");
     }
+}
+
+/// Fence replayed handoffs until the video submission can be acknowledged.
+async fn run_pipeline_video(app: &AppState, request: &ExecutionRequest) -> Result<(), String> {
+    let redis = app
+        .redis
+        .as_ref()
+        .ok_or("Redis is required for pipeline dispatch")?;
+    let key = crate::internal_callback::pipeline::execution_lease_key(
+        request.task_id,
+        request.subtask_id,
+    );
+    crate::internal_callback::completion::with_owned_lease(
+        redis,
+        &key,
+        || "Pipeline video execution lease unavailable".to_owned(),
+        None,
+        |_| async {
+            match super::create::seam::mark_subtask_running(app, request).await {
+                Ok(()) => crate::background_jobs::video::dispatch(app, request)
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) if error.status() == brz_http_server::StatusCode::CONFLICT => Ok(()),
+                Err(error) => Err(format!("{error:?}")),
+            }
+        },
+    )
+    .await
 }
 
 /// Run the real chat-shell SSE consumer for one admitted job.

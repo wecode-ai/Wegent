@@ -7,8 +7,11 @@ export function checkpointScenarioEnv(env, checkpoint) {
     nextEnv.WEWORK_E2E_EXECUTOR_BIN = env.WEWORK_E2E_PLUGIN_DEVELOPMENT_EXECUTOR_BIN
   }
   delete nextEnv.WEWORK_E2E_PLUGIN_DEVELOPMENT_EXECUTOR_BIN
-  if (checkpoint === 'temporary-chat') {
+  if (['temporary-chat', 'workspace-attachments'].includes(checkpoint)) {
     nextEnv.WEWORK_E2E_CONVERSATION_CACHE_IDLE_TTL_MS ??= '10000'
+  }
+  if (['archived-fork-cleanup', 'cloud-worktree-archive-restore'].includes(checkpoint)) {
+    nextEnv.WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS ??= '1000'
   }
   if (checkpoint === 'coordination-history') {
     nextEnv.WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS ??= '1000'
@@ -16,6 +19,12 @@ export function checkpointScenarioEnv(env, checkpoint) {
   }
   if (['stand-in', 'stand-in-cloud', 'stand-in-assignment-notifications'].includes(checkpoint)) {
     nextEnv.WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS ??= '500'
+  }
+  if (['stand-in-cloud', 'stand-in-role-delegation-cross-device'].includes(checkpoint)) {
+    nextEnv.WEWORK_E2E_ROLE_RESULT_HINT_DIAGNOSTICS = '1'
+  }
+  if (checkpoint === 'stand-in-assignment-notifications') {
+    nextEnv.WEWORK_E2E_ISSUE_FEEDBACK_AGGREGATION_MS ??= '5000'
   }
   if (
     ['workspace-attachments', 'clipboard-history-image', 'browser-toolbar-actions'].includes(

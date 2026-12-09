@@ -11,11 +11,15 @@ import type { WorkspaceTarget } from '@/types/workspace-files'
 
 import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { ModelSelector } from './ModelSelector'
-import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
+import type {
+  ModelSelectorCloseReason,
+  ParallelModelSelection,
+} from '@wegent/collaboration/controls/model-selector-types'
 import { PluginPickerMenu } from './PluginPickerMenu'
 import { PopoutWorkspaceMenu } from './PopoutWorkspaceMenu'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import { useComposerDrawing } from './useComposerDrawing'
 
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
@@ -39,6 +43,7 @@ interface ComposerToolbarProps extends Pick<
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -62,6 +67,7 @@ interface ComposerToolbarProps extends Pick<
   showWorkspaceMenu?: boolean
   projectWorkMenuContext?: Omit<ComponentProps<typeof PopoutWorkspaceMenu>, 'disabled'>
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   onQuickPhraseSelect: (phrase: QuickPhrase) => void
   onInsertPluginReference: (reference: string) => void
   onSubmit: (options?: ComposerSubmitOptions) => void
@@ -69,6 +75,7 @@ interface ComposerToolbarProps extends Pick<
   sendButtonLabel?: string
   showSubmitButton?: boolean
   showAttachmentActions?: boolean
+  showDraftActions?: boolean
   leadingContext?: ReactNode
   onListLocalApps?: () => Promise<LocalDeviceApp[]>
   workspaceTarget?: WorkspaceTarget | null
@@ -90,10 +97,12 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
   const {
     disabled = false,
     showExecutionTools = true,
+    showDraftActions = true,
     showPluginPicker = true,
     pluginPickerIconOnly = false,
     onListLocalApps,
-    projectPhrases = [],
+    projectPhrases,
+    onSelectQuickPhraseGroup,
     onQuickPhraseSelect,
     workspaceTarget,
   } = props
@@ -121,17 +130,22 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
         }
         renderFeatureMenus={(compact, permissionSelector) => (
           <>
-            {!voiceActive && <DshMenuActions disabled={disabled} location="composer.toolbar" />}
+            {showDraftActions && !voiceActive && (
+              <DshMenuActions disabled={disabled} location="composer.toolbar" />
+            )}
             {showExecutionTools && !voiceActive ? (
               <>
-                <QuickPhraseMenu
-                  disabled={disabled}
-                  compact={compact}
-                  projectPhrases={projectPhrases}
-                  onSelect={onQuickPhraseSelect}
-                />
+                {showDraftActions && (
+                  <QuickPhraseMenu
+                    disabled={disabled}
+                    compact={compact}
+                    projectPhrases={projectPhrases}
+                    onSelect={onQuickPhraseSelect}
+                    onSelectGroup={onSelectQuickPhraseGroup}
+                  />
+                )}
                 {permissionSelector}
-                {showPluginPicker && (
+                {showDraftActions && showPluginPicker && (
                   <PluginPickerMenu
                     disabled={disabled}
                     iconOnly={compact || pluginPickerIconOnly}
@@ -143,24 +157,28 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
             ) : null}
           </>
         )}
-        renderTrailingActions={compact => (
-          <div className="contents" data-testid="composer-extension-actions">
-            <DshContributionSlotSurface
-              key={props.composerScopeKey}
-              entryId={voiceActive ? 'voice-input' : undefined}
-              attachedClassName="contents"
-              props={{
-                compact,
-                onActiveChange: onVoiceActiveChange,
-                disabled,
-                workspaceTarget,
-                captureInsertion: props.captureInsertion,
-                sessionId: props.composerScopeKey,
-              }}
-              slot={WEWORK_DSH_SLOTS.composerAction}
-            />
-          </div>
-        )}
+        renderTrailingActions={
+          showDraftActions
+            ? compact => (
+                <div className="contents" data-testid="composer-extension-actions">
+                  <DshContributionSlotSurface
+                    key={props.composerScopeKey}
+                    entryId={voiceActive ? 'voice-input' : undefined}
+                    attachedClassName="contents"
+                    props={{
+                      compact,
+                      onActiveChange: onVoiceActiveChange,
+                      disabled,
+                      workspaceTarget,
+                      captureInsertion: props.captureInsertion,
+                      sessionId: props.composerScopeKey,
+                    }}
+                    slot={WEWORK_DSH_SLOTS.composerAction}
+                  />
+                </div>
+              )
+            : undefined
+        }
       />
     </>
   )

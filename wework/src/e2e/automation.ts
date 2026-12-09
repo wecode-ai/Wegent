@@ -72,8 +72,11 @@ import {
 } from './desktop-control-diagnostics'
 import {
   getConversationDiagnosticsSnapshot,
+  setComponentRenderDiagnosticPhase,
   setConversationFrameProbeEnabled,
+  startComponentRenderDiagnosticCapture,
   startConversationDiagnosticCapture,
+  stopComponentRenderDiagnosticCapture,
 } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { getComposerDiagnosticsSnapshot } from '@/components/chat/composer/composerDiagnostics'
 import { readConversationSearchContent } from '@wegent/collaboration/conversation'
@@ -103,7 +106,6 @@ import {
   dispatchDesktopRuntimeControl,
   executeVerificationControlCommand,
 } from './verification-control'
-import { verifyConnectorAuthorizationIsolation } from './connector-authorization-isolation'
 import { captureEmbeddedBrowserSnapshot, evalEmbeddedBrowserJson } from '@/lib/embedded-browser'
 import {
   desktopControlElementEnabled as desktopControlChoiceEnabled,
@@ -311,6 +313,10 @@ function pluginSourceReadDiagnostics(sourceReads: LocalPluginInventoryRead['sour
 
 interface ElementMetricsSamplePoint {
   elements?: ReturnType<ReturnType<typeof createElementFrameSampler>>
+  clientHeight: number
+  clientWidth: number
+  scrollHeight: number
+  scrollTop: number
   connected: boolean
   height: number
   label: string | null
@@ -970,7 +976,7 @@ async function sampleRapidMarkdownWindowing(command: DesktopControlCommand): Pro
         bounds.top < viewport.bottom &&
         bounds.right > viewport.left &&
         bounds.left < viewport.right
-      const placeholder = Boolean(chunk.querySelector('[data-markdown-window-placeholder]'))
+      const placeholder = chunk.hasAttribute('data-markdown-window-placeholder')
       if (placeholder) placeholderChunkCount += 1
       const previous = previousLayouts.get(chunk)
       if (previous) {
@@ -2249,9 +2255,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
   if (verificationResult.handled) return verificationResult.value
 
   switch (command.action) {
-    case 'verifyConnectorAuthorizationIsolation':
-      await verifyConnectorAuthorizationIsolation(command.value ?? '')
-      return 'true'
     case 'getRoute':
       return stripAppBasePath(window.location.pathname)
     case 'getDocumentVisibility':
@@ -2300,6 +2303,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'closeProcessExplorerWindow':
       await invokeDesktopHost('e2e.closeProcessExplorerWindow')
       return ''
+    case 'setProcessExplorerWindowHidden':
+      await invokeDesktopHost('e2e.setProcessExplorerWindowHidden', {
+        hidden: command.value === 'true',
+      })
+      return ''
+    case 'spawnProcessExplorerFixture':
+      return JSON.stringify(await invokeDesktopHost('e2e.spawnProcessExplorerFixture'))
+    case 'stopProcessExplorerFixture':
+      return JSON.stringify(await invokeDesktopHost('e2e.stopProcessExplorerFixture'))
     case 'activateApplicationMenu': {
       const request = JSON.parse(command.value ?? '{}') as { id?: string; windowLabel?: string }
       return JSON.stringify(
@@ -3062,7 +3074,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             document.querySelectorAll<HTMLElement>('[data-markdown-window-chunk]')
           ).map(element => ({
             descendantCount: element.getElementsByTagName('*').length,
-            placeholder: Boolean(element.querySelector('[data-markdown-window-placeholder]')),
+            placeholder: element.hasAttribute('data-markdown-window-placeholder'),
             top: element.getBoundingClientRect().top,
             height: element.getBoundingClientRect().height,
           })),
@@ -3109,6 +3121,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'pressWindowKey':
       await invokeDesktopHost('e2e.pressKey', {
         windowLabel: getDesktopWindowLabel(),
+        browserLabel: command.value,
         key: command.key,
         phase: 'press',
       })
@@ -3160,7 +3173,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getDesktopRuntimeDiagnostics':
       return JSON.stringify(await invokeDesktopHost('e2e.getRuntimeDiagnostics'))
     case 'getOwnedProcessSnapshot':
-      return JSON.stringify(await invokeDesktopHost('diagnostics.processSnapshot'))
+      return JSON.stringify(
+        await invokeDesktopHost(
+          'diagnostics.processSnapshot',
+          JSON.parse(command.value?.trim() || '{}')
+        )
+      )
     case 'showSystemDragPanel': {
       await invokeDesktopHost<void>('systemDrag.showPanel')
       return ''
@@ -3356,6 +3374,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           : []
         sample.frames.push({
           elements: sampleElements?.(),
+          clientHeight: element?.clientHeight ?? 0,
+          clientWidth: element?.clientWidth ?? 0,
+          scrollHeight: element?.scrollHeight ?? 0,
+          scrollTop: element?.scrollTop ?? 0,
           connected: element?.isConnected ?? false,
           height: rect?.height ?? 0,
           label: element?.dataset.weworkBrowserWebview ?? null,
@@ -3388,10 +3410,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getElementMetricsSample': {
       const sample = activeElementMetricsSample
       if (!sample) throw new Error('Element metrics sampling has not started')
-      if (command.action === 'stopElementMetricsSampling') sample.stop()
+      if (command.action === 'getElementMetricsSample' && command.value === 'recentWidths') {
+        return JSON.stringify({
+          done: sample.done,
+          initialWidth: sample.frames[0]?.clientWidth ?? 0,
+          recentWidths: sample.frames.slice(-2).map(frame => frame.clientWidth),
+        })
+      }
+      const stopping = command.action === 'stopElementMetricsSampling'
+      const expired = sample.done
+      if (stopping) sample.stop()
       return JSON.stringify({
         done: sample.done,
         frames: sample.frames,
+        ...(stopping ? { expired } : {}),
       })
     }
     case 'startScrollStabilitySampling': {
@@ -3662,7 +3694,15 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         { commandId: command.id, selector: command.selector },
         'debug'
       )
-      element.click()
+      if (command.clickModifier) {
+        element.dispatchEvent(
+          new MouseEvent('click', {
+            ...desktopControlEventOptions(element),
+            metaKey: command.clickModifier === 'Meta',
+            ctrlKey: command.clickModifier === 'Control',
+          })
+        )
+      } else element.click()
       logRuntimeTaskCreateStage(
         'desktop-control-click-dispatched',
         { commandId: command.id, elapsedMs: Date.now() - startedAt },
@@ -3715,16 +3755,30 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'chooseWhenEnabled': {
-      return waitForDesktopControlElement(
-        { ...command, enabled: true, visible: true },
+      const target = command.target
+      const result = await waitForDesktopControlElement(
+        { ...command, target: undefined, enabled: true, visible: true },
         element =>
           chooseDesktopControlChoice(
             element,
             command.value ?? '',
-            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+            command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS,
+            target
+              ? () => findDesktopControlElements(target).some(desktopControlElementVisible)
+              : undefined
           ),
         desktopControlChoiceEnabled
       )
+      if (target) {
+        await waitForDesktopControlElement({
+          ...command,
+          selector: target,
+          target: undefined,
+          enabled: false,
+          visible: true,
+        })
+      }
+      return result
     }
     case 'setExpanded': {
       const expected = command.value
@@ -3909,6 +3963,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return JSON.stringify(await collectLocalHarnessDiagnostics())
     case 'getConversationDiagnosticsSnapshot':
       return JSON.stringify(getConversationDiagnosticsSnapshot())
+    case 'startComponentRenderDiagnosticCapture': {
+      startComponentRenderDiagnosticCapture()
+      const key = Symbol.for('wework:component-render-diagnostics')
+      Object.defineProperty(globalThis, key, {
+        configurable: true,
+        value: {
+          phase: setComponentRenderDiagnosticPhase,
+          stop() {
+            const snapshot = stopComponentRenderDiagnosticCapture()
+            Reflect.deleteProperty(globalThis, key)
+            return snapshot
+          },
+        },
+      })
+      return JSON.stringify({ started: true })
+    }
     case 'setConversationFrameProbeEnabled': {
       if (command.value !== 'true' && command.value !== 'false') {
         throw new Error('Conversation frame probe value must be true or false')
@@ -3926,6 +3996,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
             throw new Error('Image diagnostics require an image selector')
           }
           return {
+            ...(command.value === 'includeSource'
+              ? { src: element.getAttribute('src') ?? '' }
+              : {}),
             complete: element.complete,
             naturalWidth: element.naturalWidth,
             naturalHeight: element.naturalHeight,
@@ -3967,10 +4040,13 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'getComposerPluginInventoryDiagnostics': {
       const { getPluginInventoryDiagnostics } =
         await import('@/features/plugins/pluginMarketplaceCache')
+      const { getPluginCatalogRevalidationDiagnostics } =
+        await import('@/features/plugins/pluginRefreshDiagnostics')
       const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
+        catalogRevalidation: getPluginCatalogRevalidationDiagnostics(),
         installedSourceReads: pluginSourceReadDiagnostics(installed?.sourceReads),
         composerApps: getComposerApps().map(app => ({
           id: app.id,

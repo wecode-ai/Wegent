@@ -70,6 +70,24 @@ where
         &self.auth_token
     }
 
+    pub fn bind_account_scope(
+        &self,
+        backend_url: &str,
+        user_id: i64,
+    ) -> Result<(), CapabilitySyncError> {
+        self.plugin_sync_binding.check()?;
+        let scope = super::super::plugin_import::PluginAccountScope::new(backend_url, user_id)
+            .map_err(CapabilitySyncError::invalid_payload)?;
+        let mut current = self.store.account_scope.lock().unwrap();
+        if current.as_ref().is_some_and(|current| current != &scope) {
+            return Err(CapabilitySyncError::invalid_payload(
+                "Plugin account scope does not match the active connection",
+            ));
+        }
+        *current = Some(scope);
+        Ok(())
+    }
+
     pub async fn apply_sync(&self, payload: Value) -> Result<Value, CapabilitySyncError> {
         self.plugin_sync_binding.check()?;
         let protocol = plugin_sync_protocol::PluginSyncRequest::parse(&payload)?;
@@ -124,9 +142,19 @@ where
             .into_iter()
             .map(|value| PluginSyncSpec::from_value(&value))
             .collect::<Result<Vec<_>, _>>()?;
+        let activation_plugins: Vec<_> = plugin_specs
+            .iter()
+            .filter(|spec| {
+                !self
+                    .store
+                    .personal_author_source(spec)
+                    .is_ok_and(|source| source.is_some())
+            })
+            .cloned()
+            .collect();
         let mut activation = activation_revision::ActivationRevision::begin(
             &self.store,
-            &plugin_specs,
+            &activation_plugins,
             &skill_specs,
         )?;
         let mut manifest = {
@@ -177,6 +205,7 @@ where
                     &mut manifest,
                     preparation_lease.clone(),
                     sync_guard.clone(),
+                    &mut activation,
                 )
                 .await,
             );
@@ -314,11 +343,18 @@ where
         manifest: &mut Value,
         lease: std::sync::Arc<plugin_preparation::PreparationLease>,
         publication: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        activation: &mut activation_revision::ActivationRevision<'_>,
     ) -> Value {
         match self
-            .try_sync_plugin(spec, manifest, lease, publication)
+            .try_sync_plugin(spec, manifest, lease, publication, activation)
             .await
         {
+            Ok(()) if manifest["plugins"][&spec.key]["materialization"] == "author_source" => {
+                json!({"id":spec.installed_plugin_id,"name":spec.name,"status":"source_preserved",
+                    "version":manifest["plugins"][&spec.key]["version"],
+                    "checksum":manifest["plugins"][&spec.key]["checksum"],
+                    "source":author_source::receipt(&manifest["plugins"][&spec.key]["author_source"])})
+            }
             Ok(()) => match spec.installed_plugin_id {
                 Some(id) => json!({"id": id, "name": spec.name, "status": "synced"}),
                 None => json!({"name": spec.name, "status": "synced"}),
@@ -351,6 +387,7 @@ where
         manifest: &mut Value,
         lease: std::sync::Arc<plugin_preparation::PreparationLease>,
         publication: Arc<tokio::sync::OwnedMutexGuard<()>>,
+        activation: &mut activation_revision::ActivationRevision<'_>,
     ) -> Result<(), PluginSyncFailure> {
         let mut prepared = self
             .prepare_plugin(spec, manifest, lease, Some(publication))
@@ -360,9 +397,51 @@ where
             .lock_active()
             .map_err(PluginSyncFailure::runtime_metadata)?;
         if !prepared.unchanged {
-            prepared.publish(&self.store, manifest)?;
+            self.commit_prepared_installation(&mut prepared, manifest, activation)?;
         }
         Ok(())
+    }
+
+    pub(super) fn commit_prepared_installation(
+        &self,
+        prepared: &mut plugin_preparation::PreparedPlugin,
+        manifest: &mut Value,
+        activation: &mut activation_revision::ActivationRevision<'_>,
+    ) -> Result<(), PluginSyncFailure> {
+        let key = prepared.spec.key.clone();
+        let previous = &manifest["plugins"][&key];
+        if !prepared.spec.connection_bundle
+            || previous.is_null()
+            || previous["connection_bundle"] == true
+        {
+            return prepared.publish(&self.store, manifest);
+        }
+        if previous["managed"] != true {
+            return Err(PluginSyncFailure::runtime_metadata(
+                CapabilitySyncError::invalid_payload("Refusing to replace an unmanaged plugin"),
+            ));
+        }
+        // Prepare the replacement before removing any native registration.
+        let mut replacement = json!({});
+        prepared.publish(&self.store, &mut replacement)?;
+        let next = ensure_object_field(&mut replacement, "plugins")
+            .remove(&key)
+            .expect("connection package publication produces a manifest entry");
+        let desired = manifest["plugins"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(other_key, item)| *other_key != &key && item["connection_bundle"] != true)
+            .map(|(other_key, _)| other_key.clone())
+            .collect();
+        self.remove_managed_plugins(
+            vec![(key.clone(), previous.clone())],
+            &desired,
+            manifest,
+            activation,
+            Some((key, next)),
+        )
+        .map_err(PluginSyncFailure::runtime_metadata)
     }
 
     pub(super) fn remove_stale_managed_skills(
@@ -420,7 +499,7 @@ where
             return Ok(());
         }
 
-        self.remove_managed_plugins(stale, desired, manifest, activation)
+        self.remove_managed_plugins(stale, desired, manifest, activation, None)
     }
 
     pub(super) fn remove_managed_plugins(
@@ -429,9 +508,12 @@ where
         desired: &BTreeSet<String>,
         manifest: &mut Value,
         activation: &mut activation_revision::ActivationRevision<'_>,
+        replacement: Option<(String, Value)>,
     ) -> Result<(), CapabilitySyncError> {
         for (key, plugin) in &stale {
-            activation.observe_plugin(&PluginSyncSpec::from_manifest_entry(key, plugin))?;
+            if plugin["materialization"] != "author_source" {
+                activation.observe_plugin(&PluginSyncSpec::from_manifest_entry(key, plugin))?;
+            }
         }
         let _personal_marketplace_lock = if stale.iter().any(|(key, plugin)| {
             PluginSyncSpec::from_manifest_entry(key, plugin).marketplace
@@ -447,6 +529,7 @@ where
 
         let stale_keys = stale
             .iter()
+            .filter(|(_, plugin)| plugin["materialization"] != "author_source")
             .map(|(key, _)| key.clone())
             .collect::<BTreeSet<_>>();
         let stale_marketplaces = stale
@@ -515,6 +598,7 @@ where
             .filter(|(key, plugin)| {
                 self.store
                     .can_remove_personal_marketplace_plugin(key, plugin)
+                    && plugin["materialization"] != "author_source"
             })
             .map(|(key, _)| key.clone())
             .collect::<BTreeSet<_>>();
@@ -541,7 +625,9 @@ where
         let result = (|| {
             for (key, plugin) in stale {
                 let spec = PluginSyncSpec::from_manifest_entry(&key, &plugin);
-                ensure_object_field(&mut installed, "plugins").remove(&key);
+                if plugin["materialization"] != "author_source" {
+                    ensure_object_field(&mut installed, "plugins").remove(&key);
+                }
                 if spec.marketplace == PERSONAL_SHARED_PLUGIN_MARKETPLACE
                     && owned_personal.contains(&key)
                 {
@@ -567,6 +653,9 @@ where
                 &stale_marketplaces,
                 &desired_marketplaces,
             )?;
+            if let Some((key, plugin)) = replacement {
+                ensure_object_field(manifest, "plugins").insert(key, plugin);
+            }
             if self.store.shared_packages || manifest.get("plugin_sync").is_some() {
                 self.store
                     .manifest

@@ -1,6 +1,14 @@
 //! Native execution and OAuth leases retain the existing account state machine.
+use std::collections::BTreeSet;
+
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Accounts {
+    installed_plugin_id: i64,
+    connector_slug: String,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Execution {
@@ -87,6 +95,7 @@ pub(super) async fn exchange(
         "plugin.auth.oauth.revoke_finish" => return revoke_finish(tx, p, data).await,
         "plugin.auth.oauth.finish" => return refresh_finish(tx, p, data).await,
         "plugin.auth.read" => read(tx, p, data).await,
+        "plugin.auth.accounts" => accounts(tx, p, data).await,
         "plugin.auth.execute" | "plugin.auth.oauth.begin" => {
             let (package, row, raw) = resolve(tx, p, data).await?;
             if operation == "plugin.auth.execute" {
@@ -99,6 +108,43 @@ pub(super) async fn exchange(
         _ => Err(invalid()),
     };
     result.map(ExchangeOutcome::Fresh)
+}
+
+async fn accounts(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    data: &Value,
+) -> MysqlResult<Value> {
+    let input: Accounts = parse(data)?;
+    let package = package(
+        tx,
+        p,
+        input.installed_plugin_id,
+        &input.connector_slug,
+        false,
+    )
+    .await?;
+    let mut account_ids = BTreeSet::new();
+    for row in rows(tx, p.user_id, "ConnectorConnection").await? {
+        let s = &row.json["spec"];
+        if s["installedPluginId"] != input.installed_plugin_id
+            || s["connectorSlug"] != input.connector_slug
+            || s["status"] != "connected"
+            || s["credential"].is_null()
+            || !granted(s, p)
+            || validate_connection(&package, s).is_err()
+        {
+            continue;
+        }
+        if let Some(account_id) = s["accountId"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            account_ids.insert(account_id.to_owned());
+        }
+    }
+    Ok(json!({"account_ids": account_ids.into_iter().collect::<Vec<_>>()}))
 }
 
 async fn read(tx: &mut impl MysqlTransaction, p: &Principal, data: &Value) -> MysqlResult<Value> {

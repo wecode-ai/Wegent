@@ -1,6 +1,8 @@
-import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { raceWithTimeout } from '@/lib/promise-timeout'
+import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { useMemo, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { getCloudModelUpstreamApiFormat } from '@wegent/chat-core/model-execution'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import {
   runnerModelCatalog,
@@ -26,6 +28,28 @@ interface CatalogResult {
   error?: unknown
 }
 const emptySource = (): SourceState => ({ entries: [], valid: false, pending: false, error: null })
+
+const cloudSourcePriority = { user: 0, group: 1, public: 2, runtime: 3 }
+const cloudProtocolPriority = {
+  'openai-responses': 0,
+  'openai-chat-completions': 1,
+  'anthropic-messages': 2,
+}
+
+function preferredCloudModel(entries: RunnerModelCatalogEntry[]): RunnerModelIdentity | null {
+  let choice: RunnerModelIdentity | null = null
+  let best = Infinity
+  for (const entry of entries) {
+    const protocol = getCloudModelUpstreamApiFormat(entry.model)
+    if (!protocol) continue
+    const rank = cloudSourcePriority[entry.model.type] * 3 + cloudProtocolPriority[protocol]
+    if (rank < best) {
+      best = rank
+      choice = entry.identity
+    }
+  }
+  return choice
+}
 
 function isAuthorizationFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
@@ -82,12 +106,16 @@ function createStandInModelCatalog(
     })
     let result: CatalogResult
     try {
-      result = await read()
+      result = await raceWithTimeout(read(), 15_000, () =>
+        Object.assign(new Error('Model catalog timed out'), { code: 'model_catalog_timeout' })
+      )
     } catch (error) {
       result = { entries: [], error }
     }
-    if (listeners.size && revision === revisions[source])
+    if (listeners.size && revision === revisions[source]) {
+      if (result.error) reportStandInError(`load_${source}_model_catalog`, result.error, deviceId)
       publish(source, publishedSource(snapshot[source], result))
+    }
   }
   const load = (invalidateNative = false, forceRefresh = false) => {
     if (!listeners.size || !services?.standInApi || !deviceId) return
@@ -104,6 +132,10 @@ function createStandInModelCatalog(
       },
       invalidateNative
     )
+    loadCloud(forceRefresh)
+  }
+  const loadCloud = (forceRefresh = false) => {
+    if (!services || !listeners.size) return
     void loadSource('cloud', async () => ({
       entries: runnerModelCatalog(
         [],
@@ -124,7 +156,7 @@ function createStandInModelCatalog(
     subscribe(listener: () => void) {
       listeners.add(listener)
       if (listeners.size === 1 && services?.standInApi && deviceId) {
-        unsubscribe = services.modelApi.subscribe?.(() => load())
+        unsubscribe = services.modelApi.subscribe?.(() => loadCloud())
         const initialRevision = revisions.native
         queueMicrotask(() => {
           if (listeners.size && revisions.native === initialRevision) load()
@@ -179,9 +211,16 @@ export function useStandInModels(
     ],
     [active, readyCatalog]
   )
-  // Cloud entries never supply an implicit default.
-  const defaults = entries.filter(entry => entry.isDefault)
-  const defaultIdentity = defaults.length === 1 ? defaults[0].identity : null
+  const cloud = readyCatalog?.cloud
+  const waitingForCloud =
+    active && runtime === 'codex' && !!readyCatalog && !cloud?.valid && !cloud?.error
+  const defaultIdentity = useMemo(() => {
+    if (waitingForCloud) return null
+    const preferred =
+      active && runtime === 'codex' && cloud?.valid ? preferredCloudModel(cloud.entries) : null
+    const native = entries.filter(entry => entry.isDefault)
+    return preferred ?? (native.length === 1 ? native[0].identity : null)
+  }, [active, cloud, entries, runtime, waitingForCloud])
   const identity = draft.model ?? defaultIdentity
   const selectedEntry = useMemo(
     () =>
@@ -216,6 +255,7 @@ export function useStandInModels(
       : null
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
+    if (!model && !draft.model && waitingForCloud) return true
     if (model && resolve(model)) return false
     const source =
       model === selectedModel

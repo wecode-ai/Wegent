@@ -2,8 +2,9 @@ import {
   independentIssueInput,
   type IndependentIssue,
   type IndependentIssueInput,
+  type TaskIssueShareDraft,
 } from './personalIssuesApi'
-import { participantKey, type IssueParticipant } from './issueParticipants'
+import { participantKey, resourceInvitations, type IssueParticipant } from './issueParticipants'
 
 interface IssueDraftState {
   draft: IndependentIssueInput
@@ -12,17 +13,32 @@ interface IssueDraftState {
   projectStatus: string
 }
 
+export function issueAssigneeKey(draft: IndependentIssueInput) {
+  if (draft.assignee_resource) return participantKey(draft.assignee_resource)
+  return draft.assignee_id === null ? '' : `human:${draft.assignee_id}`
+}
+
+function assigneeFields(person?: IssueParticipant | null) {
+  return {
+    assignee_id: person?.kind === 'human' ? person.id : null,
+    assignee_resource:
+      person && person.kind !== 'human' ? { kind: person.kind, id: person.id } : null,
+  }
+}
+
 /** The editor and its leave guard observe the same Issue draft and project selection. */
 export function createIndependentIssueDraft(
   issue: IndependentIssue | null,
   userId: number,
-  initialTitle = ''
+  share?: Pick<TaskIssueShareDraft, 'title' | 'projectPreference'>
 ) {
+  const initialProjectId = share?.projectPreference?.read() ?? ''
+  let autoAssign = Boolean(share && !issue)
   const owner = issue?.creator_id ?? userId
   const draft: IndependentIssueInput = issue
     ? independentIssueInput(issue)
     : {
-        title: initialTitle,
+        title: share?.title ?? '',
         description: '',
         status: 'pending',
         priority: 'medium',
@@ -35,7 +51,7 @@ export function createIndependentIssueDraft(
   const baseline = JSON.stringify(draft)
   let state: IssueDraftState = {
     draft,
-    projectId: '',
+    projectId: initialProjectId,
     projectStatus: '',
     people: [
       {
@@ -64,17 +80,12 @@ export function createIndependentIssueDraft(
     () => void,
     { onDirtyChange?: (dirty: boolean) => void; last: boolean }
   >()
-  const dirty = () => JSON.stringify(state.draft) !== baseline || Boolean(state.projectId)
-  const set = <K extends keyof IssueDraftState>(
-    key: K,
-    value: IssueDraftState[K] | ((current: IssueDraftState[K]) => IssueDraftState[K])
-  ) => {
-    const next =
-      typeof value === 'function'
-        ? (value as (current: IssueDraftState[K]) => IssueDraftState[K])(state[key])
-        : value
-    if (next === state[key]) return
-    state = { ...state, [key]: next }
+  const dirty = () =>
+    JSON.stringify(state.draft) !== baseline ||
+    state.projectId !== initialProjectId ||
+    Boolean(state.projectStatus)
+  const update = (changes: Partial<IssueDraftState>) => {
+    state = { ...state, ...changes }
     const changed = dirty()
     for (const [listener, observation] of observers) {
       listener()
@@ -93,13 +104,30 @@ export function createIndependentIssueDraft(
         observers.delete(listener)
       }
     },
-    setDraft: (
-      value:
-        | IssueDraftState['draft']
-        | ((current: IssueDraftState['draft']) => IssueDraftState['draft'])
-    ) => set('draft', value),
-    setPeople: (value: IssueParticipant[]) => set('people', value),
-    setProjectId: (value: string) => set('projectId', value),
-    setProjectStatus: (value: string) => set('projectStatus', value),
+    setField<K extends keyof IndependentIssueInput>(key: K, value: IndependentIssueInput[K]) {
+      update({ draft: { ...state.draft, [key]: value } })
+    },
+    setPeople(people: IssueParticipant[]) {
+      const participants = people
+        .filter(person => person.kind === 'human' && person.id !== owner)
+        .map(person => person.id)
+      const key = autoAssign ? `human:${participants[0] ?? owner}` : issueAssigneeKey(state.draft)
+      const assignee = people.find(person => person.key === key)
+      update({
+        people,
+        draft: {
+          ...state.draft,
+          participants,
+          resource_participants: resourceInvitations(people),
+          ...assigneeFields(assignee),
+        },
+      })
+    },
+    setAssignee(person: IssueParticipant | null) {
+      autoAssign = false
+      update({ draft: { ...state.draft, ...assigneeFields(person) } })
+    },
+    setProjectId: (projectId: string) => update({ projectId }),
+    setProjectStatus: (projectStatus: string) => update({ projectStatus }),
   }
 }

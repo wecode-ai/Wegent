@@ -6,7 +6,7 @@ import type { InstalledPlugin, RuntimeTaskAddress, User } from '@/types/api'
 import {
   getApplicationTypeDefinition,
   type ApplicationCreateStrategy,
-} from '@/components/sites/applicationTypeDefinitions'
+} from './applicationTypeDefinitions'
 import {
   ApplicationPluginSyncConfirmationError,
   PluginInstallationInspectionError,

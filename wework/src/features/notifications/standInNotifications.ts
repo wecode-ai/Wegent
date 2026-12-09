@@ -5,7 +5,7 @@ import {
   runtimeTaskTrackingExecutionStatus,
   runtimeTaskSummaryTrackingExecutionStatus,
 } from '@/features/workbench/runtimeTaskLifecycle/projection'
-import { weworkIssueScheme } from './scheme'
+import { weworkIssueScheme, weworkPersonalIssueScheme } from './scheme'
 import type { TFunction } from 'i18next'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 
@@ -61,6 +61,31 @@ export function standInOrigin(item: RuntimeTaskReminderItem) {
   )
     return null
   return record as Record<string, unknown> & { cloudProjectId: string; loopItemId: string }
+}
+
+export function standInIndependentIssueOrigin(item: RuntimeTaskReminderItem) {
+  const origin = item.task.runtimeHandle?.origin as Record<string, unknown> | undefined
+  if (
+    origin?.type !== 'issue_dispatch' ||
+    origin.initiatedBy !== 'stand_in' ||
+    origin.projectStore !== 'independent' ||
+    typeof origin.loopItemId !== 'string' ||
+    !/^[a-zA-Z0-9-]+$/.test(origin.loopItemId)
+  )
+    return null
+  return origin as Record<string, unknown> & { projectStore: 'independent'; loopItemId: string }
+}
+
+export function standInIssueLink(item: RuntimeTaskReminderItem): string | null {
+  const independent = standInIndependentIssueOrigin(item)
+  if (independent) return weworkPersonalIssueScheme(independent.loopItemId)
+  const project = standInOrigin(item)
+  if (!project) return null
+  return weworkIssueScheme(
+    project.cloudProjectId,
+    project.loopItemId,
+    project.projectStore === 'local' ? 'local' : 'backend'
+  )
 }
 
 export function standInState(

@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 131000,
   "scenario": "./scenarios/computer-use.scenario.mjs",
   "scenarioOnly": true,

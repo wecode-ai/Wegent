@@ -193,7 +193,7 @@ export function TodoSearchOverlay({
             value={query}
             onChange={event => setQuery(event.target.value)}
             placeholder={t('todo.search_todos', '搜索标题、编号或任务内容…')}
-            className="min-w-0 flex-1 placeholder:text-text-secondary"
+            className="min-w-0 flex-1 px-3 placeholder:text-text-secondary"
           />
           <ControlButton
             variant="unstyled"

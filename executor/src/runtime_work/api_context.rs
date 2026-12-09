@@ -154,7 +154,6 @@ mod tests {
         assert!(!request.extra.contains_key("additionalContext"));
         for origin in [
             json!({"dispatchRole":"executor","cloudProjectId":"space","loopItemId":"issue"}),
-            json!({"type":"stand_in_identity"}),
             json!({"type":"connection_work"}),
             json!({"type":"project_coordinator"}),
         ] {
@@ -163,6 +162,10 @@ mod tests {
             assert_eq!(request.extra["origin"], origin);
             assert!(crate::workbench_control::ControlContext::from_request(&request).is_none());
         }
+        request
+            .extra
+            .insert("origin".into(), json!({"type":"stand_in_identity"}));
+        assert!(crate::workbench_control::ControlContext::from_request(&request).is_some());
     }
 
     fn context(request: &ExecutionRequest) -> Value {

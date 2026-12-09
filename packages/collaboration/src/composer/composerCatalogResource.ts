@@ -44,12 +44,13 @@ export function createComposerCatalogResource<Skill, App>(
   let stopApps: (() => void) | undefined
   let stopSkills: (() => void) | undefined
   let externalAppsReady = false
-  let skillsInvalidated = false
   const publish = (patch: Partial<CatalogSnapshot<Skill, App>>) => {
     snapshot = { ...snapshot, ...patch }
     listeners.forEach(listener => listener())
   }
-  const skills = createAsyncResource('composer/skills', () => onListLocalSkills!())
+  const skills = createAsyncResource('composer/skills', () => onListLocalSkills!(), {
+    refreshOnSubscribe: true,
+  })
   const createApps = () =>
     createAsyncResource('composer/apps', () => onListLocalApps!(), {
       initialData: snapshot.apps,
@@ -72,12 +73,10 @@ export function createComposerCatalogResource<Skill, App>(
       appsLoadError: state.status === 'error',
     })
   }
-  const loadLocalSkills = (options?: { force?: boolean }) => {
+  const loadLocalSkills = () => {
     if (!listeners.size || !onListLocalSkills) return
-    const force = options?.force || skillsInvalidated
-    skillsInvalidated = false
     if (!stopSkills) stopSkills = skills.subscribe(readSkills)
-    else if (force || skills.getSnapshot().status === 'idle') void skills.reload()
+    else void skills.reload()
   }
   const loadLocalApps = (options?: { force?: boolean }) => {
     if (!listeners.size || !onListLocalApps || (externalAppsReady && !options?.force)) return
@@ -87,7 +86,7 @@ export function createComposerCatalogResource<Skill, App>(
     else if (options?.force || apps.getSnapshot().status === 'idle') void apps.reload()
   }
   const loadLocalMentions = (options?: { force?: boolean }) => {
-    loadLocalSkills(options)
+    loadLocalSkills()
     loadLocalApps(options)
   }
   const receiveApps = () => {
@@ -126,11 +125,10 @@ export function createComposerCatalogResource<Skill, App>(
     },
     invalidate(menuOpen: boolean) {
       if (!listeners.size) return
-      skills.update(() => [])
-      skillsInvalidated = true
-      publish({ skills: [], loading: false, loadError: false })
+      if (stopSkills) skills.update(() => [])
+      else publish({ skills: [], loading: false, loadError: false })
       loadLocalApps({ force: true })
-      if (menuOpen) loadLocalSkills({ force: true })
+      if (menuOpen) loadLocalSkills()
     },
   }
 }

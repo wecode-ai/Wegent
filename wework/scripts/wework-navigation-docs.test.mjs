@@ -15,7 +15,8 @@ async function registeredNavigation() {
   const entries = []
   const directories = await readdir(join(root, 'dsh'), { withFileTypes: true })
   for (const directory of directories.filter(
-    entry => entry.isDirectory() && entry.name.startsWith('ui-')
+    entry =>
+      entry.isDirectory() && (entry.name.startsWith('ui-') || entry.name === 'browser-runtime')
   )) {
     const path = join(root, 'dsh', directory.name, 'client.js')
     const source = await readFile(path, 'utf8')
@@ -35,6 +36,7 @@ async function registeredNavigation() {
         },
       },
       wework: {
+        menus: { register() {} },
         contributions: {
           register(_ctx, slot, entry) {
             if (slots.includes(slot)) entries.push({ slot, ...entry })
@@ -106,7 +108,9 @@ test('both navigation indexes cover registered settings/sidebar entries and curr
     const document = await readFile(join(docs, page), 'utf8')
     const common = JSON.parse(await readFile(join(root, 'src/i18n/locales', locale, 'common.json')))
     const shared = JSON.parse(
-      await readFile(join(root, '../packages/collaboration/src/platform', `personalIssues.${locale}.json`))
+      await readFile(
+        join(root, '../packages/collaboration/src/platform', `personalIssues.${locale}.json`)
+      )
     )
     const translations = { ...common, ...shared, todo: { ...common.todo, ...shared.todo } }
     validateIndex(document, entries, translations, language)

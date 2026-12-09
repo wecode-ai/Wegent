@@ -90,3 +90,14 @@ test('does not create an expiration timer for a late clipboard result after unmo
     timers.mockRestore()
   }
 })
+
+test('shows a failed copy on the requested path and allows a successful retry', async () => {
+  vi.mocked(copyTextToClipboard).mockRejectedValueOnce(new Error('Clipboard unavailable'))
+  render(<EnvironmentSummaryOverview devices={[]} info={info} />)
+  await copy()
+  expect(screen.getByRole('status')).toHaveTextContent(/Copy failed|复制失败/)
+  expect(screen.queryByTestId('environment-workspace-copy-success-icon')).toBeNull()
+  await copy()
+  expect(screen.getByRole('status')).toHaveTextContent(/Copied|已复制/)
+  expect(screen.getByTestId('environment-workspace-copy-success-icon')).toBeInTheDocument()
+})

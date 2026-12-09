@@ -68,6 +68,78 @@ def allow_external_transport_rate_limit():
         yield
 
 
+async def test_project_group_token_only_reads_task_bound_knowledge(
+    test_db, test_user, monkeypatch
+):
+    import json
+    from contextlib import nullcontext
+
+    from app.mcp_server.auth import (
+        authenticate_mcp_token,
+        create_task_token,
+        verify_task_token,
+    )
+    from app.mcp_server.context import (
+        MCPRequestContext,
+        reset_mcp_context,
+        set_mcp_context,
+    )
+    from app.mcp_server.tools import knowledge
+    from app.models.task import TaskResource
+    from tests.mcp_server.test_knowledge_external import _create_kb
+
+    for kb_id, name in [(21, "Assigned"), (22, "Private")]:
+        _create_kb(test_db, kb_id, test_user.id, name, datetime(2026, 1, 1))
+    task = TaskResource(
+        user_id=test_user.id,
+        kind="Task",
+        name="project-group",
+        json={
+            "metadata": {
+                "labels": {"source": "project_automation", "dispatchRole": "executor"}
+            },
+            "spec": {"knowledgeBaseRefs": [{"id": 21}]},
+        },
+    )
+    test_db.add(task)
+    test_db.flush()
+    token = create_task_token(task.id, 1, test_user.id, test_user.user_name)
+    signed = verify_task_token(token)
+    auth = authenticate_mcp_token(token)
+    monkeypatch.setattr("app.db.session.SessionLocal", lambda: nullcontext(test_db))
+    monkeypatch.setattr(knowledge, "SessionLocal", lambda: NonClosingSession(test_db))
+    from app.mcp_server import connectors_app
+
+    context = connectors_app.connector_mcp_token_info.set(signed)
+    try:
+        assert connectors_app._active_user(test_db, test_user.id) is None
+    finally:
+        connectors_app.connector_mcp_token_info.reset(context)
+    context = set_mcp_context(MCPRequestContext(auth, "", "knowledge"))
+    try:
+        mcp_server_module.ensure_subscription_tools_registered()
+        subscriptions = mcp_server_module.subscription_mcp_server._tool_manager
+        result = await subscriptions.call_tool(
+            "get_subscription", {"subscription_id": 1}
+        )
+        assert json.loads(result) == {"error": "Authentication required"}
+        mcp_server_module.ensure_knowledge_tools_registered()
+        knowledge_tools = mcp_server_module.knowledge_mcp_server._tool_manager
+        catalog = json.loads(
+            await knowledge_tools.call_tool("wegent_kb_list_knowledge_bases", {})
+        )
+        assert [kb["id"] for kb in catalog["items"]] == [21]
+        for kb_id, allowed in [(21, True), (22, False)]:
+            documents = json.loads(
+                await knowledge_tools.call_tool(
+                    "wegent_kb_list_documents", {"knowledge_base_id": kb_id}
+                )
+            )
+            assert ("error" not in documents) is allowed
+    finally:
+        reset_mcp_context(context)
+
+
 def _create_external_document_with_attachment(
     test_db,
     test_user,
@@ -555,6 +627,10 @@ def test_external_knowledge_mcp_transport_is_rate_limited():
                 ExternalMcpRateLimitStatus.LIMITED,
             ],
         ) as rate_limit_check,
+        patch(
+            "app.mcp_server.external_knowledge_app.external_mcp_rate_limit_retry_after",
+            return_value=37,
+        ),
         patch.object(
             external_knowledge_mcp_server,
             "streamable_http_app",
@@ -579,7 +655,237 @@ def test_external_knowledge_mcp_transport_is_rate_limited():
         "error": "Rate limit exceeded",
         "code": "rate_limited",
     }
+    assert second_response.headers["retry-after"] == "37"
     assert rate_limit_check.call_count == 2
+
+
+def test_external_knowledge_mcp_future_discovery_advertises_legacy_protocol():
+    fake_streamable_app = Starlette(
+        routes=[
+            Route(
+                "/", lambda request: PlainTextResponse("unexpected"), methods=["POST"]
+            )
+        ]
+    )
+    headers = {
+        "Authorization": "Bearer trusted-token",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "server/discover",
+        "Accept": "application/json, text/event-stream",
+    }
+    probe = {
+        "jsonrpc": "2.0",
+        "id": "server-discover-probe-1",
+        "method": "server/discover",
+        "params": {"_meta": {}},
+    }
+
+    with (
+        patch.object(settings, "EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED", True),
+        patch(
+            "app.mcp_server.external_knowledge_app.check_external_mcp_rate_limit",
+            return_value=ExternalMcpRateLimitStatus.ALLOWED,
+        ) as rate_limit_check,
+        patch.object(
+            external_knowledge_mcp_server,
+            "streamable_http_app",
+            return_value=fake_streamable_app,
+        ),
+        patch(
+            "app.mcp_server.server._external_auth_handler",
+            return_value=ExternalKnowledgeUser(id=7, user_name="alice"),
+        ),
+    ):
+        app = _build_external_knowledge_mcp_app()
+        client = TestClient(app)
+        response = client.post("/sse", headers=headers, json=probe)
+        invalid_response = client.post(
+            "/sse", headers=headers, json={**probe, "params": 7}
+        )
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert "2025-11-25" in result["supportedVersions"]
+    assert "2026-07-28" not in result["supportedVersions"]
+    assert result["cacheScope"] == "private"
+    assert result["ttlMs"] > 0
+    assert result["resultType"] == "complete"
+    assert invalid_response.status_code == 400
+    assert invalid_response.json()["error"]["code"] == -32600
+    rate_limit_check.assert_not_called()
+
+
+def test_external_knowledge_mcp_future_discovery_works_when_mounted():
+    fake_streamable_app = Starlette(
+        routes=[
+            Route(
+                "/", lambda request: PlainTextResponse("unexpected"), methods=["POST"]
+            )
+        ]
+    )
+
+    with (
+        patch.object(settings, "API_PREFIX", "/api"),
+        patch.object(settings, "EXTERNAL_KNOWLEDGE_MCP_ENABLED", True),
+        patch.object(settings, "EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED", True),
+        patch(
+            "app.mcp_server.external_knowledge_app.check_external_mcp_rate_limit",
+            return_value=ExternalMcpRateLimitStatus.ALLOWED,
+        ) as rate_limit_check,
+        patch(
+            "app.mcp_server.server._build_mcp_app",
+            return_value=fake_streamable_app,
+        ),
+        patch.object(
+            external_knowledge_mcp_server,
+            "streamable_http_app",
+            return_value=fake_streamable_app,
+        ),
+        patch(
+            "app.mcp_server.server._external_auth_handler",
+            return_value=ExternalKnowledgeUser(id=7, user_name="alice"),
+        ),
+    ):
+        app = create_app()
+        client = TestClient(app)
+        response = client.post(
+            "/api/mcp/knowledge-external/sse",
+            headers={
+                "Authorization": "Bearer trusted-token",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "server/discover",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": "server-discover-probe-1",
+                "method": "server/discover",
+                "params": {"_meta": {}},
+            },
+        )
+
+    assert response.status_code == 200
+    assert "2025-11-25" in response.json()["result"]["supportedVersions"]
+    rate_limit_check.assert_not_called()
+
+
+def test_external_knowledge_mcp_initialize_negotiates_new_header_version():
+    from mcp.server.fastmcp import FastMCP
+
+    server = FastMCP(
+        "fixture",
+        stateless_http=True,
+        json_response=True,
+        streamable_http_path="/",
+    )
+    with (
+        patch(
+            "app.mcp_server.external_knowledge_app.external_knowledge_mcp_server",
+            server,
+        ),
+        patch(
+            "app.mcp_server.server._external_auth_handler",
+            return_value=ExternalKnowledgeUser(id=7, user_name="alice"),
+        ),
+        TestClient(
+            _build_external_knowledge_mcp_app(), base_url="http://localhost:8000"
+        ) as client,
+    ):
+        response = client.post(
+            "/sse",
+            headers={
+                "Authorization": "Bearer trusted-token",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2026-07-28",
+                    "capabilities": {},
+                    "clientInfo": {"name": "fixture", "version": "1.0"},
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == 7
+    assert response.json()["result"]["protocolVersion"] == "2025-11-25"
+
+
+def test_external_knowledge_mcp_unsupported_protocol_skips_rate_limit():
+    fake_streamable_app = Starlette(
+        routes=[
+            Route(
+                "/", lambda request: PlainTextResponse("unexpected"), methods=["POST"]
+            )
+        ]
+    )
+
+    with (
+        patch.object(settings, "EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED", True),
+        patch(
+            "app.mcp_server.external_knowledge_app.check_external_mcp_rate_limit",
+            return_value=ExternalMcpRateLimitStatus.ALLOWED,
+        ) as rate_limit_check,
+        patch.object(
+            external_knowledge_mcp_server,
+            "streamable_http_app",
+            return_value=fake_streamable_app,
+        ),
+        patch(
+            "app.mcp_server.server._external_auth_handler",
+            return_value=ExternalKnowledgeUser(id=7, user_name="alice"),
+        ),
+    ):
+        app = _build_external_knowledge_mcp_app()
+        client = TestClient(app)
+        response = client.post(
+            "/sse",
+            headers={
+                "Authorization": "Bearer trusted-token",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "tools/call",
+            },
+            json={"jsonrpc": "2.0", "id": 7, "method": "tools/call"},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == -32022
+    assert response.json()["error"]["data"]["requested"] == "2026-07-28"
+    assert "2025-11-25" in response.json()["error"]["data"]["supported"]
+    rate_limit_check.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_external_knowledge_mcp_stops_reading_an_oversized_protocol_probe():
+    from starlette.requests import Request
+
+    from app.mcp_server.external_knowledge_app import (
+        MAX_PROTOCOL_PROBE_BODY_BYTES,
+        _handle_unsupported_mcp_protocol,
+    )
+
+    receive = AsyncMock(
+        side_effect=[
+            {
+                "type": "http.request",
+                "body": b" " * MAX_PROTOCOL_PROBE_BODY_BYTES,
+                "more_body": True,
+            },
+            {"type": "http.request", "body": b" ", "more_body": True},
+        ]
+    )
+    send = AsyncMock()
+    scope = {"type": "http", "headers": []}
+
+    await _handle_unsupported_mcp_protocol(
+        Request(scope, receive), scope, receive, send, "2026-07-28"
+    )
+
+    assert send.await_args_list[0].args[0]["status"] == 413
+    assert receive.await_count == 2
 
 
 def test_external_knowledge_mcp_transport_fails_closed_when_rate_limit_unavailable():
@@ -1344,7 +1650,7 @@ def test_mounted_decorator_tool_servers_expose_request_context():
 @pytest.mark.parametrize(
     ("spec_name", "expected_methods"),
     [
-        ("subscription", {"GET", "HEAD", "POST", "DELETE", "OPTIONS"}),
+        ("subscription", {"HEAD", "POST", "DELETE", "OPTIONS"}),
         ("interactive_form_question", {"GET", "HEAD", "DELETE", "OPTIONS"}),
         ("system", {"GET", "HEAD", "POST", "DELETE", "OPTIONS"}),
     ],

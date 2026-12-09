@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel
@@ -47,6 +47,10 @@ from ..llm_logging import log_direct_llm_request as _log_direct_llm_request
 from ..llm_logging import log_direct_llm_response as _log_direct_llm_response
 from ..llm_logging import log_llm_request_event as _log_llm_request_event
 from ..llm_logging import log_llm_response_event as _log_llm_response_event
+from ..models.response_validation import (
+    ModelResponseValidator,
+    validate_response_metadata,
+)
 from ..tools.argument_stream import ToolCallStreamTracker
 from ..tools.base import ToolRegistry
 from ..tools.builtin.load_skill import LazySkillProviderTool
@@ -773,6 +777,7 @@ class LangGraphAgentBuilder:
         max_truncation_retries: int | None = None,
         pre_model_hook: Callable | None = None,
         on_model_usage: Callable[..., Any] | None = None,
+        should_continue: Callable[[], Awaitable[bool]] | None = None,
     ):
         """Initialize agent builder.
 
@@ -791,6 +796,7 @@ class LangGraphAgentBuilder:
         self.max_iterations = max_iterations
         self.pre_model_hook = pre_model_hook
         self.on_model_usage = on_model_usage
+        self.should_continue = should_continue
         self.max_truncation_retries = (
             max_truncation_retries
             if max_truncation_retries is not None
@@ -864,6 +870,7 @@ class LangGraphAgentBuilder:
                 config={
                     **exec_config,
                     "recursion_limit": _recursion_limit_for(self.max_iterations),
+                    "callbacks": [ModelResponseValidator()],
                 },
                 version="v2",
                 durability="exit",
@@ -966,6 +973,7 @@ class LangGraphAgentBuilder:
                     request_name="tool_limit_recovery",
                     tool_names=[t.name for t in getattr(self, "all_tools", []) or []],
                 )
+                validate_response_metadata(response.response_metadata)
                 final_content = ""
                 if hasattr(response, "content"):
                     if isinstance(response.content, str):
@@ -1353,11 +1361,18 @@ class LangGraphAgentBuilder:
         # Chain the caller's hook (guard + user guidance) with the builder-owned
         # attempt-guidance hook, so truncation-retry control reaches the model
         # via llm_input_messages after compaction without ever being persisted.
-        effective_pre_model_hook = (
+        composed_pre_model_hook = (
             chain_pre_model_hooks(self.pre_model_hook, self._attempt_guidance_hook)
             if self.pre_model_hook is not None
             else chain_pre_model_hooks(self._attempt_guidance_hook)
         )
+
+        async def effective_pre_model_hook(state: dict[str, Any]) -> dict[str, Any]:
+            # A model-only projection belongs to one invocation. Start each
+            # hook chain with the current graph messages so old projections
+            # cannot hide the tool results or AI messages added since then.
+            updates = await composed_pre_model_hook({**state, "llm_input_messages": []})
+            return {"llm_input_messages": [], **updates}
 
         # Store all_tools for external access (e.g., for display_name lookup)
         self.all_tools = all_tools
@@ -1560,16 +1575,54 @@ class LangGraphAgentBuilder:
             self.max_iterations,
             recursion_limit,
         )
+
+        async def stream_turn_events() -> AsyncGenerator[dict[str, Any] | None, None]:
+            input_messages = lc_messages
+            while True:
+                async for event in agent.astream_events(
+                    {"messages": input_messages},
+                    config={
+                        **exec_config,
+                        "recursion_limit": _recursion_limit_for(
+                            self.max_iterations - agent_iteration
+                        ),
+                        "callbacks": [ModelResponseValidator()],
+                    },
+                    version="v2",
+                    durability="exit",
+                ):
+                    yield event
+                if (
+                    self.should_continue is None
+                    or (cancel_event and cancel_event.is_set())
+                    or agent_iteration >= self.max_iterations
+                ):
+                    return
+                if last_model_end_tool_calls:
+                    # A return-direct tool can complete the graph successfully.
+                    # Only an unexecuted call should prevent a guidance resume.
+                    snapshot = await agent.aget_state(exec_config)
+                    messages = snapshot.values.get("messages", [])
+                    final_message = messages[-1] if messages else None
+                    if _has_unexecuted_tool_calls(
+                        final_message, last_model_end_tool_calls
+                    ):
+                        return
+                if not await self.should_continue():
+                    return
+                # Resume the same checkpoint. The next pre-model hook appends
+                # guidance without replaying the tools that already ran.
+                input_messages = []
+                yield None
+
         try:
-            async for event in agent.astream_events(
-                {"messages": lc_messages},
-                config={
-                    **exec_config,
-                    "recursion_limit": recursion_limit,
-                },
-                version="v2",
-                durability="exit",
-            ):
+            async for event in stream_turn_events():
+                if event is None:
+                    if not streamed_content and final_content:
+                        yield final_content
+                    streamed_content = False
+                    final_content = ""
+                    continue
                 event_count += 1
                 # Check cancellation
                 if cancel_event and cancel_event.is_set():
@@ -1815,12 +1868,15 @@ class LangGraphAgentBuilder:
                         metadata = output.get("response_metadata") or output.get(
                             "generation_info", {}
                         )
+                    finish_reason = metadata.get("finish_reason") or metadata.get(
+                        "stop_reason"
+                    )
                     logger.info(
                         "[stream_tokens] Model end summary: agent_iteration=%d stop_reason=%s, "
                         "parsed_tool_calls=%d, content_tool_use_blocks=%d, "
                         "invalid_tool_calls=%d",
                         agent_iteration,
-                        metadata.get("finish_reason") or metadata.get("stop_reason"),
+                        finish_reason,
                         parsed_tool_calls_count,
                         content_tool_use_count,
                         invalid_tool_calls_count,
@@ -2197,6 +2253,7 @@ class LangGraphAgentBuilder:
                     request_name="tool_limit_recovery_stream",
                 )
                 async for chunk in self.llm.astream(recovery_input):
+                    validate_response_metadata(chunk.response_metadata)
                     if hasattr(chunk, "content"):
                         content = chunk.content
                         if isinstance(content, str) and content:

@@ -117,18 +117,13 @@ export function useIssueDetailAttachmentActions({
     }
   }
 
-  async function openAttachment(attachment: AttachmentRow) {
+  async function openAttachment(attachment: AttachmentRow, attachments: AttachmentRow[]) {
     if (downloadingAttachmentId) return
     setDownloadingAttachmentId(attachment.id)
     setAttachmentError(null)
     try {
       if (extensions?.openAttachment) {
-        await extensions.openAttachment(
-          attachment.id,
-          attachment.display_name,
-          attachment.content_type,
-          attachment.size_bytes
-        )
+        await extensions.openAttachment(attachment, attachments)
       } else {
         await editorPort.attachments.download(attachment.id, attachment.display_name)
       }

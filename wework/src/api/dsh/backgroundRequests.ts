@@ -6,6 +6,7 @@ const BACKGROUND_QUEUE_TIMEOUT_MS = 30_000
 
 // Allow the DSH-to-executor deadline to report its error before closing HTTP.
 export function dshRpcTimeoutMs(method: string): number {
+  if (method === 'executor.plugins.configuration.open') return 27 * 60_000 + 10_000
   const preparesPython =
     method === 'executor.plugin_auth.migrate' ||
     method === 'executor.plugin_auth.run' ||
@@ -145,6 +146,7 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
   'git_gitlab_cli_status',
   'git_is_worktree',
   'git_remote_url',
+  'git_push_remote_url',
   'git_status_porcelain',
 ])
 

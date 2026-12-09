@@ -248,6 +248,46 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
 }
 
 #[tokio::test]
+async fn manual_source_followup_uses_live_disabled_confirmation_after_original_required_it() {
+    let (root, mut handler, _store, _settings, mut request) = source_confirmation_fixture();
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    // Simulate a DingTalk conversation originally created while askBeforeAct was true,
+    // after the user has turned off per-send confirmation in live settings (group-a has false).
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+    let original = original_source_task(&mut request);
+    let id = original.local_task_id.clone();
+    assert_eq!(original.runtime_handle["origin"]["askBeforeAct"], true);
+    handler.upsert_local_task(original);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    let (_stopped, stopped) = tokio::sync::oneshot::channel();
+    let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+    let response = handler
+        .send_message(json!({
+            "taskId": id,
+            "message": "Continue without per-send confirmation",
+            "queueIfBusy": true,
+            "executionRequest": {"prompt": "Continue without per-send confirmation"}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(response["accepted"], true, "{response}");
+    assert_eq!(response["status"], "queued");
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        let queued = scheduler.queued_turns.front().unwrap();
+        assert_eq!(queued.local_task_id, id);
+        assert_eq!(queued.request.extra["origin"]["askBeforeAct"], false);
+        assert!(!crate::runtime_work::stand_in_requires_confirmation(
+            &queued.request
+        ));
+    }
+    assert!(handler.remove_queued_turn(&id).await.unwrap());
+    assert!(handler.finish_local_task_execution(&id, execution));
+}
+
+#[tokio::test]
 async fn manual_source_followup_cannot_replace_a_missing_host_binding() {
     let (_root, handler, _store, _settings, mut request) = source_confirmation_fixture();
     let supplied_bindings = request.extra.remove("standInSourceBindings").unwrap();
@@ -420,4 +460,83 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
             .code,
         "source_removed"
     );
+}
+
+#[tokio::test]
+async fn connection_work_followup_keeps_coordinator_instructions_out_of_visible_message() {
+    let (root, mut handler, store, _settings, mut request) = source_confirmation_fixture();
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    let original = original_source_task(&mut request);
+    let id = original.local_task_id.clone();
+    let source = store.stand_in_messages(7, &id).unwrap()[0]["source"].clone();
+    let initial_ids: Vec<String> = store
+        .stand_in_messages(7, &id)
+        .unwrap()
+        .iter()
+        .map(|message| message["recordId"].as_str().unwrap().to_owned())
+        .collect();
+    store
+        .update_stand_in_dispatch(7, &id, &initial_ids, "sent", None)
+        .unwrap();
+    store
+        .ingest_stand_in_message(
+            7,
+            "default",
+            &source,
+            &json!({"id":"followup-msg","senderName":"崔嘉琪","text":"@姚四芳 【另一个无关的消息】"}),
+            Some(&id),
+        )
+        .unwrap();
+    let followup_ids: Vec<String> = store
+        .stand_in_messages(7, &id)
+        .unwrap()
+        .into_iter()
+        .filter(|message| message["dispatchStatus"] == "pending")
+        .map(|message| message["recordId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(followup_ids.len(), 1);
+    handler.upsert_local_task(original);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    let (_stopped, stopped) = tokio::sync::oneshot::channel();
+    let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+    let coordinator_instruction = "Review the new authorized source event and follow up on this work. Preserve all pending user questions and approvals.";
+    let dispatched = handler
+        .dispatch_connection_work(
+            7,
+            &id,
+            false,
+            Some(coordinator_instruction),
+            Some(&followup_ids),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dispatched["taskId"], id);
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        let queued = scheduler.queued_turns.front().unwrap();
+        let prompt = queued.request.prompt.as_str().unwrap();
+        assert!(
+            prompt.contains(coordinator_instruction),
+            "Model prompt must retain internal coordinator instructions"
+        );
+        let visible = queued.request.extra["runtime_generated_user_message"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            visible.contains("@姚四芳 【另一个无关的消息】"),
+            "Visible message must display the incoming source event: {visible}"
+        );
+        assert!(
+            !visible.contains(coordinator_instruction),
+            "Internal coordinator instructions must not leak into user-visible message: {visible}"
+        );
+        assert_eq!(
+            queued.request.extra["runtime_generated_user_message"]["source"],
+            json!({"source": "connection_work"})
+        );
+    }
+    assert!(handler.remove_queued_turn(&id).await.unwrap());
+    assert!(handler.finish_local_task_execution(&id, execution));
 }

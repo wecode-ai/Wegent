@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.schemas.plugin_account_auth import (
     PluginAccountConnectionResponse,
+    PluginNativeAccounts,
     PluginNativeExecution,
 )
 from app.services.plugin_account_connections import (
@@ -35,6 +36,37 @@ def package_metadata(plugin, connector_slug, definition) -> dict:
 class PluginAuthExecutionService:
     def __init__(self, connections: PluginAccountConnectionService):
         self.connections = connections
+
+    @trace_sync("plugin_auth.execution.list_accounts", "backend.plugin_auth")
+    def list_accounts(
+        self,
+        db: Session,
+        *,
+        user_id: int,
+        device_id: str,
+        request: PluginNativeAccounts,
+    ) -> dict:
+        plugin, definition = self.connections._plugin(
+            db, user_id, request.installed_plugin_id, request.connector_slug
+        )
+        logical_id, binding = self.connections._device_binding(db, user_id, device_id)
+        expected_definition = definition.model_dump(exclude_none=True)
+        account_ids: set[str] = set()
+        for row in self.connections._query(db, user_id).all():
+            spec = row.json["spec"]
+            if (
+                spec.get("installedPluginId") != plugin.id
+                or spec.get("connectorSlug") != request.connector_slug
+                or spec.get("status") != "connected"
+                or spec.get("credential") is None
+                or spec.get("authDefinition") != expected_definition
+                or (spec.get("deviceGrants") or {}).get(logical_id) != binding
+            ):
+                continue
+            account_id = spec.get("accountId")
+            if isinstance(account_id, str) and account_id.strip():
+                account_ids.add(account_id.strip())
+        return {"account_ids": sorted(account_ids)}
 
     @trace_sync("plugin_auth.execution.prepare", "backend.plugin_auth")
     def prepare(

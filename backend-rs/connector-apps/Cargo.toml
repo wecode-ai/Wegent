@@ -20,7 +20,7 @@ jsonschema = { workspace = true }
 jsonwebtoken = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 wegent-backend-config = { workspace = true }

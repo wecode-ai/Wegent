@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMarkdownImage } from './AssistantMarkdownImage'
+import { AssistantMarkdown } from './AssistantMarkdown'
 import {
   MarkdownServicesProvider,
   browserMarkdownServices,
@@ -21,6 +22,7 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 async function render(src: string, services: Partial<MarkdownServices> = {}) {
   await act(() =>
@@ -40,9 +42,11 @@ describe('platform Markdown image resolution', () => {
   ])('never routes an Issue source %s to legacy attachments or viewer-local files', async src => {
     const fetchAttachmentBlob = vi.fn().mockRejectedValue(new Error('wrong legacy route'))
     const readLocalFile = vi.fn().mockRejectedValue(new Error('wrong device'))
-    await render(src, { fetchAttachmentBlob, readLocalFile })
+    const renderMarkdownImage = vi.fn(() => <span>Wrong local image owner</span>)
+    await render(src, { fetchAttachmentBlob, readLocalFile, renderMarkdownImage })
     expect(fetchAttachmentBlob).not.toHaveBeenCalled()
     expect(readLocalFile).not.toHaveBeenCalled()
+    expect(renderMarkdownImage).not.toHaveBeenCalled()
     expect(container.querySelector('[data-testid="assistant-markdown-image-error"]')).not.toBeNull()
   })
   it('lets the owner resolve relative images without fetching them from the browser origin', async () => {
@@ -52,6 +56,58 @@ describe('platform Markdown image resolution', () => {
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
       'http://127.0.0.1:5000/session/image.png'
     )
+  })
+  it('preserves resource owners and link navigation when a local image renderer exists', async () => {
+    const renderMarkdownImage = vi.fn(() => <span>Wrong local image owner</span>)
+    const resolveImageUrl = vi.fn().mockResolvedValue('https://example.test/owned.png')
+    await render('/workspace/owned.png', { resolveImageUrl, renderMarkdownImage })
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      'https://example.test/owned.png'
+    )
+    expect(renderMarkdownImage).not.toHaveBeenCalled()
+    const readMarkdownImage = vi.fn().mockResolvedValue(new Blob(['pixels'], { type: 'image/png' }))
+    vi.stubGlobal(
+      'URL',
+      class extends URL {
+        static createObjectURL = vi.fn(() => 'blob:owned-image')
+        static revokeObjectURL = vi.fn()
+      }
+    )
+    await render('/api/v1/loop-item-attachments/image-uuid/content', {
+      readMarkdownImage,
+      renderMarkdownImage,
+    })
+    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:owned-image')
+    expect(renderMarkdownImage).not.toHaveBeenCalled()
+    await act(() =>
+      root.render(
+        <MarkdownServicesProvider value={{ ...browserMarkdownServices, renderMarkdownImage }}>
+          <AssistantMarkdown content={'[![linked](/workspace/image.png)](https://example.test/)'} />
+        </MarkdownServicesProvider>
+      )
+    )
+    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.test/')
+    expect(renderMarkdownImage).not.toHaveBeenCalled()
+  })
+  it('passes standard image title entities to the local renderer without replacing the alt label', async () => {
+    await act(() =>
+      root.render(
+        <MarkdownServicesProvider
+          value={{
+            ...browserMarkdownServices,
+            renderMarkdownImage: image => (
+              <img src="https://example.test/rendered.png" alt={image.alt} title={image.title} />
+            ),
+          }}
+        >
+          <AssistantMarkdown
+            content={'![Generated image](<file:///workspace/image.png> "A &quot;cat&quot;&#10;on a mat")'}
+          />
+        </MarkdownServicesProvider>
+      )
+    )
+    expect(container.querySelector('img')?.getAttribute('title')).toBe('A "cat"\non a mat')
+    expect(container.querySelector('img')?.getAttribute('alt')).toBe('Generated image')
   })
   it('preserves direct desktop image URLs when no platform resolver is supplied', async () => {
     await render('https://example.test/image.png')

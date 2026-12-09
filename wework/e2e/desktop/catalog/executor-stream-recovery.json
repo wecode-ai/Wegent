@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 150000,
   "scenario": "./scenarios/executor-retry-status.scenario.mjs",
   "scenarioOnly": true,

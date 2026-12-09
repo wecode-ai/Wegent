@@ -41,7 +41,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let states = {
-            let mut registry = shared_codex_app_server_states().lock().unwrap();
+            let mut registry = shared_codex_app_server_states().states.lock().unwrap();
             let keys = registry
                 .keys()
                 .filter(|(binary, _)| binary == &self.binary)
@@ -283,4 +283,25 @@ async fn cancelled_reload_cleans_only_its_own_pending_request_under_contention()
         .send(Ok(json!({"data":[]})))
         .unwrap();
     assert_eq!(other.await.unwrap().unwrap(), json!({"data":[]}));
+}
+
+#[tokio::test]
+async fn idle_restart_accepts_cancelled_thread_read_without_a_native_response() {
+    let fixture = Fixture::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    let client = fixture.client("cancelled-read");
+    client.ensure_started().await.unwrap();
+    let home = client.home.as_deref().unwrap();
+    let mut read = Box::pin(client.request("thread/read", json!({"threadId": "thread-a"})));
+    tokio::select! {
+        result = &mut read => panic!("Blocked read completed: {result:?}"),
+        result = timeout(Duration::from_secs(5), async {
+            while !requests(home).iter().any(|call| call["method"] == "thread/read") {
+                tokio::task::yield_now().await;
+            }
+        }) => result.unwrap(),
+    }
+    assert_eq!(client.restart_if_idle().await, Err((0, 1)));
+    drop(read);
+    assert_eq!(client.restart_if_idle().await, Ok(()));
 }

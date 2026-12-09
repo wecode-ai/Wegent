@@ -4,6 +4,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -21,6 +22,15 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `participating-issues-result-${Date.now()}`
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (
         JSON.stringify(body).includes(MARKER) &&
         !['prewarm', 'compaction'].includes(codexRequestKind(body))
@@ -30,6 +40,9 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       res.end(createSse([responseCreated(id), assistantMessage(MARKER), responseCompleted(id)]))
       return true
+    },
+    diagnostics() {
+      return { modelTurns }
     },
     async verify(control, cloud) {
       async function request(path, method = 'GET', body) {
@@ -41,8 +54,12 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
           },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(uiTimeoutMs),
+        }).catch(error => {
+          throw new Error(`${method} ${path} failed before response headers`, { cause: error })
         })
-        const text = await response.text()
+        const text = await response.text().catch(error => {
+          throw new Error(`${method} ${path} failed while reading the response`, { cause: error })
+        })
         assert.ok(response.ok, `${method} ${path}: ${response.status} ${text}`)
         return text ? JSON.parse(text) : null
       }

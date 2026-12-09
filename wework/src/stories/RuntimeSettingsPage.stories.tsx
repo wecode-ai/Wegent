@@ -1,7 +1,7 @@
 import { useMemo, useState, type ComponentProps } from 'react'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { RuntimeProfile } from '@/api/runtimeProfiles'
-import { RuntimeSettingsPage } from '@/components/settings/RuntimeSettingsPage'
+import { RuntimeSettingsPage } from '../../dsh/ui-core-settings/src/RuntimeSettingsPage'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 

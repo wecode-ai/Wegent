@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
   COLLABORATION_SIDEBAR_SELECTOR,
@@ -334,7 +335,11 @@ export async function selectCloudAgentModel(
     await control.command('getAttribute', modelOptions, { value: 'data-value' }),
     'The first listed cloud model must be selected before opening runtime settings'
   )
-  await control.command('nativePress', selector, { key: 'Escape' })
+  await control.command('setExpanded', selector, { value: 'false', timeoutMs })
+  await control.command('waitFor', '[data-testid="wework-agent-model-menu"]', {
+    visible: false,
+    timeoutMs,
+  })
   await selectAgentEnvironment(
     control,
     'wework-agent-environment',
@@ -529,15 +534,23 @@ export async function enterLocalCollaborationWorkspace(control, contentSelector)
     await control.command('click', toggle)
 }
 
-/** Seed an existing offline project through production Native APIs; project-first-navigation covers creation UI. */
-export async function createLocalCollaborationProject(control, contentSelector, projectName) {
+async function prepareLocalProjectRepository(projectName) {
   const workspacePath = join(
     resultDir,
     'local-collaboration-projects',
     projectName.replace(/[^\p{L}\p{N}._-]+/gu, '-')
   )
   await mkdir(workspacePath, { recursive: true })
+  // The evidence directory lives under the Wegent checkout. Give the imported
+  // folder its own repository boundary so product discovery does not mistake
+  // the parent checkout for the project's configured source repository.
   await runChecked('git', ['init', workspacePath])
+  return workspacePath
+}
+
+/** Seed an existing offline project through production Native APIs; project-first-navigation covers creation UI. */
+export async function createLocalCollaborationProject(control, contentSelector, projectName) {
+  const workspacePath = await prepareLocalProjectRepository(projectName)
   const projectKey = randomUUID()
   await requestExecutor(
     control,
@@ -563,16 +576,7 @@ export async function createLocalCollaborationProject(control, contentSelector, 
 }
 
 export async function completeLocalCollaborationFolderImport(control, projectName) {
-  const workspacePath = join(
-    resultDir,
-    'local-collaboration-projects',
-    projectName.replace(/[^\p{L}\p{N}._-]+/gu, '-')
-  )
-  await mkdir(workspacePath, { recursive: true })
-  // The evidence directory lives under the Wegent checkout. Give the imported
-  // folder its own repository boundary so product discovery does not mistake
-  // the parent checkout for the project's configured source repository.
-  await runChecked('git', ['init', workspacePath])
+  const workspacePath = await prepareLocalProjectRepository(projectName)
   await control.command('waitFor', '[data-testid="device-folder-path-input"]', {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -780,16 +784,21 @@ async function captureVerificationScreenshot(control, name, selector = 'body', o
     )
   }
   const screenshotMode = process.env.WEWORK_E2E_SCREENSHOTS
-  const requiredAppearanceEvidence = name.startsWith('appearance-')
+  const requiredEvidence =
+    name.startsWith('appearance-') ||
+    name === 'platform-task-streaming.png' ||
+    name === 'platform-task-continuation.png' ||
+    name === 'assistant-team-options.png' ||
+    name === 'assistant-team-saved.png'
   if (
-    !requiredAppearanceEvidence &&
+    !requiredEvidence &&
     screenshotMode === 'final' &&
     !name.endsWith('04-task-completed-after-reopen.png')
   ) {
     return null
   }
   if (
-    !requiredAppearanceEvidence &&
+    !requiredEvidence &&
     screenshotMode === 'harness-milestones' &&
     !HARNESS_MILESTONE_SCREENSHOTS.has(name)
   ) {
@@ -892,6 +901,20 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="workspace-tab-content-board-${addedBoardTabSuffix}"]`,
     DEFAULT_STEP_TIMEOUT_MS
   )
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
+  const firstTab = '[data-testid="workspace-tab-strip"] > :first-child [role="tab"]'
+  for (const [from, key, to] of [
+    [addedTab, '1', firstTab],
+    [firstTab, '[', addedTab],
+    [addedTab, ']', firstTab],
+    [firstTab, '[', addedTab],
+  ]) {
+    await control.command('nativePress', from, { key: `${primary}+Shift+${key}` })
+    await control.command('waitFor', `${to}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await captureVerificationScreenshot(control, 'workspace-tabs-01-project-spaces-active.png')
 
   const initialTaskTabId = workspaceTabIds(initialSnapshot, 'task')[0]?.slice(
@@ -1355,6 +1378,7 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     `${activeBoardContentSelector} [data-testid="cloud-task-activity-list"]`,
     { text: comment, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
+  await openIssueLinkedTasks(control, selector => `${activeBoardContentSelector} ${selector}`)
   const activeTaskConversationSelector = `${activeBoardContentSelector} [data-testid^="cloud-todo-open-task-conversation-"]`
   await control.command('waitFor', activeTaskConversationSelector, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1515,7 +1539,7 @@ async function verifyExistingTaskBoardAssociation(
     1,
     'Searching for the unique test project must produce exactly one selectable result'
   )
-  await control.command('press', pickerSearch, { key: 'Escape' })
+  await control.command('nativePress', pickerSearch, { key: 'Escape' })
   await control.command('waitFor', '[data-testid="work-item-context-menu"]', {
     visible: false,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1757,4 +1781,32 @@ export {
   openProjectWorkspaceTab,
   allWorkspaceTabIds,
   waitForAttribute,
+}
+
+export async function assertProjectRunningStatus(control, projectId, { expanded, timeoutMs }) {
+  const projectButton =
+    '[data-testid="project-row-' + projectId + '"] [data-testid="project-item-button"]'
+  await control.command('waitFor', projectButton + '[aria-expanded="' + expanded + '"]', {
+    timeoutMs,
+  })
+  const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
+  await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
+  if (!expanded) {
+    const spinner = runningStatus + ' [data-stepped-dot-spinner]'
+    assert.equal(
+      await control.command('getElementCount', spinner),
+      '1',
+      'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getElementCount', spinner + ' [data-stepped-dot]'),
+      '4',
+      'The running spinner should contain four dots'
+    )
+    assert.equal(
+      await control.command('getText', runningStatus),
+      '',
+      'The collapsed project should show no running task count'
+    )
+  }
 }

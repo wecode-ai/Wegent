@@ -204,7 +204,7 @@ A task can receive a provider thread ID before its first turn has materialized. 
 
 Codex guidance is sent to the active turn through the shared app-server. If that turn finishes or changes while guidance is being sent, the executor reports the race as `no_active_turn`; Wework then sends the same content as a normal follow-up message so user input is preserved without a misleading send failure.
 
-A conversation can switch models and providers between turns. Wework sends the selected model and provider configuration with every continuation, and Codex app-server applies the new `modelProvider` during `thread/resume`. For tasks routed through the Wework router, the executor assigns one stable local model-proxy URL per task and atomically updates its upstream configuration at the start of every turn. After the root thread is created, the proxy binds its thread ID and accepts requests only from that thread or its child threads. The upstream and model supplied by the executor for the current turn are the sole routing authority. Ordinary conversations and the personal stand-in use this same Codex route, without duplicating history or creating a new session merely because the entry point differs.
+A conversation can switch models and providers between turns. Wework sends the selected model and provider configuration with every continuation, and Codex app-server applies the new `modelProvider` during `thread/resume`. For tasks routed through the Wework router, the executor assigns one stable local model-proxy URL per task and atomically updates its upstream configuration at the start of every turn. After the root thread is created, the proxy binds its thread ID and accepts requests only from that thread or its child threads. The upstream and model supplied by the executor for the current turn are the sole routing authority. Ordinary conversations and the personal stand-in use this same Codex route, without duplicating history or creating a new session merely because the entry point differs. On startup, the executor binds its loopback HTTP listener and publishes the assigned address before restoring persisted work. Recovered Codex turns use the model-proxy port of the current process.
 
 Reasoning and remote-compaction items can contain `encrypted_content` that is valid only for the provider that produced it. Before continuing, runtime work compares the previous `modelSelection` in the task summary with the requested selection, including `runnerModelProvider`/`codexProviderId`, and passes a switch marker to the executor when the model, model type, or provider changed. On the first target request through the Wework router, the proxy removes provider-bound encrypted reasoning or compaction items and `previous_response_id`, then consumes the marker only after a successful request. When the model string stays the same but the provider changes, the executor injects a developer `<model_switch>` boundary into the resumed thread so a restarted executor can still distinguish sealed state from before and after the boundary. This also covers a compaction request that occurs immediately after switching and temporarily omits the `<model_switch>` marker, preventing stale ciphertext from reaching OpenAI Responses, Chat Completions, or Anthropic Messages upstreams.
 
@@ -540,37 +540,37 @@ For device callbacks, Backend holds the same per-subtask event lock across queue
 ## 🔄 Task Execution Flow
 
 ```mermaid
-flowchart TB
-    subgraph "Frontend"
-        UI[Chat Interface]
-        DS[Device Selector]
+flowchart LR
+    P["task:execute"] --> A["admit_platform_turn"]
+    L["runtime.tasks.*"] --> B["schedule_turn"]
+    A --> C["submit_turn"]
+    B --> C
+    C --> Q["RuntimeTurnScheduler"]
+    Q --> S["start_authorized_turn"]
+    S --> H["launch_shell_turn"]
+    H --> Claude["Claude Code"]
+    H --> Codex["Codex"]
+```
+
+New requests wait in the shared queue while a turn is active for that session. Reassignment explicitly cancels the previous attempt. Shell exit releases capacity. Platform acknowledgements and session history retain their respective protocols.
+
+```mermaid
+sequenceDiagram
+    participant In as Protocol adapter
+    participant R as RuntimeWorkRpcHandler
+    participant J as Command journal
+    participant S as Shell
+    participant O as Event observer
+    In->>R: admit and deduplicate
+    R->>J: recover an accepted request
+    opt New execution
+        R->>S: start one turn
+        loop
+            S-->>O: execution event
+            O-->>In: deliver through the original protocol
+        end
+        S-->>R: ExecutionOutcome
     end
-
-    subgraph "Backend Services"
-        DR[Device Router]
-        TS[Task Service]
-        WS[WebSocket Handler]
-    end
-
-    subgraph "Local Device"
-        EX[Executor Client]
-        SDK[Claude Code SDK]
-    end
-
-    UI --> DS
-    DS -->|Select device| UI
-    UI -->|chat:send| WS
-    WS --> DR
-    DR -->|Verify online| TS
-    TS -->|Create subtask| DR
-    DR -->|task:execute| EX
-    EX --> SDK
-    SDK -->|Execute| EX
-    EX -->|task:progress| WS
-    WS -->|chat:chunk| UI
-
-    style DR fill:#14B8A6,color:#fff
-    style EX fill:#14B8A6,color:#fff
 ```
 
 ### Local collaboration group orchestration

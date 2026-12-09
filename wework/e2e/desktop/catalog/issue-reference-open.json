@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 125120,
   "scenario": "./scenarios/issue-reference-open.scenario.mjs",
   "scenarioOnly": true,

@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 477,
+      "max": 716
+    },
+    "mysqlRowsExamined": {
+      "expected": 286,
+      "max": 429
+    },
+    "redisCommands": {
+      "expected": 2710,
+      "max": 4065
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 137000,
   "scenario": "./scenarios/device-artifact-declaration.scenario.mjs",
   "scenarioOnly": true,

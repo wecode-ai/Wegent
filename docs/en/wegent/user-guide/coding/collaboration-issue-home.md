@@ -18,6 +18,10 @@ The Executor stores local ownership; the backend stores cloud ownership. A colla
 
 When a project has no execution environment, the New Issue page and creation dialog show no environment notice. You can still create and handle Issues manually. Offline devices and failed environment checks retain their notices and configuration, viewing, or retry actions.
 
+## Web collaboration home
+
+Open **Collaboration → Home** on the web to see **My work**. In **Record issue**, pick the collaboration project and record the Issue. Switching to **Create task** keeps the text and attachments and lets you select an available device workspace and model. Recording opens the Issue details beside the list. In a narrow window, select **Back to issues** to return to the same list. The list defaults to **Needs my action**. You can switch to **Participating** or change its sort and completion filter.
+
 ## Create a collaboration project
 
 New local and cloud collaboration projects include only the current user by default. Agents are added only when you select them through the collaborator picker. You can also create the project first and add Agents from its settings. Importing a local code project does not automatically add the current-device Agent.
@@ -106,6 +110,8 @@ Cloud fixtures are archived by the checkpoint cleanup. Local fixtures live only 
 ## Web project views
 
 Projects support Board, Calendar, Gantt, Table, Files, and Project settings. Calendar and Gantt selections persist in the URL across reloads and opening or closing Issue details. Project board cards and their drag previews display no unread dot or unread highlight.
+
+When task progress is available only in the PC app, the web board shows a notice on the card. Click the card to open the Issue and read its description and comments.
 
 Each lane on a native project board has a **Sort by** control in its header. Lanes default to highest priority first. Combine ascending or descending rules for priority, creation time, and update time, then move rules up or down or remove them. Rules apply from top to bottom: each subsequent rule breaks ties, and manual order breaks any remaining ties. Choose **Manual order** to reorder cards within status, priority, assignee, or tag lanes, or insert a card into another lane at a specific position. Non-status lanes can mix Issues with different statuses; reordering within a lane preserves status, assignee, and tags. Manual positions use the project’s shared order across groupings. Preferences are saved in the current browser by user, project, grouping, and lane, restore separately after reloads or account switches, and do not affect other members. Drop onto the blank space at the end of a lane to append a card. Group fields and position are saved together; a failed save commits neither. Changes to different lane preferences in multiple tabs are retained independently and synchronized to open boards.
 

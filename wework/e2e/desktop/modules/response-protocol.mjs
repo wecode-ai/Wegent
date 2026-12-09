@@ -1,3 +1,4 @@
+import { encodeSseEvent } from './model-sse.mjs'
 import { modelToolOutputText } from './model-tool-output.mjs'
 import {
   functionCall,
@@ -66,13 +67,16 @@ function createSse(events) {
               },
             }
           : event
-      return `event: ${normalizedEvent.type}\ndata: ${JSON.stringify(normalizedEvent)}\n\n`
+      return encodeSseEvent(normalizedEvent)
     })
     .join('')
 }
 
 // Script only the model: task-result delivery and its history read stay native.
-function delegatedTaskResultEvents(body) {
+function delegatedTaskResultEvents(
+  body,
+  { includeExecutionMetadata = true, matchCompletedTurn = false } = {}
+) {
   const latestUser = (Array.isArray(body.input) ? body.input : [])
     .filter(item => item.role === 'user')
     .at(-1)
@@ -82,7 +86,10 @@ function delegatedTaskResultEvents(body) {
   )
   if (!match) return null
   const [, resultId, taskId, status] = match
-  const callId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  const resultCallId = `delegated-result-${createHash('sha256').update(resultId).digest('hex').slice(0, 16)}`
+  // Codex fills unfinished calls with "aborted" when restoring interrupted history.
+  const callId =
+    toolOutputText(body, resultCallId) === 'aborted' ? `${resultCallId}-retry` : resultCallId
   if (!requestContainsToolOutput(body, callId)) {
     return mcpToolRequestEvents(body, {
       toolName: 'read_task',
@@ -92,16 +99,36 @@ function delegatedTaskResultEvents(body) {
       toolCallId: callId,
     }).events
   }
-  const history = JSON.parse(readMcpToolOutput(body, callId))
+  const rawOutput = readMcpToolOutput(body, callId)
+  let history
+  try {
+    history = JSON.parse(rawOutput)
+  } catch {
+    assert.fail(
+      `Completion reporting read_task(${taskId}) for ${resultId} returned non-JSON output: ${JSON.stringify(rawOutput)}`
+    )
+  }
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
   assert.ok(Array.isArray(history.messages), 'Completion reporting requires a real transcript')
+  const nativeTurnId = message.match(/, lastKnownNativeTurnId="([^"]+)"\./)?.[1]
+  if (matchCompletedTurn && status === 'done')
+    assert.ok(nativeTurnId, 'A completed task result must identify its native turn')
   const answer = history.messages
-    .filter(item => item.role === 'assistant')
+    .filter(
+      item =>
+        item.role === 'assistant' &&
+        (!matchCompletedTurn || (nativeTurnId && item.turnId === nativeTurnId))
+    )
     .map(item => (typeof item.content === 'string' ? item.content : JSON.stringify(item.content)))
     .filter(Boolean)
     .at(-1)
   if (status === 'done') assert.ok(answer, 'A completed task must provide its actual result')
-  return [assistantMessage(`任务 ${taskId}（${status}）：${answer ?? '本次执行未产出回答。'}`)]
+  const outcome = answer ?? '本次执行未产出回答。'
+  return [
+    assistantMessage(
+      includeExecutionMetadata ? `任务 ${taskId}（${status}）：${outcome}` : outcome
+    ),
+  ]
 }
 
 function codexRequestMetadata(body) {
@@ -465,7 +492,8 @@ function matrixArtifact(model) {
 }
 
 function matrixArtifactContent(model) {
-  return `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  const marker = `WEWORK_MATRIX_${matrixCaseId(model).toUpperCase()}_APPLY_PATCH`
+  return model.execution === 'cloud' && model.source === 'local' ? `${marker}_中文` : marker
 }
 
 function matrixPatch(model) {
@@ -608,20 +636,28 @@ function requestAdvertisesViewImageTool(request) {
   return tools.some(tool => tool?.name === 'view_image')
 }
 
-function selectTool(request, name, argumentsValue) {
+function selectTool(request, name, argumentsValue, pluginDisplayName) {
   const tools = wireDeclarations(request, 'responses')
   const matches = tools.filter(
     tool => tool.name === name || (!tool.namespace && tool.name === `functions__${name}`)
   )
-  if (requestAdvertisesProgrammaticExec(request) && matches.length === 0)
+  if (!pluginDisplayName && requestAdvertisesProgrammaticExec(request) && matches.length === 0)
     return programmaticSelection(request, name, argumentsValue)
   assert.equal(matches.length, 1, `Real Codex must advertise exactly one ${name}`)
   const [entry] = matches
+  if (pluginDisplayName) assertMcpToolPlugin(entry, pluginDisplayName)
   return {
     name: entry.name,
     arguments: argumentsValue,
     ...(entry.namespace ? { namespace: entry.namespace } : {}),
   }
+}
+
+function assertMcpToolPlugin(tool, displayName) {
+  assert.ok(
+    tool.description?.includes(`plugin \`${displayName}\``),
+    `MCP tool ${tool.name} did not retain plugin provenance for ${displayName}`
+  )
 }
 
 function selectOfficialPluginMcpTool(request, argumentsValue) {
@@ -645,10 +681,7 @@ function selectOfficialPluginMcpTool(request, argumentsValue) {
     'The searched official plugin MCP namespace did not expose exactly one destination confirmation tool'
   )
   const tool = matchingTools[0]
-  assert.ok(
-    tool.description.includes(`plugin \`${OFFICIAL_PLUGIN_DISPLAY_NAME}\``),
-    'The searched MCP tool did not retain official plugin provenance'
-  )
+  assertMcpToolPlugin(tool, OFFICIAL_PLUGIN_DISPLAY_NAME)
   if (tool.codeModeName) {
     for (const name of ['workspacePath', 'targetPath'])
       assert.match(tool.description, new RegExp(`${name}: string`))
@@ -662,7 +695,14 @@ function selectOfficialPluginMcpTool(request, argumentsValue) {
   return { namespace: namespace.name, name: tool.name, arguments: argumentsValue }
 }
 
-function selectMcpTool(request, namespaceName, toolName, argumentsValue, searchCallId) {
+function selectMcpTool(
+  request,
+  namespaceName,
+  toolName,
+  argumentsValue,
+  searchCallId,
+  pluginDisplayName
+) {
   const advertisedTools = Array.isArray(request.tools) ? request.tools : []
   const searchRequest = searchCallId
     ? { input: request.input?.filter(item => item.call_id === searchCallId) }
@@ -681,6 +721,7 @@ function selectMcpTool(request, namespaceName, toolName, argumentsValue, searchC
     candidate => candidate?.type === 'function' && candidate.name === toolName
   )
   assert.ok(tool, `Searched MCP namespace ${namespaceName} did not expose ${toolName}`)
+  if (pluginDisplayName) assertMcpToolPlugin(tool, pluginDisplayName)
   if (tool.codeModeName) return programmaticSelection(request, tool.codeModeName, argumentsValue)
   return { namespace: namespace.name, name: tool.name, arguments: argumentsValue }
 }
@@ -709,7 +750,13 @@ function findMcpToolNamespace(tools, toolName, namespaceName) {
   return matches[0]
 }
 
-function selectMcpToolRequest(request, toolName, argumentsValue, directToolName) {
+function selectMcpToolRequest(
+  request,
+  toolName,
+  argumentsValue,
+  directToolName,
+  pluginDisplayName
+) {
   const tools = Array.isArray(request.tools) ? request.tools : []
   const names = tools.map(tool => tool?.name ?? tool?.function?.name).filter(Boolean)
   const namespaceName = directToolName?.startsWith('mcp__')
@@ -721,23 +768,26 @@ function selectMcpToolRequest(request, toolName, argumentsValue, directToolName)
     toolName,
     namespaceName
   )
-  if (searchedNamespace) {
-    return {
-      mode: 'direct',
-      ...selectMcpTool(request, searchedNamespace.name, toolName, argumentsValue),
-    }
-  }
   const advertisesToolSearch = tools.some(
     tool =>
       tool?.type === 'tool_search' ||
       (tool?.type === 'function' &&
         ['tool_search', 'search_deferred_tools'].includes(tool?.name ?? tool?.function?.name))
   )
-  const namespace = findMcpToolNamespace(tools, toolName, namespaceName)
-  if (!advertisesToolSearch && namespace) {
+  const namespace =
+    searchedNamespace ??
+    (!advertisesToolSearch && findMcpToolNamespace(tools, toolName, namespaceName))
+  if (namespace) {
     return {
       mode: 'direct',
-      ...selectMcpTool(request, namespace.name, toolName, argumentsValue),
+      ...selectMcpTool(
+        request,
+        namespace.name,
+        toolName,
+        argumentsValue,
+        undefined,
+        pluginDisplayName
+      ),
     }
   }
   if (!advertisesToolSearch && directToolName) {
@@ -749,7 +799,7 @@ function selectMcpToolRequest(request, toolName, argumentsValue, directToolName)
     if (advertisedNames.length === 1) {
       return {
         mode: 'direct',
-        ...selectTool(request, advertisedNames[0], argumentsValue),
+        ...selectTool(request, advertisedNames[0], argumentsValue, pluginDisplayName),
       }
     }
   }
@@ -793,9 +843,15 @@ function discoveryCallIdAfterCatalogUpdate(request, searchCallId, directToolName
 
 function mcpToolRequestEvents(
   request,
-  { toolName, argumentsValue, directToolName, searchCallId, toolCallId }
+  { toolName, argumentsValue, directToolName, searchCallId, toolCallId, pluginDisplayName }
 ) {
-  const selection = selectMcpToolRequest(request, toolName, argumentsValue, directToolName)
+  const selection = selectMcpToolRequest(
+    request,
+    toolName,
+    argumentsValue,
+    directToolName,
+    pluginDisplayName
+  )
   searchCallId = discoveryCallIdAfterCatalogUpdate(request, searchCallId, directToolName)
   if (
     selection.mode === 'search' &&

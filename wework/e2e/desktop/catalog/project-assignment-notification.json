@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 8691,
+      "max": 13037
+    },
+    "mysqlRowsExamined": {
+      "expected": 9744,
+      "max": 14616
+    },
+    "redisCommands": {
+      "expected": 30565,
+      "max": 45848
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 92000,
   "scenario": "./scenarios/project-assignment-notification.scenario.mjs",
   "scenarioOnly": true,
@@ -9,5 +25,10 @@
       "shard": 2,
       "position": 1000
     }
-  }
+  },
+  "paths": [
+    "wework/e2e/desktop/modules/conversation-event-model.mjs",
+    "wework/e2e/desktop/modules/conversation-event-source.mjs",
+    "wework/e2e/desktop/fixtures/conversation-events-provider.mjs"
+  ]
 }

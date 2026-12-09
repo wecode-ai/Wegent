@@ -49,6 +49,7 @@ export type WeworkCommandHandler = (
 export type WeworkMenuTitle = string | (() => string)
 
 export interface WeworkMenuContribution {
+  readonly testId?: string
   readonly id: string
   readonly command: string
   readonly title?: WeworkMenuTitle
@@ -240,6 +241,7 @@ export interface WeworkContribution {
   readonly icon?: string
   readonly module?: string
   readonly order?: number
+  readonly presentation?: 'section'
   readonly requiredHostServices?: readonly string[]
   readonly when?: WeworkContextExpression
   readonly [key: string]: unknown
@@ -255,6 +257,7 @@ export interface WeworkContributionMap {
   readonly 'wework.plugins.action': WeworkContribution
   readonly 'wework.board.card.status': WeworkContribution
   readonly 'wework.composer.action': WeworkContribution
+  readonly 'wework.composer.prediction': WeworkContribution
   readonly 'wework.conversation.summary': WeworkContribution
   readonly 'wework.home': WeworkContribution
   readonly 'wework.project.create.section': WeworkContribution
@@ -514,6 +517,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
       kind: 'list'
       scope: 'session-maybe'
       owner: { readonly compact: boolean; readonly disabled: boolean }
+    }
+    'wework.composer.prediction': {
+      kind: 'list'
+      scope: 'session-maybe'
+      owner: Readonly<Record<string, unknown>>
     }
     'wework.conversation.summary': {
       kind: 'list'

@@ -1,0 +1,5 @@
+- insert:
+    - id: wework-connection-npm-release
+      name: wework-connection-npm-release
+      inject:
+        - weworkConnections

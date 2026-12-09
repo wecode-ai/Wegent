@@ -14,7 +14,7 @@ export interface ProjectAgentConfigurationRecord {
   canUse: boolean;
   unavailableReason: string | null;
   definitionSource: "project" | "shared_agent";
-  executorType: "codex" | "claude_code" | null;
+  executorType: "codex" | "claude_code" | "external" | null;
   status: "active" | "archived";
   version: number;
   wegentTeamId: number | null;
@@ -74,7 +74,9 @@ export function normalizeProjectAgent(
     executorType:
       runtime === "wegent"
         ? null
-        : runtime === "claude_code"
+        : runtime === "external"
+          ? "external"
+          : runtime === "claude_code"
           ? "claude_code"
           : "codex",
     status: status === "archived" ? "archived" : "active",
@@ -106,7 +108,7 @@ export function normalizeProjectAgent(
 }
 
 export function createSharedAgentBindingInput(
-  team: CollaborationOwnedAgent,
+  team: Pick<CollaborationOwnedAgent, "name" | "team_id">,
 ): Record<string, unknown> {
   if (!team.team_id) {
     throw new Error("Selected Wegent Agent is missing team_id");

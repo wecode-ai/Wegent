@@ -1,11 +1,12 @@
 //! Device-owned personal automation. Cloud APIs only synchronize existing Issue work.
 use super::stand_in_agent::apply_stand_in_agent;
-use super::stand_in_workspace::apply_stand_in_workspace;
+use super::stand_in_workspace::{apply_stand_in_workspace_async, restore_existing_task_workspace};
 use super::*;
 use crate::agents::normalize_reasoning_effort_alias;
 use crate::runtime_work::response::local_task_json;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 
-fn scheduler_interval(variable: &str, default: Duration) -> Duration {
+pub(super) fn scheduler_interval(variable: &str, default: Duration) -> Duration {
     std::env::var(variable)
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
@@ -83,7 +84,7 @@ impl RuntimeWorkRpcHandler {
         let assignments = payload["assignments"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "assignments is required"))?;
-        let items: Vec<Value> = self
+        let mut links: Vec<RuntimeTaskLink> = self
             .local_task_links(true)
             .into_iter()
             .filter(|task| {
@@ -105,8 +106,9 @@ impl RuntimeWorkRpcHandler {
                             && assignment["humanAssignmentId"] == origin["humanAssignmentId"]
                     })
             })
-            .map(local_task_json)
             .collect();
+        self.apply_owner_issue_permissions_to_links(&mut links);
+        let items: Vec<Value> = links.into_iter().map(local_task_json).collect();
         Ok(json!({"items":items}))
     }
 }
@@ -116,6 +118,9 @@ pub(super) fn settings_error(error: crate::task_runtime::TaskRuntimeError) -> Ap
     let code = match &error {
         crate::task_runtime::TaskRuntimeError::VersionConflict => "version_conflict",
         crate::task_runtime::TaskRuntimeError::MemorySuppressed => "memory_suppressed",
+        crate::task_runtime::TaskRuntimeError::StandInIncompleteDispatch => {
+            "stand_in_incomplete_dispatch"
+        }
         _ => "stand_in_settings",
     };
     AppIpcError::new(code, error.to_string())
@@ -163,12 +168,12 @@ impl RuntimeWorkRpcHandler {
             let mut settings = store
                 .stand_in_settings(
                     &project,
+                    project_store,
                     user_id,
                     payload["standInId"].as_str().unwrap_or("default"),
                 )
                 .map_err(settings_error)?;
             settings["executionDeviceId"] = json!(self.device_id);
-            settings["projectStore"] = json!(project_store);
             return Ok(settings);
         }
         let mut settings = payload["settings"].clone();
@@ -242,6 +247,7 @@ impl RuntimeWorkRpcHandler {
         let mut config = store
             .stand_in_settings(
                 &project,
+                kind,
                 user,
                 payload["standInId"]
                     .as_str()
@@ -374,11 +380,11 @@ impl RuntimeWorkRpcHandler {
         let user_id = payload["userId"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
-        let rows = self.personal_stand_in_projects().await?;
-        Ok(json!({"items": rows
-            .into_iter()
-            .filter(|row| row["userId"] == user_id && (payload["includeDisabled"] == true || row["enabled"] == true))
-            .collect::<Vec<_>>() }))
+        let include_disabled = payload["includeDisabled"] == true;
+        let rows = self
+            .personal_stand_in_projects(user_id, include_disabled)
+            .await?;
+        Ok(json!({"items": rows}))
     }
 
     pub(super) fn start_local_stand_in_scheduler(&self) {
@@ -388,6 +394,12 @@ impl RuntimeWorkRpcHandler {
         let poll_interval = scheduler_interval(
             "WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS",
             Duration::from_secs(5),
+        );
+        let issue_poll_interval = scheduler_interval(
+            "WEWORK_E2E_STAND_IN_POLL_INTERVAL_MS",
+            Duration::from_millis(
+                super::control::connection_events::CONNECTION_POLL_INTERVAL_MS as u64,
+            ),
         );
         let maintenance_interval = scheduler_interval(
             "WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS",
@@ -473,20 +485,25 @@ impl RuntimeWorkRpcHandler {
             let mut interval = tokio::time::interval(poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
-                if let Err(error) = handler.flush_local_role_cancellations().await {
-                    log_executor_event(
-                        "Specialist cancellation reconciliation failed",
-                        &[("code", error.code)],
-                    );
+                let periodic = tokio::select! {
+                    _ = interval.tick() => true,
+                    _ = handler.remote_role_result_wakeup.notified() => false,
+                };
+                if periodic {
+                    if let Err(error) = handler.flush_local_role_cancellations().await {
+                        log_executor_event(
+                            "Specialist cancellation reconciliation failed",
+                            &[("code", error.code)],
+                        );
+                    }
+                    if let Err(error) = handler.flush_stand_in_role_dependencies().await {
+                        log_executor_event(
+                            "Specialist prerequisite dispatch failed",
+                            &[("code", error.code)],
+                        );
+                    }
                 }
-                if let Err(error) = handler.flush_stand_in_role_dependencies().await {
-                    log_executor_event(
-                        "Specialist prerequisite dispatch failed",
-                        &[("code", error.code)],
-                    );
-                }
-                if let Err(error) = handler.flush_remote_stand_in_role_requests().await {
+                if let Err(error) = handler.flush_remote_stand_in_role_requests(periodic).await {
                     log_executor_event(
                         "Specialist dispatch reconciliation failed",
                         &[("code", error.code)],
@@ -496,12 +513,28 @@ impl RuntimeWorkRpcHandler {
         });
         let handler = self.clone();
         runtime.spawn(async move {
-            let mut interval = tokio::time::interval(poll_interval);
+            let mut interval = tokio::time::interval(issue_poll_interval);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                // Local Issue feedback runs independently so cloud outages or
+                // slow remote requests never delay local delivery.
+                if let Err(error) = handler.collect_local_stand_in_issue_events().await {
+                    log_executor_event(
+                        "Local Stand-in Issue event collection failed",
+                        &[("code", error.code)],
+                    );
+                }
+            }
+        });
+        let handler = self.clone();
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(issue_poll_interval);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
                 // Cloud outages must not delay local assignment polling or receipts.
-                if let Err(error) = handler.collect_stand_in_issue_events().await {
+                if let Err(error) = handler.collect_remote_stand_in_issue_events().await {
                     log_executor_event(
                         "Stand-in Issue event collection failed",
                         &[("code", error.code)],
@@ -555,7 +588,10 @@ impl RuntimeWorkRpcHandler {
     async fn poll_local_stand_in(&self, configs: &[Value]) -> Result<(), AppIpcError> {
         let project = configs[0]["projectId"].as_str().unwrap_or_default();
         let user = configs[0]["userId"].as_i64().unwrap_or_default();
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let participant_ids = if configs
             .iter()
             .any(crate::task_runtime::personal_stand_in::role_receives_participating_issues)
@@ -593,11 +629,16 @@ impl RuntimeWorkRpcHandler {
                         project,
                         "local",
                         participant_ids.contains(&issue.id),
+                        Some(IssueIntakeTrigger::Assignment),
                     )
                 })
                 .filter(|config| {
                     self.stand_in_issue_runs_here(config, &issue_value)
-                        && assignment_after_enable(&json!({"created_at":assignment["at"]}), config)
+                        && issue_after_enable(
+                            &json!({"created_at":assignment["at"]}),
+                            config,
+                            &issue_value,
+                        )
                 })
                 .collect();
             if eligible.is_empty() {
@@ -751,7 +792,7 @@ impl RuntimeWorkRpcHandler {
         };
         let eligible_configs: Vec<Value> = matching
             .into_iter()
-            .filter(|config| assignment_after_enable(assignment, config))
+            .filter(|config| issue_after_enable(assignment, config, issue))
             .cloned()
             .collect();
         let eligible =
@@ -857,12 +898,11 @@ impl RuntimeWorkRpcHandler {
             config["projectId"].as_str().unwrap_or_default(),
             issue["id"].as_str().unwrap_or_default()
         ));
-        let _guard = if config["manual"] == true {
+        let manual = config["manual"] == true;
+        let _guard = if manual {
             None
         } else {
-            Some(gate.lock().await)
-        };
-        if config["manual"] != true {
+            let guard = gate.lock().await;
             let store =
                 LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
             let bindings = store
@@ -878,36 +918,105 @@ impl RuntimeWorkRpcHandler {
             }) {
                 return Ok(());
             }
-        }
+            Some(guard)
+        };
         self.execute_stand_in_task(config, issue, binding).await
     }
 
-    /// Prepare an independent stand-in profile using only its own explicit model selection.
+    /// Prepare an independent stand-in profile using its model policy.
     pub(super) async fn prepare_stand_in_execution(
         &self,
         payload: Value,
         config: &Value,
     ) -> Result<Value, AppIpcError> {
-        let agent = {
-            let has_reasoning = super::creation::normalized_model_options(&config["modelOptions"])
-                .get("reasoning")
-                .is_some_and(Value::is_string);
-            (config["model"].is_object() || has_reasoning).then(|| json!({
-                "id":"stand-in", "name":"Stand-in", "runtime":config["model"]["runtime"].as_str().unwrap_or("codex"),
-                "execution_policy":{"mode":"fixed","environment_id":self.device_id},
-                "model_policy":{"mode":"user_select"}, "system_prompt":"", "additional_skills":[], "plugins":[], "mcp_servers":{}
-            }))
-        };
-        self.prepare_stand_in_execution_with_agent(payload, config, agent)
+        self.prepare_stand_in_execution_mode(payload, config, false)
             .await
+    }
+
+    pub(super) async fn prepare_stand_in_execution_mode(
+        &self,
+        payload: Value,
+        config: &Value,
+        background: bool,
+    ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_execution_from_catalog(payload, config, background, None)
+            .await
+    }
+
+    pub(super) async fn prepare_stand_in_execution_from_catalog(
+        &self,
+        payload: Value,
+        config: &Value,
+        background: bool,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        let user = config["userId"]
+            .as_i64()
+            .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let reference = config["teamRef"].as_str().ok_or_else(|| {
+            AppIpcError::new(
+                "stand_in_team_missing",
+                "Stand-in has no saved Team binding",
+            )
+        })?;
+        let mut agent = store
+            .personal_execution_team(user, reference)
+            .map_err(settings_error)?;
+        if agent["execution_policy"].is_object() || agent["model_policy"].is_object() {
+            agent = self.normalize_stand_in_agent(agent).await?;
+        } else {
+            agent["execution_policy"] = json!({"mode":"fixed","environment_id":self.device_id});
+            agent["model_policy"] = json!({"mode":"user_select"});
+        }
+        let mut resolved_config;
+        let config = if let Some(name) = config["taskModelName"].as_str() {
+            resolved_config = config.clone();
+            resolved_config["model"] = super::dispatch::boxed_rpc(|| {
+                self.resolve_assistant_task_model(
+                    user,
+                    name,
+                    config["taskModelProvider"].as_str(),
+                    agent["runtime"].as_str().unwrap_or("codex"),
+                )
+            })
+            .await?;
+            &resolved_config
+        } else {
+            config
+        };
+        super::dispatch::boxed_rpc(|| {
+            self.prepare_stand_in_agent_turn(payload, config, agent, background, native_catalog)
+        })
+        .await
     }
 
     pub(super) async fn prepare_stand_in_execution_with_agent(
         &self,
+        payload: Value,
+        config: &Value,
+        agent: Value,
+        native_catalog: Option<Value>,
+    ) -> Result<Value, AppIpcError> {
+        self.prepare_stand_in_agent_turn(payload, config, agent, false, native_catalog)
+            .await
+    }
+
+    async fn prepare_stand_in_agent_turn(
+        &self,
         mut payload: Value,
         config: &Value,
-        agent: Option<Value>,
+        agent: Value,
+        background: bool,
+        native_catalog: Option<Value>,
     ) -> Result<Value, AppIpcError> {
+        payload["runtime"] = agent["runtime"].clone();
+        if background && payload["runtime"] != "codex" {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Configure an available Codex model for the primary stand-in",
+            ));
+        }
         let mut options = config
             .get("modelOptions")
             .map(super::creation::normalized_model_options)
@@ -920,15 +1029,57 @@ impl RuntimeWorkRpcHandler {
         {
             *effort = json!(normalize_reasoning_effort_alias(effort.as_str().unwrap()));
         }
-        if let Some(agent) = agent {
-            let catalog = self.runner_catalog().await?;
-            apply_stand_in_agent(
-                &mut payload,
-                &agent,
-                &catalog,
-                &self.device_id,
-                config.get("model").filter(|model| model.is_object()),
-            )?;
+        let needs_routing = background
+            || config["model"].is_object()
+            || options.contains_key("reasoning")
+            || agent["model_policy"]["mode"] == "fixed"
+            || payload["origin"]["type"] == "project_coordinator";
+        let can_use_cloud_codex_default = config["model"].is_null()
+            && agent["model_policy"]["mode"] != "fixed"
+            && agent["runtime"].as_str().unwrap_or("codex") == "codex";
+
+        let cloud = if can_use_cloud_codex_default {
+            self.stand_in_cloud_catalog().await
+        } else {
+            None
+        };
+        let cloud_default = cloud.as_ref().and_then(|catalog| catalog.preferred_model());
+        if needs_routing || cloud_default.is_some() {
+            let mut selected = config
+                .get("model")
+                .filter(|model| model.is_object())
+                .or(cloud_default.as_ref());
+            let effective_model = if agent["model_policy"]["mode"] == "fixed" {
+                agent.pointer("/model_policy/model")
+            } else {
+                selected
+            };
+            let catalog = if effective_model
+                .is_some_and(|model| model["source"] == "cloud" && model["runtime"] == "codex")
+            {
+                let available = self.codex_app_server.binary_available().await;
+                json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
+            } else if let Some(catalog) = native_catalog {
+                catalog
+            } else {
+                self.runner_catalog().await?
+            };
+            let background_model;
+            if background && agent["model_policy"]["mode"] != "fixed" && cloud_default.is_none() {
+                background_model =
+                    super::stand_in_agent::background_stand_in_model(config, &catalog)?;
+                if selected.is_none()
+                    && self.active_backend_connection().is_some()
+                    && !super::stand_in_agent::native_codex_default_is_usable(&background_model)
+                {
+                    return Err(AppIpcError::new(
+                        "model_unavailable",
+                        "Configure an available Codex model for the primary stand-in",
+                    ));
+                }
+                selected = Some(&background_model);
+            }
+            apply_stand_in_agent(&mut payload, &agent, &catalog, &self.device_id, selected)?;
             if let Some(effort) = options.get("reasoning").and_then(Value::as_str) {
                 let selected = &payload["runnerRouting"]["model"];
                 let model = catalog["models"].as_array().and_then(|models| {
@@ -958,18 +1109,16 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
             }
-            self.materialize_runner_cloud_models(&mut payload).await?;
+            self.materialize_runner_cloud_models_from(&mut payload, cloud.as_ref())
+                .await?;
         } else {
-            let mut request = ExecutionRequest {
-                prompt: payload["message"].clone(),
-                bot: json!([{"name":"Stand-in","shell_type":"Codex"}]),
-                new_session: true,
-                ..Default::default()
-            };
-            request
-                .extra
-                .insert("origin".into(), payload["origin"].clone());
-            payload["executionRequest"] = json!(request);
+            super::stand_in_agent::copy_stand_in_team(&mut payload, &agent)?;
+            crate::task_runtime::runner_routing::resolve_pending(
+                &mut payload,
+                None,
+                &self.device_id,
+            )
+            .map_err(settings_error)?;
         }
         if !options.is_empty() {
             let target = payload
@@ -992,33 +1141,49 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in execution request"))?;
         super::creation::apply_creation_options(&mut request, &payload)?;
         payload["executionRequest"] = json!(request);
-        // Stand-ins and direct Wework profiles do not execute as Backend Teams.
-        payload["executionRequest"]["team_id"] = json!(0);
+        payload["executionRequest"]["team_ref"] = agent["id"].clone();
+        if let Some(mode) = agent["collaboration_model"].as_str() {
+            payload["executionRequest"]["collaboration_model"] = json!(mode);
+        }
         payload["executionRequest"]["user_id"] = config["userId"].clone();
         if matches!(
             payload["origin"]["type"].as_str(),
             Some("connection_work" | "dingtalk_work" | "stand_in_schedule")
+        ) || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+            &payload["origin"],
         ) {
             if let Some(user) = config["userId"].as_i64() {
+                let (identity, _) =
+                    super::stand_in_task_results::automatic_result_target(user, &payload["origin"]);
+                let target = self.store.identity_conversation_target(&identity);
+                let pending = self.local_task_link(&target).is_none();
                 payload["executionRequest"]["standInReportTo"] = json!({
-                    "userId":user,"taskId":super::stand_in_conversations::conversation_task_id(user,None)
+                    "userId":user,"taskId":if pending { identity } else { target },
+                    "resolveIdentityConversation":pending
                 });
             }
         }
-        if config["handlingPolicy"]["askBeforeAct"] == true {
-            if payload["runtime"] == "claude_code" {
-                return Err(AppIpcError::new(
-                    "confirmation_runtime_unsupported",
-                    "Choose Codex for execution-before-confirmation controls",
-                ));
-            }
+        if config["handlingPolicy"]["askBeforeAct"] == true
+            && payload["runtime"] != "claude_code"
+            && payload["origin"]["type"] != "issue_dispatch"
+            && !super::super::util::private_stand_in_chat(&payload["origin"])
+        {
             payload["executionRequest"]["runtime_permission_profile"] = json!(":read-only");
+        }
+        if let Some(existing) = runtime_task_id(&payload)
+            .and_then(|task_id| self.local_task_link(&task_id))
+            .filter(|link| !link.workspace_path.trim().is_empty())
+        {
+            // Established conversations and tasks keep their original workspace even after
+            // the assistant's configured project changes or becomes unavailable.
+            restore_existing_task_workspace(&mut payload, &existing);
+            return Ok(payload);
         }
         if config
             .get("workspace")
             .is_some_and(|workspace| !workspace.is_null())
         {
-            apply_stand_in_workspace(&mut payload, config)?;
+            apply_stand_in_workspace_async(&mut payload, config).await?;
             return Ok(payload);
         }
         payload["executionRequest"]["standaloneChatWorkspace"] = json!(true);
@@ -1027,16 +1192,35 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn assignment_after_enable(assignment: &Value, config: &Value) -> bool {
+    event_after_enable(
+        &assignment["created_at"],
+        &config["enabledAfter"],
+        config["projectStore"] == "cloud",
+    )
+}
+
+pub(super) fn issue_after_enable(event: &Value, config: &Value, issue: &Value) -> bool {
+    match config["issueScopeTags"].as_array() {
+        Some(scopes) => scopes.iter().any(|scope| {
+            super::personal_stand_in::issue_tags_match(scope, issue)
+                && event_after_enable(
+                    &event["created_at"],
+                    &scope["enabledAfter"],
+                    config["projectStore"] == "cloud",
+                )
+        }),
+        None => assignment_after_enable(event, config),
+    }
+}
+
+fn event_after_enable(event: &Value, boundary: &Value, cloud: bool) -> bool {
     let parse = |value: &Value| {
         value
             .as_str()
             .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
     };
-    match (
-        parse(&assignment["created_at"]),
-        parse(&config["enabledAfter"]),
-    ) {
-        (Some(assigned), Some(enabled)) if config["projectStore"] == "cloud" => {
+    match (parse(event), parse(boundary)) {
+        (Some(assigned), Some(enabled)) if cloud => {
             // MySQL assignment records have second precision; compare the same precision.
             assigned.timestamp() >= enabled.timestamp()
         }

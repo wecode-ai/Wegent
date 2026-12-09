@@ -19,15 +19,20 @@ pub mod connection_events;
 pub mod connector;
 pub mod dispatch;
 mod execution;
+pub use execution::is_runtime_read_method;
 mod openai;
+pub mod pipeline;
 mod status;
 pub mod workday_calendar;
 
 pub use execution::{
-    AgentKind, ExecutionRequest, KnowledgeBaseScope, StandInCommandApproval, StandInPermissionMode,
-    StandInTaskPermissions, FULL_KB_TOOL_ACCESS_MODE,
+    project_group_task_labels, AgentKind, ExecutionRequest, KnowledgeBaseScope,
+    StandInChannelTaskPolicy, StandInChannelTaskRestriction, StandInCommandApproval,
+    StandInPermissionMode, StandInTaskPermissions, FULL_KB_TOOL_ACCESS_MODE,
 };
-pub use openai::{OpenAIResponsesRequest, ProtocolError, LEGACY_SESSION_FALLBACK};
+pub use openai::{
+    map_request_model, OpenAIResponsesRequest, ProtocolError, LEGACY_SESSION_FALLBACK,
+};
 pub use status::TaskStatus;
 
 pub const CODEX_FILES_MENTIONED_HEADER: &str = "# Files mentioned by the user:";

@@ -35,13 +35,40 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
 
 impl RuntimeWorkStore {
     pub(in crate::runtime_work) fn issue_conversation(&self, identity: &str) -> Option<String> {
+        self.read_issue_conversations(|bindings| bindings.get(identity).cloned())
+            .flatten()
+    }
+
+    pub(in crate::runtime_work) fn read_issue_conversations<T>(
+        &self,
+        read: impl FnOnce(&HashMap<String, String>) -> T,
+    ) -> Option<T> {
         self.refresh_index_from_disk_if_changed();
-        self.index
-            .lock()
-            .ok()?
-            .issue_conversations
-            .get(identity)
-            .cloned()
+        Some(read(&self.index.lock().ok()?.issue_conversations))
+    }
+
+    pub(in crate::runtime_work) fn read_task_with_conversation_bindings<T>(
+        &self,
+        task: &str,
+        read: impl FnOnce(&RuntimeTaskLink, &HashMap<String, String>, Option<&str>) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        self.read_loaded_task_with_conversation_bindings(task, read)
+    }
+
+    pub(in crate::runtime_work) fn read_loaded_task_with_conversation_bindings<T>(
+        &self,
+        task: &str,
+        read: impl FnOnce(&RuntimeTaskLink, &HashMap<String, String>, Option<&str>) -> T,
+    ) -> Option<T> {
+        let index = self.index.lock().ok()?;
+        index.tasks.get(task).map(|link| {
+            let identity = index
+                .identity_conversation_instances
+                .get(task)
+                .map(String::as_str);
+            read(link, &index.issue_conversations, identity)
+        })
     }
 
     /// Return None when an old deletion has no recoverable wakeup history.
@@ -71,7 +98,7 @@ impl RuntimeWorkStore {
                 Err(io::Error::other("Issue conversation is already bound"))
             };
         }
-        self.change_issue_index(|index| {
+        self.change_index(|index| {
             if let Some(existing) = index.issue_conversations.get(identity) {
                 return if existing == task {
                     Ok(false)
@@ -91,7 +118,7 @@ impl RuntimeWorkStore {
         &self,
         task: &str,
     ) -> io::Result<()> {
-        self.change_issue_index(|index| {
+        self.change_index(|index| {
             if index.tasks.contains_key(task) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -107,15 +134,15 @@ impl RuntimeWorkStore {
         })
     }
 
-    pub(super) fn change_issue_index(
+    pub(super) fn change_index(
         &self,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
-        self.refresh_index_from_disk_if_changed();
         let _guard = self
             .write_lock
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        self.refresh_index_with_write_lock(true);
         let mut current = self
             .index
             .lock()
@@ -124,8 +151,8 @@ impl RuntimeWorkStore {
         if !change(&mut next)? {
             return Ok(());
         }
-        let payload = serialize_index(&next)?;
-        atomic_write_file(&self.index_path, &payload)?;
+        let payload = serialize_index(&mut next)?;
+        self.write_index_payload(&payload)?;
         *current = next;
         drop(current);
         *self

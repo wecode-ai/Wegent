@@ -249,6 +249,52 @@ const payload = {
 }
 
 describe('RequestUserInputCard', () => {
+  test.each([
+    ['mcp__probe__environment', {}, 'mcp__probe__environment'],
+    [
+      'Bash',
+      { command: 'cat "$HOME/path"', description: 'Read a file', timeout: 1000 },
+      'Bash\ncat "$HOME/path"\ndescription: Read a file\ntimeout: 1000',
+    ],
+  ] as const)(
+    'presents %s approval once and submits its original decision',
+    async (toolName, toolArguments, expected) => {
+      const onSubmit = vi.fn()
+      render(
+        <RequestUserInputCard
+          compact
+          payload={{
+            kind: 'request_user_input',
+            requestId: 'probe',
+            interactionKind: 'mcp_form',
+            toolName,
+            toolArguments,
+            questions: [
+              {
+                id: '__mcp_approval',
+                header: toolName,
+                question: toolName + '\n' + JSON.stringify(toolArguments),
+                options: [{ label: 'Allow' }, { label: 'Decline' }],
+              },
+            ],
+          }}
+          onSubmit={onSubmit}
+        />
+      )
+      expect(screen.getByTestId('request-user-input-question-__mcp_approval').textContent).toBe(
+        expected
+      )
+      expect(screen.getAllByText(toolName, { exact: false })).toHaveLength(1)
+      expect(screen.getByRole('button', { name: /仅允许一次/ })).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: /拒绝本次工具调用/ }))
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          answers: { __mcp_approval: { answers: ['Decline'] } },
+        })
+      )
+    }
+  )
+
   test('localizes Codex approvals while submitting protocol decision values', async () => {
     const user = userEvent.setup()
     const onSubmit = vi.fn()
@@ -929,5 +975,30 @@ test('preserves a typed draft when another question arrives and submits both ans
         answers: { first: { answers: ['Draft answer'] }, second: { answers: ['Default answer'] } },
       })
     )
+  )
+})
+
+test('disables option buttons and custom input when rendered without onSubmit', () => {
+  const payload: RequestUserInputPayload = {
+    kind: 'request_user_input',
+    interactionKind: 'mcp_form',
+    requestId: 0,
+    itemId: 'mcp_server_elicitation',
+    questions: [
+      {
+        id: '__mcp_approval',
+        question: 'Confirm sending message',
+        options: [{ label: 'Allow' }, { label: 'Decline' }],
+        is_other: true,
+      },
+    ],
+  }
+  render(<RequestUserInputCard payload={payload} />)
+  expect(screen.getByTestId('request-user-input-option-__mcp_approval-0')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-option-__mcp_approval-1')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-submit-button')).toBeDisabled()
+  expect(screen.getByTestId('request-user-input-custom-__mcp_approval')).toHaveAttribute(
+    'contenteditable',
+    'false'
   )
 })

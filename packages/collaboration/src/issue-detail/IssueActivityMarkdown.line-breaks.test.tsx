@@ -20,6 +20,19 @@ vi.mock('../markdown/remarkMathDelimiters', async importOriginal => {
   }
 })
 
+vi.mock('../markdown/remarkPlainProse', async importOriginal => {
+  const actual = await importOriginal<typeof import('../markdown/remarkPlainProse')>()
+  return {
+    ...actual,
+    remarkPlainProse: function (this: Processor) {
+      actual.remarkPlainProse.call(this)
+      return (_tree: unknown, file: { value: unknown }) => {
+        parses.push(String(file.value))
+      }
+    },
+  }
+})
+
 let root: Root
 let container: HTMLDivElement
 beforeEach(() => {
@@ -41,6 +54,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   document.documentElement.removeAttribute('data-theme')
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -76,6 +90,28 @@ it.each([
   expect(element).not.toBeNull()
   expect(element.querySelectorAll('br')).toHaveLength(breaks)
   if (content.includes('\n\n')) expect(container.querySelectorAll('p')).toHaveLength(2)
+})
+
+it('keeps streamed list rows mounted when inline Markdown arrives', async () => {
+  const render = (content: string, sourceLineAnchors = false) =>
+    act(async () =>
+      root.render(
+        <AssistantMarkdown content={content} isStreaming sourceLineAnchors={sourceLineAnchors} />
+      )
+    )
+
+  await render('- First item\n\n- Second item')
+  const [first, second] = container.querySelectorAll('li')
+  expect(first.querySelector('p')?.textContent).toBe('First item')
+  expect(second.querySelector('p')?.textContent).toBe('Second item')
+
+  await render('- First item\n\n- Second item **continued**')
+  expect(container.querySelectorAll('li')[0]).toBe(first)
+  expect(container.querySelectorAll('li')[1]).toBe(second)
+  expect(second.querySelector('strong')?.textContent).toBe('continued')
+
+  await render('- First item\n\n- Second item', true)
+  expect(container.querySelector('li')?.getAttribute('data-source-line')).toBe('1')
 })
 
 it('preserves code lines without adding HTML breaks inside code blocks', async () => {
@@ -183,6 +219,60 @@ it('does not remeasure a single visible Markdown chunk when its stream ends', as
   expect(container.querySelector('[data-markdown-window-chunk]')).toBe(chunk)
   expect(chunk.textContent).toContain('Second paragraph.')
   expect(measure).not.toHaveBeenCalled()
+})
+
+it('coalesces streamed Markdown appends with a desktop flush interval', async () => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  })
+  const services = {
+    ...browserMarkdownServices,
+    windowMarkdown: true,
+    streamingTextFlushIntervalMs: 125,
+  }
+  const render = (content: string, isStreaming = true) =>
+    act(async () =>
+      root.render(
+        <MarkdownServicesProvider value={services}>
+          <AssistantMarkdown
+            content={content}
+            isStreaming={isStreaming}
+            renderVisualization={() => null}
+          />
+        </MarkdownServicesProvider>
+      )
+    )
+  const advance = (milliseconds: number) =>
+    act(async () => vi.advanceTimersByTimeAsync(milliseconds))
+
+  await render('')
+  await render('First text')
+  expect(container.textContent).toBe('First text')
+  const initialParseCount = parses.length
+
+  await advance(100)
+  await render('First text with')
+  await advance(100)
+  await render('First text with two deltas')
+  expect(container.textContent).toBe('First text')
+  expect(parses).toHaveLength(initialParseCount)
+
+  await advance(50)
+  expect(container.textContent).toBe('First text with two deltas')
+  expect(parses.slice(initialParseCount)).toEqual(['First text with two deltas'])
+
+  await render('First text with two deltas and a pending tail')
+  await render('Rewritten text')
+  expect(container.textContent).toBe('Rewritten text')
+  const paragraph = container.querySelector('p')
+
+  await render('Rewritten text with a pending tail')
+  expect(container.textContent).toBe('Rewritten text')
+  await render('Rewritten text with the final tail', false)
+  expect(container.textContent).toBe('Rewritten text with the final tail')
+  expect(container.querySelector('p')).toBe(paragraph)
+  await advance(250)
+  expect(container.textContent).toBe('Rewritten text with the final tail')
 })
 
 it('renders tables and following paragraphs in completed desktop Markdown', async () => {

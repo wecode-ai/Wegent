@@ -1,6 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { useDocumentTheme } from "../theme";
-import { MarkdownServicesProvider, useMarkdownServices } from "../markdown";
+import {
+  MarkdownServicesProvider,
+  useMarkdownServices,
+  type MarkdownServices,
+} from "../markdown";
 import type { SharedWorkspaceAttachmentsApi } from "../ports/SharedWorkspaceApi";
 import { createIssueResources } from "./issueResources";
 import { IssueResourcesContext } from "./issueResourcesContext";
@@ -13,11 +17,13 @@ export function IssueMarkdownProvider({
   projectId,
   children,
   onOpenAttachment,
+  copyText,
 }: {
   attachments?: SharedWorkspaceAttachmentsApi;
   issueId?: string;
   projectId?: string;
   children: ReactNode;
+  copyText?: MarkdownServices["copyText"];
   onOpenAttachment?(attachment: CollaborationAttachment): void | Promise<void>;
 }) {
   const theme = useDocumentTheme();
@@ -35,6 +41,7 @@ export function IssueMarkdownProvider({
   const services = useMemo(
     () => ({
       ...inherited,
+      copyText: copyText ?? inherited.copyText,
       theme,
       fetchAttachmentBlob: attachments
         ? (id: number) => attachments.read(String(id))
@@ -48,7 +55,7 @@ export function IssueMarkdownProvider({
           }
         : inherited.readMarkdownImage,
     }),
-    [attachments, inherited, resources, theme],
+    [attachments, copyText, inherited, resources, theme],
   );
   return (
     <MarkdownServicesProvider value={services}>

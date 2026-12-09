@@ -9,6 +9,7 @@
 - `wework.app`
 - `wework.plugins.action`
 - `wework.task.status`
+- `wework.composer.prediction` — 工作台按贡献顺序选择一个回复预测模块。窗口实例负责后台任务，编辑器实例发布当前建议；停用后两类实例都释放订阅。
 - `wework.conversation.summary`
 - `wework.home`
 - `wework.board.card.status`
@@ -67,12 +68,17 @@ desktop capability 调用这些能力。
 `ctx.wework.localization.translate({ en: '...', 'zh-CN': '...' })` 本地化；
 `getLocale()` 可用于确实需要语言代码的格式化逻辑。
 
-`wework.conversation.summary` 是环境面板下半区的候选贡献列表。工作区目录和执行器
-由宿主固定渲染；多个独立插件可以声明带通用 `when` 条件的下半区视图，宿主只渲染
-第一个匹配项。扩展点本身只提供通用上下文、命令执行、资源打开和按 ID 获取宿主
-服务的能力；Git、输出内容等业务数据由宿主服务提供，不属于扩展点协议。贡献应通过
-`requiredHostServices` 声明实际使用的宿主服务，使宿主只在该贡献匹配当前
-`when` 上下文时启动对应的数据加载和刷新。
+`wework.conversation.summary` 是环境面板下半区的贡献列表。工作区目录和执行器
+由宿主固定渲染。未声明 `presentation` 的贡献仍是候选视图，宿主只渲染首个匹配项；
+声明 `presentation: 'section'` 的贡献不参与候选竞争，而是在选中视图之后按贡献顺序
+追加所有匹配分区，没有候选视图时也可显示分区。两类贡献都遵循通用 `when` 条件，
+因此 Git 操作与输出内容、来源可以共存，不需要相互导入插件组件。
+追加分区加载或渲染失败时，只在该分区显示重试入口，不影响其他摘要贡献。
+
+扩展点本身只提供通用上下文、命令执行、资源打开和按 ID 获取宿主服务的能力；
+Git、输出内容等业务数据由独立宿主服务提供，不属于扩展点协议。候选视图和追加分区
+都应通过 `requiredHostServices` 声明实际使用的服务，使宿主只在该贡献匹配当前
+`when` 上下文时启动对应的数据加载和刷新；输出分区不要求工作区是 Git 仓库。
 
 “Wework 插件开发”Skill 携带的可安装示例位于
 [`../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo`](../plugin-developer/codex-plugin/skills/develop-wework-plugin/assets/ui-extension-demo)，

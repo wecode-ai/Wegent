@@ -146,6 +146,23 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DemoComposerPrediction({ scope, address, blocked, publish }) {
+      if (scope !== 'composer' || !address || blocked) return null
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'dsh-extension-demo-prediction',
+          onClick: () =>
+            publish({
+              prediction: { text: 'Continue the current task', onAccept: () => publish(null) },
+              pending: null,
+            }),
+        },
+        'Preview a reply suggestion'
+      )
+    }
+
     function DemoWorkspaceToolbarAction() {
       return createElement(
         'button',
@@ -351,6 +368,11 @@ window.__ModuleLoader__.load({
           order: 90,
         },
         component: DemoComposerAction,
+      },
+      {
+        slot: 'wework.composer.prediction',
+        descriptor: { id: 'dsh-extension-demo.prediction', order: 90 },
+        component: DemoComposerPrediction,
       },
       {
         slot: 'wework.workspace.toolbar.action',

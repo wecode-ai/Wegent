@@ -79,6 +79,8 @@ Composer 上下文行使用 `ComposerContextButton`，选值时使用 `SelectFie
 
 `DialogSurface` 组合 SDK Dialog 或 AlertDialog，业务方控制关闭和提交中的取消限制。自定义页面遮罩可使用默认的原位布局；需要浏览器顶层的内容使用 `inline={false}`。嵌入步骤使用 `InlinePanel` 管理 Escape 层级和焦点恢复，父弹层持有模态隔离。
 
+浮动抽屉通过 `DialogSurface` 的 `onOutsidePress` 处理遮罩点击，并沿用未保存确认和提交中的关闭限制。嵌入抽屉的页面由外层管理模态交互。
+
 一个弹层只保留一个焦点和关闭所有者。使用 SDK 浮层之后，删除旧的 Escape、Tab 循环、背景隔离、窗口滚动及定位监听。专业编辑器的文本编辑行为继续由其编辑器管理；编辑器外的按钮和选择控件使用项目组件库。
 
 ## 覆盖与验证

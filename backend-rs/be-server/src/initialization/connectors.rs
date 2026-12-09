@@ -4,6 +4,7 @@ use anyhow::Result;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlService, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_connector_apps::mcp_endpoint_key;
 
 #[derive(Deserialize)]
 struct Definition {
@@ -101,14 +102,9 @@ async fn seed(tx: &mut impl MysqlTransaction, definitions: &[Definition]) -> Mys
                 (),
             )
             .await?;
-        let normalized = definition.mcp_url.trim_end_matches('/').to_lowercase();
+        let normalized = mcp_endpoint_key(&definition.mcp_url);
         if endpoints.iter().any(|row| {
-            row.payload.0["spec"]["mcpUrl"]
-                .as_str()
-                .unwrap_or("")
-                .trim_end_matches('/')
-                .to_lowercase()
-                == normalized
+            mcp_endpoint_key(row.payload.0["spec"]["mcpUrl"].as_str().unwrap_or("")) == normalized
         }) {
             continue;
         }

@@ -28,22 +28,31 @@ pub(super) fn is_backend_task(request: &ExecutionRequest) -> bool {
     request.task_id.trim().parse::<i64>().is_ok_and(|id| id > 0)
 }
 
+pub(super) fn effective_local_task_id(request: &ExecutionRequest) -> &str {
+    request
+        .extra
+        .get("runtimeLocalTaskId")
+        .or_else(|| request.extra.get("runtime_local_task_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| request.task_id.trim())
+}
+
 pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    env.extend(crate::plugin_account_auth::broker::environment());
+    if request.project_group_execution() {
+        env.insert("WEGENT_PLUGIN_AUTH_MODE".into(), "project".into());
+    } else {
+        env.extend(crate::plugin_account_auth::broker::environment());
+    }
     if is_backend_task(request) {
         env.insert(
             "WEGENT_BACKEND_TASK_ID".to_owned(),
             request.task_id.trim().to_owned(),
         );
     }
-    let task_id = request
-        .extra
-        .get("runtimeLocalTaskId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| request.task_id.trim());
+    let task_id = effective_local_task_id(request);
 
     if let Ok(executable) = std::env::current_exe() {
         env.insert(
@@ -74,6 +83,15 @@ pub(super) fn task_identity_env(request: &ExecutionRequest) -> BTreeMap<String, 
     if let Some(title) = runtime_task_title(request) {
         env.insert("WEWORK_PARENT_TITLE".to_owned(), title);
     }
+    let member_request;
+    let request = if request.resolved_agent_kind() == crate::protocol::AgentKind::ClaudeCode
+        && crate::task_runtime::mcp::native_project_manager(request).unwrap_or(true)
+    {
+        member_request = super::manager_tools::shell_request(request);
+        &member_request
+    } else {
+        request
+    };
     if let Some(auth_token) = non_empty(request.auth_token.as_deref()) {
         env.insert("AUTH_TOKEN".to_owned(), auth_token.to_owned());
     }

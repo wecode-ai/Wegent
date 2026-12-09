@@ -11,7 +11,11 @@ import {
 import {
   activateLinuxMainWindow,
   clickLinuxPointer,
+  inspectLinuxPointer,
   moveLinuxWindowPointer,
+  moveWindowsWindowPointer,
+  pressLinuxPointer,
+  releaseLinuxPointer,
 } from '../modules/native-download-dialogs.mjs'
 import { withProjectRenderer } from '../modules/project-create-test-utils.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
@@ -112,18 +116,26 @@ async function verifySearchOverlay(
   { control, bridgeCall, address, resultDir, command, read },
   inspectDialog
 ) {
-  // X11 owns the physical cursor while CDP injects independent mouse positions.
-  // Keep the Linux search interaction on one input path, including the guest.
+  // Keep pointer motion and clicks on the same native input path as the
+  // compositor when moving between the host and its embedded guest.
   const linuxWindow = process.platform === 'linux' ? await activateLinuxMainWindow(control) : null
-  const movePointer = point =>
-    linuxWindow
-      ? moveLinuxWindowPointer(linuxWindow, point)
-      : command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
-  const pressAndRelease = point => (linuxWindow ? clickLinuxPointer() : clickPoint(command, point))
+  const onWindows = process.platform === 'win32'
+  if (onWindows) await control.command('focusMainWindow', 'body')
+  const movePointer = point => {
+    if (linuxWindow) return moveLinuxWindowPointer(linuxWindow, point)
+    if (onWindows) return moveWindowsWindowPointer(control, point)
+    return command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  }
+  const pressAndRelease = point => {
+    if (linuxWindow) return clickLinuxPointer()
+    if (onWindows) return moveWindowsWindowPointer(control, point, true)
+    return clickPoint(command, point)
+  }
   const click = async point => {
     if (linuxWindow) return moveLinuxWindowPointer(linuxWindow, point, 1)
+    if (onWindows) return moveWindowsWindowPointer(control, point, true)
     await movePointer(point)
-    await pressAndRelease(point)
+    await clickPoint(command, point)
   }
   const pagePath = join(resultDir, 'search-overlay-page.html')
   await writeFile(
@@ -165,13 +177,143 @@ async function verifySearchOverlay(
       const rect = button.getBoundingClientRect()
       return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
     })()`)
-  await click(trigger)
-  await waitForValue(
-    () => read(`document.activeElement === document.querySelector(${JSON.stringify(searchInput)})`),
-    focused => focused,
-    'Opening search must focus its input',
-    5_000
-  )
+  // Chromium can still route pointer input to a guest after the host trigger is visible.
+  // Observe trusted motion on the search trigger before sending the only click.
+  let pointerSnapshot
+  try {
+    await read(`(() => {
+      const abort = new AbortController()
+      const observation = { abort, event: null, clicks: {}, trigger: document.querySelector('[data-testid="runtime-search-button"]') }
+      window.__weworkSearchTriggerMotion = observation
+      document.addEventListener('pointermove', event => {
+        observation.event = {
+          sequence: (observation.event?.sequence ?? 0) + 1,
+          x: event.clientX, y: event.clientY, trusted: event.isTrusted,
+          onTrigger: event.target instanceof Element && Boolean(event.target.closest('[data-testid="runtime-search-button"]'))
+        }
+      }, { capture: true, signal: abort.signal })
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click']) {
+        window.addEventListener(type, event => {
+          const target = event.target instanceof Element ? event.target : null
+          observation.clicks[type] = {
+            x: event.clientX, y: event.clientY, trusted: event.isTrusted,
+            target: target?.closest('[data-testid]')?.getAttribute('data-testid') ?? target?.localName,
+            count: (observation.clicks[type]?.count ?? 0) + 1,
+            buttons: event.buttons, button: event.button, prevented: event.defaultPrevented,
+            triggerConnected: observation.trigger?.isConnected,
+            sameTrigger: target?.closest('[data-testid="runtime-search-button"]') === observation.trigger
+          }
+        }, { capture: true, signal: abort.signal })
+      }
+      return true
+    })()`)
+    let offset = 1
+    let point = null
+    let after = 0
+    const reachedTrigger = ({ point, after, event }) =>
+      point &&
+      event?.sequence > after &&
+      event.trusted &&
+      event.onTrigger &&
+      event.x === point.x &&
+      event.y === point.y
+    const ready = await waitForValue(
+      async () => {
+        // The previous move may complete after the first read; check it before probing again.
+        const event = await read('window.__weworkSearchTriggerMotion.event')
+        if (reachedTrigger({ point, after, event })) return { point, after, event }
+        after = event?.sequence ?? 0
+        point = { x: Math.round(trigger.x) + offset, y: Math.round(trigger.y) }
+        offset = -offset
+        await movePointer(point)
+        return { point, after, event: await read('window.__weworkSearchTriggerMotion.event') }
+      },
+      reachedTrigger,
+      'Native pointer movement must reach the search trigger',
+      5_000
+    )
+    console.info('[embedded-browser] search trigger pointer ready', JSON.stringify(ready))
+    // Wait for the trusted host press before sending the release; keep the
+    // original native acknowledgement deadline and release-error diagnostics.
+    if (linuxWindow) {
+      let pressError
+      try {
+        await pressLinuxPointer()
+        await waitForValue(
+          () => read('window.__weworkSearchTriggerMotion.clicks.pointerdown ?? null'),
+          event =>
+            event?.trusted &&
+            event.target === 'runtime-search-button' &&
+            event.x === ready.point.x &&
+            event.y === ready.point.y,
+          'The native press must reach the search trigger before release',
+          1_000
+        )
+      } catch (error) {
+        pressError = error
+        throw error
+      } finally {
+        await releaseLinuxPointer().catch(error => {
+          if (!pressError) throw error
+          console.info('[search-trigger-native-input]', { releaseError: String(error) })
+        })
+      }
+      pointerSnapshot = inspectLinuxPointer(linuxWindow).catch(error => ({ error: String(error) }))
+    } else {
+      await pressAndRelease(ready.point)
+    }
+    if (linuxWindow)
+      await waitForValue(
+        () => read('window.__weworkSearchTriggerMotion.clicks.pointerup ?? null'),
+        release => release?.trusted && release.target === 'runtime-search-button',
+        'Native pointer release must reach the search trigger',
+        5_000
+      )
+    await waitForValue(
+      () =>
+        read(`(() => {
+          const input = document.querySelector(${JSON.stringify(searchInput)})
+          const active = document.activeElement
+          return { open: Boolean(input), focused: Boolean(input && input === active),
+            active: active?.dataset.testid || active?.localName,
+            pointer: window.__weworkSearchTriggerMotion.clicks }
+        })()`),
+      state => state.focused,
+      'Opening search must focus its input',
+      5_000
+    )
+  } finally {
+    try {
+      const dom = await read(`(() => {
+        const observation = window.__weworkSearchTriggerMotion
+        const button = document.querySelector('[data-testid="runtime-search-button"]')
+        const input = document.querySelector('[data-testid="workbench-search-input"]')
+        const point = observation?.event
+        const hit = point && document.elementFromPoint(point.x, point.y)
+        const style = button && getComputedStyle(button)
+        return { event: observation?.event, clicks: observation?.clicks,
+          focused: document.hasFocus(), active: document.activeElement?.getAttribute('data-testid') || document.activeElement?.localName,
+          searchPresent: Boolean(input), searchFocused: Boolean(input && input === document.activeElement),
+          triggerChanged: Boolean(observation && button !== observation.trigger), triggerConnected: observation?.trigger?.isConnected,
+          hit: hit && (hit.dataset.testid || hit.localName), hitOnTrigger: Boolean(hit?.closest('[data-testid="runtime-search-button"]')),
+          trigger: button && { disabled: button.disabled, appRegion: style.webkitAppRegion,
+            pointerEvents: style.pointerEvents, bounds: button.getBoundingClientRect().toJSON() } }
+      })()`)
+      const snapshot = { dom, native: (await pointerSnapshot) ?? null }
+      await writeFile(
+        join(resultDir, 'search-trigger-native-input.json'),
+        JSON.stringify(snapshot, null, 2)
+      )
+      console.info('[search-trigger-native-input]', JSON.stringify(snapshot))
+    } catch (error) {
+      console.info('[search-trigger-native-input]', { captureError: String(error) })
+    }
+    await read(`(() => {
+      window.__weworkSearchTriggerMotion?.abort.abort()
+      delete window.__weworkSearchTriggerMotion
+      return true
+    })()`)
+  }
   const focus = await inspectDialog?.()
   const overlap = await read(`(() => {
       const close = document.querySelector(${JSON.stringify(searchCloseButton)}).getBoundingClientRect()
@@ -245,24 +387,36 @@ async function verifySearchOverlay(
     'The restored guest must own the former close-button hit target',
     5_000
   )
-  // Chromium can route the first motion to the host after the DOM hit target
-  // has recovered. Probe with distinct positions until the guest receives motion.
+  // Move from the former close button into the restored surface, then back
+  // to verify native input at the exact point where the dialog intercepted it.
+  const moveInGuest = async (point, previousMoves) => {
+    // Chromium can route the first motion after the DOM hit target recovers to the
+    // host, and it reports no motion when the pointer does not move. Nudge across
+    // the restored boundary until the guest observes motion, then settle on the
+    // exact point so the native click lands where the dialog intercepted it.
+    let offset = 1
+    const primed = await waitForValue(
+      async () => {
+        await movePointer({ x: point.x + offset, y: point.y })
+        offset = 3 - offset
+        return readGuestInput()
+      },
+      state => state.moves > previousMoves,
+      `Native pointer movement near ${point.x},${point.y} must reach the restored guest`,
+      5_000
+    )
+    await movePointer(point)
+    return waitForValue(
+      readGuestInput,
+      state => state.moves > primed.moves,
+      `Native pointer movement at ${point.x},${point.y} must reach the restored guest`,
+      5_000
+    )
+  }
   const beforeMove = await readGuestInput()
-  let offset = 1
-  const {
-    point: clickTarget,
-    input: { moves: readyMoves, ...readyInput },
-  } = await waitForValue(
-    async () => {
-      const point = { x: overlap.close.x + offset, y: overlap.close.y }
-      offset = 3 - offset
-      await movePointer(point)
-      return { point, input: await readGuestInput() }
-    },
-    state => state.input.moves > beforeMove.moves,
-    'Native pointer movement must reach the restored guest',
-    5_000
-  )
+  const approached = await moveInGuest(overlap.sample, beforeMove.moves)
+  const clickTarget = overlap.close
+  const { moves: readyMoves, ...readyInput } = await moveInGuest(clickTarget, approached.moves)
   assert.deepEqual(readyInput, closedInput, 'Moving into the guest must not click it')
   await pressAndRelease(clickTarget)
   const pageClicked = await bridgeCall({

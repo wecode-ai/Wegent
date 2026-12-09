@@ -322,20 +322,52 @@ impl RuntimeWorkRpcHandler {
                 (true, Some("owner")) => "owner",
                 (true, Some("participant")) => "participant",
                 (true, Some("accountAutomation" | "authenticatedAccount" | "accountCandidate")) => {
-                    let matches = store
-                        .training_reply_matches(
-                            user,
-                            role,
-                            source,
-                            ObservedReply {
-                                native_id: id,
-                                at,
-                                quoted: item["quotedMessageId"].as_str().unwrap_or_default(),
-                                text: content,
-                                thread: item["conversationId"].as_str(),
-                            },
-                        )
-                        .map_err(settings_error)?;
+                    let quoted = item["quotedMessageId"].as_str().unwrap_or_default();
+                    let thread = item["conversationId"].as_str().unwrap_or_default();
+                    let matches_reply = || {
+                        store
+                            .training_reply_matches(
+                                user,
+                                role,
+                                source,
+                                ObservedReply {
+                                    native_id: id,
+                                    at,
+                                    quoted,
+                                    text: content,
+                                    thread: Some(thread),
+                                },
+                            )
+                            .map_err(settings_error)
+                    };
+                    let mut matches = matches_reply()?;
+                    if !matches
+                        && source["providerId"] == DINGTALK_PROVIDER
+                        && item["author"] == "accountAutomation"
+                    {
+                        let pending = store
+                            .pending_dingtalk_reply_tasks(user, role, source, quoted)
+                            .map_err(settings_error)?;
+                        for (key, task) in pending {
+                            let profile = source["profile"].as_str().ok_or_else(invalid)?;
+                            let status =
+                                crate::runtime_work::dingtalk::reply_send_status(profile, &task)
+                                    .await?;
+                            if !crate::runtime_work::dingtalk::status_matches_reply(
+                                &status, thread, id,
+                            ) {
+                                continue;
+                            }
+                            if authorize()? != (grant.clone(), device.clone()) {
+                                return Err(denied());
+                            }
+                            store
+                                .bind_dingtalk_training_reply(&key, &task, id)
+                                .map_err(settings_error)?;
+                            matches = matches_reply()?;
+                            break;
+                        }
+                    }
                     if matches {
                         "assistant"
                     } else {

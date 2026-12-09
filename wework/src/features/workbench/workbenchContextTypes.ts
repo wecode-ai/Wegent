@@ -102,8 +102,25 @@ export type RefreshWorkLists = (options?: {
 
 export type ArchiveRuntimeConversationsResult = ArchiveRuntimeTaskResult
 
+export interface RuntimeAttachmentTransport {
+  attachmentIds: number[]
+  attachments: Attachment[]
+}
+
+export interface RuntimeTaskLaunchBatch {
+  attachmentsByDevice: Map<string, Promise<RuntimeAttachmentTransport>>
+  pluginUsageRecorded?: boolean
+  reconcile?: (address: RuntimeTaskAddress) => void
+}
+
 export interface SendCurrentInputOptions {
+  initialMessageSequence?: RuntimeTaskCreateRequest['initialMessageSequence']
+  prepareInitialMessageSequence?: (
+    deviceId: string
+  ) => Promise<NonNullable<RuntimeTaskCreateRequest['initialMessageSequence']>>
   forceNewTask?: boolean
+  openInMainPane?: boolean
+  launchBatch?: RuntimeTaskLaunchBatch
   attachments?: Attachment[]
   preserveAttachments?: boolean
   runtime?: RuntimeName
@@ -132,8 +149,10 @@ export interface SendCurrentInputOptions {
 }
 
 export interface CreateTemporaryRuntimeTaskOptions {
+  additionalContext?: RuntimeAdditionalContext
   project?: ProjectWithTasks | null
   source?: RuntimeTaskAddress | null
+  executionModel?: Pick<RuntimeSendRequest, 'modelId' | 'modelType' | 'modelOptions'>
   attachments?: Attachment[]
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }
   onError?: (error: string) => void
@@ -218,6 +237,12 @@ export interface RuntimeTaskModelSelectionControls {
   selectedModelOptions: ModelOptions
 }
 
+export interface BlankPaneModelSelectionControls {
+  selectionReady: boolean
+  selectedModel: UnifiedModel | null
+  selectedModelOptions: ModelOptions
+}
+
 export interface WorkbenchContextValue {
   services: WorkbenchServices
   workspaceTabId?: string
@@ -278,6 +303,27 @@ export interface WorkbenchContextValue {
       optionId: string,
       value: string
     ) => void
+    resolveBlankPaneModelSelection?: (
+      scopeKey: string,
+      projectId?: number | null
+    ) => BlankPaneModelSelectionControls
+    setBlankPaneSelectedModel?: (
+      scopeKey: string,
+      model: UnifiedModel | null,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelAndOptions?: (
+      scopeKey: string,
+      model: UnifiedModel,
+      options: ModelOptions,
+      projectId?: number | null
+    ) => void
+    setBlankPaneSelectedModelOption?: (
+      scopeKey: string,
+      optionId: string,
+      value: string,
+      projectId?: number | null
+    ) => void
     onBlockedModelSelect: (model: UnifiedModel, message?: string) => void
     setInput: (value: string) => void
     setInputForScope: (scopeKey: string, value: string) => void
@@ -333,10 +379,10 @@ export interface WorkbenchContextValue {
     projectRoots?: string[],
     launchOptions?: WorkbenchWorkspaceLaunchOptions
   ) => Promise<void>
-  startNewChat: () => void
+  startNewChat: (options?: import('@/lib/workbenchComposerFocus').NewWorkbenchChatOptions) => void
   startNewSkillChat: (
     skillNames: string[],
-    options?: { allowLocalSkills?: boolean }
+    options?: { allowLocalSkills?: boolean; initialText?: string }
   ) => Promise<boolean>
   startStandaloneChat: () => void
   startNewProjectChat: (projectId: number) => void
@@ -395,7 +441,7 @@ export interface WorkbenchContextValue {
     address: RuntimeTaskAddress
   ) => Promise<RuntimeTaskIMNotificationSubscriptionResponse>
   refreshWorkLists: RefreshWorkLists
-  refreshDevices: () => Promise<void>
+  refreshDevices: (options?: { cloudOnly?: boolean }) => Promise<void>
   upgradeDevice: (deviceId: string) => Promise<void>
   createProject: (
     data: CreateProjectRequest,

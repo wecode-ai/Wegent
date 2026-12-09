@@ -16,6 +16,7 @@ import {
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
+import { invokeLocalHost } from './runtime-request.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { collectRuntimeQueueEvidence } from './runtime-queue-evidence.mjs'
 
@@ -51,6 +52,7 @@ import {
   ensureModelOptionVisible,
   join,
   processIsAlive,
+  prepareDesktopAppQuit,
   reactivateMacApplication,
   readFile,
   requestMacosApplicationQuit,
@@ -109,7 +111,7 @@ async function waitForInlineStyleValue(control, selector, property, expected, me
   throw new Error(message)
 }
 
-async function openBrowserForModelSwitchWarning(control) {
+export async function openTaskBrowser(control) {
   const browserInputSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workspace-browser-url-input"]`
   let snapshot = JSON.parse(await control.command('snapshot', ACTIVE_WORKBENCH_SELECTOR))
   if (!snapshot.testIds.includes('workspace-browser-url-input')) {
@@ -148,6 +150,10 @@ async function openBrowserForModelSwitchWarning(control) {
   await control.command('waitFor', '[data-testid="workspace-browser-electron-webview"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+}
+
+async function openBrowserForModelSwitchWarning(control) {
+  await openTaskBrowser(control)
   await control.command('waitFor', '[data-testid="right-workspace-resize-handle"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
@@ -970,6 +976,7 @@ async function verifyBackgroundTaskWindowLifecycle({
       'Closing the main window to tray terminated Wework before the quit request'
     )
 
+    await prepareDesktopAppQuit(activeApp)
     requestMacosApplicationQuit(appProcessId)
     await waitForProcessExit(
       appProcessId,
@@ -984,6 +991,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     assert.ok(forcedExitDshPid > 0, 'Core DSH PID was unavailable before forced Electron exit')
     assert.ok(forcedExitExecutorPid > 0, 'Executor PID was unavailable before forced Electron exit')
 
+    await prepareDesktopAppQuit(forcedExitApp)
     logDesktopE2eSignal({ action: 'force-exit-app', pid: forcedExitApp.pid, signal: 'SIGKILL' })
     process.kill(forcedExitApp.pid, 'SIGKILL')
     await Promise.all([
@@ -1030,6 +1038,7 @@ async function verifyBackgroundTaskWindowLifecycle({
       value: JSON.stringify({ closeToTrayEnabled: false }),
     })
 
+    await prepareDesktopAppQuit(activeApp)
     await control.command('requestMainWindowClose', 'body')
     const executorExitMs = await waitForProcessExitWithin(
       quitExecutorPid,
@@ -1080,6 +1089,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     'closed',
     'The startup splash had already closed before the quit-during-startup request'
   )
+  await prepareDesktopAppQuit(startupQuitApp)
   if (process.platform === 'darwin') {
     requestMacosApplicationQuit(startupQuitApp.pid)
   } else {
@@ -1131,6 +1141,7 @@ async function verifyBackgroundTaskWindowLifecycle({
     'closed',
     'The startup splash had already closed before the close-during-startup request'
   )
+  await prepareDesktopAppQuit(startupCloseApp)
   await control.command('requestStartupSplashClose', 'body')
   const startupCloseExitMs = await waitForProcessExitWithin(
     startupCloseApp.pid,
@@ -1157,7 +1168,8 @@ async function verifyBackgroundTaskWindowLifecycle({
 }
 
 async function verifyPopoutWindowLifecycle(control, composerSelector) {
-  await control.command('closeMainWindowToTray', 'body')
+  // Native acknowledges the hide without blocking the main renderer’s next control poll.
+  await invokeLocalHost(control, 'e2e.hideMainWindow')
   try {
     await waitForWindowVisibility(control, { mainVisible: false })
     await verifyPopoutWithMainHidden(control)
@@ -1413,11 +1425,6 @@ async function attachAndSendOnlyFile(control, composerSelector) {
 async function verifyAttachmentComposerClearsOnSubmit({ composerSelector, control }) {
   control.holdScenarioResponse('attachment_submit_cleanup')
   control.setScenario('attachment_submit_cleanup')
-  await control.command('click', '[data-testid="new-chat-button"]')
-  await control.command('waitFor', composerSelector, {
-    stableMs: COMPOSER_READY_STABILITY_MS,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
   await control.command('fill', composerSelector, {
     value: 'WEWORK_DESKTOP_E2E_ATTACHMENT_SUBMIT_CLEANUP',
   })

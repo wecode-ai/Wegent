@@ -204,13 +204,15 @@ Wework bundles these UI plugins with Core DSH:
 - `@wegent/dsh-ui-automations`
 - `@wegent/dsh-ui-cloud-work`
 - `@wegent/dsh-ui-git`
+- `@wegent/dsh-ui-collaboration-exp`
+- `@wegent/dsh-ui-feedback`
+- `@wegent/dsh-ui-process-explorer`
+- `@wegent/dsh-ui-reply-predictions`
+- `@wegent/dsh-ui-home-focus`
+- `@wegent/dsh-ui-home-developer`
+- `@wegent/dsh-ui-outputs`
 
-They use the same slot protocol as third-party plugins. A first-party plugin
-may declare a private Wework `component` id in its contribution descriptor so
-the existing page implementation is rendered inside the Wework React tree and
-inherits Auth, Cloud, and Workbench contexts. Third-party plugins must not use
-this field; they should pass their own React component as the fourth argument
-to `ctx.wework.ui.register`.
+Each client registers slot contributions. Its build entries load the page, state and interactions from the plugin directory. The workbench provides shared layout, task navigation and lifecycle services. Electron owns native windows and process sampling.
 
 `@wegent/dsh-ui-git` is one implementation of these generic positional
 contracts. It contributes components to the workspace menu, project work bar,

@@ -36,7 +36,7 @@ import { acceptWorkspaceTabTransfer } from './workspaceTabTransfer'
 import {
   COLLABORATION_EXP_TAB_ID,
   isCollaborationExpPath,
-} from '@/features/collaboration-exp/collaborationExpFeature'
+} from '../../../dsh/ui-collaboration-exp/routing'
 
 const EMPTY_HIDDEN_TAB_PATHS: readonly string[] = []
 

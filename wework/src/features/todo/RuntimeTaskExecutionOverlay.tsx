@@ -58,7 +58,7 @@ export function RuntimeTaskExecutionOverlay({
   const task = findRuntimeTask(state.runtimeWork, address)
   const device = findWorkbenchDevice(state.devices, address.deviceId)
   return (
-    <DesktopToolServices>
+    <DesktopToolServices trackAssistantMessageCopy>
       <RuntimeExecutionConversation
         senderName={senderName}
         taskTitle={truncateRuntimeTaskTitle(task?.title)}

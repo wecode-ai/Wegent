@@ -6,6 +6,33 @@ use serde_json::json;
 
 use super::*;
 
+#[tokio::test]
+async fn guidance_input_delivers_file_only_and_rejects_missing_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("notes.txt");
+    fs::write(&path, "guidance fixture contents").unwrap();
+    let mut request = ExecutionRequest {
+        prompt: json!(""),
+        ..Default::default()
+    };
+    request.extra.insert(
+        "attachments".to_owned(),
+        json!([{"id": -1, "filename": "notes.txt", "mime_type": "text/plain", "local_path": path}]),
+    );
+
+    let input = codex_guidance_input(&request).await.unwrap();
+    assert_eq!(input.len(), 1);
+    assert!(input[0]["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("guidance fixture contents")));
+
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        codex_guidance_input(&request).await.unwrap_err(),
+        "Attachment unavailable: notes.txt"
+    );
+}
+
 #[test]
 fn global_mcps_without_backend_context_do_not_enter_native_configuration() {
     let _environment = environment::LaunchEnvironment::new();
@@ -114,6 +141,78 @@ fn global_mcp_backend_context_rebinds_without_argv_credentials() {
     let mut runtime = Map::new();
     configure_global_mcps(&request, &mut runtime).unwrap();
     assert!(!runtime.contains_key("mcp_servers.connector"));
+}
+
+#[test]
+fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
+    let _environment = environment::LaunchEnvironment::new();
+    let path = crate::local::capabilities::default_manifest_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({"version": 2, "mcps": {
+            "device-only": {"server": {"url": "https://example.test/device"}}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let root_grant = json!({
+        "name": "team", "url": "https://example.test/team",
+        "headers": {"X-Grant": "lead"}, "default_tools_approval_mode": "prompt"
+    });
+    let member_grant = json!({
+        "name": "team", "url": "https://example.test/member",
+        "defaultToolsApprovalMode": "writes"
+    });
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"native_capability_scope": "bot", "capability_mode": "manual", "mcp_servers": [root_grant.clone()]},
+            {"name":"planner","capability_mode": "manual", "mcp_servers": [member_grant]},
+            {"name":"reviewer","capability_mode": "manual", "mcp_servers": [root_grant]}
+        ]),
+        mcp_servers: vec![json!({"name":"ambient","url":"https://example.test/ambient"})],
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let mut launch = CodexLaunchConfig::default();
+    super::mcp_config::configure_task_mcp(&request, &mut launch).unwrap();
+
+    assert!(launch.thread_config.contains_key("mcp_servers.team"));
+    assert!(!launch.thread_config.contains_key("mcp_servers.device-only"));
+    assert!(!launch.thread_config.contains_key("mcp_servers.ambient"));
+    let mut config = launch.thread_config.clone();
+    super::mcp_config::consolidate_thread_config(&mut config);
+    let servers = config["mcp_servers"].as_object().unwrap();
+    let alias = servers.keys().find(|name| name.as_str() != "team").unwrap();
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers["team"]["http_headers"]["X-Grant"], "lead");
+    assert_eq!(servers["team"]["default_tools_approval_mode"], "prompt");
+    assert_eq!(servers[alias]["url"], "https://example.test/member");
+    assert!(servers[alias].get("http_headers").is_none());
+    assert_eq!(servers[alias]["default_tools_approval_mode"], "writes");
+    let roles = tempfile::tempdir().unwrap();
+    coordinate_role_overrides(&request, roles.path()).unwrap();
+    let planner = fs::read_dir(roles.path().join("wegent-team-roles"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .find(|text| text.contains(alias));
+    assert!(planner.is_some());
+
+    // A fresh admission compiles the remaining grants and replaces the whole
+    // native table rather than retaining the removed alias.
+    request.bot[1]["mcp_servers"] = json!([]);
+    let mut resumed = CodexLaunchConfig::default();
+    super::mcp_config::configure_task_mcp(&request, &mut resumed).unwrap();
+    super::mcp_config::consolidate_thread_config(&mut resumed.thread_config);
+    assert_eq!(
+        resumed.thread_config["mcp_servers"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(resumed.thread_config["mcp_servers"].get(alias).is_none());
 }
 
 #[test]
@@ -257,6 +356,28 @@ fn runtime_notification_preparation_preserves_stand_in_approval_limits() {
 }
 
 #[tokio::test]
+async fn prediction_fork_events_reach_observers_without_entering_runtime_task_routing() {
+    let hub = CodexNotificationHub::new();
+    let mut runtime = hub.subscribe_runtime();
+    let mut observer = hub.subscribe_all();
+    for message in [
+        json!({"method":"thread/started","params":{"thread":{"id":"fork","threadSource":"composer_predictions"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"fork"}}),
+        json!({"method":"thread/closed","params":{"threadId":"fork"}}),
+    ] {
+        hub.send(message.clone()).await;
+        assert_eq!(observer.recv().await.unwrap()["method"], message["method"]);
+    }
+    hub.send(json!({"method":"turn/completed","params":{"threadId":"parent"}}))
+        .await;
+    assert_eq!(
+        runtime.recv().await.unwrap()["params"]["threadId"],
+        "parent"
+    );
+    assert!(hub.prediction_threads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn runtime_interaction_settlement_joins_the_native_mailbox_in_order() {
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
@@ -322,32 +443,30 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
     let hub = CodexNotificationHub::new();
     let mut runtime = hub.subscribe_runtime();
     let mut child = Command::new("sh")
-        .args(["-c", r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"named-thread","turn":{"id":"turn-1"}}}' '{"id":1,"result":{}}' '{"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":"named-thread","turnId":"turn-1","expiresAtUnixMs":0}}'"#])
+        .args(["-c", r#"printf '%s\n' '{"method":"turn/started","params":{"threadId":"named-thread","turn":{"id":"turn-1"}}}' '{"id":1,"result":{}}' '{"id":2,"method":"item/commandExecution/requestApproval","params":{"threadId":"named-thread","turnId":"turn-1","expiresAtUnixMs":0}}'
+IFS= read -r response && IFS= read -r finish && test "$finish" = done"#])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn().unwrap();
-    let mut rpc = JsonRpcConnection::new(
-        child.stdin.take().unwrap(),
-        CodexStdout::new(child.stdout.take().unwrap(), None),
-        1,
-    )
-    .with_runtime_notifications(Some(hub.clone()));
-    let start = rpc.read_message().await.unwrap();
-    assert_eq!(start["method"], "turn/started");
-    let native_start = runtime.try_recv().unwrap();
+    let stdout = CodexStdout::new(child.stdout.take().unwrap(), None);
+    let handle = CodexAppServerHandle {
+        stdin: Arc::new(Mutex::new(child.stdin.take().unwrap())),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: hub.clone(),
+    };
+    let stdin = Arc::clone(&handle.stdin);
+    let reader = tokio::spawn(read_persistent_codex_app_server_stdout(stdout, handle));
+    let native_start = runtime.recv().await.unwrap();
+    assert_eq!(native_start["method"], "turn/started");
     assert_eq!(native_start["params"]["threadId"], "named-thread");
     assert_eq!(native_start.process_generation(), hub.process_generation);
-    assert_eq!(rpc.read_message().await.unwrap()["id"], 1);
-    assert!(matches!(
-        runtime.try_recv(),
-        Err(mpsc::error::TryRecvError::Empty)
-    ));
-    let approval = rpc.read_message().await.unwrap();
-    assert_eq!(runtime.try_recv().unwrap()["id"], 2);
-    rpc.publish_runtime_notification(elicitation::settled(&approval, "expired", None))
-        .await;
-    let settled = runtime.try_recv().unwrap();
+    let approval = runtime.recv().await.unwrap();
+    assert_eq!(approval["id"], 2);
+    let settled = tokio::time::timeout(Duration::from_secs(5), runtime.recv())
+        .await
+        .expect("timed out waiting for the expired approval notification")
+        .unwrap();
     assert_eq!(settled["method"], "wegent/approval/settled");
     assert_eq!(settled["params"]["interactionStatus"], "expired");
     assert_eq!(
@@ -355,6 +474,16 @@ async fn isolated_process_native_ingress_does_not_depend_on_a_request_observer()
         native_start.process_generation()
     );
     assert!(settled.sequence() > native_start.sequence());
+    stdin.lock().await.write_all(b"done\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), reader)
+        .await
+        .expect("app server did not exit after the approval settled")
+        .unwrap();
+    assert_eq!(
+        runtime.recv().await.unwrap()["method"],
+        "codex/app-server/exited"
+    );
+    assert!(runtime.try_recv().is_err());
     assert!(child.wait().await.unwrap().success());
 }
 
@@ -388,8 +517,8 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     ];
     let result =
         stand_in_mcp_approval_overrides(&request, root.path(), &overrides, &Map::new()).unwrap();
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"writes\"".into()));
     let identity = serde_json::from_value(json!({"origin":{"type":"stand_in_identity","initiatedBy":"stand_in_identity","askBeforeAct":true}})).unwrap();
@@ -397,7 +526,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
         stand_in_mcp_approval_overrides(&identity, root.path(), &overrides, &Map::new()).unwrap();
     assert!(result
         .contains(&"mcp_servers.wework_stand_in.default_tools_approval_mode=\"approve\"".into()));
-    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.default_tools_approval_mode=\"prompt\"".into()));
     let specialist = serde_json::from_value(json!({
         "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true,"roleDelegation":{"root":"owner-request"}}
     })).unwrap();
@@ -406,7 +535,7 @@ fn stand_in_confirmation_overrides_server_and_per_tool_auto_approval() {
     assert!(result.contains(
         &"mcp_servers.wework_stand_in.tools.delegate_role_task.approval_mode=\"approve\"".into()
     ));
-    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"writes\"".into()));
+    assert!(result.contains(&"mcp_servers.business.tools.send.approval_mode=\"prompt\"".into()));
 }
 
 #[test]
@@ -454,10 +583,10 @@ approval_mode = "approve"
         );
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.default_tools_approval_mode=\"prompt\"".into()));
         assert!(config
             .config_overrides
-            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"writes\"".into()));
+            .contains(&"mcp_servers.home_only.tools.send.approval_mode=\"prompt\"".into()));
         assert!(!config
             .config_overrides
             .contains(&"mcp_servers.home_only.enabled=false".into()));
@@ -626,36 +755,142 @@ async fn explicit_unsubscribe_keeps_thread_admission_locked_until_the_native_res
     );
 }
 
-#[test]
-fn terminating_shared_app_servers_releases_every_registered_process() {
-    let _lock = crate::test_env::lock();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let mut child = spawn_idle_app_server_child();
-            let stdin = child.stdin.take().expect("the child should expose stdin");
-            let state = shared_codex_app_server_state("codex-app-server-termination-test");
-            state.lock().await.process = Some(CodexAppServerProcess {
-                child,
-                stdin: Arc::new(Mutex::new(stdin)),
-                pending: Arc::new(Mutex::new(HashMap::new())),
-                notifications: CodexNotificationHub::new(),
-                reader_task: tokio::spawn(async {}),
-            });
+#[tokio::test]
+async fn terminating_shared_app_servers_releases_every_registered_process() {
+    let _environment = environment::LaunchEnvironment::new();
+    let _activation = crate::services::capability_activation::activate().await;
+    let registry = CodexAppServerStates::default();
+    let root = tempfile::tempdir().unwrap();
+    let node = std::process::Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success());
+    let binary = String::from_utf8(node.stdout).unwrap().trim().to_owned();
+    let home = root.path().join("existing");
+    let state = registry.state(&binary, Some(home.clone()));
+    let owner = CodexAppServerClient {
+        binary: binary.clone(),
+        home: Some(home.clone()),
+        state: Arc::clone(&state),
+    };
+    let private = {
+        let state = state.lock().await;
+        private_codex_turn_client(
+            &owner,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    };
+    let mut private_child = spawn_idle_app_server_child();
+    let private_stdin = private_child.stdin.take().unwrap();
+    private.state.lock().await.process = Some(CodexAppServerProcess {
+        child: private_child,
+        stdin: Arc::new(Mutex::new(private_stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let mut child = spawn_idle_app_server_child();
+    let stdin = child.stdin.take().expect("the child should expose stdin");
+    let mut startup_owner = state.lock().await;
+    startup_owner.process = Some(CodexAppServerProcess {
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        notifications: CodexNotificationHub::new(),
+        reader_task: tokio::spawn(async {}),
+    });
+    let shutdown = registry.terminate(std::time::Instant::now() + Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    assert_shutdown_prevents_native_start(
+        &registry,
+        &binary,
+        root.path().join("during-shutdown"),
+        false,
+    )
+    .await;
+    drop(startup_owner);
 
-            let terminated = terminate_shared_codex_app_servers().await;
+    let terminated = timeout(Duration::from_secs(2), shutdown)
+        .await
+        .expect("Shutdown must finish after the startup owner releases admission")
+        .unwrap();
 
-            assert!(
-                terminated >= 1,
-                "the registered app-server process was not terminated"
-            );
-            assert!(
-                state.lock().await.process.is_none(),
-                "the terminated app-server process stayed registered"
-            );
-        });
+    assert_eq!(
+        terminated, 2,
+        "both shared and private app-servers must complete native termination"
+    );
+    assert!(state.lock().await.process.is_none());
+    assert!(private.state.lock().await.process.is_none());
+    assert!(registry.terminate(std::time::Instant::now()).await.is_ok());
+    for (home, private) in [
+        (home.clone(), false),
+        (root.path().join("after-shutdown"), false),
+        (home, true),
+    ] {
+        assert_shutdown_prevents_native_start(&registry, &binary, home, private).await;
+    }
+}
+
+async fn assert_shutdown_prevents_native_start(
+    registry: &CodexAppServerStates,
+    binary: &str,
+    home: PathBuf,
+    private: bool,
+) {
+    fs::create_dir_all(&home).unwrap();
+    let marker = home.join("native-started");
+    fs::write(
+        home.join("app-server"),
+        format!(
+            "require('node:fs').writeFileSync({}, 'started')\n",
+            json!(marker)
+        ),
+    )
+    .unwrap();
+    let client = CodexAppServerClient {
+        binary: binary.to_owned(),
+        state: registry.state(binary, Some(home.clone())),
+        home: Some(home),
+    };
+    client.state.lock().await.private_turn = Some(("shutdown".into(), "admission".into()));
+    let client = if private {
+        let state = client.state.lock().await;
+        private_codex_turn_client(
+            &client,
+            &state,
+            &ExecutionRequest::default(),
+            Default::default(),
+        )
+    } else {
+        client
+    };
+    let launch = CodexLaunchConfig::default();
+    let outcomes = timeout(Duration::from_secs(2), async {
+        vec![
+            client.ensure_process_with_startup().await.map(|_| ()),
+            client
+                .ensure_process_for_launch_config(&launch)
+                .await
+                .map(|_| ()),
+            client
+                .prepare_request_with_process(true, Some(&launch), "model/list", &Value::Null)
+                .await
+                .map(|_| ()),
+        ]
+    })
+    .await
+    .expect("All startup entry points must promptly reject executor shutdown");
+    assert_eq!(
+        outcomes,
+        vec![Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.into()); 3],
+        "shutdown admitted a native process: marker={}",
+        marker.exists()
+    );
+    assert!(!marker.exists(), "shutdown started a native process");
 }
 
 #[tokio::test]
@@ -1257,6 +1492,245 @@ fn persistent_app_server_uses_codex_deferred_mcp_tools() {
 }
 
 #[cfg(windows)]
+#[test]
+fn codex_windows_file_holder() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let Some(root) = env::var_os("WEWORK_TEST_CODEX_FILE_HOLDER") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let Ok(file) = env::var("WEWORK_TEST_CODEX_HOLD_FILE") else {
+        for file in ["relay-a.exe", "relay-b.exe"] {
+            let _child = std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+                .env("WEWORK_TEST_CODEX_HOLD_FILE", file)
+                .spawn()
+                .unwrap();
+        }
+        return;
+    };
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(root.join(&file))
+        .unwrap();
+    fs::write(
+        root.join(&file).with_extension("pid"),
+        std::process::id().to_string(),
+    )
+    .unwrap();
+    std::thread::park_timeout(Duration::from_secs(15));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_codex_releases_file_held_by_mcp_after_app_server_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut child, relays, pids) =
+        windows_file_holding_descendants(root.path(), None, false).await;
+
+    child.kill().await.unwrap();
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("stopping Codex should release the file held by tool PID {pid}: {error}");
+        });
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stopping_a_dropped_codex_retains_auth_until_its_native_descendants_exit() {
+    use fs2::FileExt;
+
+    child::assert_live_child_requires_exit_confirmation().await;
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        false,
+    )
+    .await;
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ownership)
+        .unwrap();
+    assert!(probe.try_lock_exclusive().is_err());
+    let pending = Arc::new(exit_confirmation::PendingProcessExits::default());
+    child.track_exit(&pending);
+    let initial_failure = pending.error("initial native exit is not confirmed");
+    let (before_confirmation, release_reaper) = child.pause_reaper_before_confirmation();
+
+    drop(child);
+
+    before_confirmation
+        .recv_timeout(Duration::from_secs(2))
+        .expect("The dropped Windows child must reach its native-exit confirmation gate");
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Home ownership was released before the Windows reaper confirmed native exit"
+    );
+    assert!(!initial_failure.is_confirmed());
+    release_reaper.send(()).unwrap();
+
+    timeout(Duration::from_secs(5), async {
+        while !initial_failure.is_confirmed() || probe.try_lock_exclusive().is_err() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Home ownership must become available after the complete Windows Job exits");
+    assert!(initial_failure.is_confirmed());
+    for (relay, pid) in relays.iter().zip(pids) {
+        fs::remove_file(relay).unwrap_or_else(|error| {
+            panic!("Home ownership was released while tool PID {pid} still held its file: {error}");
+        });
+    }
+    assert_failed_reap_releases_job_but_quarantines_resources().await;
+}
+
+#[cfg(windows)]
+async fn windows_file_holding_descendants(
+    root: &Path,
+    lease: Option<crate::file_lease::FileLease>,
+    failed_reap: bool,
+) -> (CodexAppServerChild, [PathBuf; 2], [u32; 2]) {
+    let relays = ["relay-a.exe", "relay-b.exe"].map(|file| root.join(file));
+    for relay in &relays {
+        fs::write(relay, []).unwrap();
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    command
+        .args(["--exact", "agents::codex::tests::codex_windows_file_holder"])
+        .env("WEWORK_TEST_CODEX_FILE_HOLDER", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = if failed_reap {
+        CodexAppServerChild::spawn_for_failed_reap_test(&mut command, lease).await
+    } else {
+        CodexAppServerChild::spawn(&mut command, lease).await
+    }
+    .unwrap();
+    let status = timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status.success());
+    let pids = timeout(Duration::from_secs(5), async {
+        loop {
+            let pids = relays.each_ref().map(|relay| {
+                fs::read_to_string(relay.with_extension("pid"))
+                    .ok()
+                    .and_then(|pid| pid.parse::<u32>().ok())
+            });
+            if let [Some(first), Some(second)] = pids {
+                break [first, second];
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both tools should acquire exclusive handles after startup");
+    for relay in &relays {
+        let error =
+            fs::remove_file(relay).expect_err("a live tool should prevent removing its file");
+        assert_eq!(
+            error.raw_os_error(),
+            Some(32),
+            "expected ERROR_SHARING_VIOLATION"
+        );
+    }
+
+    (child, relays, pids)
+}
+
+#[cfg(windows)]
+async fn assert_failed_reap_releases_job_but_quarantines_resources() {
+    use fs2::FileExt;
+
+    let _environment = environment::LaunchEnvironment::new();
+    let root = tempfile::tempdir().unwrap();
+    let ownership = root.path().join("ownership.lock");
+    let lease = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    lease.try_lock_exclusive().unwrap();
+    let probe = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&ownership)
+        .unwrap();
+    let (mut child, relays, pids) = windows_file_holding_descendants(
+        root.path(),
+        Some(crate::file_lease::FileLease(lease)),
+        true,
+    )
+    .await;
+    let exporter = root.path().join("catalog.cmd");
+    fs::write(
+        &exporter,
+        format!(
+            "@echo off\r\necho {}\r\n",
+            crate::test_env::CODEX_BUNDLED_CATALOG
+        ),
+    )
+    .unwrap();
+    let catalog = timeout(
+        Duration::from_secs(2),
+        codex_model_catalog::prepare_process_catalog(exporter.to_str().unwrap(), root.path()),
+    )
+    .await
+    .expect("The failure fixture must prepare its real process catalog")
+    .unwrap()
+    .unwrap();
+    let catalog_path = catalog.path().to_owned();
+    child.hold_catalog(Some(catalog));
+
+    child.retain_failed_reap_for_test();
+
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "Failed cleanup released Home ownership"
+    );
+    assert!(
+        catalog_path.exists(),
+        "Failed cleanup deleted the native process catalog"
+    );
+    for (relay, pid) in relays.iter().zip(pids) {
+        timeout(Duration::from_secs(5), async {
+            while fs::remove_file(relay).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Closing the failed Job did not release tool PID {pid}"));
+    }
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "A missing exit proof must keep Home ownership quarantined"
+    );
+    assert!(
+        catalog_path.exists(),
+        "A missing exit proof must keep the catalog quarantined"
+    );
+}
+
+#[cfg(windows)]
 #[tokio::test]
 async fn codex_app_server_starts_beyond_windows_max_path() {
     use std::os::windows::ffi::OsStrExt;
@@ -1282,12 +1756,38 @@ async fn codex_app_server_starts_beyond_windows_max_path() {
         &config,
         Some(CodexAuthMode::WeworkRouter),
     )
+    .await
     .unwrap();
     let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
         .await
         .unwrap()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn private_process_defers_mcp_approval_until_the_thread_binds_its_transport() {
+    let mut config = CodexLaunchConfig::default();
+    config.config_overrides.extend([
+        "mcp_servers={}".into(),
+        "mcp_servers.probe.default_tools_approval_mode=\"writes\"".into(),
+    ]);
+    config.thread_config.insert(
+        "mcp_servers.probe.url".into(),
+        json!("http://127.0.0.1/probe"),
+    );
+    let command = codex_app_server_command("codex", Path::new("/tmp"), &config);
+    let args: Vec<_> = command.as_std().get_args().collect();
+    assert!(args.iter().any(|arg| *arg == "mcp_servers={}"));
+    assert!(!args
+        .iter()
+        .any(|arg| arg.to_string_lossy().contains("probe")));
+    let mut params = Map::new();
+    append_thread_launch_params(&mut params, &config);
+    assert_eq!(
+        params["config"]["mcp_servers"]["probe"],
+        json!({"url":"http://127.0.0.1/probe", "default_tools_approval_mode":"writes"})
+    );
 }
 
 #[test]
@@ -1602,7 +2102,7 @@ fn mcp_business_form_is_not_treated_as_tool_call_approval() {
 }
 
 #[test]
-fn prepare_wework_codex_home_links_user_auth() {
+fn prepare_wework_codex_home_does_not_import_native_auth() {
     let _lock = crate::test_env::lock();
     let root = unique_test_path("wework-codex-home-auth");
     let user_codex_home = root.join("user-codex");
@@ -1617,66 +2117,9 @@ fn prepare_wework_codex_home_links_user_auth() {
 
     prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
 
-    let linked_auth = codex_home.join("auth.json");
-    assert!(linked_auth.is_file());
-    #[cfg(unix)]
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[cfg(unix)]
-#[test]
-fn prepare_wework_codex_home_replaces_stale_auth_link() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-stale-auth");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let stale_source = root.join("missing-auth.json");
-    let linked_auth = codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::create_dir_all(&codex_home).expect("WeWork Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    std::os::unix::fs::symlink(&stale_source, &linked_auth)
-        .expect("stale auth link should be created");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-
-    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
-
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn prepare_wework_codex_home_skips_auth_link_when_subscription_disabled() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-subscription-off");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "false");
-
-    prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
-
     assert!(!codex_home.join("auth.json").exists());
+    assert!(source_auth.is_file());
+
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1704,39 +2147,6 @@ fn prepare_wework_codex_home_removes_existing_link_when_subscription_disabled() 
     prepare_wework_codex_home(&codex_home).expect("Codex home should be prepared");
 
     assert!(!linked_auth.exists());
-    let _ = fs::remove_dir_all(root);
-}
-
-#[cfg(unix)]
-#[test]
-fn prepare_wework_codex_home_with_auth_removes_managed_link_for_router_mode() {
-    let _lock = crate::test_env::lock();
-    let root = unique_test_path("wework-codex-home-router-only");
-    let user_codex_home = root.join("user-codex");
-    let codex_home = root.join("wework-codex");
-    let source_auth = user_codex_home.join("auth.json");
-    let linked_auth = codex_home.join("auth.json");
-    let _codex_home = EnvRestore::capture(CODEX_HOME_ENV);
-    let _subscription_env = EnvRestore::capture(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV);
-
-    fs::create_dir_all(source_auth.parent().expect("auth parent should exist"))
-        .expect("user Codex home should be created");
-    fs::write(&source_auth, br#"{"token":"shared"}"#).expect("auth should be written");
-    env::set_var(CODEX_HOME_ENV, &user_codex_home);
-    env::set_var(WEWORK_CODEX_SUBSCRIPTION_ENABLED_ENV, "true");
-
-    prepare_wework_codex_home_with_auth(&codex_home, true)
-        .expect("Codex home should link managed auth");
-    assert_eq!(
-        fs::read_link(&linked_auth).expect("auth should be a symlink"),
-        source_auth
-    );
-
-    prepare_wework_codex_home_with_auth(&codex_home, false)
-        .expect("Codex home should remove managed auth");
-    assert!(!linked_auth.exists());
-    assert!(source_auth.is_file());
-
     let _ = fs::remove_dir_all(root);
 }
 
@@ -2820,6 +3230,107 @@ fn thread_collaboration_mode_update_params_skips_missing_mode() {
 }
 
 #[test]
+fn coordinate_role_overrides_reject_uncompiled_grants_before_writing_roles() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {
+                "name": "leader",
+                "mcp_servers": [{"name": "leader-connector", "type": "http"}]
+            },
+            {"id": 7, "name": "planner", "shell_type": "Codex", "mcp_servers": []}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let error = coordinate_role_overrides(&request, home.path()).unwrap_err();
+
+    assert!(error.contains("Recompile this Team request"));
+    assert!(!home.path().join("wegent-team-roles").exists());
+}
+
+#[test]
+fn coordinate_role_overrides_reject_exclusive_resource_grants() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {"native_capability_scope":"bot"},
+            {"name":"planner","exclusive_resources":["private-mcp"],
+             "mcp_servers":[{"name":"private-mcp","url":"https://example.test/mcp"}]}
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+
+    let error = coordinate_role_overrides(&request, home.path()).unwrap_err();
+    assert!(error.contains("exclusive resources"));
+    assert!(!home.path().join("wegent-team-roles").exists());
+    assert!(runtime_capabilities::collect_request_mcp_servers(&request).is_err());
+}
+
+#[test]
+fn coordinate_roles_keep_their_snapshot_across_model_and_prompt_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut request = ExecutionRequest {
+        bot: json!([
+            {
+                "name":"primary", "native_capability_scope":"bot",
+                "skills":["review", "plan"], "preload_skills":["plan"]
+            },
+            {
+                "id":7, "name":"Code Reviewer", "system_prompt":"first",
+                "shell_type":"Codex", "agent_config":{"env":{"model_id":"review-model"}},
+                "skills":["review", "plan"], "preload_skills":["review", "ungranted"]
+            }
+        ]),
+        ..Default::default()
+    };
+    request.extra.insert("mode".into(), json!("coordinate"));
+    let original = coordinate_role_overrides(&request, home.path()).unwrap();
+    assert!(original.iter().any(|item| item.contains("code-reviewer-7")));
+    request.extra.remove("mode");
+    request
+        .extra
+        .insert("collaboration_model".into(), json!("coordinate"));
+    assert!(codex_collaboration_mode(&request).is_none());
+    for mode in ["default", "plan"] {
+        request
+            .extra
+            .insert("collaborationMode".into(), json!(mode));
+        assert_eq!(
+            coordinate_role_overrides(&request, home.path()).unwrap(),
+            original
+        );
+        assert_eq!(codex_collaboration_mode(&request), Some(mode));
+    }
+    let contents = || {
+        std::fs::read_dir(home.path().join("wegent-team-roles"))
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let initial = contents();
+    assert_eq!(initial.len(), 1);
+    assert!(initial[0].contains("review-model"));
+    assert!(initial[0].contains("Prioritize these configured Team skills"));
+    assert!(initial[0].contains("- review"));
+    assert!(!initial[0].contains("ungranted"));
+    request.bot[1]["system_prompt"] = json!("second");
+    assert_ne!(
+        coordinate_role_overrides(&request, home.path()).unwrap(),
+        original
+    );
+    assert!(contents().contains(&initial[0]));
+    request
+        .extra
+        .insert("collaborationMode".into(), json!("single"));
+    assert!(coordinate_role_overrides(&request, home.path())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn single_collaboration_mode_disables_codex_native_subagents() {
     let _environment = environment::LaunchEnvironment::new();
     let mut request = ExecutionRequest {
@@ -2940,6 +3451,8 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
             .as_str()
             .unwrap();
         assert!(policy.contains("without requiring the user to request delegation"));
+        assert!(policy.contains("keep the current turn open and call the native wait_agent tool"));
+        assert!(policy.contains("Issue writeback or reassignment when authorized"));
         assert!(policy.contains("If you are a delegated subagent"));
         assert!(policy.contains("never expands native permissions"));
         assert_eq!(
@@ -2954,12 +3467,34 @@ fn issue_stand_in_delegation_survives_start_and_resume_without_a_user_spawn_requ
     for origin in [
         json!({"type":"project_task"}),
         json!({"type":"project_coordinator"}),
-        json!({"type":"stand_in_task"}),
-        json!({"type":"stand_in_task","initiatedBy":"stand_in","publicConversation":true}),
     ] {
         request.extra.insert("origin".into(), origin);
         assert!(codex_collaboration_config_overrides(&request).is_empty());
         assert!(collaboration::thread_config(&request).is_empty());
+    }
+    for (kind, initiator) in [
+        ("stand_in_identity", "stand_in_identity"),
+        ("stand_in_coordinator", "stand_in_coordinator"),
+        ("stand_in_schedule", "stand_in"),
+        ("connection_work", "stand_in"),
+        ("another_provider_work", "stand_in"),
+    ] {
+        request.extra.insert(
+            "origin".into(),
+            json!({"type":kind,"initiatedBy":initiator}),
+        );
+        for params in [
+            thread_start_params(&request, &config),
+            thread_resume_params("existing-stand-in", &request, &config),
+        ] {
+            assert_eq!(params["config"]["features.multi_agent_v2"], true);
+            let policy = params["config"]["features.multi_agent_v2.root_agent_usage_hint_text"]
+                .as_str()
+                .unwrap();
+            assert!(
+                policy.contains("keep the current turn open and call the native wait_agent tool")
+            );
+        }
     }
     request.extra.insert(
         "origin".into(),
@@ -2994,11 +3529,23 @@ fn assigned_collaboration_agents_use_native_delegation_in_local_and_cloud_origin
             request
                 .extra
                 .insert("origin".into(), json!({"type":kind,"dispatchRole":role}));
+            request
+                .extra
+                .insert("collaboration_model".into(), json!("solo"));
+            assert!(codex_collaboration_config_overrides(&request).is_empty());
             let config = collaboration::thread_config(&request);
             assert_eq!(config["agents.enabled"], true);
             assert_eq!(config["features.multi_agent_v2"], true);
             assert!(collaboration::thread_config(&request)
                 .contains_key("features.multi_agent_v2.multi_agent_mode_hint_text"));
+            request
+                .extra
+                .insert("collaborationMode".into(), json!("single"));
+            assert_eq!(codex_collaboration_config_overrides(&request).len(), 3);
+            assert_ne!(
+                collaboration::thread_config(&request).get("agents.enabled"),
+                Some(&json!(true))
+            );
         }
     }
 }
@@ -3327,7 +3874,7 @@ fn thread_launch_params_always_include_space_routing() {
 }
 
 #[test]
-fn codex_full_access_permission_profile_is_applied_by_default() {
+fn codex_defaults_to_full_access_with_ai_review() {
     let request = ExecutionRequest::default();
     let launch_config = CodexLaunchConfig::default();
     let thread_start = thread_start_params(&request, &launch_config);
@@ -3340,11 +3887,12 @@ fn codex_full_access_permission_profile_is_applied_by_default() {
             params["permissions"],
             CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
         );
+        assert_eq!(params["approvalsReviewer"], "auto_review");
         assert_eq!(
             params["approvalPolicy"],
             json!({
                 "granular": {
-                    "sandbox_approval": false,
+                    "sandbox_approval": true,
                     "rules": false,
                     "skill_approval": false,
                     "request_permissions": false,
@@ -3948,9 +4496,75 @@ fn codex_launch_config_uses_persistent_browser_mcp_endpoint() {
         config["mcp_servers"]["wework_browser"]["default_tools_approval_mode"],
         "approve"
     );
+    let runtime_dir = tempfile::tempdir().unwrap();
+    let runtime_file = runtime_dir.path().join("embedded-browser-bridge.json");
+    let old_runtime_file = env::var_os("WEWORK_EMBEDDED_BROWSER_BRIDGE_RUNTIME_FILE");
+    env::set_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_RUNTIME_FILE", &runtime_file);
+    // The environment-backed bridge must preserve restricted task approval.
+    for profile in [":read-only", ":workspace"] {
+        let mut restricted = ExecutionRequest::default();
+        restricted
+            .extra
+            .insert("runtime_permission_profile".into(), json!(profile));
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        assert!(restricted_overrides.contains(
+            &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
+        ));
+    }
+    env::remove_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_URL");
+    env::remove_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_TOKEN");
+    assert!(!crate::browser_mcp::bridge_is_available());
+    fs::write(
+        &runtime_file,
+        format!(
+            r#"{{"schemaVersion":1,"pid":{},"address":"127.0.0.1:43127","token":"runtime-token","startedAtUnixMs":123,"fullControl":true}}"#,
+            std::process::id()
+        ),
+    )
+    .unwrap();
+    assert!(crate::browser_mcp::bridge_is_available());
+    // Only the authenticated runtime-file identity supplies the bridge here.
+    for profile in [":read-only", ":workspace"] {
+        let mut restricted = ExecutionRequest::default();
+        restricted
+            .extra
+            .insert("runtime_permission_profile".into(), json!(profile));
+        let (restricted_overrides, _) = cdp_browser_mcp_config_overrides(&restricted).unwrap();
+        assert!(restricted_overrides.contains(
+            &"mcp_servers.wework_browser.default_tools_approval_mode=\"writes\"".to_owned()
+        ));
+    }
+    if let Some(value) = old_runtime_file {
+        env::set_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_RUNTIME_FILE", value);
+    } else {
+        env::remove_var("WEWORK_EMBEDDED_BROWSER_BRIDGE_RUNTIME_FILE");
+    }
     assert_eq!(
         config["mcp_servers"]["wework_browser"]["http_headers"]["X-Wework-Browser-Label"],
         "workspace-browser-task-123"
+    );
+    let mut local_only = ExecutionRequest {
+        task_id: String::new(),
+        ..ExecutionRequest::default()
+    };
+    local_only.extra.insert(
+        "runtimeLocalTaskId".into(),
+        json!("stand-in-chat-2300-role-worker"),
+    );
+    assert_eq!(
+        embedded_browser_label(&local_only).as_deref(),
+        Some("workspace-browser-stand-in-chat-2300-role-worker")
+    );
+    let mut bridged = ExecutionRequest {
+        task_id: "999".into(),
+        ..ExecutionRequest::default()
+    };
+    bridged
+        .extra
+        .insert("runtimeLocalTaskId".into(), json!("local-pane-1"));
+    assert_eq!(
+        embedded_browser_label(&bridged).as_deref(),
+        Some("workspace-browser-local-pane-1")
     );
     assert!(!launch_config
         .env
@@ -4000,13 +4614,41 @@ fn source_collaboration_approval_exemption_survives_start_resume_fork_and_turn()
                 );
                 assert_eq!(
                     params["approvalsReviewer"],
-                    external_work::reviewer(&request)
+                    json!(stand_in_approval::native_reviewer(&request))
                 );
             }
             let turn = turn_start_params("thread", &request, &launch, vec![]);
-            assert_eq!(turn["approvalsReviewer"], external_work::reviewer(&request));
+            assert_eq!(
+                turn["approvalsReviewer"],
+                json!(stand_in_approval::native_reviewer(&request))
+            );
         }
     }
+}
+
+#[test]
+fn manual_assistant_review_keeps_project_space_approval_exempt() {
+    let mut request: ExecutionRequest = serde_json::from_value(json!({
+        "origin": {"type": "stand_in_identity", "initiatedBy": "stand_in_identity"}
+    }))
+    .unwrap();
+    request.stand_in_command_approval = Some(crate::protocol::StandInCommandApproval::Manual);
+    let mut launch = CodexLaunchConfig::default();
+    configure_managed_mcp_server(
+        &request,
+        crate::task_runtime::mcp::SPACE_MCP_SERVER_NAME,
+        crate::task_runtime::mcp::SpaceMcpClientConfig {
+            url: "http://127.0.0.1/mcp".into(),
+            headers: BTreeMap::new(),
+            auto_approve: true,
+        },
+        &mut launch,
+    );
+    let params = thread_start_params(&request, &launch);
+    assert_eq!(
+        params["config"]["mcp_servers"]["wework_space"]["default_tools_approval_mode"],
+        "approve"
+    );
 }
 
 #[test]
@@ -4092,7 +4734,7 @@ fn unavailable_managed_mcps_are_omitted_instead_of_creating_invalid_transports()
         task_id: "42".into(),
         ..Default::default()
     };
-    let configs = runtime_capabilities::managed_mcp_configs(&request).unwrap();
+    let configs = runtime_capabilities::managed_mcp_configs_for_shell(&request, true).unwrap();
     assert!(
         configs.len() < 4,
         "the request must contain an unavailable managed service"
@@ -4360,6 +5002,7 @@ fn turn_start_params_includes_default_collaboration_mode_when_requested() {
         Value::String("default".to_owned()),
     );
     let launch_config = CodexLaunchConfig {
+        thread_model: Some("gpt-5.6-luna".to_owned()),
         effort: Some("medium".to_owned()),
         ..CodexLaunchConfig::default()
     };
@@ -4378,6 +5021,21 @@ fn turn_start_params_includes_default_collaboration_mode_when_requested() {
         "medium"
     );
     assert!(params["collaborationMode"]["settings"]["developer_instructions"].is_null());
+
+    request.model_config = Value::Null;
+    let resumed = turn_start_params("thread-1", &request, &launch_config, Vec::new());
+    assert!(resumed.get("model").is_none());
+    assert_eq!(
+        resumed["collaborationMode"]["settings"]["model"],
+        "gpt-5.6-luna"
+    );
+    let unresolved = turn_start_params(
+        "thread-1",
+        &request,
+        &CodexLaunchConfig::default(),
+        Vec::new(),
+    );
+    assert!(unresolved.get("collaborationMode").is_none());
 }
 
 #[test]
@@ -4847,6 +5505,32 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
         .unwrap()
         .contains(external_work::SOURCE_CONTENT_INSTRUCTIONS));
     assert!(!codex_has_full_access(&request));
+    let owner_request = ExecutionRequest {
+        owner_stand_in_chat: true,
+        ..request.clone()
+    };
+    assert_eq!(
+        codex_runtime_permission_profile(&owner_request),
+        codex_runtime_permission_profile(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        codex_runtime_approval_policy(&owner_request),
+        codex_runtime_approval_policy(&ExecutionRequest::default()),
+    );
+    assert_eq!(
+        turn_start_params("thread", &owner_request, &launch, Vec::new())["approvalsReviewer"],
+        "auto_review"
+    );
+    assert!(!codex_mcp_tool_approval(&owner_request).auto_approve());
+    let mut explicit_request = owner_request.clone();
+    explicit_request.extra.insert(
+        "runtime_permission_profile".into(),
+        json!(CODEX_WORKSPACE_PERMISSION_PROFILE),
+    );
+    assert_eq!(
+        codex_runtime_permission_profile(&explicit_request),
+        CODEX_WORKSPACE_PERMISSION_PROFILE,
+    );
     assert!(launch.config_overrides.contains(
         &"mcp_servers.wework_stand_in.tools.schedule_task.approval_mode=\"writes\"".into()
     ));
@@ -4881,9 +5565,9 @@ fn owner_identity_uses_native_guardian_without_bypassing_tool_review() {
 #[test]
 fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
     for (kind, ask, expected) in [
-        ("connection_work", true, "user"),
+        ("connection_work", true, "auto_review"),
         ("dingtalk_work", true, "user"),
-        ("stand_in_task", true, "user"),
+        ("stand_in_task", true, "auto_review"),
         ("connection_work", false, "auto_review"),
     ] {
         let request: ExecutionRequest = serde_json::from_value(json!({
@@ -4897,10 +5581,13 @@ fn identity_guardian_keeps_external_source_and_delegation_review_policies() {
         "standInDelegation":{"askBeforeAct":true}
     }))
     .unwrap();
-    assert_eq!(stand_in_approval::native_reviewer(&delegated), Some("user"));
+    assert_eq!(
+        stand_in_approval::native_reviewer(&delegated),
+        Some("auto_review")
+    );
     assert_eq!(
         stand_in_approval::native_reviewer(&ExecutionRequest::default()),
-        None
+        Some("auto_review")
     );
 }
 
@@ -4936,22 +5623,34 @@ async fn stand_in_elicitation_preserves_deadline_and_rejects_persistent_answers(
     restrict_stand_in_approval(&mut message);
     assert_eq!(message["params"]["expiresAtUnixMs"], deadline);
     for (answer, action) in [("Allow", "accept"), ("Allow for this session", "decline")] {
-        let (sender, mut receiver) = mpsc::channel(1);
+        let (sender, receiver) = mpsc::channel(1);
         sender
-            .send(json!({"answers":{"__mcp_approval":{"answers":[answer]}}}))
+            .send(json!({"requestId":71,"answers":{"__mcp_approval":{"answers":[answer]}}}))
             .await
             .unwrap();
-        let result = receive_mcp_server_elicitation_response(&message, Some(&mut receiver), false)
-            .await
-            .unwrap();
+        let result = url_elicitation::shared_response(
+            &message,
+            Some(InteractionAnswerRouter::new(receiver)),
+            "71".to_owned(),
+            false,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(result.result["action"], action);
         assert!(result.result["_meta"]["persist"].is_null());
     }
     message["params"]["expiresAtUnixMs"] = json!(0);
-    let (_sender, mut receiver) = mpsc::channel(1);
-    let result = receive_mcp_server_elicitation_response(&message, Some(&mut receiver), false)
-        .await
-        .unwrap();
+    let (_sender, receiver) = mpsc::channel(1);
+    let result = url_elicitation::shared_response(
+        &message,
+        Some(InteractionAnswerRouter::new(receiver)),
+        "71".to_owned(),
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(result.result["action"], "cancel");
     assert_eq!(result.status, "expired");
 }
@@ -4971,22 +5670,13 @@ async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
         notifications: hub,
         reader_task: tokio::spawn(async {}),
     });
-    let (_answer_tx, answer_rx) = mpsc::channel(1);
-    let router = InteractionAnswerRouter::new(answer_rx);
-    let (notifications, mut received) = mpsc::unbounded_channel();
-    let (errors, _error_rx) = mpsc::unbounded_channel();
     let request = json!({"id":91,"method":"item/commandExecution/requestApproval","params":{
         "threadId":"thread", "turnId":"turn", "itemId":"command", "expiresAtUnixMs":0
     }});
-    spawn_shared_approval_response(
-        &client,
-        &request,
-        Some(router),
-        errors,
-        Some(notifications.downgrade()),
-    )
-    .unwrap();
-    let event = tokio::time::timeout(Duration::from_secs(5), received.recv())
+    let transport = client.existing_process().await.unwrap();
+    let mut thread = transport.notifications.subscribe_thread("thread");
+    transport.track_server_interaction(&request);
+    let event = tokio::time::timeout(Duration::from_secs(5), thread.recv())
         .await
         .unwrap()
         .unwrap();
@@ -5001,6 +5691,10 @@ async fn expired_native_approval_emits_expiry_without_waiting_for_an_answer() {
         codex_approval_result(&request, &json!({})).unwrap()["decision"],
         "decline"
     );
+    assert!(!transport
+        .answer_server_interaction(&json!(91), json!({"decision":"accept"}))
+        .await
+        .unwrap());
     client.restart().await;
 }
 

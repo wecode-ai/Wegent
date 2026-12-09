@@ -4,6 +4,7 @@ import { createComposerLayoutChecks } from '../modules/streaming-text-composer-l
 import { createConversationScrollbarChecks } from '../modules/streaming-text-scrollbar.mjs'
 import { createRichTaskSwitchChecks } from '../modules/streaming-text-rich-task-switch.mjs'
 import { createStreamingCompletionChecks } from '../modules/streaming-text-completion.mjs'
+import { createOversizedEventChecks } from '../modules/streaming-oversized-event.mjs'
 import { createStreamingCommandCancellationChecks } from '../modules/streaming-command-cancellation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { handleEmptyReplyPrediction, selectTool } from '../modules/response-protocol.mjs'
@@ -85,9 +86,12 @@ export function createDesktopScenario({
   codexSqliteHome,
   workspacePath,
   beforeSubagentOutput,
+  verifyInterruptedSubagent,
   subagentTextRelease,
+  cloud,
 }) {
   const completion = createStreamingCompletionChecks({ resultDir, uiTimeoutMs })
+  const oversizedEvent = createOversizedEventChecks({ resultDir, uiTimeoutMs })
   const commandCancellation = createStreamingCommandCancellationChecks({
     workspacePath,
     resultDir,
@@ -191,9 +195,12 @@ export function createDesktopScenario({
 
   return {
     cleanup() {
+      releaseSubagentCompletion()
       backgroundWindowRefresh.cleanup()
       completion.cleanup()
+      oversizedEvent.cleanup()
       commandCancellation.cleanup()
+      conversationScrollbar.cleanup()
       guidanceOrder.cleanup()
     },
     codexConfigToml: '\n[features.multi_agent_v2]\nenabled = true\n',
@@ -263,6 +270,7 @@ export function createDesktopScenario({
       if (await conversationScrollbar.handleModelRequest(body, response, responseId)) return true
       if (await composerLayout.handleModelRequest(body, response, responseId)) return true
       if (await richTaskSwitch.handleModelRequest(body, response, responseId)) return true
+      if (await oversizedEvent.handleModelRequest(body, response, responseId)) return true
       if (await completion.handleModelRequest(body, response, responseId)) {
         completionRequestHeaders = request.headers
         return true
@@ -342,6 +350,8 @@ export function createDesktopScenario({
         subagentStage === 'awaiting-wait-output' &&
         requestContainsToolOutputForCall(body, SUBAGENT_WAIT_CALL_ID)
       ) {
+        // Guidance can interrupt wait_agent before the child finishes.
+        await subagentCompletionRelease
         subagentStage = 'complete'
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
         response.end(
@@ -552,6 +562,16 @@ export function createDesktopScenario({
     },
 
     async verify(control) {
+      if (cloud && verifyInterruptedSubagent) {
+        await cloud.openProject()
+        active = true
+        try {
+          await verifyInterruptedSubagent(control)
+        } finally {
+          active = false
+        }
+        return
+      }
       await selectWorkbenchTheme(control, { timeoutMs: uiTimeoutMs })
       active = true
       await control.command('setLocalStorageItem', 'body', {
@@ -583,10 +603,18 @@ export function createDesktopScenario({
         return
       }
 
+      if (verifyInterruptedSubagent) {
+        await verifyInterruptedSubagent(control)
+        active = false
+        return
+      }
+
       const checks = new Map([
         [
           'streaming-content',
           async control => {
+            await guidanceOrder.verifyStoppedQuestion(control)
+            await oversizedEvent.verify(control)
             await completion.verify(control)
             assert.match(
               completionRequestHeaders?.['x-wework-version'] ?? '',

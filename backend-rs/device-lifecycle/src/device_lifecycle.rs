@@ -251,7 +251,6 @@ async fn register_session(
                 &payload,
                 runtime_transfer_host.as_deref(),
                 client_ip.as_deref(),
-                state.unique_app_device_names,
             )
             .await
             {

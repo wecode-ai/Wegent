@@ -16,6 +16,8 @@ import {
 
 const catalogPath = '/api/plugins/marketplace'
 const installedPath = '/api/plugins/installed'
+const syncDevicePath = '/api/plugins/installed/sync-device'
+const deviceSyncTimeoutMs = 20_000
 const fixturePrefix = 'catalog-boundary-'
 
 /** Compare real source failures without substituting API responses or cache state. */
@@ -76,6 +78,22 @@ export async function verifyPluginCatalogBoundaries({
           : hasSuccess(requests, path),
       `Refresh did not ${failed ? 'reach the transport fault' : 'receive HTTP 200'} for ${path}`
     )
+    if (failed && path === catalogPath) {
+      // The healthy installed source still drives a full device reconciliation.
+      await until(
+        () => requestsSince(index),
+        requests =>
+          requests.some(
+            request =>
+              request.method === 'POST' &&
+              request.path === syncDevicePath &&
+              request.delivered === true &&
+              request.status === 200
+          ),
+        'The healthy installed source did not finish device reconciliation during the catalog fault',
+        deviceSyncTimeoutMs
+      )
+    }
     await control.command('waitFor', testId('plugins-refresh-button'), {
       enabled: true,
       stableMs: 250,

@@ -260,7 +260,7 @@ async fn create_assistant_dispatch(
             .ok_or_else(|| FastApiError::validation(json!([])))?
     };
     let due_at = request.due_at.as_deref().map(validate_date).transpose()?;
-    let (result, pending) = state
+    let (result, pending, queued) = state
         .mysql
         .with_transaction(async |tx| {
             // Project locking serializes sequence allocation and intent requests.
@@ -282,6 +282,7 @@ async fn create_assistant_dispatch(
                         existing.metadata.0,
                         true,
                     ),
+                    Vec::new(),
                     Vec::new(),
                 ));
             }
@@ -370,6 +371,7 @@ async fn create_assistant_dispatch(
                 .await?
                 .ok_or(brz_mysql::MysqlError::RowNotFound)?;
             let mut pending = Vec::new();
+            let mut queued = Vec::new();
             if let Some(manager_entry) = manager_roster_entry.filter(|entry| {
                 entry.endpoint_kind == "wegent_agent" && automatic_for(entry, &request.risk_level)
             })
@@ -377,6 +379,7 @@ async fn create_assistant_dispatch(
                 if let Some(notification) = enqueue_wegent_agent(
                     tx,
                     state,
+                    &mut queued,
                     WegentEnqueue {
                         project: &locked_project,
                         issue: &assigned_root,
@@ -509,6 +512,7 @@ async fn create_assistant_dispatch(
                     if let Some(notification) = enqueue_wegent_agent(
                         tx,
                         state,
+                        &mut queued,
                         WegentEnqueue {
                             project: &locked_project,
                             issue: &assigned,
@@ -597,10 +601,14 @@ async fn create_assistant_dispatch(
                     replayed: false,
                 },
                 pending,
+                queued,
             ))
         })
         .await
         .map_err(dispatch_write_error)?;
+    for execution_id in queued {
+        crate::background_jobs::robot::wake_after_enqueue(state, execution_id).await;
+    }
     for notification in pending {
         crate::background_jobs::project::notifications::deliver(state, notification).await;
     }
@@ -635,6 +643,7 @@ struct WegentEnqueue<'a> {
 async fn enqueue_wegent_agent(
     tx: &mut impl MysqlTransaction,
     state: &AppState,
+    queued: &mut Vec<i64>,
     request: WegentEnqueue<'_>,
 ) -> brz_mysql::MysqlResult<Option<crate::background_jobs::project::notifications::Pending>> {
     let WegentEnqueue {
@@ -685,6 +694,9 @@ async fn enqueue_wegent_agent(
     run.id.clear();
     let execution =
         crate::background_jobs::project::queue::enqueue_on(tx, state, issue, &run, &plan).await?;
+    if execution.status == "queued" {
+        queued.push(execution.id);
+    }
     let (_assignment_id, _) = crate::background_jobs::project::assignments::record(
         tx,
         issue,

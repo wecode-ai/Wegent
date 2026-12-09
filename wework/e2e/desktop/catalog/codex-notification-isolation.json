@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 157000,
   "scenario": "./scenarios/codex-notification-isolation.scenario.mjs",
   "scenarioOnly": true,

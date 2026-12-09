@@ -30,6 +30,7 @@ export function ScheduleRangeControl({
   invalid,
   triggerClassName,
   showLabel = true,
+  propertyChip = false,
   startTestId,
   dueTestId,
   onStartDateChange,
@@ -43,6 +44,7 @@ export function ScheduleRangeControl({
   invalid: boolean
   triggerClassName: string
   showLabel?: boolean
+  propertyChip?: boolean
   startTestId: string
   dueTestId: string
   onStartDateChange?(value: string): void
@@ -50,7 +52,9 @@ export function ScheduleRangeControl({
   translate: NonNullable<TodoEditorProps['translate']>
 }) {
   const portalTheme = useCollaborationPortalTheme()
-  const notSetLabel = translate('todo.add_date', '添加时间')
+  const notSetLabel = propertyChip
+    ? translate('todo.schedule_range', '时间范围')
+    : translate('todo.add_date', '添加时间')
   const label = scheduleRangeLabel(startDate, dueDate, notSetLabel)
 
   return (
@@ -74,14 +78,16 @@ export function ScheduleRangeControl({
         ) : null}
         <span
           className={cn(
-            'max-w-64 truncate text-text-primary',
+            propertyChip ? 'desktop-issue-property-label' : 'max-w-64 truncate text-text-primary',
             !startDate && !dueDate && 'text-text-secondary',
             invalid && 'text-destructive'
           )}
         >
           {label}
         </span>
-        {editable ? <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" /> : null}
+        {editable && !propertyChip ? (
+          <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" />
+        ) : null}
       </PopoverTrigger>
       <PopoverContent
         {...portalTheme}
@@ -133,13 +139,17 @@ export function AvatarMark({
 }: {
   name: string
   index?: number
-  size?: 'sm' | 'md'
+  size?: 'xs' | 'sm' | 'md'
 }) {
   return (
     <span
       className={cn(
         'flex shrink-0 items-center justify-center rounded-full font-semibold text-background',
-        size === 'md' ? 'h-6 w-6 text-xs' : 'h-5 w-5 text-xs',
+        {
+          xs: 'h-[18px] w-[18px] text-[10px] leading-none',
+          sm: 'h-5 w-5 text-xs',
+          md: 'h-6 w-6 text-xs',
+        }[size],
         avatarPalette[index % avatarPalette.length]
       )}
     >
@@ -175,7 +185,7 @@ export function TodoAttachmentSection({
   downloadingId?: string | null
   onAdd: (files: FileList | null) => Promise<void>
   onReadPreview?: (attachmentId: string) => Promise<Blob>
-  onOpen?: (attachment: AttachmentRow) => Promise<void>
+  onOpen?: (attachment: AttachmentRow, attachments: AttachmentRow[]) => Promise<void>
   onDownload?: (attachment: AttachmentRow) => Promise<void>
   onRemove: (attachment: AttachmentRow) => Promise<void>
   translate: (key: string, fallback?: string, options?: Record<string, string | number>) => string
@@ -230,7 +240,7 @@ export function TodoAttachmentSection({
         onOpen
           ? async attachment => {
               const original = byId.get(attachment.id)
-              if (original) await onOpen(original)
+              if (original) await onOpen(original, attachments)
             }
           : undefined
       }

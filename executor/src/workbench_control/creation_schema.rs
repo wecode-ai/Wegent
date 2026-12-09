@@ -42,13 +42,14 @@ pub(super) fn creation_properties() -> Value {
     json!({
         "message":{"type":"string","minLength":1},
         "title":{"type":"string","minLength":1},
+        "request_key":{"type":"string","minLength":1,"maxLength":256,"description":"Stable idempotency key for this creation request. Reusing it returns the original conversation instead of creating a duplicate."},
         "workspace_path":{"type":"string","minLength":1},
         "options":options,
         "reference_conversation_id":{"type":"string","minLength":1,"description":"Reference an authorized Codex conversation using the same side-conversation fork flow as the composer."},
         "project_space":{"type":"object","properties":{
             "space_id":{"type":"string","minLength":1},
             "item_id":{"type":"string","minLength":1},
-            "store":{"enum":["local","cloud"]}
+            "store":{"enum":["local","backend"]}
         },"required":["space_id","store"],"additionalProperties":false}
     })
 }

@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 538,
+      "max": 807
+    },
+    "mysqlRowsExamined": {
+      "expected": 239,
+      "max": 359
+    },
+    "redisCommands": {
+      "expected": 4953,
+      "max": 7430
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 144000,
   "cloudOnly": true,
   "ci": {

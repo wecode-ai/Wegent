@@ -20,7 +20,7 @@ import {
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react'
 import { useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Tooltip } from './Tooltip'
-import { KeyboardShortcut } from './KeyboardShortcut'
+import { formatShortcut } from '@ui-sdk/core'
 import { useFocusRequest } from '../dom-events'
 import { useCollaborationPortalTheme } from '../theme'
 
@@ -35,6 +35,7 @@ interface ActionMenuEntry {
   disabled?: boolean
   checked?: boolean
   shortcut?: string
+  className?: string
   children?: ActionMenuItem[]
   /** Renders a static separator row instead of an interactive item. */
   separator?: boolean
@@ -75,7 +76,9 @@ export interface MenuPosition {
   top: number
 }
 
-const itemStyle = controlOption
+const itemStyle =
+  controlOption +
+  ' [&>[data-slot=menu-shortcut]]:ml-auto [&>[data-slot=menu-shortcut]]:shrink-0 [&>[data-slot=menu-shortcut]]:text-xs [&>[data-slot=menu-shortcut]]:text-text-secondary'
 const contentStyle = controlPopup + ' pointer-events-auto min-w-44'
 
 function MenuEntries({
@@ -117,14 +120,14 @@ function MenuEntries({
           )}
         </span>
         {item.checked && <Check className="h-4 w-4" />}
-        {item.shortcut && (
-          <MenuShortcut className="ml-auto text-text-secondary">
-            <KeyboardShortcut value={item.shortcut} className="bg-transparent px-0 text-xs" />
-          </MenuShortcut>
-        )}
       </>
     )
-    const className = [itemStyle, itemClassName, item.danger ? 'text-destructive' : '']
+    const className = [
+      itemStyle,
+      itemClassName,
+      item.className,
+      item.danger ? 'text-destructive' : '',
+    ]
       .filter(Boolean)
       .join(' ')
     if (item.children?.length)
@@ -132,6 +135,7 @@ function MenuEntries({
         <MenuSub key={key} delay={submenuCloseDelayMs}>
           <MenuSubTrigger data-testid={item.testId} disabled={item.disabled} className={className}>
             {label}
+            {item.shortcut && <MenuShortcut>{formatShortcut(item.shortcut)}</MenuShortcut>}
             <ChevronRight className="h-4 w-4" />
           </MenuSubTrigger>
           <MenuSubContent

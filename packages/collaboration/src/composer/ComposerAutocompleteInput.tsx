@@ -80,6 +80,7 @@ const defaultAppIcon = (command: SlashCommand) => (
 export function ComposerAutocompleteInput<Project = unknown, Conversation = unknown>({
   value,
   onChange,
+  trackPositions,
   onBlur,
   onCompositionStart,
   onCompositionEnd,
@@ -92,18 +93,21 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   rows,
   textareaRef,
   className,
+  ariaLabel,
   scrollContainerClassName,
   nativeEmptyCaret = false,
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
   slashMenuClassName = skillMenuClassName,
   disableAutocomplete = false,
+  hidden = false,
   onKeyDown,
   onPasteFiles,
+  onPendingPathTransfer,
   onOpenSkillFile,
   workspaceTarget,
   workspaceFileApi,
   cloudMentionCandidates = [],
-  conversationMentionCandidates = [],
+  getConversationMentionCandidates,
   externalMentionCandidates = [],
   mentionScope = 'all',
   cloudProjectCandidates = [],
@@ -216,6 +220,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     })
   const canPickNativeWorkspacePaths = Boolean(onPickWorkspacePaths && onPasteFiles)
 
+  const showConversationMentions = activeMenu?.kind === 'mention' && mentionScope === 'all'
+  const conversationMentionCandidates = useMemo(
+    () => (showConversationMentions ? getConversationMentionCandidates?.() : undefined),
+    [getConversationMentionCandidates, showConversationMentions]
+  )
   const { appCandidates, skillCandidates, mentionCandidates, filteredMentionCandidates } =
     useComposerMentionCandidates(
       apps,
@@ -314,41 +323,40 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     [textareaRef, setModelMenuOpen, setModelQuery, setModelSelectedIndex]
   )
 
-  const actionSlashCommands = useMemo<SlashCommand[]>(
-    () =>
-      createComposerActionCommands({
-        translate: (key, fallback) => t(key, fallback ?? key),
+  const showSlashMenu = activeMenu?.kind === 'slash'
+  const slashCommands = useMemo<SlashCommand[]>(() => {
+    if (!showSlashMenu) return []
+    const translate = (key: string, fallback?: string) => t(key, fallback ?? key)
+    return [
+      ...createComposerActionCommands({
+        translate,
         planModeActive,
         onSetPlanMode,
         onSetGoal,
         onOpenModels: canOpenSlashModelMenu ? openSlashModelMenu : undefined,
       }),
-    [canOpenSlashModelMenu, onSetGoal, onSetPlanMode, openSlashModelMenu, planModeActive, t]
-  )
-
-  const skillSlashCommands = useMemo<SlashCommand[]>(
-    () => createSkillSlashCommands(skillCandidates, (key, fallback) => t(key, fallback ?? key)),
-    [skillCandidates, t]
-  )
-  const pluginSlashCommands = useMemo<SlashCommand[]>(
-    () =>
-      createPluginSlashCommands(appCandidates, {
-        translate: (key, fallback) => t(key, fallback ?? key),
+      ...contributedSlashCommands,
+      ...createPluginSlashCommands(appCandidates, {
+        translate,
         resolveLogo: resolveAppLogo,
         onOpenMarketplace,
       }),
-    [appCandidates, resolveAppLogo, onOpenMarketplace, t]
-  )
-
-  const slashCommands = useMemo(
-    () => [
-      ...actionSlashCommands,
-      ...contributedSlashCommands,
-      ...pluginSlashCommands,
-      ...skillSlashCommands,
-    ],
-    [actionSlashCommands, contributedSlashCommands, pluginSlashCommands, skillSlashCommands]
-  )
+      ...createSkillSlashCommands(skillCandidates, translate),
+    ]
+  }, [
+    showSlashMenu,
+    t,
+    planModeActive,
+    onSetPlanMode,
+    onSetGoal,
+    canOpenSlashModelMenu,
+    openSlashModelMenu,
+    contributedSlashCommands,
+    appCandidates,
+    resolveAppLogo,
+    onOpenMarketplace,
+    skillCandidates,
+  ])
 
   const filteredSlashCommands = useMemo(() => {
     if (activeMenu?.kind !== 'slash') return []
@@ -362,7 +370,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const showSkillMenu =
     (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention') &&
     (activeMenu.kind === 'mention' || Boolean(onListLocalSkills) || Boolean(onListLocalApps))
-  const showSlashMenu = activeMenu?.kind === 'slash'
   const mentionMenuRows = useMemo<MentionMenuRow[]>(
     () =>
       mentionScope === 'external'
@@ -418,7 +425,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const hasMentionCandidates = mentionCandidates.length > 0
   const hasMentionLoadError = !hasMentionCandidates && (loadError || appsLoadError)
   const isMentionLoading = !hasMentionCandidates && (loading || appsLoading)
-  const hasMentionSlashCommands = skillSlashCommands.length + appCandidates.length > 0
+  const hasMentionSlashCommands = skillCandidates.length + appCandidates.length > 0
   const hasSlashMentionLoadError =
     !hasMentionSlashCommands && ((Boolean(onListLocalSkills) && loadError) || appsLoadError)
   const isSlashMentionLoading =
@@ -443,6 +450,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         editorRef.current?.focus()
       },
       getValue: () => editorRef.current?.getSnapshot().value ?? valueRef.current,
+      applyExternalInsertion: (before, anchor, references) =>
+        editorRef.current?.applyExternalInsertion(before, anchor, references),
       captureInsertion: () => editorRef.current?.captureInsertion() ?? null,
       insertReference: reference => {
         const editor = editorRef.current
@@ -488,9 +497,10 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (autocompleteState.isRestored(current.value)) return
       autocompleteState.clearRestoredValue()
 
+      const previousMenu = autocompleteState.getSnapshot().activeMenu
       const { nextTrigger: resolvedTrigger, triggerUnchanged } = resolveComposerAutocompleteTrigger(
         current,
-        autocompleteState.getSnapshot().activeMenu,
+        previousMenu,
         Boolean(onListLocalSkills),
         cloudProjectScopeLabels,
         mentionScope === 'external'
@@ -517,6 +527,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       if (
         mentionScope === 'all' &&
         nextTrigger &&
+        (nextTrigger.kind !== previousMenu?.kind ||
+          nextTrigger.start !== previousMenu.trigger.start) &&
         (nextTrigger.kind === 'skill' ||
           nextTrigger.kind === 'mention' ||
           onListLocalSkills ||
@@ -684,6 +696,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         selectMentionCandidate,
         workspaceTarget,
         onPickWorkspacePaths,
+        onPendingPathTransfer,
         onPasteFiles,
         setActionError,
       }),
@@ -700,6 +713,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       selectMentionCandidate,
       workspaceTarget,
       onPickWorkspacePaths,
+      onPendingPathTransfer,
       onPasteFiles,
       autocompleteState,
     ]
@@ -837,6 +851,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     commitEditorValue,
     disabled,
     onPasteFiles,
+    onPendingPathTransfer,
     services: transferServices,
   })
 
@@ -850,7 +865,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     modelSelectorOpen
 
   return (
-    <div ref={setPopupAnchor} className="relative min-w-0 flex-1 w-full">
+    <div ref={setPopupAnchor} hidden={hidden} className="relative min-w-0 flex-1 w-full">
       <ComposerErrorBanner error={transferError || actionError} />
       {Bindings && (
         <Bindings
@@ -866,9 +881,11 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         key="composer-editor-multiline-paste-v3"
         ref={editorRef}
         value={value}
-        onChange={nextValue => {
+        trackPositions={trackPositions}
+        onChange={(nextValue, mapPosition) => {
           autocompleteState.setEditorValue(nextValue)
-          onChange(nextValue)
+          if (mapPosition) onChange(nextValue, mapPosition)
+          else onChange(nextValue)
         }}
         onSnapshotChange={handleEditorSnapshot}
         onKeyDown={handleEditorKeyDown}
@@ -897,6 +914,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
         disabled={disabled}
         prediction={predictionHidden ? null : prediction}
         placeholder={placeholder}
+        ariaLabel={ariaLabel}
         testId={testId}
         rows={rows}
         textareaRef={textareaRef}
@@ -914,14 +932,19 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           editorRef.current?.focus()
         }}
       />
-      {(showSkillMenu || showSlashMenu || modelMenuOpen) && (
+      {!hidden && (showSkillMenu || showSlashMenu || modelMenuOpen) && (
         <ComposerAutocompletePopup
           anchor={popupAnchor}
           editorRef={textareaRef}
           label={
             modelMenuOpen ? t('workbench.search_models') : t('workbench.slash_command_menu_title')
           }
-          className={showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName}
+          className={[
+            showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName,
+            modelMenuOpen
+              ? 'max-h-[min(20rem,var(--available-height))] scroll-pt-9 max-md:scroll-pt-11'
+              : 'max-h-[min(17rem,var(--available-height))]',
+          ].join(' ')}
           onClose={restoreEditor => {
             if (modelMenuOpen) closeSlashModelMenu(restoreEditor)
             else closeAutocompleteMenu()
@@ -991,7 +1014,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
           )}
         </ComposerAutocompletePopup>
       )}
-      {editingLink && (
+      {!hidden && editingLink && (
         <LinkEditPopover
           key={`${editingLink.url}-${editingLink.label}`}
           payload={{ url: editingLink.url, label: editingLink.label }}

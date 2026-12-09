@@ -8,6 +8,9 @@ import { connectionObserverReply } from '@/test/connection-observer'
 import { ChangeRequestUiObserver } from './changeRequestUiObserver'
 import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 
+const demand = (...targets: NonNullable<ReturnType<typeof linkedChangeRequestTarget>>[]) =>
+  new Map(targets.map(target => [target.taskId, target]))
+
 const target = linkedChangeRequestTarget('device', 'https://github.com/org/repo/pull/1')!
 
 function deferred<T>() {
@@ -28,13 +31,13 @@ describe('visible PR observation leases', () => {
       .fn<DeviceCommandApi['executeCommand']>()
       .mockRejectedValue(new DshExecutorTransportError(code, 'The runtime operation failed'))
     const observer = new ChangeRequestUiObserver({ executeCommand })
-    observer.synchronize([target])
+    observer.synchronize(demand(target))
     expect(await observer.read(target, false)).toMatchObject({
       error: code,
       lookupState,
       observation: { state, error: code },
     })
-    observer.synchronize([])
+    observer.synchronize(demand())
   })
 
   it.each([
@@ -50,13 +53,13 @@ describe('visible PR observation leases', () => {
       .mockImplementation(async (_device, request) => connectionObserverReply(request))
     const observer = new ChangeRequestUiObserver({ executeCommand })
     const exact = linkedChangeRequestTarget('device', url)!
-    observer.synchronize([exact])
+    observer.synchronize(demand(exact))
     const result = await observer.read(exact, false)
     expect(result?.changeRequest?.url).toBe(url)
     const input = JSON.parse(executeCommand.mock.calls[0][1].args![0])
     expect(input.discovery.providerId).toBe(`@wegent/dsh-connection-git/${platform}`)
     expect(JSON.parse(input.discovery.query).repository).toBe(repository)
-    observer.synchronize([])
+    observer.synchronize(demand())
   })
 
   it('shares one activation between tasks and routes manual refresh through that lease', async () => {
@@ -67,7 +70,7 @@ describe('visible PR observation leases', () => {
       .mockImplementation(async (_device, request) => connectionObserverReply(request))
     const observer = new ChangeRequestUiObserver({ executeCommand })
     const other = { ...target, taskId: 'another-task' }
-    observer.synchronize([target, other])
+    observer.synchronize(demand(target, other))
     const reads = [observer.read(target, false), observer.read(other, false)]
     expect(executeCommand).toHaveBeenCalledTimes(1)
     first.resolve(connectionObserverReply(executeCommand.mock.calls[0][1]))
@@ -92,9 +95,9 @@ describe('visible PR observation leases', () => {
         monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
       }),
     })
-    observer.synchronize([other])
+    observer.updateDemand([[target.taskId, null]])
     expect(executeCommand).toHaveBeenCalledTimes(3)
-    observer.synchronize([])
+    observer.updateDemand([[other.taskId, null]])
     expect(executeCommand.mock.calls.at(-1)![1].command_key).toBe('connection_observer_stop')
     expect(results.every(result => !result?.resourceEvents)).toBe(true)
   })
@@ -106,22 +109,22 @@ describe('visible PR observation leases', () => {
       .mockReturnValueOnce(first.promise)
       .mockImplementation(async (_device, request) => connectionObserverReply(request))
     const observer = new ChangeRequestUiObserver({ executeCommand })
-    observer.synchronize([target])
+    observer.synchronize(demand(target))
     const reads = [
       observer.read(target, false),
       observer.read({ ...target, taskId: 'other' }, false),
     ]
     const original = executeCommand.mock.calls[0][1]
-    observer.synchronize([])
+    observer.synchronize(demand())
     expect(executeCommand.mock.calls[1][1].command_key).toBe('connection_observer_stop')
-    observer.synchronize([target])
+    observer.synchronize(demand(target))
     const reopened = await observer.read(target, false)
     first.resolve(connectionObserverReply(original))
     expect(await Promise.all(reads)).toEqual([null, null])
     expect(reopened?.changeRequest?.number).toBe(1)
     const fresh = executeCommand.mock.calls[2][1]
     expect(JSON.parse(fresh.args![0]).generation).not.toBe(JSON.parse(original.args![0]).generation)
-    observer.synchronize([])
+    observer.synchronize(demand())
   })
 
   it('keeps an uncertain start idempotent and replaces only an expired generation', async () => {
@@ -130,7 +133,7 @@ describe('visible PR observation leases', () => {
       .mockRejectedValueOnce(new Error('connection_lost'))
       .mockImplementation(async (_device, request) => connectionObserverReply(request))
     const observer = new ChangeRequestUiObserver({ executeCommand })
-    observer.synchronize([target])
+    observer.synchronize(demand(target))
     expect((await observer.read(target, false))?.observation?.state).toBe('error')
     await observer.read(target, false)
     expect(executeCommand.mock.calls[0][1]).toEqual(executeCommand.mock.calls[1][1])
@@ -141,7 +144,7 @@ describe('visible PR observation leases', () => {
     expect(JSON.parse(executeCommand.mock.calls[3][1].args![0]).generation).not.toBe(
       JSON.parse(executeCommand.mock.calls[0][1].args![0]).generation
     )
-    observer.synchronize([])
+    observer.synchronize(demand())
   })
 
   it.each(['consumer', 'generation', 'source', 'observation', 'account'])(
@@ -164,12 +167,12 @@ describe('visible PR observation leases', () => {
           return reply
         })
       const observer = new ChangeRequestUiObserver({ executeCommand })
-      observer.synchronize([target])
+      observer.synchronize(demand(target))
       expect(await observer.read(target, false)).toMatchObject({
         changeRequest: null,
         error: 'connection_observation_invalid_response',
       })
-      observer.synchronize([])
+      observer.synchronize(demand())
     }
   )
 })

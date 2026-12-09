@@ -14,14 +14,48 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
-        let response = self.get_task(payload)?;
-        if payload["resolveActiveProvider"] != true || response["success"] != true {
+        if payload["resolveIdentityConversation"] == true {
+            if let Some(identity) = runtime_task_id(payload) {
+                self.reconcile_failed_archived_identity(&identity).await?;
+            }
+        }
+        let mut response = self.get_task(payload)?;
+        if let Some(task_id) = response["task"]["taskId"].as_str().map(str::to_owned) {
+            if let Some(role) = self.bound_issue_account_role(&task_id) {
+                match self.read_issue_account_grant(role).await {
+                    Ok(grant) => {
+                        if let Some(permissions) = self
+                            .store
+                            .get_task_summary(&task_id)
+                            .and_then(|link| self.project_issue_account_permissions(&link, &grant))
+                        {
+                            response["task"]["runtimeHandle"]
+                                [super::stand_in_task_permissions::TASK_PERMISSIONS] =
+                                json!(permissions);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(handle) = response["task"]["runtimeHandle"].as_object_mut() {
+                            handle.remove(super::stand_in_task_permissions::TASK_PERMISSIONS);
+                            handle
+                                .insert("taskPermissionsError".into(), json!({"code":error.code}));
+                        }
+                    }
+                }
+            }
+        }
+        if payload["resolveActiveProvider"] != true
+            || response["success"] != true
+            || response["task"].is_null()
+        {
             return Ok(response);
         }
         // Resolve the link through the same task lookup and ownership boundary as get_task.
         // Never accept a caller-supplied native thread id or configuration.
-        let task_id = runtime_task_id(payload).unwrap();
-        let link = self.local_task_link(&task_id).ok_or_else(|| {
+        let task_id = response["task"]["taskId"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::new("not_found", "Conversation identity is unavailable"))?;
+        let link = self.local_task_link(task_id).ok_or_else(|| {
             AppIpcError::new("not_found", "Conversation no longer exists on this Runtime")
         })?;
         if !crate::runtime_work::conversation_sessions::is_identity_conversation(&link) {
@@ -48,7 +82,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| {
                 AppIpcError::new("codex_error", "Native thread provider is unavailable")
             })?;
-        self.store.update_task(&task_id, |current| {
+        self.store.update_task(task_id, |current| {
             if current.thread_id.as_deref() == Some(thread_id)
                 && current.status != "archived"
                 && crate::runtime_work::conversation_sessions::is_identity_conversation(current)

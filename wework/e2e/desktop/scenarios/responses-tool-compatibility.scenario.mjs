@@ -7,6 +7,8 @@ import {
   selectE2EModel,
   fetchJson,
   CLOUD_PUBLIC_MODEL_NAME,
+  DEFAULT_STEP_TIMEOUT_MS,
+  IMAGE_ARTIFACT_BASE64,
   MODEL_REQUEST_TIMEOUT_MS,
 } from '../modules/shared.mjs'
 import {
@@ -28,6 +30,10 @@ import {
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { findOwnedRuntimeTask } from '../modules/workspace-attachment-evidence.mjs'
+import { waitForCompletedOwnerTaskThread } from '../modules/runtime-task-evidence.mjs'
 
 const MODEL = 'custom-responses-model'
 const MODEL_ID = 'responses-tool-compatibility'
@@ -35,6 +41,7 @@ const CLOUD_MODEL = 'responses-cloud-tool-compatibility'
 const PROMPT = 'RESPONSES_TOOL_COMPATIBILITY'
 const TOOL_OK = 'RESPONSES_SHELL_OK'
 const DONE = 'RESPONSES_TOOL_COMPLETED'
+const SAVED_MODEL_IMAGE = 'saved-model-context.png'
 const API_KEY = 'responses-protocol-fixture-key'
 const ERROR = "Unsupported custom tool: 'exec'. Only 'apply_patch' is supported."
 const PROJECT_KEY = 'responses-compatibility'
@@ -53,20 +60,51 @@ export function createDesktopScenario({
   let round = 1
   let cloudEnvironment
   let cloudModelId
-  let convertedWaitingContext = false
-  const cloudRequest = (path, options = {}) =>
-    fetchJson(`${cloudEnvironment.backendUrl}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${cloudEnvironment.authToken}`,
-        'Content-Type': 'application/json',
-      },
-    })
-  const artifact = join(workspacePath, 'responses-tool-compatibility.txt')
+  const convertedWaitingContext = new Set()
+  let inspectedCloudImage = false
+  let inspectedCloudContext = false
+  const cloudWorkspacePath = join(workspacePath, 'cloud-responses-compatibility')
+  const artifactName = 'responses-tool-compatibility.txt'
+  const artifact = join(workspacePath, artifactName)
+  const cloudArtifact = join(cloudWorkspacePath, artifactName)
+  async function sendRound(control) {
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${PROMPT} ${round}` })
+    if (round === 4) {
+      await control.command('pasteFile', ACTIVE_COMPOSER_SELECTOR, {
+        filename: SAVED_MODEL_IMAGE,
+        mimeType: 'image/png',
+        value: IMAGE_ARTIFACT_BASE64,
+      })
+      await control.command(
+        'waitFor',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="attachment-image-preview-button"]`,
+        { visible: true }
+      )
+    }
+    await control.command(
+      'clickWhenEnabled',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+    )
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      { text: `${DONE} ${round}`, timeoutMs: MODEL_REQUEST_TIMEOUT_MS }
+    )
+  }
   return {
     requiresCloudEnvironment: true,
-    async prepareCloud(cloud) {
+    setCloudEnvironment(cloud) {
       cloudEnvironment = cloud
+    },
+    async prepareCloud({ backendUrl, authToken }) {
+      const cloudRequest = (path, options = {}) =>
+        fetchJson(`${backendUrl}${path}`, {
+          ...options,
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+        })
       await cloudRequest('/api/admin/setup-complete', { method: 'POST' })
       const catalog = await cloudRequest('/api/admin/public-models?limit=1000')
       const upstream = catalog.items.find(model => model.name === CLOUD_PUBLIC_MODEL_NAME)
@@ -90,6 +128,7 @@ export function createDesktopScenario({
               modelType: 'llm',
               isVisible: true,
               isWeworkAvailable: true,
+              modelCapabilities: { supportsImage: true },
               modelConfig: {
                 env: { ...upstream.json.spec.modelConfig.env, model_id: MODEL, api_key: API_KEY },
               },
@@ -176,7 +215,7 @@ export function createDesktopScenario({
         )
         return true
       }
-      if (round === 2) {
+      if (round === 2 || round === 5) {
         // The executor adds an empty waiting-subscription snapshot when continuing this task.
         const waitingContext = body.input.find(
           item =>
@@ -186,7 +225,7 @@ export function createDesktopScenario({
             item.content?.[1]?.text === '[]'
         )
         assert.ok(waitingContext, 'The cloud follow-up must carry the waiting snapshot as context')
-        convertedWaitingContext = true
+        convertedWaitingContext.add(round)
       }
       const tools = programmaticExecTools(body)
       const rejected = !native && tools.some(tool => tool.type === 'custom')
@@ -236,14 +275,39 @@ export function createDesktopScenario({
       assert.equal(tools.length, 1, 'The model must receive the real Code Mode exec declaration')
       assert.equal(tools[0].type, native ? 'custom' : 'function')
       if (!native) assert.equal(tools[0].parameters.properties.input.type, 'string')
+      const directory = round >= 4 ? cloudWorkspacePath : workspacePath
+      const outputFile = round >= 4 ? cloudArtifact : artifact
       const callId = `responses-exec-${round}`
       const result = accountCommandResult(body.input, callId)
+      if (!result && round === 4) {
+        const turn = body.input.findLast(
+          item => item.role === 'user' && item.content?.some(part => part.text?.includes(PROMPT))
+        )
+        const images = turn?.content.filter(part => part.type === 'input_image') ?? []
+        assert.deepEqual(
+          images.map(image => image.image_url),
+          ['data:image/png;base64,' + IMAGE_ARTIFACT_BASE64],
+          'The selected saved model must receive the cloud attachment exactly once'
+        )
+        inspectedCloudImage = true
+      }
+      if (!result && round === 5) {
+        const userText = body.input
+          .filter(item => item.role === 'user')
+          .flatMap(item => item.content?.map(part => part.text ?? '') ?? [])
+          .join('\n')
+        assert.ok(
+          userText.includes(PROMPT + ' 4') && userText.includes(PROMPT + ' 5'),
+          'The saved cloud model must receive the original conversation and the follow-up'
+        )
+        inspectedCloudContext = true
+      }
       let events
       if (result?.sessionId) {
         events = shellCommandPollResponse(body, result.pollId, result.sessionId)
       } else if (result) {
         assert.ok(result.output.includes(TOOL_OK), result.output)
-        assert.equal(await readFile(artifact, 'utf8'), TOOL_OK)
+        assert.equal(await readFile(outputFile, 'utf8'), TOOL_OK)
         const calls = body.input.filter(item => item.call_id === callId)
         assert.equal(calls[0].type, native ? 'custom_tool_call' : 'function_call')
         assert.equal(calls[0].namespace, tools[0].namespace)
@@ -256,14 +320,14 @@ export function createDesktopScenario({
         events = [assistantMessage(`${DONE} ${round}`)]
       } else {
         const script =
-          round === 1
-            ? `require('node:fs').writeFileSync(${JSON.stringify(artifact)}, ${JSON.stringify(TOOL_OK)}); console.log(${JSON.stringify(TOOL_OK)})`
-            : `require('node:assert/strict').equal(require('node:fs').readFileSync(${JSON.stringify(artifact)}, 'utf8'), ${JSON.stringify(TOOL_OK)}); console.log(${JSON.stringify(TOOL_OK)})`
+          round === 1 || round === 4
+            ? `require('node:fs').writeFileSync(${JSON.stringify(outputFile)}, ${JSON.stringify(TOOL_OK)}); console.log(${JSON.stringify(TOOL_OK)})`
+            : `require('node:assert/strict').equal(require('node:fs').readFileSync(${JSON.stringify(outputFile)}, 'utf8'), ${JSON.stringify(TOOL_OK)}); console.log(${JSON.stringify(TOOL_OK)})`
         events = shellCommandResponse(
           body,
           callId,
           `node -e ${"'" + script.replaceAll("'", "'\\''") + "'"}`,
-          workspacePath
+          directory
         )
         if (native) {
           // Simulate a provider whose completed custom call carries a function-call ID.
@@ -356,25 +420,76 @@ export function createDesktopScenario({
           }
           if (round === 3)
             await selectE2EModel(control, `local-model:${MODEL_ID}-native`, `${MODEL}-native`)
-          await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: `${PROMPT} ${round}` })
-          await control.command(
-            'clickWhenEnabled',
-            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
-          )
-          await control.command(
-            'waitFor',
-            `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-            { text: `${DONE} ${round}`, timeoutMs: MODEL_REQUEST_TIMEOUT_MS }
-          )
+          await sendRound(control)
           assert.equal(await readFile(artifact, 'utf8'), TOOL_OK)
         }
+        await mkdir(cloudWorkspacePath, { recursive: true })
+        await createCloudProjectFixture(
+          control,
+          cloudWorkspacePath,
+          CLOUD_MODEL,
+          'Portable Responses'
+        )
+        let cloudAddress
+        let cloudThreadId
+        for (round = 4; round <= 5; round += 1) {
+          await sendRound(control)
+          const address = await readCloudProjectTask(control, cloudEnvironment, cloudWorkspacePath)
+          // Read the native transcript through the authenticated owner route.
+          const threadId = await waitForCompletedOwnerTaskThread(
+            async () => {
+              const work = await cloudEnvironment.runtimeWork()
+              const evidence = findOwnedRuntimeTask(work, address.deviceId, address.taskId)
+              if (evidence?.task.status !== 'done' || evidence.task.running !== false) return null
+              assert.equal(evidence.task.workspacePath, address.workspacePath)
+              const transcript = await fetchJson(
+                `${cloudEnvironment.backendUrl}/api/runtime-work/transcript`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${cloudEnvironment.authToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(address),
+                }
+              )
+              assert.equal(transcript.taskId, address.taskId)
+              assert.equal(transcript.workspacePath, address.workspacePath)
+              assert.equal(transcript.runtime, 'codex')
+              return transcript.messages.some(
+                message =>
+                  message.role === 'assistant' && message.content.includes(`${DONE} ${round}`)
+              )
+                ? transcript
+                : null
+            },
+            address.taskId,
+            DEFAULT_STEP_TIMEOUT_MS
+          )
+          if (cloudAddress) {
+            assert.deepEqual(address, cloudAddress)
+            assert.equal(threadId, cloudThreadId, 'The follow-up must reuse the cloud thread')
+          }
+          cloudAddress = address
+          cloudThreadId = threadId
+          assert.equal(await readFile(cloudArtifact, 'utf8'), TOOL_OK)
+          assert.ok(
+            requests.filter(request => request.round === round).length >= 2,
+            'Each cloud turn must advertise the tool and return its execution result'
+          )
+        }
+        assert.ok(inspectedCloudImage && inspectedCloudContext)
         assert.ok(requests.length >= 6, 'Local, cloud and native turns must execute real tools')
         assert.ok(requests.every(request => !request.rejected))
         assert.ok(
           requests.every(request => request.invalidCallIndex < 0),
           'The native model must accept the replayed custom tool history'
         )
-        assert.ok(convertedWaitingContext, 'The cloud follow-up must convert the waiting snapshot')
+        assert.deepEqual(
+          [...convertedWaitingContext],
+          [2, 5],
+          'Both cloud-model follow-ups must convert the waiting snapshot'
+        )
       } catch (error) {
         errors.push(error)
       } finally {

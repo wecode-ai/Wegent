@@ -293,13 +293,20 @@ async fn handle_mcp(
                 StatusCode::BAD_REQUEST,
             );
         };
-        let Some(context) = state.sessions.lock().await.get(&session_id).cloned() else {
-            return json_rpc_http_error(
-                request.get("id").cloned().unwrap_or(Value::Null),
-                -32003,
-                "Unknown or closed MCP session",
-                StatusCode::NOT_FOUND,
-            );
+        let context = {
+            let mut sessions = state.sessions.lock().await;
+            let Some(entry) = sessions.get_mut(&session_id) else {
+                return json_rpc_http_error(
+                    request.get("id").cloned().unwrap_or(Value::Null),
+                    -32003,
+                    "Unknown or closed MCP session",
+                    StatusCode::NOT_FOUND,
+                );
+            };
+            if let Some(label) = header_text(&headers, BROWSER_LABEL_HEADER) {
+                entry.label = Some(label);
+            }
+            entry.clone()
         };
         (session_id, context)
     };
@@ -411,6 +418,11 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
+        let initialized_body = initialized.json::<Value>().await.unwrap();
+        assert!(initialized_body["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("browser_open_and_inspect"));
 
         let tools = client
             .post(&endpoint.url)
@@ -436,5 +448,63 @@ mod tests {
         discard_endpoint(&endpoint);
         let restarted_endpoint = ensure_browser_mcp_http_endpoint().await.unwrap();
         assert_eq!(endpoint.token, restarted_endpoint.token);
+    }
+
+    #[tokio::test]
+    async fn session_label_header_override_persists_across_subsequent_requests() {
+        let mut sessions = HashMap::new();
+        let initial = BrowserMcpRequestContext::new(
+            Some("workspace-browser-task-a".to_owned()),
+            "browser-http-session-test".to_owned(),
+        );
+        sessions.insert("session-1".to_owned(), initial);
+        let state = BrowserMcpHttpState {
+            token: "test-token".to_owned(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            sessions: std::sync::Arc::new(Mutex::new(sessions)),
+        };
+
+        let mut override_headers = HeaderMap::new();
+        override_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer test-token"));
+        override_headers.insert(MCP_SESSION_ID_HEADER, HeaderValue::from_static("session-1"));
+        override_headers.insert(
+            BROWSER_LABEL_HEADER,
+            HeaderValue::from_static("workspace-browser-task-b"),
+        );
+        let response = handle_mcp(
+            State(state.clone()),
+            override_headers,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {}
+            })),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // Subsequent request omitting X-Wework-Browser-Label must keep task-b, not revert to task-a.
+        let mut followup_headers = HeaderMap::new();
+        followup_headers.insert(AUTHORIZATION, HeaderValue::from_static("Bearer test-token"));
+        followup_headers.insert(MCP_SESSION_ID_HEADER, HeaderValue::from_static("session-1"));
+        let followup = handle_mcp(
+            State(state.clone()),
+            followup_headers,
+            Json(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/list",
+                "params": {}
+            })),
+        )
+        .await;
+        assert_eq!(followup.status(), StatusCode::OK);
+
+        let stored = state.sessions.lock().await;
+        assert_eq!(
+            stored.get("session-1").and_then(|ctx| ctx.label.as_deref()),
+            Some("workspace-browser-task-b")
+        );
     }
 }

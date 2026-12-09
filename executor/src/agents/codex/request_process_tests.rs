@@ -362,6 +362,7 @@ done
 impl Drop for Fixture {
     fn drop(&mut self) {
         shared_codex_app_server_states()
+            .states
             .lock()
             .unwrap()
             .remove(&(self.client.binary.clone(), self.client.home.clone()));
@@ -652,6 +653,40 @@ async fn existing_control_request_cleans_up_an_exited_process_without_replacemen
         .await;
     assert_eq!(result.unwrap_err(), "codex app-server is not running");
     assert!(client.state.lock().await.process.is_none());
+}
+
+#[tokio::test]
+async fn request_restarts_shared_process_after_stdout_reader_stops_on_parse_error() {
+    let fixture = Fixture::with_script(
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"method":"test/corrupt"'*)
+      printf '{"id":%s,"result":}\n' "$id" ;;
+    *) printf '{"id":%s,"result":{"pid":%s}}\n' "$id" "$$" ;;
+  esac
+done
+"#,
+    );
+    let client = &fixture.client;
+    client.ensure_started().await.unwrap();
+    let original_pid = pid(client).await;
+    let error = client.request("test/corrupt", json!({})).await.unwrap_err();
+    assert!(
+        error.contains("failed to parse codex JSON-RPC message"),
+        "{error}"
+    );
+    let recovered = timeout(
+        Duration::from_secs(3),
+        client.request("test/ping", json!({})),
+    )
+    .await
+    .expect("subsequent request must replace the process after reader exit")
+    .unwrap();
+    assert_ne!(recovered["pid"], original_pid);
+    client.restart().await;
 }
 
 #[tokio::test]

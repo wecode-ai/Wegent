@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import '@/i18n'
 import { StandInReplyAuthorization } from './StandInReplyAuthorization'
 
-function fixture(askBeforeAct = true, disabled = false) {
+function fixture(askBeforeAct = true, disabled = false, email = false) {
   const policy = { automatic: true, askBeforeAct, immediate: false }
   const onChange = vi.fn()
   const user = userEvent.setup()
@@ -13,6 +13,7 @@ function fixture(askBeforeAct = true, disabled = false) {
       name="产品研发群"
       policy={policy}
       disabled={disabled}
+      email={email}
       testId="source-reply-policy"
       onChange={onChange}
     />
@@ -34,19 +35,29 @@ describe('source reply authorization', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('explains the exact scope before persistent authorization and allows cancellation', async () => {
+  it('explains the exact scope before disabling confirmation and allows cancellation', async () => {
     const { toggle, onChange, user } = fixture()
     await user.click(toggle)
-    const dialog = screen.getByRole('alertdialog', { name: '持续允许助理回复？' })
+    const dialog = screen.getByRole('alertdialog', { name: '关闭发送前逐次确认？' })
     expect(dialog).toHaveTextContent('产品研发群')
-    expect(dialog).toHaveTextContent('新收件人仍需确认')
-    expect(dialog).toHaveTextContent('撤销持续授权')
+    expect(dialog).not.toHaveTextContent('新收件人仍需确认')
+    expect(dialog).toHaveTextContent('可随时重新开启')
+    expect(within(dialog).getByTestId('source-reply-policy-allow-replies')).toHaveTextContent(
+      '关闭逐次确认'
+    )
     expect(onChange).not.toHaveBeenCalled()
     expect(toggle).toHaveAttribute('aria-checked', 'true')
-    await user.click(within(dialog).getByRole('button', { name: '关闭' }))
+    await user.click(within(dialog).getByRole('button', { name: '取消' }))
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(toggle).toHaveAttribute('aria-checked', 'true')
     expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('shows email-specific recipient constraints only for email sources', async () => {
+    const { toggle, user } = fixture(true, false, true)
+    await user.click(toggle)
+    const dialog = screen.getByRole('alertdialog', { name: '关闭发送前逐次确认？' })
+    expect(dialog).toHaveTextContent('新收件人')
   })
 
   it('grants persistent reply authority only after the explicit scope confirmation', async () => {

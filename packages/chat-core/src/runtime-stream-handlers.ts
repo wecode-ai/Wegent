@@ -1,3 +1,4 @@
+import { parseChatError, type ChatErrorType } from "./chat-error";
 import {
   isStandaloneCompletedContextCompaction,
   isRuntimeTaskStreamPayload,
@@ -73,6 +74,7 @@ export interface RuntimeTaskStreamHandlers {
   onAssistantSettled?: (
     turnId: string,
     outcome: "succeeded" | "failed" | "cancelled",
+    errorType?: ChatErrorType,
   ) => void;
   onAssistantRecovered?: (turnId: string) => void;
   onContextUsageUpdated?: (usage: RuntimeContextUsage) => void;
@@ -105,6 +107,7 @@ export interface RuntimeConversationStreamHandlers {
     address: RuntimeTaskAddress,
     turnId: string,
     outcome: "succeeded" | "failed" | "cancelled",
+    errorType?: ChatErrorType,
   ) => void;
   onAssistantRecovered?: (address: RuntimeTaskAddress, turnId: string) => void;
   onContextUsageUpdated?: (
@@ -210,9 +213,9 @@ export function createRuntimeConversationStreamHandlers(
             turnId,
             responseSizeBytes,
           ),
-        onAssistantSettled: (turnId, outcome) => {
+        onAssistantSettled: (turnId, ...settlement) => {
           activeTurnIds.delete(turnId);
-          handlers.onAssistantSettled?.(address, turnId, outcome);
+          handlers.onAssistantSettled?.(address, turnId, ...settlement);
         },
         onAssistantRecovered: (turnId) => {
           activeTurnIds.delete(turnId);
@@ -267,8 +270,9 @@ export function createRuntimeConversationStreamHandlers(
       forward(payload, (entry) => entry.onChatRecovered?.(payload)),
     onBlockCreated: (payload) =>
       forward(payload, (entry) => entry.onBlockCreated?.(payload)),
-    onBlockUpdated: (payload) =>
-      forward(payload, (entry) => entry.onBlockUpdated?.(payload)),
+    acceptsToolSnapshotUpdates: true,
+    onBlockUpdated: (payload, snapshot) =>
+      forward(payload, (entry) => entry.onBlockUpdated?.(payload, snapshot)),
     onSubagentActivity: (payload) =>
       forward(payload, (entry) => entry.onSubagentActivity?.(payload)),
     onRuntimeTaskTitleUpdated: (payload) =>
@@ -317,6 +321,7 @@ export function createRuntimeTaskStreamHandlers(
     terminalTurnId: string,
     outcome: "succeeded" | "failed" | "cancelled",
     allowProviderAlias = true,
+    errorType?: ChatErrorType,
   ) => {
     if (settledAssistantTurnIds.has(terminalTurnId)) return;
 
@@ -332,7 +337,11 @@ export function createRuntimeTaskStreamHandlers(
     firstTokenSent.delete(lifecycleTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
-    handlers.onAssistantSettled?.(lifecycleTurnId, outcome);
+    if (errorType) {
+      handlers.onAssistantSettled?.(lifecycleTurnId, outcome, errorType);
+    } else {
+      handlers.onAssistantSettled?.(lifecycleTurnId, outcome);
+    }
   };
   const recoverAssistantTurn = (turnId: string) => {
     unsettledAssistantTurnIds.delete(turnId);
@@ -624,6 +633,9 @@ export function createRuntimeTaskStreamHandlers(
         identity.subtaskId,
         cancelled ? "cancelled" : "failed",
         !payload.task?.executionState,
+        cancelled
+          ? undefined
+          : parseChatError(payload.error, payload.type, payload.errorInfo).type,
       );
       streamedFileChanges.delete(identity.subtaskId);
     },
@@ -691,7 +703,7 @@ export function createRuntimeTaskStreamHandlers(
         settleAssistantTurn(identity.subtaskId, "succeeded", false);
       }
     },
-    onBlockUpdated: (payload) => {
+    onBlockUpdated: (payload, snapshot) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;
       const identity = runtimeStreamTaskSubtaskIdentity(payload);
       if (!identity) {
@@ -732,10 +744,12 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
+      const snapshotBlock = snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
         blockId: payload.blockId,
+        ...(snapshotBlock && { snapshotBlock }),
         updates: {
           ...(payload.content !== undefined && { content: payload.content }),
           ...(payload.contentDelta !== undefined && {
@@ -760,7 +774,7 @@ export function createRuntimeTaskStreamHandlers(
             renderPayload: payload.renderPayload,
           }),
           ...(payload.fileChanges !== undefined && {
-            fileChanges: normalizeTurnFileChanges(payload.fileChanges),
+            fileChanges,
           }),
           ...(payload.output !== undefined && { output: payload.output }),
           ...(payload.summary !== undefined && { summary: payload.summary }),

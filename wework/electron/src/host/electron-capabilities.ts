@@ -24,16 +24,19 @@ import {
   powerMonitor,
   protocol,
   shell,
+  webContents,
   type WebContents,
   type FileFilter,
   type MessageBoxOptions,
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from 'electron'
-import { stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { cpuLoadRatioBetween, cpuTimeSample } from './system-cpu.js'
 import { availableMemoryRatio } from './maintenance-memory.js'
 import { basename, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import {
   HOST_CAPABILITIES,
   HostCapabilityError,
@@ -80,12 +83,6 @@ import type { SecureValueStore } from './secure-value-store.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
-import {
-  closeConnectorAuthorizationWindow,
-  isConnectorAuthorizationWindowOpen,
-  isConnectorAuthorizationUrl,
-  openConnectorAuthorizationWindow,
-} from './connector-authorization-window.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
 import type { WeworkSyncRequest } from './wework-sync-request.js'
 import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
@@ -94,11 +91,102 @@ import {
   showRetainedNotification,
   type ElectronNotificationHandle,
 } from './notification-lifecycle.js'
+import {
+  resolveAllowedMacApplicationPath,
+  resolveContainedMacBundleFilePath,
+} from './mac-application-icon-path.js'
 
 export { captureWebContentsDataUrl } from './web-contents-capture.js'
 
 export const WEWORK_APP_PRINCIPAL = '@wegent/dsh-app-wework'
 export const WEWORK_WORKBENCH_PRINCIPAL = '@wegent/dsh-workbench'
+
+const execFileAsync = promisify(execFile)
+const workspaceOpenerIconCache = new Map<string, Promise<string | null>>()
+
+function loadWorkspaceOpenerIcon(path: string): Promise<string | null> {
+  const cached = workspaceOpenerIconCache.get(path)
+  if (cached) return cached
+  const icon = loadPlatformWorkspaceOpenerIcon(path).then(
+    value => {
+      if (!value) workspaceOpenerIconCache.delete(path)
+      return value
+    },
+    error => {
+      workspaceOpenerIconCache.delete(path)
+      throw error
+    }
+  )
+  workspaceOpenerIconCache.set(path, icon)
+  return icon
+}
+
+async function loadPlatformWorkspaceOpenerIcon(path: string): Promise<string | null> {
+  if (process.platform === 'darwin') {
+    const applicationPath = await resolveAllowedMacApplicationPath(path, {
+      homeDirectory: app.getPath('home'),
+    })
+    if (!applicationPath) return null
+    if (path.endsWith('.app')) {
+      const bundleIcon = await readMacBundleIcon(applicationPath)
+      if (bundleIcon) return bundleIcon
+    }
+    path = applicationPath
+  }
+  try {
+    const image = await app.getFileIcon(path, { size: 'normal' })
+    return image.isEmpty() ? null : image.toDataURL()
+  } catch {
+    return null
+  }
+}
+
+async function readMacBundleIcon(applicationPath: string): Promise<string | null> {
+  try {
+    const infoPlistPath = await resolveContainedMacBundleFilePath(
+      applicationPath,
+      'Contents',
+      'Info.plist'
+    )
+    if (!infoPlistPath) return null
+    const { stdout } = await execFileAsync('/usr/bin/plutil', [
+      '-extract',
+      'CFBundleIconFile',
+      'raw',
+      '-o',
+      '-',
+      infoPlistPath,
+    ])
+    const iconName = stdout.trim()
+    if (!iconName) return null
+    const iconPath = await resolveContainedMacBundleFilePath(
+      applicationPath,
+      'Contents',
+      'Resources',
+      iconName.endsWith('.icns') ? iconName : `${iconName}.icns`
+    )
+    if (!iconPath) return null
+    const directory = await mkdtemp(join(app.getPath('temp'), 'wework-app-icon-'))
+    const outputPath = join(directory, 'icon.png')
+    try {
+      await execFileAsync('/usr/bin/sips', [
+        '-s',
+        'format',
+        'png',
+        '-Z',
+        '64',
+        iconPath,
+        '--out',
+        outputPath,
+      ])
+      return `data:image/png;base64,${(await readFile(outputPath)).toString('base64')}`
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  } catch {
+    return null
+  }
+}
 
 export function e2eOpenDialogOverride(
   environment: NodeJS.ProcessEnv = process.env
@@ -178,6 +266,14 @@ export interface ElectronDesktopServices {
   openRuntimeTask: (taskAddressId: string) => void
   secureStorage: SecureValueStore
   cleanupStaleTemporaryImages: () => Promise<void>
+  approveTemporaryConnection?: (source: string, scope: string, account: string) => Promise<unknown>
+  confirmRemoteTemporaryConnection?: (spec: string) => Promise<boolean>
+  temporaryConnectionApproval?: (
+    action: 'list' | 'restore' | 'revoke',
+    scope: string,
+    account: string,
+    digest?: string
+  ) => Promise<unknown>
   coreDshPlugins: () => CoreDshPluginService | null
   pluginDevelopment: () => PluginDevelopmentService | null
   pendingSchemes: SchemeQueue
@@ -248,7 +344,10 @@ export function showElectronNotification(
           })
           navigation.events?.publish('notification-reply', {})
         }
-      : undefined
+      : undefined,
+    () => {
+      navigation.events?.publish('notification-lifecycle', { status: 'failed' })
+    }
   )
 }
 
@@ -300,6 +399,9 @@ export interface ElectronE2EHost {
   processExplorerWindowSnapshot: () => Promise<ProcessExplorerWindowSnapshot>
   setProcessExplorerWindowSize: (width: number, height: number) => void
   closeProcessExplorerWindow: () => void
+  setProcessExplorerWindowHidden: (hidden: boolean) => void
+  spawnProcessExplorerFixture: () => Promise<{ pid: number }>
+  stopProcessExplorerFixture: () => Promise<{ stopped: boolean }>
   dockVisible: () => boolean
   getSystemDragContext: () => { conversationTitle: string | null; presentationId: number | null }
   runtimeDiagnostics: () => {
@@ -390,12 +492,19 @@ export function createElectronCapabilityRouter(
       windowHeight: 0,
       alwaysOnTop: false,
       menuBarVisible: false,
+      visibility: '',
+      summary: '',
+      rows: [],
       testIds: [],
       text: '',
       layout: { viewportWidth: 0, tableClientWidth: 0, tableScrollWidth: 0 },
     }),
     setProcessExplorerWindowSize: () => undefined,
     closeProcessExplorerWindow: () => undefined,
+    setProcessExplorerWindowHidden: () => undefined,
+    spawnProcessExplorerFixture: () =>
+      Promise.reject(new Error('The process explorer fixture is unavailable')),
+    stopProcessExplorerFixture: () => Promise.resolve({ stopped: false }),
     dockVisible: () => true,
     getSystemDragContext: () => ({ conversationTitle: null, presentationId: null }),
     runtimeDiagnostics: () => ({
@@ -528,17 +637,32 @@ export function createElectronCapabilityRouter(
     attachments.finish(stringParam(params, 'uploadId'))
   )
   router.register('attachment.abort', params => attachments.abort(stringParam(params, 'uploadId')))
-  router.register('browser.open', params =>
-    browser.open({
+  router.register('browser.open', params => {
+    const observer =
+      params.viewportObserver === undefined ? undefined : recordParam(params, 'viewportObserver')
+    return browser.open({
       label: stringParam(params, 'label'),
       url: stringParam(params, 'url'),
       bounds: browserBoundsParam(params),
       visible: booleanParam(params, 'visible') ?? true,
       navigateExisting: booleanParam(params, 'navigateExisting') ?? true,
+      rightWorkspacePanel: booleanParam(params, 'rightWorkspacePanel'),
+      ...(observer && {
+        viewportObserver: {
+          id: stringParam(observer, 'id'),
+          windowLabel: stringParam(observer, 'windowLabel'),
+        },
+      }),
     })
-  )
+  })
   router.register('browser.openExternal', params =>
     openInExternalBrowser(stringParam(params, 'url'))
+  )
+  router.register('browser.setRightPanelShortcut', params =>
+    browser.setRightPanelShortcut(
+      stringParam(params, 'windowLabel'),
+      nullableStringParam(params, 'key') ?? null
+    )
   )
   registerBrowserAnnotationCapabilities(router, desktopServices.browserAnnotations)
   router.register('browser.setBounds', params =>
@@ -563,6 +687,21 @@ export function createElectronCapabilityRouter(
         : null
     )
   })
+  router.register('browser.completeViewportResize', params =>
+    browser.completeViewportResize(
+      stringParam(params, 'label'),
+      stringParam(params, 'id'),
+      optionalStringParam(params, 'error')
+    )
+  )
+  router.register('browser.setViewportObserver', params =>
+    browser.setViewportObserver(
+      stringParam(params, 'label'),
+      stringParam(params, 'observerId'),
+      stringParam(params, 'windowLabel'),
+      requiredBooleanParam(params, 'observed')
+    )
+  )
   router.register('browser.navigate', params =>
     browser.navigate(stringParam(params, 'label'), stringParam(params, 'url'))
   )
@@ -579,6 +718,7 @@ export function createElectronCapabilityRouter(
     return browser.evaluate(label, expression)
   })
   router.register('browser.pageState', params => browser.state(stringParam(params, 'label')))
+  router.register('browser.agentApprovalStates', () => browser.agentApprovalStates())
   router.register('browser.relabel', params =>
     browser.relabel(stringParam(params, 'fromLabel'), stringParam(params, 'toLabel'))
   )
@@ -892,9 +1032,19 @@ export function createElectronCapabilityRouter(
     if (!['press', 'down', 'up'].includes(phase)) {
       throw new HostCapabilityError('e2e_invalid_key_phase', 'Unsupported verification key phase')
     }
-    const contents = e2eHost.captureTarget(label)
-    if (!contents) {
+    const windowContents = e2eHost.captureTarget(label)
+    if (!windowContents) {
       throw new HostCapabilityError('e2e_view_unavailable', 'Verification view is unavailable')
+    }
+    const browserLabel = optionalStringParam(params, 'browserLabel')
+    let contents = windowContents
+    if (browserLabel) {
+      const guestId = browser.guestIdentity(browserLabel)
+      const guest = guestId === null ? null : webContents.fromId(guestId)
+      if (!guest || guest.hostWebContents?.id !== windowContents.id) {
+        throw new HostCapabilityError('e2e_view_unavailable', 'Verification browser is unavailable')
+      }
+      contents = guest
     }
     return sendE2EKey(
       contents,
@@ -920,6 +1070,18 @@ export function createElectronCapabilityRouter(
   router.register('e2e.closeProcessExplorerWindow', () => {
     assertE2EEnabled('Process Explorer test controls')
     e2eHost.closeProcessExplorerWindow()
+  })
+  router.register('e2e.setProcessExplorerWindowHidden', params => {
+    assertE2EEnabled('Process Explorer test controls')
+    e2eHost.setProcessExplorerWindowHidden(booleanParam(params, 'hidden') ?? true)
+  })
+  router.register('e2e.spawnProcessExplorerFixture', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    return e2eHost.spawnProcessExplorerFixture()
+  })
+  router.register('e2e.stopProcessExplorerFixture', () => {
+    assertE2EEnabled('Process Explorer test controls')
+    return e2eHost.stopProcessExplorerFixture()
   })
   router.register('e2e.setReducedMotion', async params => {
     const contents = e2eHost.captureTarget('main')
@@ -1183,6 +1345,7 @@ export function createElectronCapabilityRouter(
       requiredIntegerParam(params, 'length')
     )
   )
+  router.register('notification.isSupported', () => Notification.isSupported())
   router.register('notification.openSettings', async () => {
     const url =
       process.platform === 'darwin'
@@ -1234,7 +1397,15 @@ export function createElectronCapabilityRouter(
   router.register('notification.acknowledgeReply', params =>
     acknowledgeNotificationReply(stringParam(params, 'id'), stringParam(params, 'accountKey'))
   )
-  router.register('preferences.get', () => preferences.read())
+  router.register('preferences.get', async params => {
+    const snapshot = await preferences.readSnapshot()
+    if (params.requireReadable === true && !snapshot.readable)
+      throw new HostCapabilityError(
+        'preferences_unreadable',
+        'Application preferences are unreadable'
+      )
+    return snapshot.preferences
+  })
   const updatePreferences = async (
     preferencePatch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
@@ -1332,50 +1503,46 @@ export function createElectronCapabilityRouter(
     await shell.openExternal(url.toString())
   })
   router.register('shell.openPath', async params => {
-    const error = await shell.openPath(stringParam(params, 'path'))
-    if (error) throw new HostCapabilityError('open_path_failed', error)
-  })
-  // Administrator-published connectors authorize inside the app, so the user
-  // keeps their place in the workbench and the flow stays observable.
-  router.register('auth.openConnectorAuthorization', async params => {
-    const url = stringParam(params, 'url')
-    if (!isConnectorAuthorizationUrl(url)) {
-      throw new HostCapabilityError(
-        'invalid_authorization_url',
-        'Connector authorization must use https or a loopback http origin'
-      )
+    const path = stringParam(params, 'path')
+    try {
+      await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          {
+            path,
+          }
+        )
+      }
+      throw error
     }
-    await openConnectorAuthorizationWindow({
-      url,
-      requestId: stringParam(params, 'requestId'),
-      parent: requiredWindow(window),
-      // The consent window can stay open far longer than one host request may
-      // live, so the close travels as a durable event instead of a long call.
-      onClosed: requestId =>
-        desktopServices.events.publish('connectorAuthorization.closed', { requestId }),
-    })
-  })
-  // The poll loop owns the terminal state, so it also owns closing the window;
-  // an early close is how a user cancels. Both are scoped to one attempt.
-  // The state read keeps cancellation working even if the close event is
-  // missed, so no caller depends on one durable delivery.
-  router.register('auth.getConnectorAuthorizationState', params => ({
-    open: isConnectorAuthorizationWindowOpen(stringParam(params, 'requestId')),
-  }))
-  router.register('auth.closeConnectorAuthorization', params => {
-    closeConnectorAuthorizationWindow(stringParam(params, 'requestId'))
+    const error = await shell.openPath(path)
+    if (error) throw new HostCapabilityError('open_path_failed', error)
   })
   router.register('shell.showItemInFolder', params =>
     shell.showItemInFolder(stringParam(params, 'path'))
   )
-  router.register('workspace.listOpeners', () => listLocalWorkspaceOpeners(app.getPath('userData')))
-  registerWorkspaceFileActions(router, () => requiredWindow(window))
-  router.register('workspace.openFile', params =>
-    openFileInWorkspaceApp(stringParam(params, 'opener'), stringParam(params, 'path'), {
-      open: (opener, path) => openLocalWorkspace(opener, path, app.getPath('userData')),
-      reveal: path => shell.showItemInFolder(path),
+  router.register('workspace.listOpeners', params =>
+    listLocalWorkspaceOpeners(app.getPath('userData'), loadWorkspaceOpenerIcon, {
+      refreshWindowsShortcuts: booleanParam(params, 'refreshWindowsShortcuts') ?? false,
     })
   )
+  registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.openFile', async params => {
+    const opener = stringParam(params, 'opener')
+    const path = stringParam(params, 'path')
+    try {
+      await openFileInWorkspaceApp(opener, path, {
+        open: (nextOpener, nextPath) =>
+          openLocalWorkspace(nextOpener, nextPath, app.getPath('userData')),
+        reveal: target => shell.showItemInFolder(target),
+      })
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', opener, path, error)
+    }
+  })
   router.register(
     'workspace.takePendingOpenRequests',
     () => desktopServices.takePendingWorkspaceOpenRequests?.() ?? []
@@ -1383,7 +1550,19 @@ export function createElectronCapabilityRouter(
   router.register('workspace.open', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
-    const metadata = await stat(path)
+    let metadata
+    try {
+      metadata = await stat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new HostCapabilityError(
+          'workspace_path_not_found',
+          `Workspace target not found: ${path}`,
+          { path }
+        )
+      }
+      throw error
+    }
     if (!metadata.isDirectory()) {
       throw new HostCapabilityError(
         'workspace_path_not_directory',
@@ -1395,7 +1574,11 @@ export function createElectronCapabilityRouter(
       if (error) throw new HostCapabilityError('open_path_failed', error)
       return
     }
-    await openLocalWorkspace(opener, path, app.getPath('userData'))
+    try {
+      await openLocalWorkspace(opener, path, app.getPath('userData'))
+    } catch (error) {
+      throw workspaceOpenerFailure('open_workspace', opener, path, error)
+    }
   })
   router.register('workspace.pickOpener', async () => {
     if (process.platform !== 'win32') return null
@@ -1579,6 +1762,15 @@ export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
   rendererStorage: RendererStorageStore
 ): void {
+  router.register('rendererStorage.readRetirements', params =>
+    rendererStorage.readRetirements(stringParam(params, 'scope'))
+  )
+  router.register('rendererStorage.acknowledgeRetirement', params =>
+    rendererStorage.acknowledgeRetirement(
+      stringParam(params, 'key'),
+      stringParam(params, 'expected')
+    )
+  )
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
@@ -1668,7 +1860,11 @@ export function registerDesktopServiceCapabilities(
     developer.setProcessExplorerAlwaysOnTop(booleanParam(params, 'alwaysOnTop') ?? false)
   )
   router.register('diagnostics.processSnapshot', async (options: ProcessSnapshotOptions = {}) => {
-    const snapshotOptions = { waitForSystemProcesses: options?.waitForSystemProcesses !== false }
+    if (options?.fresh !== undefined && typeof options.fresh !== 'boolean') invalidParam('fresh')
+    const snapshotOptions = {
+      waitForSystemProcesses: options?.waitForSystemProcesses !== false,
+      ...(options?.fresh === undefined ? {} : { fresh: options.fresh }),
+    }
     if (process.env.VITE_WEWORK_E2E !== 'true')
       return services.processExplorer.snapshot(snapshotOptions)
     const startedAt = Date.now()
@@ -1703,6 +1899,14 @@ export function registerDesktopServiceCapabilities(
   router.register('feedback.confirmBundle', params =>
     services.feedback.confirm(feedbackDecisionParam(params))
   )
+  router.register('feedback.submitBundle', params => {
+    const request = recordParam(params, 'request')
+    return services.feedback.submit(
+      requiredStringValue(request.stagingId, 'request.stagingId'),
+      requiredStringValue(request.title, 'request.title'),
+      requiredStringValue(request.description, 'request.description')
+    )
+  })
   router.register('feedback.discardBundle', params =>
     services.feedback.discard(feedbackDecisionParam(params))
   )
@@ -1824,9 +2028,51 @@ export function registerCoreDshPluginCapabilities(
   router: HostCapabilityRouter,
   services: ElectronDesktopServices
 ): void {
+  router.register('runtime.confirmRemoteTemporaryConnection', params => {
+    const confirm = services.confirmRemoteTemporaryConnection
+    if (!confirm)
+      throw new HostCapabilityError('capability_unavailable', 'Native approval is unavailable')
+    const name = stringParam(params, 'name')
+    const version = stringParam(params, 'version')
+    const sha256 = stringParam(params, 'sha256')
+    const scope = stringParam(params, 'scope')
+    if (!/^[a-f0-9]{64}$/.test(sha256)) return invalidParam('sha256')
+    if (!/^(task|assistant):[^\r\n]+$/.test(scope)) return invalidParam('scope')
+    return confirm(`${name}@${version} SHA-256 ${sha256} (${scope})`)
+  })
   router.register('runtime.listCoreDshPlugins', () =>
     requiredCoreDshPluginService(services).listCoreDshPlugins()
   )
+  router.register('runtime.approveTemporaryConnection', params => {
+    if (!services.approveTemporaryConnection)
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Temporary connections are unavailable'
+      )
+    return services.approveTemporaryConnection(
+      stringParam(params, 'source'),
+      stringParam(params, 'scope'),
+      stringParam(params, 'account')
+    )
+  })
+  router.register('runtime.temporaryConnectionApproval', params => {
+    if (!services.temporaryConnectionApproval)
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Temporary connections are unavailable'
+      )
+    const action = stringParam(params, 'action')
+    const scope = stringParam(params, 'scope')
+    const account = stringParam(params, 'account')
+    if (action === 'list') return services.temporaryConnectionApproval(action, scope, account)
+    if (action !== 'restore' && action !== 'revoke') return invalidParam('action')
+    return services.temporaryConnectionApproval(
+      action,
+      scope,
+      account,
+      stringParam(params, 'sha256')
+    )
+  })
   router.register('runtime.installCoreDshPlugin', params =>
     requiredCoreDshPluginService(services).installCoreDshPlugin(stringParam(params, 'spec'))
   )
@@ -1921,6 +2167,25 @@ function feedbackDecisionParam(params: Record<string, unknown>): string {
 
 function recordParam(params: Record<string, unknown>, key: string): Record<string, unknown> {
   return objectValue(params[key], key)
+}
+
+function workspaceOpenerFailure(
+  operation: 'open_file' | 'open_workspace',
+  opener: string,
+  path: string,
+  cause: unknown
+): HostCapabilityError {
+  const error = cause instanceof Error ? cause : new Error(String(cause))
+  const errorCode = (cause as NodeJS.ErrnoException | undefined)?.code
+  console.error('[WorkspaceOpener] launch failed', {
+    operation,
+    opener,
+    path,
+    errorName: error.name,
+    errorCode,
+    message: error.message,
+  })
+  return new HostCapabilityError('workspace_opener_failed', error.message, { cause })
 }
 
 function objectValue(value: unknown, key: string): Record<string, unknown> {

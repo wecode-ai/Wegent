@@ -8,7 +8,21 @@ const item = (id: string) => ({ id, cloud_project_id: 'project' }) as CloudMyWor
 
 it('publishes local pages while the backend is pending and keeps them after backend failure', async () => {
   let fail!: (error: Error) => void
-  const local = { listMyWork: vi.fn().mockResolvedValue({ items: [item('local')] }) }
+  let finishLocalPage!: () => void
+  const completed = { ...item('completed-history'), status: 'completed' }
+  const pending = (id: string) => ({ ...item(id), status: 'in_review' })
+  const local = {
+    listMyWork: vi.fn(
+      ({ cursor, includeCompleted }: { cursor?: string; includeCompleted?: boolean }) => {
+        const page = [pending(cursor ? 'local-second' : 'local-first')]
+        if (includeCompleted !== false) page.unshift(completed)
+        if (!cursor) return Promise.resolve({ items: page, next_cursor: 'second-page' })
+        return new Promise<{ items: CloudMyWorkItem[] }>(resolve => {
+          finishLocalPage = () => resolve({ items: page })
+        })
+      }
+    ),
+  }
   const cloud = {
     listMyWork: vi.fn(
       () =>
@@ -19,16 +33,30 @@ it('publishes local pages while the backend is pending and keeps them after back
   }
   const store = createPendingProjectIssuesStore({ local, cloud, userId: 7, localViewer: [0, 7] })
   const stop = store.subscribe(vi.fn())
-  await Promise.resolve()
-  await Promise.resolve()
-  expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['local'])
-  expect(store.getSnapshot().loading).toEqual({ local: false, backend: true })
-  fail(new Error('offline'))
-  await Promise.resolve()
-  await Promise.resolve()
-  expect(store.getSnapshot().errors.backend).toBe('offline')
-  expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['local'])
-  stop()
+  try {
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().items.map(row => row.item.id)).toEqual(['local-first'])
+    expect(store.getSnapshot().loading).toEqual({ local: true, backend: true })
+    finishLocalPage()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().items.map(row => row.item.id)).toEqual([
+      'local-first',
+      'local-second',
+    ])
+    expect(store.getSnapshot().loading).toEqual({ local: false, backend: true })
+    fail(new Error('offline'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(store.getSnapshot().errors.backend).toBe('offline')
+    expect(store.getSnapshot().items.map(row => row.item.id)).toEqual([
+      'local-first',
+      'local-second',
+    ])
+  } finally {
+    stop()
+  }
 })
 
 it('debounces each live source and stops timers and reads after the last subscriber', async () => {
@@ -66,7 +94,9 @@ it('debounces each live source and stops timers and reads after the last subscri
     expect(cloud.listMyWork).toHaveBeenCalledTimes(1)
     first()
     expect(release).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(local.listMyWork).toHaveBeenCalledTimes(2)
     changed()
     second()
     expect(release).toHaveBeenCalledOnce()

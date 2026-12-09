@@ -423,6 +423,16 @@ export function createHybridWorkbenchServices(
     apiKey: options.token,
     ...(options.backendUrl ? { backendUrl: options.backendUrl } : {}),
   }
+  const materializeRuntimeTask = async (request: RuntimeTaskCreateRequest) => {
+    try {
+      return await cloudServices.runtimeWorkApi!.materializeRuntimeTask(request)
+    } catch (error) {
+      if (isUnsupportedRuntimeMaterialization(error)) {
+        throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
+      }
+      throw error
+    }
+  }
   const localProjectServices = createLocalAppServices({
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
@@ -460,16 +470,7 @@ export function createHybridWorkbenchServices(
     resolveCloudModel: (name, type) =>
       cloudServices.modelApi.getModel!(name, type, 'wework', 'llm'),
     user: options.user,
-    materializeRuntimeTask: async request => {
-      try {
-        return await cloudServices.runtimeWorkApi!.materializeRuntimeTask(request)
-      } catch (error) {
-        if (isUnsupportedRuntimeMaterialization(error)) {
-          throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
-        }
-        throw error
-      }
-    },
+    materializeRuntimeTask,
   })
   const cloudRuntimeApis = new Map<
     string,
@@ -488,6 +489,7 @@ export function createHybridWorkbenchServices(
   const localRuntimeProjectKeys = new Set<string>()
   let rememberedCloudDevices: DeviceInfo[] = []
   let rememberedAppDeviceRegistrations: DeviceInfo[] = []
+  const appDeviceRegistrationIndex = new Map<string, DeviceInfo | null>()
   let rememberedCloudDevicesRevision = 0
   let nextCloudDevicesRevision = 1
   let unscopedLocalDevicesRequest: Promise<DeviceInfo[]> | null = null
@@ -589,6 +591,12 @@ export function createHybridWorkbenchServices(
       cloudAutomationTargetsKey(rememberedCloudDevices) !== cloudAutomationTargetsKey(devices)
     rememberedCloudDevices = devices
     rememberedAppDeviceRegistrations = appDeviceRegistrations
+    appDeviceRegistrationIndex.clear()
+    for (const registration of appDeviceRegistrations) {
+      for (const id of new Set(getWorkbenchDeviceIds(registration))) {
+        appDeviceRegistrationIndex.set(id, appDeviceRegistrationIndex.has(id) ? null : registration)
+      }
+    }
     rememberedCloudDevicesRevision = revision
     observeProjectPluginDevices()
     if (automationTargetsChanged) notifyWorkbenchAutomationsChanged()
@@ -665,6 +673,19 @@ export function createHybridWorkbenchServices(
       // target keeps its own model catalog and installation-local settings.
       const api = {
         ...cloudServices.runtimeWorkApi!,
+        async createRuntimeTask(
+          data: RuntimeTaskCreateRequest,
+          beforeDispatch?: () => Promise<void>
+        ) {
+          try {
+            return await cloudServices.runtimeWorkApi!.createRuntimeTask(data, beforeDispatch)
+          } catch (error) {
+            if (data.wegentTeamId && rejectsRuntimeTaskCreateV3(error)) {
+              throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, { cause: error })
+            }
+            throw error
+          }
+        },
         listRuntimeWork: (requestOptions?: RuntimeWorkListRequestOptions) =>
           cloudServices.runtimeWorkApi!.listRuntimeWork({
             ...requestOptions,
@@ -681,15 +702,21 @@ export function createHybridWorkbenchServices(
       return api
     }
     const api = createRuntimeWorkApiFromIpc(
-      (method, params) =>
-        method === 'runtime.tasks.transcript'
+      (method, params) => {
+        const handle = params?.runtimeHandle as { wegentTeam?: { id?: number } } | undefined
+        if (method === 'runtime.tasks.create' && handle?.wegentTeam?.id) {
+          // The Backend caps execution at 600 seconds and allows five more for its ACK.
+          return cloudRuntimeIpc.request(method, params, logicalDeviceId, 605_000)
+        }
+        return method === 'runtime.tasks.transcript'
           ? cloudRuntimeIpc.request(
               method,
               params,
               logicalDeviceId,
               RUNTIME_TRANSCRIPT_ACK_TIMEOUT_MS
             )
-          : cloudRuntimeIpc.request(method, params, logicalDeviceId),
+          : cloudRuntimeIpc.request(method, params, logicalDeviceId)
+      },
       async () => logicalDeviceId,
       {
         resolveDeviceId: async data => cloudDeviceIdFromData(data) ?? logicalDeviceId,
@@ -698,6 +725,7 @@ export function createHybridWorkbenchServices(
         transportLabel: 'Cloud',
         syncConfiguredModelCatalog: true,
         requestModelCatalogSync: requestCloudModelCatalogSync,
+        materializeRuntimeTask,
         resolveDeviceName: deviceId =>
           rememberedCloudDevices.find(device => device.device_id === deviceId)?.name,
       }
@@ -705,8 +733,9 @@ export function createHybridWorkbenchServices(
     cloudRuntimeApis.set(logicalDeviceId, { isAppDevice, api })
     return api
   }
-  const runtimeApi = (deviceId?: string | null) =>
-    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : cloudRuntimeApi(deviceId)
+  const runtimeApi = (deviceId?: string | null, getCloudRuntimeApi = cloudRuntimeApi) =>
+    isLocalDeviceId(deviceId) ? localServices.runtimeWorkApi! : getCloudRuntimeApi(deviceId)
+  const cloudRuntimeHttpApi = () => cloudServices.runtimeWorkApi!
   const automationApiForDevice = (deviceId?: string | null) => {
     const logicalDeviceId = deviceId?.trim()
     if (!logicalDeviceId || isLocalDeviceId(logicalDeviceId)) {
@@ -734,7 +763,18 @@ export function createHybridWorkbenchServices(
   }
   const deviceApi = (deviceId?: string | null) =>
     isLocalDeviceId(deviceId) ? localServices.deviceApi : cloudServices.deviceApi
-  const routeByAddress = (address: RuntimeTaskAddress) => runtimeApi(address.deviceId)
+  const routeByAddress = (
+    address: RuntimeTaskAddress,
+    getCloudRuntimeApi?: typeof cloudRuntimeApi
+  ) => runtimeApi(address.deviceId, getCloudRuntimeApi)
+  const runtimeApiForMessage = (data: RuntimeSendRequest) => {
+    const { address, origin } = data
+    const savedOrigin = address.runtimeHandle?.origin as { projectStore?: string } | undefined
+    return isLocalDeviceId(address.deviceId) &&
+      (origin?.projectStore === 'local' || savedOrigin?.projectStore === 'local')
+      ? localProjectServices.runtimeWorkApi!
+      : routeByAddress(address)
+  }
 
   const fetchLocalDevices = async (signal?: AbortSignal) => {
     const devices = signal
@@ -816,7 +856,7 @@ export function createHybridWorkbenchServices(
     observeProjectPluginDevices()
     return api
   }
-  const runtimeApiForDevice = async (deviceId?: string | null) => {
+  const runtimeApiForDevice = async (deviceId?: string | null, { refreshOffline = false } = {}) => {
     const normalizedDeviceId = deviceId?.trim()
     if (!normalizedDeviceId) {
       throw new Error('executor-not-found:missing-device-id')
@@ -833,11 +873,17 @@ export function createHybridWorkbenchServices(
       await listLocalDevices()
       device = resolveDevice()
     }
-    if (!device) {
+    if (!device || (refreshOffline && isRemoteTaskDevice(device) && !isUsableDevice(device))) {
       await listCloudDevices()
       device = resolveDevice()
     }
     if (!device) {
+      const registration = appDeviceRegistrationIndex.get(normalizedDeviceId)
+      if (registration?.runtime_features?.remoteTaskAccess?.enabled === false) {
+        throw Object.assign(new Error(`executor-not-found:${normalizedDeviceId}`), {
+          code: 'remote_control_disabled',
+        })
+      }
       throw new Error(`executor-not-found:${normalizedDeviceId}`)
     }
     if (!isUsableDevice(device)) {
@@ -988,13 +1034,18 @@ export function createHybridWorkbenchServices(
       })
     cloudSearchRequests.set(key, pending)
   }
-  const listCloudArchivesInBackground = (data: ArchivedConversationsListRequest = {}) => {
+  const listCloudArchivesInBackground = (
+    data: ArchivedConversationsListRequest,
+    forceRefresh: boolean
+  ) => {
     const request = withoutArchiveSource(data)
     const key = requestCacheKey(request)
     const fetchedAt = cloudArchiveFetchedAt.get(key)
     if (
       cloudArchiveRequests.has(key) ||
-      (fetchedAt !== undefined && Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
+      (!forceRefresh &&
+        fetchedAt !== undefined &&
+        Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
     ) {
       return
     }
@@ -1136,9 +1187,9 @@ export function createHybridWorkbenchServices(
     },
   }
 
-  const standInApiForDevice = async (deviceId: string) => {
+  const standInApiForDevice = async (deviceId: string, refreshOffline = false) => {
     const api =
-      (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi
+      (await runtimeApiForDevice(deviceId, { refreshOffline })) === localServices.runtimeWorkApi
         ? localServices.standInApi
         : cloudServices.standInApi
     if (!api) throw new Error('Executor settings are unavailable')
@@ -1146,6 +1197,11 @@ export function createHybridWorkbenchServices(
   }
 
   const hybridRuntimeWorkApi: NonNullable<WorkbenchServices['runtimeWorkApi']> = {
+    async openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId) {
+      const api = await runtimeApiForDevice(deviceId)
+      if (!api.openPlatformTask) throw new Error('Platform task continuation is unavailable')
+      return api.openPlatformTask(deviceId, platformTaskId, expectedApiBaseUrl, expectedUserId)
+    },
     async getRuntimeTask(address, options) {
       if (address.projectSession) return null
       const api = await runtimeApiForDevice(address.deviceId)
@@ -1252,26 +1308,10 @@ export function createHybridWorkbenchServices(
       return routeByAddress(data.address).revertRuntimeFileChanges(data)
     },
     sendRuntimeMessage(data: RuntimeSendRequest) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.sendRuntimeMessage(data)
-      }
-      return routeByAddress(data.address).sendRuntimeMessage(data)
+      return runtimeApiForMessage(data).sendRuntimeMessage(data)
     },
     interruptAndSendRuntimeMessage(data) {
-      if (
-        isLocalDeviceId(data.address.deviceId) &&
-        (data.origin?.projectStore === 'local' ||
-          (data.address.runtimeHandle?.origin as { projectStore?: string } | undefined)
-            ?.projectStore === 'local')
-      ) {
-        return localProjectServices.runtimeWorkApi!.interruptAndSendRuntimeMessage(data)
-      }
-      return routeByAddress(data.address).interruptAndSendRuntimeMessage(data)
+      return runtimeApiForMessage(data).interruptAndSendRuntimeMessage(data)
     },
     rollbackRuntimeTask(data: RuntimeRollbackRequest) {
       return routeByAddress(data.address).rollbackRuntimeTask(data)
@@ -1301,7 +1341,19 @@ export function createHybridWorkbenchServices(
       return api.cleanRuntimeBackgroundTerminals(address)
     },
     guideRuntimeTask(data) {
+      // The backend authorizes uploaded files and issues the executor download token.
+      if (data.attachmentIds?.length && !isLocalDeviceId(data.address.deviceId)) {
+        return cloudServices.runtimeWorkApi!.guideRuntimeTask({ ...data, attachments: undefined })
+      }
       return routeByAddress(data.address).guideRuntimeTask(data)
+    },
+    controlRuntimeMessageSequence(data) {
+      // The Backend RPC also updates the device workspace mapping.
+      const api = routeByAddress(data.address, cloudRuntimeHttpApi)
+      if (!api?.controlRuntimeMessageSequence) {
+        throw new Error('The executor does not support sequential sending')
+      }
+      return api.controlRuntimeMessageSequence(data)
     },
     getRuntimeGoal(data) {
       return routeByAddress(data.address).getRuntimeGoal(data)
@@ -1414,7 +1466,7 @@ export function createHybridWorkbenchServices(
     renameRuntimeTask(data) {
       return routeByAddress(data.address).renameRuntimeTask(data)
     },
-    async listArchivedConversations(data = {}) {
+    async listArchivedConversations(data = {}, options) {
       if (data.source === 'local') {
         return localServices.runtimeWorkApi!.listArchivedConversations({
           ...withoutArchiveSource(data),
@@ -1429,7 +1481,7 @@ export function createHybridWorkbenchServices(
         ...request,
         source: 'local',
       })
-      listCloudArchivesInBackground(request)
+      listCloudArchivesInBackground(request, options?.forceRefresh === true)
       const cloudResult =
         rememberedCloudArchives.get(requestCacheKey(request)) ?? emptyArchiveList()
       return mergeArchiveLists(localResult, cloudResult)
@@ -1541,34 +1593,22 @@ export function createHybridWorkbenchServices(
           deviceId: data.deviceId ?? null,
           elapsedMs: Date.now() - startedAt,
         })
+        const intent = data.wegentTeamId ? { ...data, schemaVersion: 3 as const } : data
         const request =
           route === 'local'
             ? {
-                ...data,
+                ...intent,
                 executionDeviceId:
-                  data.cloudProjectId || data.origin?.cloudProjectId
+                  data.cloudProjectId ||
+                  data.origin?.cloudProjectId ||
+                  (data.wegentTeamId && data.projectId != null)
                     ? await registeredCloudDeviceId(data.deviceId ?? LOCAL_DEVICE_ID, deviceId =>
                         localServices.standInApi!.deviceIdentity(deviceId)
                       )
                     : data.deviceId,
               }
-            : data.wegentTeamId
-              ? { ...data, schemaVersion: 3 as const }
-              : data
-        let response
-        try {
-          response =
-            data.wegentTeamId && route === 'cloud'
-              ? await cloudServices.runtimeWorkApi!.createRuntimeTask(request, ...dispatchHooks)
-              : await api.createRuntimeTask(request, ...dispatchHooks)
-        } catch (error) {
-          if (data.wegentTeamId && route === 'cloud' && rejectsRuntimeTaskCreateV3(error)) {
-            throw new Error(REMOTE_TEAM_BACKEND_UNSUPPORTED, {
-              cause: error,
-            })
-          }
-          throw error
-        }
+            : intent
+        const response = await api.createRuntimeTask(request, ...dispatchHooks)
         logRuntimeTaskCreateStage('hybrid-create-resolved', {
           taskId: response.taskId || data.taskId || null,
           deviceId: response.deviceId || data.deviceId || null,
@@ -1883,12 +1923,28 @@ export function createHybridWorkbenchServices(
     },
     deviceApi: hybridDeviceApi,
     runtimeWorkApi: hybridRuntimeWorkApi,
+    temporaryConnectionApprovalApi: cloudServices.temporaryConnectionApprovalApi && {
+      supportsDevice: deviceId => deviceId !== 'local-device' && !localDeviceIds.has(deviceId),
+      async list(deviceId, taskId) {
+        if (isLocalDeviceId(deviceId)) return []
+        const device = await resolveExecutorDevice(deviceId)
+        if (device?.device_type !== 'cloud' && device?.device_type !== 'remote') return []
+        return cloudServices.temporaryConnectionApprovalApi!.list(deviceId, taskId)
+      },
+      resolve: cloudServices.temporaryConnectionApprovalApi.resolve,
+    },
+    personalAssistantAccountApi: cloudServices.personalAssistantAccountApi,
     standInApi: {
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
-      async lifecycle(userId, deviceId, operation) {
-        return (await standInApiForDevice(deviceId)).lifecycle(userId, deviceId, operation)
+      async assistantLifecycle(userId, deviceId, roleId, operation, accountRevision) {
+        const api = await standInApiForDevice(deviceId, true)
+        return api.assistantLifecycle(userId, deviceId, roleId, operation, accountRevision)
+      },
+      async lifecycle(userId, deviceId, operation, expectedVersion) {
+        const api = await standInApiForDevice(deviceId, operation === 'stop')
+        return api.lifecycle(userId, deviceId, operation, expectedVersion)
       },
       taskCommands: {
         async get(deviceId, target) {
@@ -2053,8 +2109,16 @@ export function createHybridWorkbenchServices(
       async retrySource(userId, deviceId, source) {
         return (await standInApiForDevice(deviceId)).retrySource(userId, deviceId, source)
       },
-      async connectionProviders(deviceId) {
-        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId)
+      async connectionProviders(deviceId, options) {
+        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId, options)
+      },
+      async connectionReadiness(deviceId, providerId, profile, sources) {
+        return (await standInApiForDevice(deviceId)).connectionReadiness(
+          deviceId,
+          providerId,
+          profile,
+          sources
+        )
       },
       async installConnectionDependencies(deviceId, providerId, aliases) {
         return (await standInApiForDevice(deviceId)).installConnectionDependencies(
@@ -2063,14 +2127,15 @@ export function createHybridWorkbenchServices(
           aliases
         )
       },
-      async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope) {
+      async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope, profile) {
         return (await standInApiForDevice(deviceId)).searchConnectionResources(
           deviceId,
           providerId,
           kind,
           query,
           cursor,
-          ...(scope ? ([scope] as const) : [])
+          scope,
+          profile
         )
       },
       async conversation(userId, deviceId, message, roleId, options) {
@@ -2091,13 +2156,24 @@ export function createHybridWorkbenchServices(
       async runLearning(userId, deviceId, roleId) {
         return (await standInApiForDevice(deviceId)).runLearning(userId, deviceId, roleId)
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         return (await standInApiForDevice(deviceId)).resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
+        )
+      },
+      async proposalTransfer(userId, deviceId, proposalId, action, leaseId, recovery) {
+        return (await standInApiForDevice(deviceId)).proposalTransfer(
+          userId,
+          deviceId,
+          proposalId,
+          action,
+          leaseId,
+          recovery
         )
       },
       async notifyAssignment(projectId, issueId, assignmentId, userId, deviceId) {
@@ -2147,15 +2223,24 @@ export function createHybridWorkbenchServices(
         if (registered) return registered
         return api.deviceIdentity(deviceId)
       },
-      async personalGet(userId, deviceId) {
-        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId)
+      async personalGet(userId, deviceId, options) {
+        return (await standInApiForDevice(deviceId)).personalGet(userId, deviceId, options)
       },
-      async personalSave(userId, settings, deviceId, transferRoleId) {
+      async personalSave(
+        userId,
+        settings,
+        deviceId,
+        transferRoleId,
+        definitionChange,
+        portableTeam
+      ) {
         return (await standInApiForDevice(deviceId)).personalSave(
           userId,
           settings,
           deviceId,
-          transferRoleId
+          transferRoleId,
+          definitionChange,
+          portableTeam
         )
       },
       async saveDelegationRoute(userId, deviceId, version, roleId, route) {
@@ -2258,14 +2343,22 @@ function filterRuntimeChatStreamHandlers(
         }
       : undefined
 
+  const onBlockUpdated = handlers.onBlockUpdated
   return {
+    acceptsToolSnapshotUpdates: handlers.acceptsToolSnapshotUpdates,
     onChatStart: route(handlers.onChatStart),
     onChatChunk: route(handlers.onChatChunk),
     onChatDone: route(handlers.onChatDone),
     onChatError: route(handlers.onChatError),
     onChatRecovered: route(handlers.onChatRecovered),
     onBlockCreated: route(handlers.onBlockCreated),
-    onBlockUpdated: route(handlers.onBlockUpdated),
+    onBlockUpdated: onBlockUpdated
+      ? (payload, snapshot) => {
+          if (!acceptsDevice(payload.deviceId)) return
+          if (snapshot) onBlockUpdated(payload, snapshot)
+          else onBlockUpdated(payload)
+        }
+      : undefined,
     onSubagentActivity: route(handlers.onSubagentActivity),
     onRuntimeTaskTitleUpdated: route(handlers.onRuntimeTaskTitleUpdated),
     // The local executor can create work on a remote device through MCP.
@@ -2275,6 +2368,7 @@ function filterRuntimeChatStreamHandlers(
       : route(handlers.onRuntimeWorkChanged),
     onRuntimeGoalUpdated: route(handlers.onRuntimeGoalUpdated),
     onRuntimeGoalCleared: route(handlers.onRuntimeGoalCleared),
+    onRuntimeMessageSequenceChanged: route(handlers.onRuntimeMessageSequenceChanged),
     onRuntimeSupervisorUpdated: route(handlers.onRuntimeSupervisorUpdated),
     onRuntimeTurnUpdated: route(handlers.onRuntimeTurnUpdated),
     onRuntimePlanUpdated: route(handlers.onRuntimePlanUpdated),
@@ -2307,6 +2401,8 @@ function rejectsRuntimeTaskCreateV3(error: unknown): boolean {
 function isUnsupportedRuntimeMaterialization(error: unknown): boolean {
   return (
     error instanceof ApiError &&
-    (error.status === 404 || error.status === 405 || rejectsRuntimeTaskCreateV3(error))
+    ((error.status === 404 && error.detail === 'Not Found') ||
+      error.status === 405 ||
+      rejectsRuntimeTaskCreateV3(error))
   )
 }

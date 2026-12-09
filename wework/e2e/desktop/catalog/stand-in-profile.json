@@ -11,9 +11,9 @@
     "project-coordination"
   ],
   "ci": {
-    "core": {
+    "cloud": {
       "order": 40000,
-      "shard": 3,
+      "shard": 2,
       "position": 11000
     }
   }

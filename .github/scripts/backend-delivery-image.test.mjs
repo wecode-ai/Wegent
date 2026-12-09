@@ -143,19 +143,26 @@ test("delivery inputs select the real image without selecting unrelated UI chang
     "docker/backend/Dockerfile",
     "backend/app/main.py",
     "backend-rs/config/routes.toml",
+    "backend-rs/scripts/start-hybrid-backend.sh",
+    "backend-rs/execution-completion/Cargo.toml",
     "shared/setup.py",
     "chat_shell/pyproject.toml",
     "knowledge_engine/pyproject.toml",
     ".dockerignore",
+    ".github/ci/rust-toolchain",
     ".github/scripts/verify-backend-delivery-image.mjs",
     ".github/workflows/e2e-tests.yml",
   ]) {
     assert.equal(deliveryImageRequired([file]), true, file);
   }
-  assert.equal(
-    deliveryImageRequired(["frontend/src/app/page.tsx", "docs/zh/index.md"]),
-    false,
-  );
+  for (const file of [
+    "frontend/src/app/page.tsx",
+    "docs/zh/index.md",
+    "backend/tests/services/execution/test_stalled_tasks.py",
+    "backend-rs/execution-completion/src/persist.rs",
+  ]) {
+    assert.equal(deliveryImageRequired([file]), false, file);
+  }
   assert.equal(deliveryImageRequired([]), false);
 });
 
@@ -277,7 +284,7 @@ test("independent runtime and delivery jobs retain their deadlines and required 
   assert.ok(builds[0].with["cache-from"].includes("format('type=registry,ref={0}', env.DELIVERY_PR_CACHE)"));
   assert.equal(
     builds[0].with["cache-to"],
-    "${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}",
+    "${{ env.DELIVERY_PR_CACHE != '' && format('type=registry,ref={0},mode=max,compression=zstd,compression-level=1,ignore-error=true', env.DELIVERY_PR_CACHE) || '' }}",
   );
   const verify = delivery.steps.find(
     (step) => step.name === "Verify Backend delivery image",

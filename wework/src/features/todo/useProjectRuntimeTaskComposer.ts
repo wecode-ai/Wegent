@@ -69,6 +69,7 @@ export function createProjectRuntimeTaskComposer(
       executionModel: options.executionModel,
       collaborationMode: 'default',
       ...runtimeContext,
+      ...(options.additionalContext && { additionalContext: options.additionalContext }),
       onError: options.onError,
       prepareRuntimeTask: prepareTask ? address => prepareTask(address, project) : undefined,
       onRuntimeTaskOptimisticOpen: options.onRuntimeTaskOptimisticOpen,

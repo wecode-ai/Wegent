@@ -80,7 +80,8 @@ export class CloudCredentialService {
   constructor(
     private readonly dataDirectory: string,
     private readonly request?: typeof fetch,
-    private readonly protection: SecretProtection = systemSecretProtection
+    private readonly protection: SecretProtection = systemSecretProtection,
+    private readonly readOnly = false
   ) {}
 
   /**
@@ -345,7 +346,7 @@ export class CloudCredentialService {
         throw new CloudCredentialError('credentials_unavailable', 'Invalid protected storage')
       }
       if (!envelope) {
-        await this.writeCredential(null, () => {})
+        if (!this.readOnly) await this.writeCredential(null, () => {})
         return null
       }
       const decrypted =
@@ -361,7 +362,7 @@ export class CloudCredentialService {
           'Cloud credential format is invalid'
         )
       }
-      if (importing || decrypted?.shouldReEncrypt) {
+      if (!this.readOnly && (importing || decrypted?.shouldReEncrypt)) {
         await this.writeCredential(credential, () => {})
       }
       return credential
@@ -375,6 +376,8 @@ export class CloudCredentialService {
     credential: StoredCloudCredential | null,
     beforeRename: () => void
   ): Promise<void> {
+    if (this.readOnly)
+      throw new Error('The saved cloud account is read-only in model compatibility tests')
     const path = this.path()
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
     const temporary = `${path}.${process.pid}.tmp`
@@ -434,9 +437,11 @@ export class CloudCredentialService {
     if (user.id !== expectedUserId) {
       throw new CloudCredentialError('cloud_auth_expired', 'Cloud credential owner changed')
     }
-    await this.writeCredential({ ...credential, ownerUserId: expectedUserId }, () =>
-      this.requireActiveRevision(revision)
-    )
+    if (!this.readOnly) {
+      await this.writeCredential({ ...credential, ownerUserId: expectedUserId }, () =>
+        this.requireActiveRevision(revision)
+      )
+    }
   }
 
   private requireCandidate(authorizationId: string): CloudAuthorizationCandidate {

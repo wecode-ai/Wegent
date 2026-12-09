@@ -1,4 +1,5 @@
 export interface BrandRuntimeMetadata {
+  weworkFeedbackUrl?: string
   weworkBackendUrl?: string
   weworkExecutorNamespace?: string
   weworkSocketUrl?: string
@@ -28,6 +29,9 @@ export function applyBrandRuntimeEnvironment(
   const socketUrl = metadata.weworkSocketUrl?.trim()
   if (!hasConfiguredValue(resolved, SOCKET_ENVIRONMENT_KEYS) && socketUrl) {
     resolved.WEWORK_SOCKET_URL = socketUrl
+  }
+  if (!resolved.VITE_WEWORK_FEEDBACK_URL?.trim() && metadata.weworkFeedbackUrl?.trim()) {
+    resolved.VITE_WEWORK_FEEDBACK_URL = metadata.weworkFeedbackUrl.trim()
   }
   return resolved
 }

@@ -54,12 +54,16 @@ flowchart LR
 
 外部知识库 MCP 面向受信任系统，不能公网裸露。部署时应通过 API Gateway、Nginx 或 Ingress 对 `/mcp/knowledge-external` 和 `/api/mcp/knowledge-external` 做来源 allowlist，例如只允许内网网段或业务方固定出口 IP。
 
-代码层对 external MCP transport 提供 Redis-backed 基础限流，使用 `REDIS_URL` 作为存储。该限流由 external MCP 自己的开关控制，不受全局 OpenAPI `RATE_LIMIT_ENABLED` 影响：
+代码层对 external MCP transport 提供 Redis-backed 基础限流，使用 `REDIS_URL` 作为存储。该限流由 external MCP 自己的开关控制，不受全局 OpenAPI `RATE_LIMIT_ENABLED` 影响。协议发现先于业务限流执行，新客户端使用不支持的版本调用 `server/discover` 时，服务端会明确告知可用旧版握手版本，使客户端改走 `2025-11-25`，且不会消耗业务请求额度：
+
+直接发送 `initialize` 的客户端仍由 MCP SDK 按 `params.protocolVersion` 协商握手版本。
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_ENABLED` | `true` | 是否开启 external MCP transport 限流 |
-| `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS` | `120` | 每个窗口允许的请求数 |
+| `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_REQUESTS` | `120` | 每个窗口内每个转发客户端允许的请求数 |
+| `EXTERNAL_KNOWLEDGE_MCP_TOKEN_RATE_LIMIT_REQUESTS` | `1200` | 每个窗口内同一 Token 跨所有转发客户端允许的请求数 |
+| `EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER` | 空 | 可选的可信网关请求头，只接受单个 IP 地址 |
 | `EXTERNAL_KNOWLEDGE_MCP_RATE_LIMIT_WINDOW_SECONDS` | `60` | 限流窗口秒数 |
 | `EXTERNAL_KNOWLEDGE_MCP_SEARCH_RATE_LIMIT_ENABLED` | `true` | 是否开启搜索工具级限流 |
 | `EXTERNAL_KNOWLEDGE_MCP_SEARCH_RATE_LIMIT_REQUESTS` | `30` | 搜索工具每个窗口允许的请求数 |
@@ -72,7 +76,9 @@ flowchart LR
 | `EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_REQUESTS` | `20` | token 校验后每个窗口允许的下载请求数 |
 | `EXTERNAL_KNOWLEDGE_MCP_DOWNLOAD_RATE_LIMIT_WINDOW_SECONDS` | `60` | token 校验后下载限流窗口秒数 |
 
-transport 限流同时检查客户端 IP 和 `Authorization` token hash 两个维度，任一维度超限都会返回 `rate_limited`。搜索工具额外按认证用户 ID 限流。文档文件下载 endpoint 使用独立限流：token 校验前先按客户端 IP hash 做整体限流，再按客户端 IP hash 和文档 ID 做单文档限流，token 校验后按认证用户 ID 和文档 ID 限流。限流开启但 Redis 不可用时，请求会返回 `rate_limit_unavailable`，不会继续执行昂贵的检索或文件读取操作。原始 token 不会写入 Redis key。生产环境仍应保留网关层 allowlist 和限流，用于在请求进入应用前拦截异常流量。
+transport 限流分别应用客户端级限流和跨客户端、按 Token 汇总的额度。客户端地址默认由 ASGI 服务器提供，代理部署可使用 Uvicorn 的 `FORWARDED_ALLOW_IPS` 配置信任的代理地址。若网关始终覆盖指定请求头、写入单个可信客户端 IP，且后端仅能通过该网关访问，可以配置 `EXTERNAL_KNOWLEDGE_MCP_TRUSTED_CLIENT_IP_HEADER`（例如 `X-Full-Forwarded-For`）。请求头缺失或无效时使用 ASGI 客户端地址。
+
+transport 和下载接口触发限流时，响应携带当前固定窗口的 `Retry-After`。搜索工具额外按认证用户 ID 限流。文档文件下载 endpoint 使用独立额度。Token 校验前按客户端 IP 以及客户端 IP 加文档 ID 限流，校验后按认证用户 ID 和文档 ID 限流。Redis 不可用时，启用限流的请求返回 `rate_limit_unavailable`。Redis key 使用地址和 Token 的哈希。生产环境应保留网关层 allowlist 和限流。
 
 ## 鉴权
 

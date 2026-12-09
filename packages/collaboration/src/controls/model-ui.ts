@@ -811,6 +811,13 @@ export function normalizeModelOptions(
       )
       .map((control) => [control.id, selectedControlValue(control, options)]),
   );
+  // The composer selects the Codex turn mode independently of model family.
+  if (
+    options.collaborationMode === "plan" ||
+    options.collaborationMode === "default"
+  ) {
+    normalized.collaborationMode = options.collaborationMode;
+  }
   const permissionMode = options.permissionMode;
   if (
     permissionMode === "read-only" ||

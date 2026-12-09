@@ -12,6 +12,29 @@ import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
 const MARKER = 'WEWORK_STOPPED_GOAL_STATE'
 
+export async function assertStoppedGoal(control) {
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.activeLifecycle?.task?.status === 'failed' &&
+      snapshot.workbench?.activeLifecycle?.execution?.phase === 'idle' &&
+      snapshot.workbench?.activeLifecycle?.turn?.phase === 'idle' &&
+      snapshot.pane?.status?.isBusy === false,
+    'A failed Goal must remain stopped after native history is loaded'
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="thinking-indicator"]`,
+    {
+      visible: false,
+    }
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="resume-goal-button"]`
+  )
+}
+
 export function createDesktopScenario(options) {
   const existing = createGoalStreamOrder(options)
   let active = false
@@ -47,33 +70,11 @@ export function createDesktopScenario(options) {
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: MARKER })
       await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
 
-      const assertStopped = async () => {
-        await waitForWorkbenchDebugState(
-          control,
-          snapshot =>
-            snapshot.workbench?.activeLifecycle?.task?.status === 'failed' &&
-            snapshot.workbench?.activeLifecycle?.execution?.phase === 'idle' &&
-            snapshot.workbench?.activeLifecycle?.turn?.phase === 'idle' &&
-            snapshot.pane?.status?.isBusy === false,
-          'A failed Goal must remain stopped after native history is loaded'
-        )
-        await control.command(
-          'waitFor',
-          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="thinking-indicator"]`,
-          {
-            visible: false,
-          }
-        )
-        await control.command(
-          'waitFor',
-          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="resume-goal-button"]`
-        )
-      }
-      await assertStopped()
+      await assertStoppedGoal(control)
       const readyCount = control.readyCount
       await control.command('reloadMainWindow', 'body')
       await control.awaitReadyAfter(readyCount)
-      await assertStopped()
+      await assertStoppedGoal(control)
     },
   }
 }

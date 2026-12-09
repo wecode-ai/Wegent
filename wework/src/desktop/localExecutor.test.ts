@@ -800,7 +800,7 @@ describe('localExecutor', () => {
     ).toHaveLength(1)
   })
 
-  test('busy updates defer usage and resume only after work finishes', async () => {
+  test('busy updates back off in the background and explicit use checks readiness immediately', async () => {
     vi.useFakeTimers()
     try {
       let busy = true
@@ -813,8 +813,13 @@ describe('localExecutor', () => {
       await expect(ensureBundledPluginInstalled('smart-app-builder')).rejects.toMatchObject({
         code: 'bundled_plugin_update_deferred',
       })
-      busy = false
       await vi.advanceTimersByTimeAsync(2_000)
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('deferred')
+      const requestCount = requestDshExecutorMock.mock.calls.length
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(requestDshExecutorMock.mock.calls).toHaveLength(requestCount)
+      busy = false
+      await ensureBundledPluginInstalled('smart-app-builder')
       expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
     } finally {
       vi.useRealTimers()
@@ -901,7 +906,7 @@ describe('localExecutor', () => {
       if (method === 'executor.plugins.initialize_bundled_marketplace')
         return Promise.resolve({
           ...marketplace,
-          defaultPluginNames: ['smart-app-builder', 'wework-space'],
+          defaultPluginNames: ['wework-space', 'smart-app-builder'],
         })
       if (
         method === 'runtime.codex.plugin.sync_bundled' &&
@@ -912,8 +917,10 @@ describe('localExecutor', () => {
         )
       return original(method, params)
     })
-    await ensureBundledPluginInstalled('smart-app-builder')
-    expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    await ensureLocalExecutorStarted()
+    await vi.waitFor(() =>
+      expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
+    )
     expect(getBundledPluginUpdateState('wework-space')?.status).toBe('failed')
   })
 
@@ -980,6 +987,7 @@ describe('localExecutor', () => {
       authToken: 'token',
       runtimeAuthToken: 'runtime-token',
       authenticatedUserId: 7,
+      authenticatedUserName: 'yansheng3',
       deviceType: 'app',
     })
     resetLocalExecutorStateForTests()
@@ -992,6 +1000,7 @@ describe('localExecutor', () => {
       auth_token: 'token',
       runtime_auth_token: 'runtime-token',
       authenticated_user_id: 7,
+      authenticated_user_name: 'yansheng3',
       device_type: 'app',
     })
     expect(requestDshExecutorMock).toHaveBeenCalledWith('executor.backend.configure', {})

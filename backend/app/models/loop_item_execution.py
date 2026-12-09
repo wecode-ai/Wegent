@@ -28,6 +28,7 @@ from sqlalchemy import (
     text,
     type_coerce,
 )
+from sqlalchemy.dialects.mysql import DATETIME
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -190,6 +191,12 @@ class LoopItemExecution(Base):
         server_default=text("CURRENT_TIMESTAMP"),
         onupdate=func.now(),
     )
+    dispatch_device_id = Column(BigInteger, nullable=False, server_default="0")
+    next_dispatch_at = Column(
+        DateTime().with_variant(DATETIME(fsp=6), "mysql"),
+        nullable=False,
+        server_default="1970-01-01 00:00:00.000000",
+    )
 
     __table_args__ = (
         # Capacity-gated claiming per bound device: status filter + priority
@@ -216,6 +223,13 @@ class LoopItemExecution(Base):
             "executor_owner_user_id",
             "runtime_instance_id",
             "status",
+        ),
+        Index(
+            "idx_exec_dispatch_due",
+            "status",
+            "execution_environment",
+            "next_dispatch_at",
+            "id",
         ),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
     )

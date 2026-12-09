@@ -68,7 +68,7 @@ def test_repeated_registration_preserves_record_and_inactive_history(test_db):
     assert stale.is_active is False
 
 
-def test_new_app_identity_creates_independent_record(test_db):
+def test_changed_app_identity_rebinds_same_runtime_record(test_db):
     original = register(test_db)
     replacement = device_service.upsert_device_crd(
         test_db,
@@ -81,14 +81,12 @@ def test_new_app_identity_creates_independent_record(test_db):
     )
 
     test_db.refresh(original)
-    assert replacement.id != original.id
-    assert original.json["spec"]["appDeviceId"] == "electron-app"
-    assert replacement.json["spec"]["appDeviceId"] == "electron-other"
+    assert replacement.id == original.id
+    assert original.json["spec"]["appDeviceId"] == "electron-other"
     assert original.is_active is True
-    assert replacement.is_active is True
 
 
-def test_new_app_identity_does_not_reactivate_removed_record(test_db):
+def test_changed_app_identity_reactivates_same_runtime_record(test_db):
     removed = register(test_db)
     removed.is_active = False
     test_db.commit()
@@ -104,9 +102,9 @@ def test_new_app_identity_does_not_reactivate_removed_record(test_db):
     )
 
     test_db.refresh(removed)
-    assert replacement.id != removed.id
-    assert removed.is_active is False
-    assert replacement.is_active is True
+    assert replacement.id == removed.id
+    assert removed.is_active is True
+    assert removed.json["spec"]["appDeviceId"] == "electron-replacement"
 
 
 def test_same_app_identity_reactivates_removed_record(test_db):

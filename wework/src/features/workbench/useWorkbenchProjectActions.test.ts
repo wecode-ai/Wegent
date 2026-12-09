@@ -34,6 +34,13 @@ describe('Git project clone recovery', () => {
     expect(normalizeGitRepositoryUrl('https://github.com/owner/repo.git/')).toBe(
       'https://github.com/owner/repo'
     )
+    expect(normalizeGitRepositoryUrl('https://fixture:synthetic@github.com/owner/repo.git')).toBe(
+      'https://github.com/owner/repo'
+    )
+    expect(normalizeGitRepositoryUrl('git@github.com:owner/repo.git')).toBe(
+      'git@github.com:owner/repo'
+    )
+    expect(normalizeGitRepositoryUrl('../repo with spaces.git')).toBe('../repo with spaces')
   })
 
   test('accepts an existing checkout of the requested repository and branch', async () => {
@@ -47,7 +54,7 @@ describe('Git project clone recovery', () => {
         executeCommand,
         'device-1',
         '/workspace/repo',
-        'https://github.com/owner/repo.git',
+        'https:////fixture:synthetic@GITHUB.COM:443/owner/repo.git',
         'develop'
       )
     ).resolves.toBe(true)

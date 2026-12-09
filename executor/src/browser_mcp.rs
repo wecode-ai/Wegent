@@ -22,11 +22,11 @@ mod tools;
 
 use bridge_identity::{current_bridge_identity, BridgeIdentity};
 use payload::{
-    action_target_payload, clear_data_payload, collect_warnings, combined_action_payload,
-    combined_inspect_payload, evaluate_action_violation, evaluate_expression, inspect_payload,
-    normalize_wait_result, number_arg, optional_bool_arg, optional_number_arg, optional_string_arg,
-    optional_u64_arg, string_arg, upload_file_payload, wait_options, wait_payload,
-    WaitConditionOptions,
+    action_target_payload, batch_payload, clear_data_payload, collect_warnings,
+    combined_action_payload, combined_inspect_payload, evaluate_action_violation,
+    evaluate_expression, inspect_payload, normalize_wait_result, number_arg, optional_bool_arg,
+    optional_number_arg, optional_string_arg, optional_u64_arg, string_arg, upload_file_payload,
+    wait_options, wait_payload, WaitConditionOptions,
 };
 use result_text::{text_result, text_result_with_options};
 
@@ -197,7 +197,8 @@ pub(crate) async fn handle_request_with_context(
                 json!({
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "wegent-embedded-browser", "version": env!("CARGO_PKG_VERSION") }
+                    "serverInfo": { "name": "wegent-embedded-browser", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": "Wework built-in browser automation (`browser_open_and_inspect`, `browser_inspect`, `browser_batch`, `browser_click`, `browser_fill`, `browser_reload_and_inspect`, `browser_wait_and_inspect`). Discover `wework_browser__*` tools before claiming browser tools are unavailable, and use them to open, interact with, test, verify, or QA-check web URLs (including intranet/CI pages) in Wework."
                 }),
             )
         }),
@@ -230,6 +231,10 @@ async fn execute_tool(
         "browser_open" | "browser_navigate" => {
             json!({ "action": "open", "url": string_arg(arguments, "url") })
         }
+        "browser_reload" => json!({
+            "action": "reload",
+            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
+        }),
         "browser_inspect" => inspect_payload(arguments),
         "browser_snapshot" => json!({
             "action": "evaluate",
@@ -280,19 +285,26 @@ async fn execute_tool(
         "browser_type" => action_target_payload("typeText", arguments),
         "browser_fill" => action_target_payload("fill", arguments),
         "browser_open_and_inspect"
+        | "browser_reload_and_inspect"
         | "browser_click_and_inspect"
         | "browser_fill_and_inspect"
         | "browser_type_and_inspect"
         | "browser_wait_and_inspect" => {
             return execute_combined_tool(client, name, arguments, context, sequence, started).await
         }
+        "browser_batch" => match batch_payload(arguments) {
+            Ok(payload) => payload,
+            Err(message) => return text_result(message, true),
+        },
         "browser_press_key" => action_target_payload("press", arguments),
         "browser_wait_for" => json!({
             "action": "waitFor",
             "text": optional_string_arg(arguments, "text"),
             "selector": optional_string_arg(arguments, "selector"),
             "url": optional_string_arg(arguments, "url"),
-            "expression": optional_string_arg(arguments, "fn"),
+            "expression": optional_string_arg(arguments, "fn")
+                .or_else(|| optional_string_arg(arguments, "expression"))
+                .or_else(|| optional_string_arg(arguments, "function")),
             "timeoutMs": optional_u64_arg(arguments, "timeoutMs"),
             "options": wait_options(arguments, WaitConditionOptions {
                 allow_flat_text: true,
@@ -300,12 +312,7 @@ async fn execute_tool(
                 allow_flat_url: true,
             })
         }),
-        "browser_resize" => {
-            return text_result(
-                "Embedded browser size follows the Wework right panel bounds.",
-                false,
-            )
-        }
+        "browser_resize" => json!({ "action": "resize", "options": arguments }),
         "browser_hover" => action_target_payload("hover", arguments),
         "browser_focus" => action_target_payload("focus", arguments),
         "browser_scroll_into_view" => action_target_payload("scrollIntoView", arguments),
@@ -405,59 +412,70 @@ async fn execute_combined_tool(
         }
     }
 
-    let wait = match call_bridge(
-        client,
-        wait_payload(name, arguments),
-        context,
-        sequence,
-        name,
-        started,
-    )
-    .await
-    {
-        Ok(value) => normalize_wait_result(
-            arguments,
-            &value,
-            WaitConditionOptions {
-                allow_flat_text: name == "browser_wait_and_inspect",
-                allow_flat_selector: name == "browser_wait_and_inspect",
-                allow_flat_url: name == "browser_wait_and_inspect",
-            },
-        ),
-        Err(message) => json!({
-            "ok": false,
-            "reason": "operation_failed",
-            "elapsedMs": 0,
-            "observed": {},
-            "warnings": [],
-            "error": { "code": "bridge_wait_failed", "message": message }
-        }),
-    };
-    collect_warnings(&mut warnings, wait.get("warnings"));
-    if wait.get("ok").and_then(Value::as_bool) == Some(false) && error.is_none() {
-        error = wait.get("error").cloned();
-    }
+    let stopped = error
+        .as_ref()
+        .and_then(|value| value.get("code"))
+        .and_then(Value::as_str)
+        .is_some_and(|code| result_text::approval_error_guidance(Some(code)).is_some());
+    let (wait, inspect) = if stopped {
+        (None, None)
+    } else {
+        let wait = match call_bridge(
+            client,
+            wait_payload(name, arguments),
+            context,
+            sequence,
+            name,
+            started,
+        )
+        .await
+        {
+            Ok(value) => normalize_wait_result(
+                arguments,
+                &value,
+                WaitConditionOptions {
+                    allow_flat_text: name == "browser_wait_and_inspect",
+                    allow_flat_selector: name == "browser_wait_and_inspect",
+                    allow_flat_url: name == "browser_wait_and_inspect",
+                },
+            ),
+            Err(message) => json!({
+                "ok": false,
+                "reason": "operation_failed",
+                "elapsedMs": 0,
+                "observed": {},
+                "warnings": [],
+                "error": { "code": "bridge_wait_failed", "message": message }
+            }),
+        };
+        collect_warnings(&mut warnings, wait.get("warnings"));
+        if wait.get("ok").and_then(Value::as_bool) == Some(false) && error.is_none() {
+            error = wait.get("error").cloned();
+        }
 
-    let inspect = match call_bridge(
-        client,
-        combined_inspect_payload(arguments),
-        context,
-        sequence,
-        name,
-        started,
-    )
-    .await
-    {
-        Ok(value) => {
-            collect_warnings(&mut warnings, value.get("warnings"));
-            Some(value)
-        }
-        Err(message) => {
-            if error.is_none() {
-                error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+        let inspect = match call_bridge(
+            client,
+            combined_inspect_payload(arguments),
+            context,
+            sequence,
+            name,
+            started,
+        )
+        .await
+        {
+            Ok(value) => {
+                collect_warnings(&mut warnings, value.get("warnings"));
+                Some(value)
             }
-            None
-        }
+            Err(message) => {
+                if error.is_none() {
+                    error = Some(json!({ "code": "bridge_inspect_failed", "message": message }));
+                }
+                None
+            }
+        };
+
+        (Some(wait), inspect)
     };
 
     let action_ok = action
@@ -465,7 +483,11 @@ async fn execute_combined_tool(
         .and_then(|value| value.get("ok"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let wait_ok = wait.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let wait_ok = wait
+        .as_ref()
+        .and_then(|value| value.get("ok"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let ok = action_ok && wait_ok && inspect.is_some() && error.is_none();
 
     let mut result = Map::new();
@@ -478,7 +500,9 @@ async fn execute_combined_tool(
     if let Some(action) = action {
         result.insert("action".to_owned(), action);
     }
-    result.insert("wait".to_owned(), wait);
+    if let Some(wait) = wait {
+        result.insert("wait".to_owned(), wait);
+    }
     if let Some(inspect) = inspect {
         result.insert("inspect".to_owned(), inspect);
     }
@@ -795,18 +819,21 @@ fn bridge_value_is_error(tool: &str, value: &Value) -> bool {
             tool,
             "browser_open"
                 | "browser_navigate"
+                | "browser_reload"
                 | "browser_click"
                 | "browser_click_coordinates"
                 | "browser_type"
                 | "browser_fill"
                 | "browser_press_key"
                 | "browser_wait_for"
+                | "browser_resize"
                 | "browser_hover"
                 | "browser_focus"
                 | "browser_scroll_into_view"
                 | "browser_scroll"
                 | "browser_select_option"
                 | "browser_set_checked"
+                | "browser_batch"
                 | "browser_upload_file"
                 | "browser_clear_data"
         )

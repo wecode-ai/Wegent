@@ -69,6 +69,7 @@ export const conversationMessages: Record<
     "conversation.user_message.expand": "展开",
     "conversation.message_edit.cancel": "取消",
     "conversation.message_edit.send": "发送",
+    "conversation.message_edit.send_correction": "发送修正",
     "conversation.common.confirm": "确认",
     "conversation.workbench.browser_invalid_url":
       "请输入有效的 http 或 https 地址",
@@ -82,9 +83,11 @@ export const conversationMessages: Record<
     ...assistantErrorMessages["zh-CN"],
     "conversation.message_actions.copy": "复制",
     "conversation.message_actions.copied": "已复制",
+    "conversation.message_actions.copy_failed": "复制失败，请重试",
     "conversation.message_actions.copy_message": "复制消息",
     "conversation.message_actions.edit": "编辑",
     "conversation.message_actions.edit_message": "编辑消息",
+    "conversation.message_actions.revise_guidance": "修改后继续",
     "conversation.processing_complete": "已处理",
     "conversation.assistant_status.working": "处理中",
     "conversation.assistant_status.working_for": "已处理 {{duration}}",
@@ -200,6 +203,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline": "拒绝",
     "conversation.request_user_input.approval_decline_description":
       "拒绝本次请求，并让 Codex 继续。",
+    "conversation.request_user_input.approval_decline_tool_description": "拒绝本次工具调用。",
     "conversation.request_user_input.approval_deny_network_host":
       "始终拒绝 {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -274,7 +278,7 @@ export const conversationMessages: Record<
     "conversation.tool_activity.image_generation_running": "正在生成图片",
     "conversation.tool_activity.image_preview_alt": "工具查看的图片",
     "conversation.tool_activity.image_loading": "正在加载图片…",
-    "conversation.tool_activity.image_load_failed": "图片加载失败",
+    "conversation.tool_activity.image_load_failed": "无法加载图片，请确认文件仍可访问后重新打开。",
     "conversation.tool_activity.image_view": "查看 {{filename}}",
     "conversation.tool_activity.image_view_fallback": "查看图片",
     "conversation.tool_activity.javascript_done": "运行 JavaScript",
@@ -430,6 +434,7 @@ export const conversationMessages: Record<
     "conversation.user_message.expand": "Expand",
     "conversation.message_edit.cancel": "Cancel",
     "conversation.message_edit.send": "Send",
+    "conversation.message_edit.send_correction": "Send correction",
     "conversation.common.confirm": "Confirm",
     "conversation.workbench.browser_invalid_url":
       "Enter a valid http or https URL",
@@ -444,9 +449,11 @@ export const conversationMessages: Record<
     ...assistantErrorMessages["en"],
     "conversation.message_actions.copy": "Copy",
     "conversation.message_actions.copied": "Copied",
+    "conversation.message_actions.copy_failed": "Copy failed, try again",
     "conversation.message_actions.copy_message": "Copy message",
     "conversation.message_actions.edit": "Edit",
     "conversation.message_actions.edit_message": "Edit message",
+    "conversation.message_actions.revise_guidance": "Revise and continue",
     "conversation.processing_complete": "Processed",
     "conversation.assistant_status.working": "Working",
     "conversation.assistant_status.working_for": "Working for {{duration}}",
@@ -573,6 +580,7 @@ export const conversationMessages: Record<
     "conversation.request_user_input.approval_decline": "Deny",
     "conversation.request_user_input.approval_decline_description":
       "Deny this request and let Codex continue.",
+    "conversation.request_user_input.approval_decline_tool_description": "Deny this tool call.",
     "conversation.request_user_input.approval_deny_network_host":
       "Always deny {{host}}",
     "conversation.request_user_input.approval_deny_network_host_description":
@@ -653,7 +661,7 @@ export const conversationMessages: Record<
     "conversation.tool_activity.image_generation_running": "Generating image",
     "conversation.tool_activity.image_preview_alt": "Image viewed by the tool",
     "conversation.tool_activity.image_loading": "Loading image…",
-    "conversation.tool_activity.image_load_failed": "Could not load image",
+    "conversation.tool_activity.image_load_failed": "The image could not be loaded. Check that it is still accessible and reopen it.",
     "conversation.tool_activity.image_view": "View {{filename}}",
     "conversation.tool_activity.image_view_fallback": "View image",
     "conversation.tool_activity.javascript_done": "Ran JavaScript",

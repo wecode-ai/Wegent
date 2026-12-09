@@ -38,6 +38,12 @@ fn control_catalog_follows_every_page_beyond_the_sidebar_limit() {
             assert_eq!(all.len(), CODEX_THREAD_LIST_MAX_ITEMS + 1);
             assert_eq!(all.last().unwrap()["id"], "old-conversation");
             assert!(complete);
+            let (selected, complete) = handler
+                .collect_links_catalog(false, None, |link| link.local_task_id == "old-conversation")
+                .await;
+            assert!(complete);
+            assert_eq!(selected.len(), 1);
+            assert_eq!(selected[0].local_task_id, "old-conversation");
             let desktop = handler.list_tasks(&json!({})).await.unwrap();
             let visible: Vec<_> = desktop["workspaces"]
                 .as_array()

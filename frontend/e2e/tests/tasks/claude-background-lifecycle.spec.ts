@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import { APIRequestContext } from '@playwright/test'
 import { test, expect, EXECUTOR_USER, executorMockUrl } from '../../fixtures/executor-test'
+import {
+  sharedCapability,
+  sharedBotGrants,
+  botMcpReceipt,
+  coordinateAuditPath,
+  verifyCoordinateAudit,
+} from '../../utils/standalone-bot-capabilities'
 import { createApiClient, createBackendRequestHeaders } from '../../utils/api-client'
 import {
   clearToolScenario,
@@ -24,6 +31,7 @@ type Capture = {
   body: { messages: unknown[]; system?: unknown }
 }
 type TaskDetail = {
+  device_id?: string | null
   status: string
   model_id?: string
   subtasks: Array<{
@@ -134,7 +142,53 @@ test.describe('Real Claude background subagent lifecycle', () => {
           const parentWaiting = scenario.requests.find(capture => capture.kind === 'parent-1')!
           const childDone = scenario.requests.find(capture => capture.kind === 'child-1')!
           if (workerName) {
+            expect(detail.device_id).toBeFalsy()
+            expect(assistants[0]).toMatchObject({
+              team_id: teamId,
+              executor_name: expect.stringMatching(/^wegent-task-/),
+            })
             expect(subagentType).toBeTruthy()
+            const blocks = scenario.requests
+              .filter(r => r.kind.startsWith('child-'))
+              .flatMap(r =>
+                r.body.messages.flatMap(
+                  message =>
+                    (message as { content?: { type?: string; content?: unknown }[] }).content ?? []
+                )
+              )
+              .filter(block => block.type === 'tool_result')
+            for (const marker of [sharedCapability.heading, sharedCapability.result])
+              expect(
+                blocks.some(block => JSON.stringify(block.content).includes(marker)),
+                marker
+              ).toBe(true)
+            const primaryReceipt = botMcpReceipt(
+              scenario.requests.filter(r => r.kind === 'primary-capabilities').map(r => r.body),
+              sharedCapability.result
+            )
+            const childReceipt = botMcpReceipt(
+              scenario.requests.filter(r => r.kind.startsWith('child-')).map(r => r.body),
+              sharedCapability.result
+            )
+            expect(childReceipt).not.toBe(primaryReceipt)
+            await testInfo.attach('claude-coordinate-bot-capabilities', {
+              body: JSON.stringify({
+                taskId,
+                teamId,
+                primaryBot: botName,
+                workerBot: workerName,
+                subagentType,
+                primaryReceipt,
+                childReceipt,
+                calls: await verifyCoordinateAudit(
+                  request,
+                  MOCK_URL + coordinateAuditPath(model),
+                  primaryReceipt,
+                  childReceipt
+                ),
+              }),
+              contentType: 'application/json',
+            })
             expect(JSON.stringify(childDone.body.system)).toContain(`TEAM_MEMBER_${workerName}`)
           }
           expect(childDone.timestamp - parentWaiting.timestamp).toBeGreaterThan(
@@ -148,6 +202,12 @@ test.describe('Real Claude background subagent lifecycle', () => {
           await expect(page.getByTestId('messages-container')).toContainText(
             `BG_PARENT_DONE_${model}`
           )
+          if (workerName) {
+            await testInfo.attach('claude-coordinate-delivery', {
+              body: await page.screenshot(),
+              contentType: 'image/png',
+            })
+          }
         } else {
           expect(scenario.childFinished).toBe(false)
           const afterStop = scenario.requests.find(capture => capture.kind === 'parent-3')!
@@ -469,6 +529,160 @@ test('cloud Claude registers downloadable artifacts before new and reused turns 
   }
 })
 
+test('cloud subscription binds before running tools and serves its report after executor cleanup', async ({
+  request,
+  executorAccount,
+}) => {
+  test.setTimeout(120_000)
+  const model = `e2e-subscription-report-${crypto.randomUUID().slice(0, 12)}`
+  const shell = `${model}-shell`
+  const bot = `${model}-bot`
+  const team = `${model}-team`
+  const prompt = `Create a subscription report for ${model}.`
+  const report = 'subscription-report.md'
+  const content = `REPORT_${model}`
+  const token = executorAccount.token
+  const headers = createBackendRequestHeaders(token)
+  const fixtureToken = process.env.E2E_INTERNAL_SERVICE_TOKEN || process.env.INTERNAL_SERVICE_TOKEN
+  const fixtureBase = process.env.E2E_EXECUTOR_RECOVERY_URL || 'http://localhost:8191'
+  expect(fixtureToken, 'Executor fixture token').toBeTruthy()
+  const fixtureHeaders = createBackendRequestHeaders(fixtureToken)
+  let subscriptionId: number | undefined
+  let taskId: number | undefined
+
+  try {
+    const { teamId } = await createAgent(request, headers, model, shell, bot, team)
+    await configureToolScenario(request, prompt, [
+      {
+        toolCalls: [
+          {
+            toolName: 'Bash',
+            arguments: {
+              command: [
+                'set -eu',
+                `printf '%s' '${content}' > "$WEGENT_TASK_WORKSPACE/${report}"`,
+                `"$WEGENT_EXECUTOR_BINARY" artifact declare --path '${report}'`,
+              ].join('\n'),
+            },
+          },
+        ],
+      },
+      { responseContent: `Created ${report}.` },
+    ])
+    const gate = await request.post(`${MOCK_URL}/stream-rules`, {
+      data: { matchText: prompt, responseContent: `Created ${report}.`, holdResponse: true },
+    })
+    expect(gate.ok(), await gate.text()).toBe(true)
+
+    const created = await request.post(`${API_URL}/api/subscriptions`, {
+      headers,
+      data: {
+        display_name: model,
+        team_id: teamId,
+        trigger_type: 'cron',
+        trigger_config: { expression: '0 9 * * *', timezone: 'UTC' },
+        prompt_template: prompt,
+        enabled: false,
+      },
+    })
+    expect(created.status(), await created.text()).toBe(201)
+    subscriptionId = (await created.json()).id
+    const triggered = await request.post(`${API_URL}/api/subscriptions/${subscriptionId}/trigger`, {
+      headers,
+    })
+    expect(triggered.ok(), await triggered.text()).toBe(true)
+    const executionId: number = (await triggered.json()).id
+    await expect
+      .poll(
+        async () => {
+          const run = await request.get(`${API_URL}/api/subscriptions/executions/${executionId}`, {
+            headers,
+          })
+          expect(run.ok(), await run.text()).toBe(true)
+          taskId = (await run.json()).task_id
+          return taskId ?? 0
+        },
+        { timeout: 20_000, message: 'Manual trigger should create the subscription task' }
+      )
+      .toBeGreaterThan(0)
+    const id = taskId!
+    const assistant = async () => {
+      const detail = (await getTask(request, token, id)) as {
+        subtasks: Array<{
+          role: string
+          status: string
+          executor_name?: string
+          contexts?: Array<{ id: number; name: string; context_type: string }>
+        }>
+      }
+      return detail.subtasks.find(item => item.role === 'ASSISTANT')
+    }
+    await expect
+      .poll(async () => (await assistant())?.executor_name || '', {
+        timeout: 30_000,
+        message: 'Assistant binding should be visible in task storage before releasing the model',
+      })
+      .not.toBe('')
+    const running = await assistant()
+    expect(running?.status).toBe('RUNNING')
+    expect(running?.contexts?.some(context => context.name === report) ?? false).toBe(false)
+
+    const released = await request.post(`${MOCK_URL}/stream-rules/release`, {
+      data: { matchText: prompt },
+    })
+    expect(released.ok(), await released.text()).toBe(true)
+    await waitForTaskTerminal(token, id, /^COMPLETED$/)
+    const context = (await assistant())?.contexts?.find(
+      item => item.name === report && item.context_type === 'remote_workspace_artifact'
+    )
+    expect(context, 'Completed subscription should expose the report artifact').toBeDefined()
+    await expect
+      .poll(
+        async () => {
+          const containers = await request.get(`${fixtureBase}/fixture/${id}/containers`, {
+            headers: fixtureHeaders,
+          })
+          expect(containers.ok(), await containers.text()).toBe(true)
+          return (await containers.json()).names
+        },
+        { timeout: 20_000, message: 'Subscription executor should be removed before downloading' }
+      )
+      .toEqual([])
+    const file = await request.get(
+      `${API_URL}/api/tasks/${id}/remote-workspace/artifacts/${context!.id}/file`,
+      { headers }
+    )
+    expect(file.ok(), await file.text()).toBe(true)
+    expect(file.headers()['content-disposition']).toContain(report)
+    expect(await file.text()).toBe(content)
+  } finally {
+    await request.delete(`${MOCK_URL}/stream-rules`, { params: { matchText: prompt } })
+    await clearToolScenario(request, prompt)
+    if (subscriptionId) {
+      const deleted = await request.delete(`${API_URL}/api/subscriptions/${subscriptionId}`, {
+        headers,
+      })
+      expect.soft([204, 404]).toContain(deleted.status())
+    }
+    if (taskId) {
+      const deleted = await request.delete(`${API_URL}/api/tasks/${taskId}`, { headers })
+      expect.soft([200, 204, 404]).toContain(deleted.status())
+    }
+    for (const [kind, name] of [
+      ['teams', team],
+      ['bots', bot],
+      ['models', model],
+    ]) {
+      const deleted = await request.delete(`${API_URL}/api/v1/namespaces/default/${kind}/${name}`, {
+        headers,
+      })
+      expect.soft([200, 204, 404]).toContain(deleted.status())
+    }
+    const deleted = await request.delete(`${API_URL}/api/shells/${shell}`, { headers })
+    expect.soft([200, 204, 404]).toContain(deleted.status())
+  }
+})
+
 async function createAgent(
   request: APIRequestContext,
   headers: Record<string, string>,
@@ -512,9 +726,29 @@ async function createAgent(
     data: { name: shellName, baseShellRef: 'ClaudeCode', baseImage: EXECUTOR_IMAGE },
   })
   expect(shell.ok(), await shell.text()).toBe(true)
-  const botId = await createBot(request, headers, model, shellName, botName)
+  let grants
+  if (workerName) {
+    const response = await request.get(API_URL + '/api/v1/kinds/skills', {
+      headers,
+      params: { name: sharedCapability.skill, namespace: 'default' },
+    })
+    expect(response.ok()).toBe(true)
+    const metadata = (await response.json()).items.find(
+      (s: { metadata: { name: string } }) => s.metadata.name === sharedCapability.skill
+    )?.metadata
+    expect(Number(metadata?.labels.id)).toBeGreaterThan(0)
+    grants = await sharedBotGrants(
+      {
+        skill_id: Number(metadata.labels.id),
+        namespace: metadata.namespace,
+        is_public: metadata.labels.user_id === '0',
+      },
+      PROVIDER_URL + coordinateAuditPath(model)
+    )
+  }
+  const botId = await createBot(request, headers, model, shellName, botName, grants)
   const workerId = workerName
-    ? await createBot(request, headers, model, shellName, workerName)
+    ? await createBot(request, headers, model, shellName, workerName, grants)
     : undefined
   const team = await request.post(`${API_URL}/api/teams`, {
     headers,
@@ -544,7 +778,8 @@ async function createBot(
   headers: Record<string, string>,
   model: string,
   shellName: string,
-  name: string
+  name: string,
+  grants?: Awaited<ReturnType<typeof sharedBotGrants>>
 ): Promise<number> {
   const bot = await request.post(`${API_URL}/api/bots`, {
     headers,
@@ -553,6 +788,7 @@ async function createBot(
       shell_name: shellName,
       agent_config: { bind_model: model, bind_model_type: 'user' },
       inherit_base_capabilities: false,
+      ...grants,
       system_prompt: 'Execute the requested background lifecycle scenario.',
       namespace: 'default',
       is_active: true,

@@ -165,7 +165,9 @@ export function createStandInNotificationSource(storageKey: string, accountKey: 
         if (!listeners.size) {
           assignmentDelivery.suspend()
           queueMicrotask(() => {
-            if (!listeners.size) assignmentDelivery.release()
+            if (!listeners.size) {
+              assignmentDelivery.release()
+            }
           })
           stop?.()
           stop = undefined

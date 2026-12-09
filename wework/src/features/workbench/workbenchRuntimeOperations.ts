@@ -174,7 +174,6 @@ export function createWorkbenchRuntimeOperations({
           if (delayMs > 0) {
             await new Promise(resolve => globalThis.setTimeout(resolve, delayMs))
           }
-          if (!runtimeTaskSettleSyncActiveRef.current) return
           if (
             !runtimeTaskSettleSyncActiveRef.current ||
             runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation
@@ -185,6 +184,16 @@ export function createWorkbenchRuntimeOperations({
           if (expectedLifecycle?.turn.phase === 'streaming') return
 
           try {
+            if (delayMs === 0 && expectedLifecycle?.task?.executionState) {
+              // Native lifecycle events already drive the current presentation.
+              // Schedule their reconciliation read after the delivery task.
+              await new Promise(resolve => globalThis.setTimeout(resolve, 0))
+              if (
+                !runtimeTaskSettleSyncActiveRef.current ||
+                runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation
+              )
+                return
+            }
             const task = await refreshRuntimeTask(address)
             if (
               !runtimeTaskSettleSyncActiveRef.current ||
@@ -329,7 +338,9 @@ export function createWorkbenchRuntimeOperations({
     ) => {
       const submittedInput = inputOverride ?? draftStore.read(projectChatScopeKey).value
       const sent = await runtimeMessaging.sendCurrentInput(submittedInput, options)
-      if (sent) {
+      const batch = options?.launchBatch
+      if (sent && !batch?.pluginUsageRecorded) {
+        if (batch) batch.pluginUsageRecorded = true
         recordPluginUsageFromInput(submittedInput)
       }
       return sent

@@ -3,7 +3,44 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::super::util::runtime_origin;
+use super::turns::ControlConnectionReadiness;
 use super::*;
+use std::cell::OnceCell;
+
+const RESERVATION_OWNER: &str = "runtimeReservationOwner";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReservationOwner(pub(super) u64);
+
+impl ReservationOwner {
+    pub(super) fn from_request(request: &ExecutionRequest) -> Option<Self> {
+        request
+            .extra
+            .get(RESERVATION_OWNER)?
+            .as_str()?
+            .parse()
+            .ok()
+            .map(Self)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+// The scheduler owns capacity; requests carry only a receipt for that reservation.
+pub(super) struct RuntimeReservation {
+    kind: RuntimeTaskKind,
+    owner: ReservationOwner,
+    handing_off: bool,
+}
+
+impl From<RuntimeTaskKind> for RuntimeReservation {
+    fn from(kind: RuntimeTaskKind) -> Self {
+        Self {
+            kind,
+            owner: ReservationOwner(crate::runtime_work::events::next_runtime_event_sequence()),
+            handing_off: false,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +51,31 @@ pub(super) enum RuntimeTaskKind {
 }
 
 impl SpawnTurnRequest {
+    pub(super) fn reservation_owner(&self) -> Option<ReservationOwner> {
+        ReservationOwner::from_request(&self.request)
+    }
+
+    pub(super) fn clear_reservation_owner(&mut self) {
+        // A queued request must not inherit a previous execution's ownership.
+        self.request.extra.remove(RESERVATION_OWNER);
+    }
+    pub(super) fn new(local_task_id: String, runtime: String, request: ExecutionRequest) -> Self {
+        Self {
+            scoped_followup: None,
+            platform_command: None,
+            task_kind: None,
+            local_task_id,
+            runtime,
+            request,
+            send_payload: None,
+            direct_thread_id: None,
+            fork_thread_id: None,
+            fork_thread_path: None,
+            resume_thread_id: None,
+            initial_thread_goal: None,
+        }
+    }
+
     pub(super) fn is_automatic_input(&self) -> bool {
         super::automatic_turns::is_automatic_input(&self.request)
     }
@@ -173,28 +235,95 @@ impl RuntimeSettings {
 #[derive(Clone)]
 pub(super) struct RuntimeTurnScheduler {
     pub(super) settings: RuntimeSettings,
-    pub(super) active_task_ids: HashMap<String, RuntimeTaskKind>,
+    pub(super) active_task_ids: HashMap<String, RuntimeReservation>,
     pub(super) queued_turns: VecDeque<SpawnTurnRequest>,
+    queued_task_counts: HashMap<String, usize>,
     waiting_automatic_task_ids: HashSet<String>,
+    backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
+    backend_device_route: Option<Arc<Mutex<Option<String>>>>,
+    waiting_for_device_registration: Arc<AtomicBool>,
+    connection_owner_cache: Option<super::runtime_owner::ConnectionOwnerCache>,
+    bound_sessions: HashMap<String, String>,
+    occupied_sessions: HashSet<String>,
+    pub(super) platform_turns: platform_turns::DeliveryBindings,
 }
 
 impl RuntimeTurnScheduler {
-    pub(super) fn new(settings: RuntimeSettings, queued_turns: VecDeque<SpawnTurnRequest>) -> Self {
+    pub(super) fn new(
+        settings: RuntimeSettings,
+        mut queued_turns: VecDeque<SpawnTurnRequest>,
+    ) -> Self {
+        for turn in &mut queued_turns {
+            turn.clear_reservation_owner();
+        }
+        let mut queued_task_counts = HashMap::new();
+        for turn in queued_turns
+            .iter()
+            .filter(|turn| turn.platform_command.is_none())
+        {
+            *queued_task_counts
+                .entry(turn.local_task_id.clone())
+                .or_default() += 1;
+        }
         Self {
+            queued_task_counts,
             settings,
             active_task_ids: HashMap::new(),
             queued_turns,
             waiting_automatic_task_ids: HashSet::new(),
+            backend_connection: None,
+            backend_device_route: None,
+            waiting_for_device_registration: Arc::default(),
+            connection_owner_cache: None,
+            platform_turns: Default::default(),
+            bound_sessions: Default::default(),
+            occupied_sessions: Default::default(),
         }
+    }
+
+    pub(super) fn bind_backend_connection(
+        &mut self,
+        connection: Arc<Mutex<Option<ConnectionConfig>>>,
+    ) {
+        self.backend_connection = Some(connection);
+    }
+
+    pub(super) fn bind_connection_owner_cache(
+        &mut self,
+        cache: super::runtime_owner::ConnectionOwnerCache,
+    ) {
+        self.connection_owner_cache = Some(cache);
+    }
+
+    pub(super) fn bind_backend_device_route(&mut self, route: Option<Arc<Mutex<Option<String>>>>) {
+        self.backend_device_route = route;
+    }
+
+    pub(super) fn take_device_registration_wait(&self) -> bool {
+        self.waiting_for_device_registration
+            .swap(false, Ordering::Relaxed)
+    }
+
+    pub(super) fn owner_verification_readiness(&self) -> Option<ControlConnectionReadiness> {
+        let connection = self.backend_connection.as_ref()?.lock().ok()?;
+        let connection = connection
+            .as_ref()
+            .filter(|connection| super::runtime_owner::usable_owner_credential(connection))?;
+        let readiness = ControlConnectionReadiness::from_connection(
+            Some(connection),
+            self.connection_owner_cache.as_ref(),
+        );
+        matches!(readiness, ControlConnectionReadiness::Authenticating).then_some(readiness)
     }
 
     pub(super) fn active(&self, kind: RuntimeTaskKind) -> usize {
         self.active_task_ids
             .values()
-            .filter(|value| **value == kind)
+            .filter(|value| value.kind == kind)
             .count()
     }
 
+    #[cfg(test)]
     pub(super) fn queued(&self, kind: RuntimeTaskKind) -> usize {
         self.queued_turns
             .iter()
@@ -203,22 +332,140 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn available(&self, kind: RuntimeTaskKind) -> usize {
-        self.settings
-            .limit(kind)
-            .saturating_sub(self.active(kind) + self.ready_queued_turns(kind).count())
+        let slots = self.settings.limit(kind).saturating_sub(self.active(kind));
+        slots - self.ready_queued_turns(kind).take(slots).count()
     }
 
     pub(super) fn has_capacity(&self, turn: &SpawnTurnRequest) -> bool {
-        super::quota_recovery::is_ready(turn, now_ms())
+        self.has_capacity_with_control(turn, &OnceCell::new())
+    }
+
+    fn has_capacity_with_control(
+        &self,
+        turn: &SpawnTurnRequest,
+        control: &OnceCell<ControlConnectionReadiness>,
+    ) -> bool {
+        self.ready(turn, now_ms(), control)
             && self.active(turn.task_kind()) < self.settings.limit(turn.task_kind())
-            && !self.active_task_ids.contains_key(&turn.local_task_id)
+            && !self.session_reserved(turn)
+    }
+
+    fn local_session<'a>(&'a self, turn: &SpawnTurnRequest) -> Option<&'a String> {
+        self.platform_turns
+            .get(&(turn.local_task_id.clone(), turn.platform_command.clone()?))?
+            .local_session
+            .as_ref()
+    }
+
+    pub(super) fn session_reserved(&self, turn: &SpawnTurnRequest) -> bool {
+        let session = self.local_session(turn).unwrap_or(&turn.local_task_id);
+        self.active_task_ids.contains_key(&turn.local_task_id)
+            || self.active_task_ids.contains_key(session)
+            || self.occupied_sessions.contains(session)
+    }
+
+    pub(super) fn release_session(&mut self, task: &str) {
+        self.active_task_ids.remove(task);
+        if let Some(session) = self.bound_sessions.remove(task) {
+            self.occupied_sessions.remove(&session);
+        }
+    }
+
+    pub(super) fn reservation_owner(&self, task: &str) -> Option<ReservationOwner> {
+        self.active_task_ids
+            .get(task)
+            .map(|reservation| reservation.owner)
+    }
+
+    pub(super) fn set_reservation_handoff(
+        &mut self,
+        task: &str,
+        owner: Option<ReservationOwner>,
+        handing_off: bool,
+    ) -> bool {
+        let Some(reservation) = self.active_task_ids.get_mut(task) else {
+            return false;
+        };
+        if Some(reservation.owner) != owner || reservation.handing_off == handing_off {
+            return false;
+        }
+        reservation.handing_off = handing_off;
+        true
+    }
+
+    pub(super) fn reservation_is_handing_off(&self, task: &str) -> bool {
+        self.active_task_ids
+            .get(task)
+            .is_some_and(|reservation| reservation.handing_off)
+    }
+
+    fn account_waits(
+        &self,
+        turn: &SpawnTurnRequest,
+        control: &OnceCell<ControlConnectionReadiness>,
+    ) -> bool {
+        if !super::turns::StandInPermissionSource::has_account_scope(&turn.request) {
+            return false;
+        }
+        let readiness = control.get_or_init(|| {
+            let readiness = self
+                .backend_connection
+                .as_ref()
+                .and_then(|connection| connection.lock().ok())
+                .map(|connection| {
+                    ControlConnectionReadiness::from_connection(
+                        connection.as_ref(),
+                        self.connection_owner_cache.as_ref(),
+                    )
+                })
+                .unwrap_or(ControlConnectionReadiness::Resolved);
+            if matches!(readiness, ControlConnectionReadiness::Resolved)
+                && self.backend_device_route.as_ref().is_some_and(|slot| {
+                    !slot.lock().is_ok_and(|route| {
+                        route.as_ref().is_some_and(|value| !value.trim().is_empty())
+                    })
+                })
+            {
+                ControlConnectionReadiness::AwaitingRegistration
+            } else {
+                readiness
+            }
+        });
+        let waits = readiness.waits_for(&turn.request);
+        if waits && matches!(readiness, ControlConnectionReadiness::AwaitingRegistration) {
+            self.waiting_for_device_registration
+                .store(true, Ordering::Relaxed);
+        }
+        waits
+    }
+
+    pub(super) fn waiting_for_control_account(&self, turn: &SpawnTurnRequest) -> bool {
+        self.account_waits(turn, &OnceCell::new())
+    }
+
+    fn ready(
+        &self,
+        turn: &SpawnTurnRequest,
+        now: i64,
+        control: &OnceCell<ControlConnectionReadiness>,
+    ) -> bool {
+        if self.account_waits(turn, control) {
+            return false;
+        }
+        if let Some(command) = &turn.platform_command {
+            return self
+                .platform_turns
+                .contains_key(&(turn.local_task_id.clone(), command.clone()));
+        }
+        super::quota_recovery::is_ready(turn, now)
     }
 
     fn ready_queued_turns(&self, kind: RuntimeTaskKind) -> impl Iterator<Item = &SpawnTurnRequest> {
         let now = now_ms();
-        self.queued_turns.iter().filter(move |turn| {
-            turn.task_kind() == kind && super::quota_recovery::is_ready(turn, now)
-        })
+        let control = OnceCell::new();
+        self.queued_turns
+            .iter()
+            .filter(move |turn| turn.task_kind() == kind && self.ready(turn, now, &control))
     }
 
     pub(super) fn has_ready_queued_kind(&self, kind: RuntimeTaskKind) -> bool {
@@ -230,17 +477,19 @@ impl RuntimeTurnScheduler {
         store: &RuntimeWorkStore,
         incoming: Option<&str>,
     ) {
+        store.refresh_index_from_disk_if_changed();
         self.waiting_automatic_task_ids = self
             .queued_turns
             .iter()
+            .filter(|turn| turn.is_automatic_input())
             .map(|turn| turn.local_task_id.as_str())
             .chain(incoming)
             .filter(|id| {
-                store.get_task_summary(id).is_some_and(|link| {
+                store.read_loaded_task(id, |link| {
                     link.interaction_status
                         .as_deref()
                         .is_some_and(|status| !status.is_empty())
-                })
+                }) == Some(true)
             })
             .map(str::to_owned)
             .collect();
@@ -258,26 +507,74 @@ impl RuntimeTurnScheduler {
             || self.automatic_waits(&turn)
             || self.has_ready_queued_kind(turn.task_kind())
         {
-            self.queued_turns.push_back(turn);
+            self.enqueue_queued(turn);
             return None;
         }
         Some(self.enqueue_forced(turn))
     }
 
-    pub(super) fn enqueue_forced(&mut self, turn: SpawnTurnRequest) -> SpawnTurnRequest {
+    pub(super) fn enqueue_forced(&mut self, mut turn: SpawnTurnRequest) -> SpawnTurnRequest {
+        let reservation = RuntimeReservation::from(turn.task_kind());
+        turn.request.extra.insert(
+            RESERVATION_OWNER.into(),
+            json!(reservation.owner.0.to_string()),
+        );
+        if let Some(session) = self.local_session(&turn).cloned() {
+            self.occupied_sessions.insert(session.clone());
+            self.bound_sessions
+                .insert(turn.local_task_id.clone(), session);
+        }
         self.active_task_ids
-            .insert(turn.local_task_id.clone(), turn.task_kind());
+            .insert(turn.local_task_id.clone(), reservation);
         turn
     }
 
-    pub(super) fn enqueue_queued(&mut self, turn: SpawnTurnRequest) {
+    pub(super) fn enqueue_queued(&mut self, mut turn: SpawnTurnRequest) {
+        turn.clear_reservation_owner();
+        self.record_queued_task(&turn);
         self.queued_turns.push_back(turn);
+    }
+
+    pub(super) fn enqueue_queued_first(&mut self, mut turn: SpawnTurnRequest) {
+        turn.clear_reservation_owner();
+        self.record_queued_task(&turn);
+        self.queued_turns.push_front(turn);
+    }
+
+    fn record_queued_task(&mut self, turn: &SpawnTurnRequest) {
+        if turn.platform_command.is_none() {
+            *self
+                .queued_task_counts
+                .entry(turn.local_task_id.clone())
+                .or_default() += 1;
+        }
+    }
+
+    pub(super) fn has_queued_task(&self, task: &str) -> bool {
+        self.queued_task_counts.contains_key(task)
+    }
+
+    pub(super) fn remove_queued_at(&mut self, position: usize) -> Option<SpawnTurnRequest> {
+        let turn = self.queued_turns.remove(position)?;
+        forget_queued_task(&mut self.queued_task_counts, &turn);
+        Some(turn)
+    }
+
+    pub(super) fn retain_queued(&mut self, mut keep: impl FnMut(&SpawnTurnRequest) -> bool) {
+        let counts = &mut self.queued_task_counts;
+        self.queued_turns.retain(|turn| {
+            let retained = keep(turn);
+            if !retained {
+                forget_queued_task(counts, turn);
+            }
+            retained
+        });
     }
 
     pub(super) fn queued_position(&self, local_task_id: &str) -> Option<usize> {
         self.queued_turns
             .iter()
-            .position(|turn| turn.local_task_id == local_task_id)
+            .position(|turn| turn.platform_command.is_none() && turn.local_task_id == local_task_id)
     }
 
     pub(super) fn reordered_queue(
@@ -297,16 +594,19 @@ impl RuntimeTurnScheduler {
     }
 
     pub(super) fn finish(&mut self, local_task_id: &str) -> Vec<SpawnTurnRequest> {
-        self.active_task_ids.remove(local_task_id);
+        self.release_session(local_task_id);
         self.take_available()
     }
 
     pub(super) fn force_start(&mut self, local_task_id: &str) -> Option<SpawnTurnRequest> {
         let position = self.queued_position(local_task_id)?;
-        if self.automatic_waits(&self.queued_turns[position]) {
+        if self.session_reserved(&self.queued_turns[position])
+            || self.automatic_waits(&self.queued_turns[position])
+            || self.waiting_for_control_account(&self.queued_turns[position])
+        {
             return None;
         }
-        let turn = self.queued_turns.remove(position)?;
+        let turn = self.remove_queued_at(position)?;
         Some(self.enqueue_forced(turn))
     }
 
@@ -317,28 +617,50 @@ impl RuntimeTurnScheduler {
 
     pub(super) fn take_available(&mut self) -> Vec<SpawnTurnRequest> {
         let mut turns = Vec::new();
-        while let Some(position) = self
-            .queued_turns
-            .iter()
-            .position(|turn| self.has_capacity(turn) && !self.automatic_waits(turn))
-        {
+        let control = OnceCell::new();
+        for _ in 0..self.queued_turns.len() {
             let turn = self
                 .queued_turns
-                .remove(position)
-                .expect("queued turn exists");
-            turns.push(self.enqueue_forced(turn));
+                .pop_front()
+                .expect("queue length captured before drain");
+            if self.has_capacity_with_control(&turn, &control) && !self.automatic_waits(&turn) {
+                forget_queued_task(&mut self.queued_task_counts, &turn);
+                turns.push(self.enqueue_forced(turn));
+            } else {
+                self.queued_turns.push_back(turn);
+            }
         }
         turns
     }
 
-    pub(super) fn capacity(&self, kind: RuntimeTaskKind) -> Value {
-        let ids = self
-            .active_task_ids
-            .iter()
-            .filter(|(_, value)| **value == kind)
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        json!({"limit": self.settings.limit(kind), "active": ids.len(), "active_task_ids": ids, "queued": self.queued(kind)})
+    pub(super) fn capacity_by_kind(&self) -> Value {
+        let mut active = [Vec::new(), Vec::new(), Vec::new()];
+        let mut queued = [0usize; 3];
+        for (task_id, reservation) in &self.active_task_ids {
+            active[reservation.kind as usize].push(task_id);
+        }
+        for turn in &self.queued_turns {
+            queued[turn.task_kind() as usize] += 1;
+        }
+        let capacity = |kind: RuntimeTaskKind| {
+            let ids = &active[kind as usize];
+            json!({"limit":self.settings.limit(kind),"active":ids.len(),"active_task_ids":ids,"queued":queued[kind as usize]})
+        };
+        json!({"personal":capacity(RuntimeTaskKind::Personal),"standIn":capacity(RuntimeTaskKind::StandIn),"agent":capacity(RuntimeTaskKind::Agent)})
+    }
+}
+
+fn forget_queued_task(counts: &mut HashMap<String, usize>, turn: &SpawnTurnRequest) {
+    if turn.platform_command.is_none() {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            counts.entry(turn.local_task_id.clone())
+        {
+            if *entry.get() == 1 {
+                entry.remove_entry();
+            } else {
+                *entry.get_mut() -= 1;
+            }
+        }
     }
 }
 

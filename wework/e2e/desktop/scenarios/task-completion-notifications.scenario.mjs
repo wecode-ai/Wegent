@@ -8,6 +8,8 @@ import {
   responseCreated,
 } from '../modules/response-protocol.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { waitForUnreadBadge } from '../modules/unread-badge.mjs'
 
 const ACTIVE_WORKSPACE_TAB_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
@@ -147,7 +149,8 @@ function waitForModelRequest(streams, prompt, timeoutMs) {
 }
 
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workspacePath }) {
-  let active = false
+  let cloud
+  let activePrompts
   const streams = new Map()
   const released = new Set()
 
@@ -162,16 +165,19 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workspac
 
   return {
     requiresCloudEnvironment: true,
+    setCloudEnvironment(environment) {
+      cloud = environment
+    },
 
     async handleHttp(request, response, url) {
-      if (!active || request.method !== 'POST') return false
+      if (!activePrompts || request.method !== 'POST') return false
       if (!['/responses', '/v1/responses'].includes(url.pathname)) return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       const text = JSON.stringify(body)
-      const promptKey = Object.keys(PROMPTS).find(key => text.includes(PROMPTS[key]))
+      const promptKey = Object.keys(activePrompts).find(key => text.includes(activePrompts[key]))
       if (!promptKey) return false
-      const prompt = PROMPTS[promptKey]
+      const prompt = activePrompts[promptKey]
       if (streams.has(prompt)) throw new Error(`Duplicate model request for ${prompt}`)
       const id = `task-completion-notification-${streams.size + 1}`
       response.writeHead(200, {
@@ -186,7 +192,6 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workspac
     },
 
     async verify(control) {
-      active = true
       await control.command('waitFor', '[data-testid="settings-button"]', {
         timeoutMs: uiTimeoutMs,
       })
@@ -199,72 +204,102 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workspac
       const newConversationSelector =
         `${ACTIVE_WORKSPACE_TAB_SELECTOR} [data-testid="project-row-${projectId}"] ` +
         '[data-testid="project-new-conversation-button"]'
-      await control.command('waitFor', newConversationSelector, { timeoutMs: uiTimeoutMs })
-
-      await setTaskSystemNotifications(control, true)
-      await control.command('clearSystemNotifications', 'body')
-      await waitForUnreadBadge(control, 0, uiTimeoutMs)
-
-      await control.command('focusMainWindow', 'body')
-      await waitForRendererFocus(control, true, uiTimeoutMs)
-      await sendTask(control, newConversationSelector, PROMPTS.foreground, uiTimeoutMs)
-      await waitForModelRequest(streams, PROMPTS.foreground, uiTimeoutMs)
-      await waitForRendererFocus(control, true, uiTimeoutMs)
-      release(PROMPTS.foreground)
-      await waitForTaskSettled(control, PROMPTS.foreground, COMPLETIONS.foreground, uiTimeoutMs)
-      await assertNotificationCount(control, 0, 'A focused task completion must stay quiet')
-      await waitForUnreadBadge(control, 0, uiTimeoutMs)
-
-      const backgroundTask = await sendTask(
+      await verifyNotifications(control, newConversationSelector, PROMPTS)
+      const remote = await createCloudProjectFixture(control, workspacePath)
+      const cloudPrompts = Object.fromEntries(
+        Object.entries(PROMPTS).map(([key, prompt]) => [key, 'REMOTE_' + prompt])
+      )
+      await verifyNotifications(
         control,
-        newConversationSelector,
-        PROMPTS.background,
-        uiTimeoutMs
+        remote.projectRowSelector + ' [data-testid="project-new-conversation-button"]',
+        cloudPrompts,
+        async taskId => {
+          const address = await readCloudProjectTask(control, cloud, workspacePath)
+          assert.equal(address.taskId, taskId)
+          return address.deviceId
+        }
       )
-      await waitForModelRequest(streams, PROMPTS.background, uiTimeoutMs)
-      await control.command('blurMainWindow', 'body')
-      await waitForRendererFocus(control, false, uiTimeoutMs)
-      release(PROMPTS.background)
-      await waitForTaskSettled(control, PROMPTS.background, COMPLETIONS.background, uiTimeoutMs)
-      const notifications = await waitForValue(
-        () => systemNotifications(control),
-        items => items.length === 1,
-        'The background completion did not send a system notification',
-        uiTimeoutMs
-      )
-      assert.equal(notifications[0].address?.taskId, backgroundTask.taskId)
-      await assertNotificationCount(control, 1, 'The background completion must notify once')
-      await waitForUnreadBadge(control, 1, uiTimeoutMs, 1, backgroundTask.taskId)
-      await control.command('focusMainWindow', 'body')
-      await waitForRendererFocus(control, true, uiTimeoutMs)
-      await waitForUnreadBadge(control, 0, uiTimeoutMs)
-      await assertNotificationCount(control, 1, 'Refocusing must not notify again')
-
-      await setTaskSystemNotifications(control, false)
-      await control.command('clearSystemNotifications', 'body')
-      const disabledTask = await sendTask(
-        control,
-        newConversationSelector,
-        PROMPTS.disabled,
-        uiTimeoutMs
-      )
-      await waitForModelRequest(streams, PROMPTS.disabled, uiTimeoutMs)
-      await control.command('blurMainWindow', 'body')
-      await waitForRendererFocus(control, false, uiTimeoutMs)
-      release(PROMPTS.disabled)
-      await waitForTaskSettled(control, PROMPTS.disabled, COMPLETIONS.disabled, uiTimeoutMs)
-      await waitForUnreadBadge(control, 1, uiTimeoutMs, 1, disabledTask.taskId)
-      await assertNotificationCount(control, 0, 'Disabled system notifications must stay quiet')
-      await control.command('focusMainWindow', 'body')
-      await waitForUnreadBadge(control, 0, uiTimeoutMs)
-      await setTaskSystemNotifications(control, true)
-
       await captureScreenshot(control, 'task-completion-notifications-complete.png', 'body')
-      active = false
     },
-
     diagnostics() {
-      return { active, received: [...streams.keys()], released: [...released] }
+      return { activePrompts, received: [...streams.keys()], released: [...released] }
     },
+  }
+
+  async function verifyNotifications(control, newConversationSelector, prompts, verifyRemoteTask) {
+    activePrompts = prompts
+    await control.command('waitFor', newConversationSelector, { timeoutMs: uiTimeoutMs })
+    await setTaskSystemNotifications(control, true)
+    await control.command('clearSystemNotifications', 'body')
+    await waitForUnreadBadge(control, 0, uiTimeoutMs)
+
+    await control.command('focusMainWindow', 'body')
+    await waitForRendererFocus(control, true, uiTimeoutMs)
+    const foregroundTask = await sendTask(
+      control,
+      newConversationSelector,
+      prompts.foreground,
+      uiTimeoutMs
+    )
+    await waitForModelRequest(streams, prompts.foreground, uiTimeoutMs)
+    await waitForRendererFocus(control, true, uiTimeoutMs)
+    release(prompts.foreground)
+    await waitForTaskSettled(control, prompts.foreground, COMPLETIONS.foreground, uiTimeoutMs)
+    await verifyRemoteTask?.(foregroundTask.taskId)
+    await assertNotificationCount(control, 0, 'A focused task completion must stay quiet')
+    await waitForUnreadBadge(control, 0, uiTimeoutMs)
+
+    const backgroundTask = await sendTask(
+      control,
+      newConversationSelector,
+      prompts.background,
+      uiTimeoutMs
+    )
+    await waitForModelRequest(streams, prompts.background, uiTimeoutMs)
+    await control.command('blurMainWindow', 'body')
+    await waitForRendererFocus(control, false, uiTimeoutMs)
+    release(prompts.background)
+    await waitForTaskSettled(control, prompts.background, COMPLETIONS.background, uiTimeoutMs)
+    const notifications = await waitForValue(
+      () => systemNotifications(control),
+      items => items.length === 1,
+      'The background completion did not send a system notification',
+      uiTimeoutMs
+    )
+    assert.equal(notifications[0].address?.taskId, backgroundTask.taskId)
+    if (verifyRemoteTask) {
+      assert.equal(
+        notifications[0].address?.deviceId,
+        await verifyRemoteTask(backgroundTask.taskId)
+      )
+    }
+    await assertNotificationCount(control, 1, 'The background completion must notify once')
+    await waitForUnreadBadge(control, 1, uiTimeoutMs, 1, backgroundTask.taskId)
+    await control.command('focusMainWindow', 'body')
+    await waitForRendererFocus(control, true, uiTimeoutMs)
+    await waitForUnreadBadge(control, 0, uiTimeoutMs)
+    await assertNotificationCount(control, 1, 'Refocusing must not notify again')
+
+    await setTaskSystemNotifications(control, false)
+    await control.command('clearSystemNotifications', 'body')
+    const disabledTask = await sendTask(
+      control,
+      newConversationSelector,
+      prompts.disabled,
+      uiTimeoutMs
+    )
+    await waitForModelRequest(streams, prompts.disabled, uiTimeoutMs)
+    await control.command('blurMainWindow', 'body')
+    await waitForRendererFocus(control, false, uiTimeoutMs)
+    release(prompts.disabled)
+    await waitForTaskSettled(control, prompts.disabled, COMPLETIONS.disabled, uiTimeoutMs)
+    await verifyRemoteTask?.(disabledTask.taskId)
+    await waitForUnreadBadge(control, 1, uiTimeoutMs, 1, disabledTask.taskId)
+    await assertNotificationCount(control, 0, 'Disabled system notifications must stay quiet')
+    await control.command('focusMainWindow', 'body')
+    await waitForUnreadBadge(control, 0, uiTimeoutMs)
+    await setTaskSystemNotifications(control, true)
+
+    activePrompts = undefined
   }
 }

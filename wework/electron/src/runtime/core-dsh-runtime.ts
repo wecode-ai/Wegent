@@ -1,16 +1,28 @@
-import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import {
+  access,
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { dirname, join, resolve } from 'node:path'
 import semver from 'semver'
 import { hashComponentPath } from './component-update-manager.js'
 import { copyManagedPlugin } from './managed-plugin-files.js'
 import { runtimeNodeArgs } from './electron-node-runtime.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
+import { isJsonObject, readLocalJson } from './local-json.js'
 
 export const CORE_DSH_VERSION = '0.2.0-rc.2'
 const PROFILE_NAME = 'wework-core'
 const PROFILE_STAMP = '.wework-runtime.json'
 const MANAGED_PLUGIN_COPY_BATCH_SIZE = 4
-const CORE_PLUGIN_PACKAGES = [
+export const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-app-wework', 'wework-app'],
   ['@wegent/dsh-electron-host', 'wework-electron-host'],
   ['@wegent/dsh-browser-runtime', 'wework-browser-runtime'],
@@ -29,13 +41,17 @@ const CORE_PLUGIN_PACKAGES = [
   ['@wegent/dsh-ui-core-settings', 'wework-ui-core-settings'],
   ['@wegent/dsh-ui-plugin-center', 'wework-ui-plugin-center'],
   ['@wegent/dsh-ui-applications', 'wework-ui-applications'],
+  ['@wegent/dsh-ui-collaboration-exp', 'wework-ui-collaboration-exp'],
   ['@wegent/dsh-ui-automations', 'wework-ui-automations'],
+  ['@wegent/dsh-ui-reply-predictions', 'wework-ui-reply-predictions'],
+  ['@wegent/dsh-ui-process-explorer', 'wework-ui-process-explorer'],
   ['@wegent/dsh-ui-cloud-work', 'wework-ui-cloud-work'],
   ['@wegent/dsh-wework-plugin-developer', 'wework-plugin-developer'],
   ['@wegent/dsh-ui-home-focus', 'wework-ui-home-focus'],
   ['@wegent/dsh-ui-home-developer', 'wework-ui-home-developer'],
   ['@wegent/dsh-ui-git', 'wework-ui-git'],
   ['@wegent/dsh-ui-outputs', 'wework-ui-outputs'],
+  ['@wegent/dsh-ui-feedback', 'wework-ui-feedback'],
   ['@wegent/dsh-voice-input', 'wework-voice-input'],
 ] as const
 const REMOVED_CORE_DEPENDENCIES = ['@wegent/dsh-sidebar-example'] as const
@@ -57,22 +73,11 @@ const CORE_HOST_BUNDLES = [
   '@wegent/dsh-executor-runtime',
   '@wegent/dsh-transcript-sync',
 ] as const
+const hostBundles = new Set<string>(CORE_HOST_BUNDLES)
 const CORE_UI_BUNDLES = [
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
-  '@wegent/dsh-conversation-export',
-  '@wegent/dsh-ui-core-apps',
-  '@wegent/dsh-ui-core-settings',
-  '@wegent/dsh-ui-plugin-center',
-  '@wegent/dsh-ui-applications',
-  '@wegent/dsh-ui-automations',
-  '@wegent/dsh-ui-cloud-work',
-  '@wegent/dsh-wework-plugin-developer',
-  '@wegent/dsh-ui-home-focus',
-  '@wegent/dsh-ui-home-developer',
-  '@wegent/dsh-ui-git',
-  '@wegent/dsh-ui-outputs',
-  '@wegent/dsh-voice-input',
-] as const
+  ...CORE_PLUGIN_PACKAGES.map(([name]) => name).filter(name => !hostBundles.has(name)),
+]
 const CORE_BUNDLES = [...CORE_HOST_BUNDLES, ...CORE_UI_BUNDLES] as const
 const CORE_UI_DEPENDENCIES: readonly string[] = CORE_UI_BUNDLES
 const OPTIONAL_CORE_BUNDLES = new Set([
@@ -146,6 +151,7 @@ export interface PreparedCoreDshRuntime {
   profile: string
   version: string
   sourceFingerprint: string
+  managedPackages: ReadonlySet<string>
 }
 
 export interface PrepareCoreDshRuntimeOptions {
@@ -202,16 +208,22 @@ export async function prepareCoreDshRuntime(
     profile: PROFILE_NAME,
     version: runtime.version,
     sourceFingerprint: runtime.sourceFingerprint,
+    managedPackages: new Set(Object.keys(runtime.pluginRoots)),
   }
 }
 
-export function createCoreDshLaunch(runtime: PreparedCoreDshRuntime, port: number): CoreDshLaunch {
+export function createCoreDshLaunch(
+  runtime: PreparedCoreDshRuntime,
+  port: number,
+  startupPatch?: string
+): CoreDshLaunch {
   return {
     ...runtime,
     args: runtimeNodeArgs(runtime.environment, [
       runtime.entry,
       '--profile',
       PROFILE_NAME,
+      ...(startupPatch ? ['--patch', startupPatch] : []),
       '--no-open',
       '--port',
       String(port),
@@ -239,9 +251,6 @@ export async function selectCoreDshRuntime(
     }
     pluginRoots[plugin.name] = join(pluginsRoot, plugin.directory)
   }
-  await Promise.all(
-    Object.values(pluginRoots).map(pluginRoot => readFile(join(pluginRoot, 'package.json')))
-  )
   return {
     ...runtime,
     pluginRoots,
@@ -250,12 +259,37 @@ export async function selectCoreDshRuntime(
   }
 }
 
+async function validateEnabledCorePlugins(
+  pluginRoots: Record<string, string>,
+  enabledBundles: readonly string[]
+): Promise<void> {
+  const enabled = enabledBundles.filter(name => Object.hasOwn(pluginRoots, name))
+  await Promise.all(
+    enabled.map(async name => {
+      const pluginRoot = pluginRoots[name]
+      const path = join(pluginRoot, 'package.json')
+      try {
+        const manifest = await readLocalJson(path, isJsonObject)
+        if (!manifest || manifest.name !== name) throw new Error(`Invalid manifest at ${path}`)
+        if (typeof manifest.main === 'string') await access(join(pluginRoot, manifest.main))
+        const patch = objectRecord(objectRecord(manifest.dsh).bundle).patch
+        const files = typeof patch === 'string' ? [patch] : stringArray(patch)
+        await Promise.all(files.map(file => access(join(pluginRoot, file))))
+      } catch (error) {
+        throw new Error(`Required plugin ${name}: ${(error as Error).message}`, { cause: error })
+      }
+    })
+  )
+}
+
 async function readInternalCorePlugins(
   root: string
 ): Promise<Array<{ name: string; directory: string; bundle: string }>> {
-  const manifest = await readJsonFile(join(root, 'internal-plugins.json'))
+  const manifest = await readLocalJson(
+    join(root, 'internal-plugins.json'),
+    (value): value is unknown[] => Array.isArray(value)
+  )
   if (manifest === null) return []
-  if (!Array.isArray(manifest)) throw new Error('Invalid internal core plugin manifest')
   return manifest.map(value => {
     const plugin = objectRecord(value)
     const name = plugin.name
@@ -315,7 +349,7 @@ async function prepareProfile(options: {
   const profileRoot = join(options.dshHome, 'profiles', PROFILE_NAME)
   const workspacePath = join(profileRoot, 'pnpm-workspace.yaml')
   const pluginState = objectRecord(
-    await readJsonFile(join(profileRoot, '.wework-core-plugins.json'))
+    await readLocalJson(join(profileRoot, '.wework-core-plugins.json'), isJsonObject)
   )
   const disabled = new Set(stringArray(pluginState.disabled))
   const managedBundles: string[] = (
@@ -323,6 +357,7 @@ async function prepareProfile(options: {
       ? [...CORE_BUNDLES, ...(options.runtime.internalUiBundles ?? [])]
       : [...CORE_HOST_BUNDLES]
   ).filter(name => !OPTIONAL_CORE_BUNDLES.has(name) || !disabled.has(name))
+  await validateEnabledCorePlugins(options.runtime.pluginRoots, managedBundles)
   const managedDependencies = managedCoreDependencies(options.runtime, options.managedUiPlugins)
   const managedDependencyNames = Object.keys(managedDependencies)
   const expectedStamp: ProfileStamp = {
@@ -340,7 +375,7 @@ async function prepareProfile(options: {
     ...stringArray(previousStamp.managedDependencyNames),
     ...stringArray(previousStamp.managedBundles),
   ].filter(name => !managedDependencyNames.includes(name) && !managedBundles.includes(name))
-  const currentManifest = await readJsonFile(join(profileRoot, 'package.json'))
+  const currentManifest = await readLocalJson(join(profileRoot, 'package.json'), isJsonObject)
   const currentManifestRoot = objectRecord(currentManifest)
   const currentDependencies = stringRecord(currentManifestRoot.dependencies)
   const currentProfile = objectRecord(objectRecord(currentManifestRoot.dsh).profile)
@@ -373,6 +408,7 @@ async function prepareProfile(options: {
     coreDependenciesAreCurrent &&
     installationBundlesAreCurrent
   ) {
+    await linkConnectionRuntimeDependencies(options.runtime, profileRoot)
     return
   }
 
@@ -448,10 +484,38 @@ async function prepareProfile(options: {
     const failure = results.find(result => result.status === 'rejected')
     if (failure) throw failure.reason
   }
+  await linkConnectionRuntimeDependencies(options.runtime, profileRoot)
   await ensureNodePtySpawnHelpersExecutable(profileRoot)
   await writeFile(join(profileRoot, PROFILE_STAMP), `${JSON.stringify(expectedStamp, null, 2)}\n`, {
     mode: 0o600,
   })
+}
+
+async function linkConnectionRuntimeDependencies(runtime: CoreDshRuntime, profileRoot: string) {
+  const name = '@wegent/dsh-plugin-runtime'
+  const manifest = objectRecord(await readJsonFile(join(runtime.pluginRoots[name], 'package.json')))
+  const dependencies = stringRecord(manifest.dependencies)
+  const require = createRequire(await realpath(runtime.entry))
+  const modules = join(profileRoot, 'node_modules', name, 'node_modules')
+  for (const [dependency, range] of Object.entries(dependencies)) {
+    try {
+      const path = require.resolve(`${dependency}/package.json`)
+      const { version } = objectRecord(await readJsonFile(path))
+      if (typeof version !== 'string' || !semver.satisfies(version, range))
+        throw new Error('Incompatible packaged connection dependency')
+      const source = await realpath(dirname(path))
+      const target = join(modules, dependency)
+      if ((await realpath(target).catch(() => null)) === source) continue
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+      await rm(target, { recursive: true, force: true })
+      await symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      console.warn('[wework-connections] could not link packaged worker dependency', {
+        dependency,
+        code: (error as NodeJS.ErrnoException).code,
+      })
+    }
+  }
 }
 
 async function ensureCoreWorkspace(workspacePath: string): Promise<void> {

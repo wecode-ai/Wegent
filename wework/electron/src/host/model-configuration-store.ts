@@ -53,7 +53,8 @@ export class ModelConfigurationStore {
   constructor(
     private readonly directory: string,
     private readonly secrets: Pick<SecureValueStore, 'get' | 'set' | 'delete'>,
-    private readonly legacyDirectory?: string
+    private readonly legacyDirectory?: string,
+    private readonly readOnly = false
   ) {}
 
   /** Serialize mutations and reads while allowing later operations after a rejected request. */
@@ -272,6 +273,11 @@ export class ModelConfigurationStore {
     }
   }
 
+  private requireWritable(): void {
+    if (this.readOnly)
+      throw new Error('Saved model configuration is read-only in model compatibility tests')
+  }
+
   private configurationError(error: unknown): string {
     return error instanceof Error && error.message.startsWith('model.yml')
       ? error.message
@@ -284,12 +290,17 @@ export class ModelConfigurationStore {
       let path = join(this.directory, 'model.yml')
       try {
         path = await this.boundPath()
-        await this.restoreLastGood(path)
+        if (!this.readOnly) await this.restoreLastGood(path)
         const loaded = await this.load(
           path,
           (!this.lastGood || this.lastGood.config.providers.length === 0) &&
             path === join(this.directory, 'model.yml')
         )
+        if (this.readOnly) {
+          this.lastGood = loaded
+          this.lastError = undefined
+          return this.publicSnapshot(loaded)
+        }
         return this.publicSnapshot(await this.accept(loaded))
       } catch (error) {
         this.lastError = this.configurationError(error)
@@ -308,6 +319,7 @@ export class ModelConfigurationStore {
   /** Validate a selected file before atomically changing the persisted binding. */
   async bind(path: string): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
+      this.requireWritable()
       const canonical = await realpath(path)
       const loaded = await this.selectFile(canonical, await this.bindingDestination(canonical))
       await this.accept(loaded)
@@ -318,6 +330,7 @@ export class ModelConfigurationStore {
   /** Create only a fresh default file; never recreate a missing populated configuration. */
   async ensureFile(): Promise<string> {
     return this.serial(async () => {
+      this.requireWritable()
       let path: string
       try {
         path = await this.boundPath()
@@ -340,6 +353,7 @@ export class ModelConfigurationStore {
   /** Commit a revision-checked provider document, protect new keys, and retire unused credentials. */
   async save(expectedRevision: string, providers: unknown): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
+      this.requireWritable()
       if (this.lastError) throw new Error('Fix and reload model.yml before saving')
       const path = await this.boundPath()
       const current = await this.load(

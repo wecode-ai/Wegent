@@ -13,6 +13,9 @@ struct Name {
 #[path = "historical_tests.rs"]
 mod historical;
 
+#[path = "../task_continuation_mysql_tests.rs"]
+mod task_continuation;
+
 #[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates and drops an isolated migration_test_* schema"]
 async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
@@ -25,6 +28,47 @@ async fn assistant_shares_preserve_cross_account_boundaries() -> Result<()> {
     isolated(async |mysql| {
         upgrade(mysql).await?;
         crate::assistant_shares::mysql_tests::verify(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn connector_authorization_resolves_an_alternate_published_slug() -> Result<()> {
+    use wegent_connector_apps::{ConnectorAppAvailability, connector_app_availability};
+
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::initialization::connectors(mysql).await?;
+        mysql.execute(
+            "UPDATE kinds SET name='published-ai-table', json=JSON_SET(json,'$.spec.mcpUrl','https://MCP-GW.DINGTALK.COM/oauth/server/aitable/') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='dingtalk_aitable'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::OAuth { slug } if slug == "published-ai-table"
+        ));
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_sheet", "user").await?,
+            ConnectorAppAvailability::OAuth { slug } if slug == "dingtalk_sheet"
+        ));
+        mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.visibility','roles','$.spec.allowedRoles',JSON_ARRAY('admin')) WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::Unavailable
+        ));
+        mysql.execute(
+            "UPDATE kinds SET json=JSON_SET(json,'$.spec.mcpUrl','https://mcp-gw.dingtalk.com/oauth/server/AITABLE','$.spec.visibility','all') WHERE kind='ConnectorApp' AND namespace='system' AND user_id=0 AND name='published-ai-table'",
+            (),
+        ).await?;
+        assert!(matches!(
+            connector_app_availability(mysql, "dingtalk_aitable", "user").await?,
+            ConnectorAppAvailability::Missing
+        ));
+        Ok(())
     })
     .await
 }
@@ -98,6 +142,7 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     crate::socketio::verify_reconnect_projection(mysql).await?;
     crate::socketio::verify_late_human_reply_projection(mysql).await?;
     crate::stand_in_issue_events::verify_mentions(mysql).await?;
+    crate::stand_in_account::verify_concurrent_initialization(mysql).await?;
     Ok(())
 }
 

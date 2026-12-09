@@ -127,10 +127,7 @@ impl Assignment {
     }
 
     fn is_current(&self, row: &Issue, user: i32) -> bool {
-        row.can_read(user)
-            && row.assignee_id == Some(user)
-            && !row.metadata.0.archived
-            && row.status != "completed"
+        row.can_run_assignment(user)
             && row.metadata.0.assignment_id.as_deref() == Some(&self.assignment_id)
     }
 }
@@ -139,14 +136,14 @@ impl Assignment {
 #[tracing::instrument(skip_all, name = "collaboration.claim_personal_issue_assignment")]
 pub(super) async fn claim(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     issue_id: &str,
     body: Claim,
 ) -> Result<Value, FastApiError> {
     if !valid_id(&body.role_id, 64) || !valid_id(&body.role_name, 255) {
         return Err(invalid("Invalid assistant role"));
     }
-    let user = user.0.id;
+    let user = user.id;
     let device_record_id = body.assignment.owned_device(state, user).await?;
     let id = reservation_id(issue_id, &body.assignment.assignment_id);
     let result = state
@@ -190,14 +187,14 @@ fn same_reservation(existing: &Binding, requested: &Binding) -> bool {
 #[tracing::instrument(skip_all, name = "collaboration.publish_personal_issue_reply")]
 pub(super) async fn reply(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     issue_id: &str,
     body: Reply,
 ) -> Result<Value, FastApiError> {
     if !valid_id(&body.message_id, 512) || body.body.trim().is_empty() {
         return Err(invalid("Invalid assistant reply"));
     }
-    let user = user.0.id;
+    let user = user.id;
     let device = body.assignment.owned_device(state, user).await?;
     let reservation = reservation_id(issue_id, &body.assignment.assignment_id);
     let id = format!(
@@ -241,7 +238,7 @@ pub(super) async fn reply(
                     &row,
                     user,
                     body.body.trim(),
-                    Some(record.binding.0.role_name.as_str()),
+                    IssueAssistantIdentity { name: &record.binding.0.role_name, role: &record.binding.0.role_id, device: &body.assignment.device_id, task: &record.binding.0.task_id, binding: &reservation },
                 )
                 .await?;
             }

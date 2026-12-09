@@ -847,6 +847,36 @@ def test_cli_reader_preserves_desktop_native_configuration_without_device_store(
     assert result.stdout.strip() == native
 
 
+def test_cli_reader_preserves_native_provider_when_legacy_store_has_other_provider(
+    tmp_path,
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    legacy_glab = home / ".wecode/git-auth/current/glab"
+    legacy_glab.mkdir(parents=True)
+    native = str(home / "native-gh")
+    environment = _command_environment(home) | {
+        "DEVICE_TYPE": "local",
+        "GH_CONFIG_DIR": native,
+    }
+    probe = "python3 -c " + shlex.quote(
+        "import json,os; print(json.dumps({key: os.environ.get(key) for key in "
+        "['GH_CONFIG_DIR','GLAB_CONFIG_DIR']}))"
+    )
+    result = subprocess.run(
+        ["sh", "-c", managed_git_cli_command(probe)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "GH_CONFIG_DIR": native,
+        "GLAB_CONFIG_DIR": str(legacy_glab),
+    }
+
+
 def test_device_command_redacts_token_from_cli_failure_detail(tmp_path):
     home = tmp_path / "home"
     home.mkdir()

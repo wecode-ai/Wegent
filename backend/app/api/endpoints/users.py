@@ -32,6 +32,7 @@ from app.services.auth import (
     extract_token_from_header,
     verify_task_token,
 )
+from app.services.auth.task_token import is_project_group_task
 from app.services.context import context_service
 from app.services.kind import kind_service
 from app.services.subscription.notification_service import (
@@ -171,7 +172,7 @@ async def read_wegent_runtime_user(
 
     token = extract_token_from_header(authorization or "")
     token_info = verify_task_token(token or "")
-    if not token_info:
+    if not token_info or is_project_group_task(db, token_info):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Wegent token",
@@ -809,27 +810,13 @@ async def search_users(
         default=20, ge=1, le=100, description="Maximum results to return"
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
 ):
     """
     Search users by username or email.
     Used for adding members to group chats.
     """
-    # Search users by username or email (case-insensitive)
-    query = db.query(User).filter(
-        User.is_active == True,
-        User.id != current_user.id,  # Exclude current user
-    )
-
-    # Search in username and email
-    search_pattern = f"%{q}%"
-    query = query.filter(
-        (User.user_name.ilike(search_pattern)) | (User.email.ilike(search_pattern))
-    )
-
-    # Get results with limit
-    users = query.limit(limit).all()
-
+    users = user_service.search_active_users(db, account.user.id, q, limit)
     return SearchUsersResponse(
         users=[
             UserSearchItem(id=user.id, user_name=user.user_name, email=user.email)

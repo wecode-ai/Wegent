@@ -8,7 +8,7 @@
  * this external parsing service is simulated, with the same HTTP contract:
  *
  *   POST {base}/tasks            multipart upload -> {"task_id": "..."}
- *   GET  {base}/tasks/{id}       -> {"status": "completed"|"failed"}
+ *   GET  {base}/tasks/{id}       -> {"status": "running"|"completed"|"failed"}
  *   GET  {base}/tasks/{id}/result -> ZIP archive containing a .md file
  *
  * The uploaded bytes must contain a marker (`WEGENT-E2E-CONVERT-<token>`); it is
@@ -30,6 +30,7 @@ interface MineruTask {
 }
 
 const tasks = new Map<string, MineruTask>()
+const releasedMarkers = new Set<string>()
 let taskCounter = 0
 
 /** Handle one MinerU request. Returns whether the URL belonged to MinerU. */
@@ -41,6 +42,13 @@ export async function handleMineruRequest(
   const url = request.url || '/'
   if (!url.startsWith(BASE_PATH)) return false
   const path = url.slice(BASE_PATH.length) || '/'
+
+  const releaseMatch = /^\/e2e\/release\/(WEGENT-E2E-CONVERT-HOLD-[A-Za-z0-9_-]+)$/.exec(path)
+  if (releaseMatch && request.method === 'POST') {
+    releasedMarkers.add(releaseMatch[1])
+    response.writeHead(204).end()
+    return true
+  }
 
   if (path === '/tasks' && request.method === 'POST') {
     const marker = body.match(MARKER_PATTERN)?.[0] || 'WEGENT-E2E-CONVERT-unknown'
@@ -55,6 +63,10 @@ export async function handleMineruRequest(
     const task = tasks.get(statusMatch[1])
     if (!task) {
       response.writeHead(404).end('unknown mineru task')
+      return true
+    }
+    if (task.marker.startsWith('WEGENT-E2E-CONVERT-HOLD-') && !releasedMarkers.has(task.marker)) {
+      writeJson(response, 200, { status: 'running' })
       return true
     }
     writeJson(

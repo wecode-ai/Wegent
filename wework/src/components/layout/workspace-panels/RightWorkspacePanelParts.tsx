@@ -20,7 +20,7 @@ import { useCallback, useState } from 'react'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 
 import { useTranslation } from '@/hooks/useTranslation'
-import { localizeSmartAppIssue } from '@/lib/smart-app-error-message'
+import { getSmartAppErrorMessage } from '@/lib/smart-app-error-message'
 
 import { getPlatform } from '@/lib/platform'
 
@@ -137,7 +137,7 @@ export function SmartAppDevelopmentPreviewState({
       : status === 'reloading'
         ? t('workbench.smart_app_preview_reloading')
         : error
-          ? localizeSmartAppIssue(error, fallback, t)
+          ? getSmartAppErrorMessage(error, fallback, t)
           : fallback
 
   return (
@@ -185,10 +185,7 @@ export function SmartAppDevelopmentVerification({
       'workbench.smart_app_preview_verification_issue',
       '智能工作台校验未通过，请修复后重新验证。'
     )
-    const localized = localizeSmartAppIssue(value, fallback, t)
-    return /[\u4e00-\u9fff]/.test(localized) || !/[A-Za-z]{3}/.test(localized)
-      ? localized
-      : fallback
+    return getSmartAppErrorMessage(value, fallback, t)
   }
   const label =
     preview.verificationStatus === 'passed'

@@ -22,6 +22,7 @@ impl RuntimeWorkRpcHandler {
             "workspacePath": link.workspace_path,
             "runtime": link.runtime,
             "origin": link.runtime_handle.get("origin"),
+            "personalRuntimeControl": link.runtime_handle["personalRuntimeControl"] == true,
             "turns": [],
             "messages": [],
             "running": self.is_active_local_task(task_id),
@@ -128,6 +129,7 @@ impl RuntimeWorkRpcHandler {
                 .store
                 .read_task(task_id, |link| {
                     (runtime_has_provider_transcript_reader(&link.runtime)
+                        && !link.has_platform_history()
                         && !link.ephemeral
                         && runtime_session_id_from_link(link).is_some()
                         && !provider_transcript_is_unmaterialized(link))

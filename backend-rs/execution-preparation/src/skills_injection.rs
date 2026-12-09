@@ -79,10 +79,21 @@ fn matches_any_keyword(keywords: &[&str], text: &str) -> bool {
         .any(|keyword| text.contains(&normalize_provider_keyword_text(keyword)))
 }
 
-/// `_inject_subscription_manager_skill`: the always-injected available
-/// (non-preloaded) public Skill, skipped for subscription tasks.
-pub fn inject_subscription_manager_skill(is_subscription: bool) -> Vec<Value> {
-    if is_subscription {
+/// Native Coordinate roles share a Shell turn. Injecting a task-token-backed
+/// Skill into only its leader changes the Team's configured role grants.
+pub fn inject_subscription_manager_skill(
+    is_subscription: bool,
+    team: &Value,
+    shell: &str,
+) -> Vec<Value> {
+    let spec = &team["spec"];
+    if is_subscription
+        || (is_coding_shell(shell)
+            && spec["collaborationModel"] == "coordinate"
+            && spec["members"]
+                .as_array()
+                .is_some_and(|members| members.len() > 1))
+    {
         return Vec::new();
     }
     vec![serde_json::json!({
@@ -101,8 +112,20 @@ pub fn route_binding_refs(
     requested: &mut Vec<Value>,
     available: &mut Vec<Value>,
 ) {
+    let exact_requested: HashSet<_> = requested
+        .iter()
+        .filter(|reference| reference["skill_id"].as_i64().is_some_and(|id| id > 0))
+        .filter_map(|reference| reference["name"].as_str().map(str::to_owned))
+        .collect();
     for reference in binding_refs {
         if reference.get("force_preload") == Some(&Value::Bool(true)) {
+            // An automatic binding cannot replace the caller's exact selection.
+            if reference["name"]
+                .as_str()
+                .is_some_and(|name| exact_requested.contains(name))
+            {
+                continue;
+            }
             requested.push(reference);
         } else {
             available.push(reference);

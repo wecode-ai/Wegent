@@ -111,6 +111,10 @@ Dir.mktmpdir('executor-runtime-release-') do |directory|
   Dir.chdir(directory) do
     binary = "#!/bin/sh\n[ \"$1\" = --version ] && [ -z \"$WEGENT_EXECUTOR_VERSION\" ] && echo 1.2.3\n"
     File.write('wegent-executor-linux-amd64', binary)
+    File.write('dws-linux-amd64', <<~SH)
+      #!/bin/sh
+      [ "$*" = 'version --format json' ] && printf '%s\\n' '{"version":"v1.0.58"}'
+    SH
     FileUtils.mkdir_p('connection-runtime/node')
     File.write('connection-runtime/node/node', "#!/bin/sh\n[ \"$1\" = --version ] && echo v22.23.4\n")
     FileUtils.chmod(0755, 'connection-runtime/node/node')
@@ -119,7 +123,7 @@ Dir.mktmpdir('executor-runtime-release-') do |directory|
     raise 'Could not stage connection runtime' unless system('tar', '-czf', 'runtime.tar.gz', 'connection-runtime')
     pack = File.join(root, '.github/scripts/package-executor-runtime-linux-amd64.sh')
     revision = 'a' * 40
-    args = ['bash', pack, 'wegent-executor-linux-amd64', 'runtime.tar.gz']
+    args = ['bash', pack, 'wegent-executor-linux-amd64', 'runtime.tar.gz', 'dws-linux-amd64']
     raise 'Could not assemble the Linux amd64 archive' unless system({'WEGENT_EXECUTOR_VERSION' => 'test-override'}, *args, '1.2.3', revision, '.')
     raise 'Archive checksum mismatch' unless system('sha256sum', '-c', "#{bundle}.sha256")
     raise 'Archive replaced the standalone binary' unless IO.popen(['tar', '-xOf', bundle, 'wegent-executor'], &:read) == binary
@@ -130,11 +134,23 @@ Dir.mktmpdir('executor-runtime-release-') do |directory|
     raise 'Archive runtime manifest mismatch' unless File.read('extracted/connection-runtime/connection-runtime.json') == manifest
     output, status = Open3.capture2('extracted/connection-runtime/node/node', '--version')
     raise 'Archive Node is not runnable' unless status.success? && output.strip == 'v22.23.4'
+    output, status = Open3.capture2('extracted/dws', 'version', '--format', 'json')
+    raise 'Archive DWS is not runnable beside Executor' unless status.success? && JSON.parse(output) == {'version' => 'v1.0.58'}
 
     _, error, status = Open3.capture3(*args, '1.2.4', revision, 'invalid')
     raise 'Archive did not reject the binary version mismatch' unless
       !status.success? && error.include?('Executor version mismatch: expected 1.2.4, got 1.2.3')
     raise 'The rejected input produced an archive' if File.exist?("invalid/#{bundle}")
+
+    File.write('dws-linux-amd64', "#!/bin/sh\necho '{}'\n")
+    _, error, status = Open3.capture3(*args, '1.2.3', revision, 'invalid-dws')
+    raise 'Archive did not reject bad DWS metadata' unless
+      !status.success? && error.include?('Bundled DWS did not return valid version metadata')
+    raise 'The rejected DWS produced an archive' if File.exist?("invalid-dws/#{bundle}")
+
+    File.delete('dws-linux-amd64')
+    _, _, status = Open3.capture3(*args, '1.2.3', revision, 'missing-dws')
+    raise 'Archive did not reject missing DWS' if status.success? || File.exist?("missing-dws/#{bundle}")
   end
 end
 

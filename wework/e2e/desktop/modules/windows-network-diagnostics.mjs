@@ -13,6 +13,15 @@ $connections = @(Get-NetTCPConnection)
   states = @($connections | Group-Object State | Select-Object Name, Count)
   processes = @($connections | Group-Object OwningProcess | Sort-Object Count -Descending | Select-Object -First 10 Name, Count)
   runtimeProcesses = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(WeWork|codex|node|claude|bash|sh|wegent-executor|powershell|pwsh)\\.exe$' } | Select-Object ProcessId, ParentProcessId, Name, CreationDate, KernelModeTime, UserModeTime, WorkingSetSize)
+  electronThreadStates = @(Read-Diagnostic {
+    Get-Process -Name WeWork -ErrorAction SilentlyContinue | ForEach-Object {
+      $process = $_
+      $states = $process.Threads | ForEach-Object {
+        if ($_.ThreadState -eq 'Wait') { "Wait/$($_.WaitReason)" } else { $_.ThreadState.ToString() }
+      } | Group-Object | Select-Object Name, Count
+      @{ processId = $process.Id; states = @($states) }
+    }
+  })
   dynamicTcpPorts = @(Read-Diagnostic { netsh interface ipv4 show dynamicport tcp })
   excludedTcpPorts = @(Read-Diagnostic { netsh interface ipv4 show excludedportrange protocol=tcp })
   socketExhaustionEvents = @(Read-Diagnostic {
@@ -23,7 +32,7 @@ $connections = @(Get-NetTCPConnection)
     Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory |
       Select-Object AvailableBytes, PoolNonpagedBytes, PoolPagedBytes, CommittedBytes, CommitLimit
   }
-} | ConvertTo-Json -Depth 4
+} | ConvertTo-Json -Depth 6
 `
   const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',

@@ -1,5 +1,6 @@
 import { marketplaceUninstallOperationKey } from './pluginWorkspaceOperations'
 import { toInstalledPluginItem } from '../installedPluginPresentation'
+import { isBundledMarketplacePlugin } from '../pluginSourcePresentation'
 import { createHttpClient } from '@/api/http'
 import { getToken } from '@/api/auth'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
@@ -287,6 +288,11 @@ export function marketplaceRowMetaItems(
   item: PluginMarketplaceItem,
   t: (key: string, fallback: string) => string
 ): string[] {
+  if (isBundledMarketplacePlugin(item)) {
+    const meta = [t('workbench.plugins_source_builtin', '内置插件')]
+    if (item.version) meta.push(`v${formatPluginVersion(item.version)}`)
+    return meta
+  }
   if (item.accessRole === 'recipient') {
     return sharedRecipientMetaItems(item, t)
   }

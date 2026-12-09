@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createDesktopScenario as createStoppedGoal } from './goal-stopped-state.scenario.mjs'
+import {
+  assertStoppedGoal,
+  createDesktopScenario as createStoppedGoal,
+} from './goal-stopped-state.scenario.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureTaskRowVisible } from '../modules/memory-tool-flows.mjs'
 import {
@@ -25,19 +28,12 @@ import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 const MARKER = 'WEWORK_GOAL_RESUME_ROUTE'
 const RECOVERED = `${MARKER}_RECOVERED`
 
-export function createDesktopScenario(options) {
-  const existing = createStoppedGoal(options)
+export function createGoalResumeRouteStory() {
   let active = false
   let requests = 0
-  let restartDesktopApp
   return {
-    ...existing,
-    setRestartDesktopApp(restart) {
-      restartDesktopApp = restart
-      existing?.setRestartDesktopApp?.(restart)
-    },
     async handleHttp(request, response, url) {
-      if (!active) return existing?.handleHttp(request, response, url) ?? false
+      if (!active) return false
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
@@ -72,16 +68,11 @@ export function createDesktopScenario(options) {
       )
       return true
     },
-    async verify(control) {
-      await existing?.verify(control)
+    async verify(control, { openProject, restart, rpc, verifyTask }) {
       active = true
       let address
-      const rpc = (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs)
       try {
-        await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-        const workspace = join(options.workspacePath, 'goal-resume-route')
-        await mkdir(workspace, { recursive: true })
-        await createSingleRootLocalProject(control, workspace, 'goal-resume-route')
+        await openProject()
         await control.command(
           'click',
           `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="add-context-button"]`
@@ -101,11 +92,11 @@ export function createDesktopScenario(options) {
           'The model rejection did not stop the Goal'
         )
         address = stopped.workbench.currentRuntimeTask
+        await verifyTask?.(address.taskId)
         const before = (await rpc('runtime.tasks.goal.get', { address })).goal
         // Reopening a blocked thread after an executor restart leaves native history
         // available while its in-memory model route no longer exists.
-        assert.ok(restartDesktopApp, 'The fixture requires the shared desktop restart')
-        await restartDesktopApp()
+        await restart()
         await ensureTaskRowVisible(control, `runtime-local-task-row-${address.taskId}`)
         await control.command(
           'clickWhenEnabled',
@@ -113,6 +104,7 @@ export function createDesktopScenario(options) {
         )
         const transcript = await rpc('runtime.tasks.transcript', { address, refresh: true })
         assert.ok(transcript.messages.length, 'Reopening must restore the original conversation')
+        await assertStoppedGoal(control)
         assert.equal(requests, 1, 'Loading blocked history must not invoke the model')
         await control.command(
           'clickWhenEnabled',
@@ -132,6 +124,7 @@ export function createDesktopScenario(options) {
           'Resuming the stopped Goal did not complete'
         )
         assert.equal(settled.workbench.currentRuntimeTask.taskId, address.taskId)
+        await verifyTask?.(address.taskId)
         const after = (await rpc('runtime.tasks.goal.get', { address })).goal
         assert.equal(after.status, 'complete')
         for (const key of ['threadId', 'objective', 'createdAt', 'tokenBudget'])
@@ -145,10 +138,42 @@ export function createDesktopScenario(options) {
     },
     diagnostics() {
       return {
-        ...existing?.diagnostics?.(),
         resumeRouteRequests: requests,
         resumeRouteActive: active,
       }
     },
+  }
+}
+
+export function createDesktopScenario(options) {
+  const existing = createStoppedGoal(options)
+  const story = createGoalResumeRouteStory()
+  let restartDesktopApp
+  return {
+    ...existing,
+    setRestartDesktopApp(restart) {
+      restartDesktopApp = restart
+      existing.setRestartDesktopApp?.(restart)
+    },
+    async handleHttp(...args) {
+      return (await story.handleHttp(...args)) || existing.handleHttp(...args)
+    },
+    async verify(control) {
+      await existing.verify(control)
+      await story.verify(control, {
+        async openProject() {
+          await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
+          const workspace = join(options.workspacePath, 'goal-resume-route')
+          await mkdir(workspace, { recursive: true })
+          await createSingleRootLocalProject(control, workspace, 'goal-resume-route')
+        },
+        restart: () => {
+          assert.ok(restartDesktopApp, 'The fixture requires the shared desktop restart')
+          return restartDesktopApp()
+        },
+        rpc: (method, params) => requestExecutor(control, method, params, options.uiTimeoutMs),
+      })
+    },
+    diagnostics: () => ({ ...existing.diagnostics?.(), ...story.diagnostics() }),
   }
 }

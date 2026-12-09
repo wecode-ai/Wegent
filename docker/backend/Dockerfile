@@ -6,21 +6,25 @@
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS rust-builder-base
 WORKDIR /app/backend-rs
 
+COPY .github/ci/rust-toolchain /tmp/rust-toolchain
+
 # NASM is provided by CRB, which is disabled in the base image.
 RUN dnf install -y gcc gcc-c++ make cmake zlib-devel ca-certificates openssl-devel pkgconf-pkg-config \
     && if [ "$(uname -m)" = x86_64 ]; then dnf --enablerepo=crb install -y nasm; fi \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain stable \
+        | sh -s -- -y --profile minimal --default-toolchain "$(cat /tmp/rust-toolchain)" \
     && dnf clean all \
     && rm -rf /var/cache/dnf/*
 ENV PATH=/root/.cargo/bin:${PATH}
 
 # Cache dependency compilation independently of application source changes.
 FROM rust-builder-base AS rust-builder-deps
+ARG CARGO_PROFILE_RELEASE_OPT_LEVEL
 COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/tests \
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 COPY shared/rust /app/shared/rust
 COPY shared/assets/calendars /app/shared/assets/calendars
+COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN mkdir -p be-server/src \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
     && printf 'fn main() {}\n' > be-server/src/main.rs \
@@ -29,9 +33,13 @@ RUN mkdir -p be-server/src \
 FROM rust-builder-deps AS rust-builder
 COPY shared/assets/codex-models /app/shared/assets/codex-models
 COPY backend-rs/be-server/src ./be-server/src
-COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
 RUN find be-server/src -type f -exec touch {} + \
-    && cargo build --release --locked --bin wegent-backend-rs
+    && if [ -n "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}" ]; then \
+        set -- --config 'profile.release.package.wegent-backend-rs.opt-level=0'; \
+    else \
+        set --; \
+    fi \
+    && cargo build --release --locked "$@" --bin wegent-backend-rs
 
 FROM ghcr.io/wecode-ai/wegent-base-python3.12:latest AS runtime
 
@@ -47,9 +55,13 @@ COPY shared /app/shared
 COPY chat_shell /app/chat_shell
 COPY knowledge_engine /app/knowledge_engine
 
-# Copy pyproject.toml and install dependencies
-COPY backend/pyproject.toml /app/backend/pyproject.toml
-RUN cd /app/backend && uv pip install --system --no-cache -r pyproject.toml
+# Install runtime dependencies from the checked-in lockfile.
+COPY backend/pyproject.toml backend/uv.lock /app/backend/
+RUN cd /app/backend \
+    && uv export --frozen --no-dev --no-emit-project --format requirements.txt \
+        --output-file /tmp/backend-runtime-requirements.txt --quiet \
+    && uv pip install --system --no-cache -r /tmp/backend-runtime-requirements.txt \
+    && rm /tmp/backend-runtime-requirements.txt
 
 # Copy application code
 COPY backend /app

@@ -69,7 +69,7 @@ function ProjectCoordinationPanelContent({
         ? getStandInErrorMessage(readError)
         : undefined
   const binding = state?.binding
-  const mine = binding?.enabled && binding.userId === userId && binding.deviceId === deviceId
+  const mine = snapshot.data?.mine
 
   const update = async (enabled: boolean, takingOver = false) => {
     if (!state || pending) return
@@ -83,7 +83,7 @@ function ProjectCoordinationPanelContent({
           : (binding?.generation ?? null),
         ...(takingOver ? { takeover: true } : {}),
       })
-      resource.update(() => ({ state: result }))
+      resource.update(() => ({ state: result, mine: enabled }))
       setTakeover(null)
       void resource.reload()
     } catch (cause) {

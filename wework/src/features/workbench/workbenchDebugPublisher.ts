@@ -1,25 +1,24 @@
-import { DEBUG_SNAPSHOT_INTERVAL_MS, updateWorkbenchDebugSnapshot } from '@/lib/debugPanel'
+import {
+  registerWorkbenchDebugSnapshotProvider,
+  unregisterWorkbenchDebugSnapshotProvider,
+  type updateWorkbenchDebugSnapshot,
+} from '@/lib/debugPanel'
 
 export type WorkbenchDiagnosticInput = Parameters<typeof updateWorkbenchDebugSnapshot>[0]
 
-/** Publish committed diagnostic frames without retaining an inactive tab's timer. */
+/** Expose committed workbench diagnostic frames on demand without background timers. */
 export function createWorkbenchDebugPublisher() {
   let frame: WorkbenchDiagnosticInput | null = null
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const provideSnapshot = () => frame
   const suspend = () => {
-    if (timer !== undefined) clearTimeout(timer)
-    timer = undefined
+    unregisterWorkbenchDebugSnapshotProvider(provideSnapshot)
     frame = null
   }
   return {
     update(next: WorkbenchDiagnosticInput | null) {
-      frame = next
       if (!next) return suspend()
-      if (timer !== undefined) return
-      timer = setTimeout(() => {
-        timer = undefined
-        if (frame) updateWorkbenchDebugSnapshot(frame)
-      }, DEBUG_SNAPSHOT_INTERVAL_MS)
+      frame = next
+      registerWorkbenchDebugSnapshotProvider(provideSnapshot)
     },
     suspend,
   }

@@ -1,10 +1,16 @@
 import {
   openStandInSettings,
+  verifyStandInProfileBackdrop,
   verifyStandInProfileNavigation,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
+import { verifyPrimaryDingTalkConnections } from '../modules/stand-in-primary-dingtalk-connections.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyStandInProjectConnectionNames } from '../modules/stand-in-project-connections.mjs'
@@ -12,15 +18,84 @@ import { verifyStandInConnectionCatalog } from '../modules/stand-in-connection-c
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { verifyStandInSessionSettings } from '../modules/stand-in-session-settings.mjs'
 import { verifyStandInGroupMessageScope } from '../modules/stand-in-group-message-scope.mjs'
+import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
 
 const DINGTALK = '@wegent/dsh-connection-dingtalk/dingtalk'
 const USER = 9001
+const SCENARIO_ROLE = 'dingtalk-connection-scenario'
 
 export function createDesktopScenario(options) {
   const { uiTimeoutMs, workbenchReadyTimeoutMs } = options
   const fixture = createStandInDingTalkFixture(options)
+  let authServer
+  let pendingAuth
+  let cloud
+  let assistantOwnerToken
+  async function verifyInstallAndAuthorize(control) {
+    await ensureExperimentalFeaturesEnabled(control)
+    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+    await openStandInSettings(control)
+    const gates = runtimeTransportGates(control)
+    try {
+      // Keep the independent account directory request pending while the device directory renders.
+      await gates.arm({
+        id: 'account-connection-directory',
+        kind: 'response',
+        name: 'runtime.connections.catalog',
+        where: [{ path: 'params.catalogSource', equals: 'account' }],
+      })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
+      await openConnectionTypePicker(control)
+      await gates.wait('account-connection-directory')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
+      const install = `[data-testid="stand-in-install-dependencies-${DINGTALK}"]`
+      await control.command('waitFor', install)
+      await gates.release('account-connection-directory')
+      await fixture.publish(cloud)
+      await fixture.setAuthState('network-pending')
+      await control.command('clickWhenEnabled', install)
+      await control.command('waitFor', '[data-testid="stand-in-connection-installed"]', {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      await control.command('waitFor', '[data-testid="stand-in-connection-account-checking"]')
+      await until(
+        () => pendingAuth,
+        Boolean,
+        'The external account request must be pending',
+        uiTimeoutMs
+      )
+      await fixture.setAuthState('expired')
+      pendingAuth.end('{}')
+      assert.ok(!(await fixture.operations()).includes('login'))
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-dingtalk-connect"]')
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]')
+      assert.equal(await fixture.authState(), 'ready')
+      assert.ok((await fixture.operations()).includes('login'))
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    } finally {
+      pendingAuth?.end('{}')
+      await gates.reset()
+    }
+  }
   return {
-    prepareApp: fixture.prepareApp,
+    setCloudEnvironment(value, token) {
+      cloud = value
+      assistantOwnerToken = token
+    },
+    async prepareApp(context) {
+      await fixture.prepareApp(context)
+      authServer = createServer((_request, response) => {
+        pendingAuth = response
+      })
+      authServer.listen(0, '127.0.0.1')
+      await once(authServer, 'listening')
+      context.appEnvironment.WEWORK_E2E_DINGTALK_AUTH_ENDPOINT = `127.0.0.1:${authServer.address().port}`
+    },
+    async cleanup() {
+      authServer?.closeAllConnections()
+      if (authServer) await new Promise(resolve => authServer.close(resolve))
+    },
     async verify(control) {
       const initial = await requestExecutor(
         control,
@@ -43,7 +118,7 @@ export function createDesktopScenario(options) {
         assert.ok(provider, 'The real Wework plugin registry must expose the DingTalk provider')
         assert.deepEqual(provider.resourceKinds, ['group', 'direct'])
         assert.equal(provider.dependencies[0].source.pluginId, 'dingtalk@wework')
-        await fixture.install(control)
+        await verifyInstallAndAuthorize(control)
         // Startup sync also restarts Codex. Both local markets and the installed
         // dependency must survive that boundary, rather than exist only in memory.
         const restarted = await requestExecutor(
@@ -76,9 +151,44 @@ export function createDesktopScenario(options) {
           'ready',
           'Codex restart lost the installed DingTalk dependency'
         )
+        await ensureExperimentalFeaturesEnabled(control)
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        const projectName = '本次接收的项目'
+        const secondProjectName = '另一个接收项目'
+        for (const name of [projectName, secondProjectName]) {
+          await createLocalCollaborationProject(
+            control,
+            '[data-workspace-tab-content][aria-hidden="false"]',
+            name
+          )
+        }
+        const projects = await requestExecutor(control, 'projects.list', {}, uiTimeoutMs)
+        const project = projects.find(row => row.name === projectName)
+        const secondProject = projects.find(row => row.name === secondProjectName)
+        assert.ok(project && secondProject, 'The source editor needs two real projects')
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await control.command('waitFor', '[data-testid="stand-in-overview"]')
+        await verifyPrimaryDingTalkConnections(control, USER, fixture, {
+          ...options,
+          cloud,
+          assistantOwnerToken,
+          project,
+          secondProject,
+        })
+        const afterConnections = await requestExecutor(
+          control,
+          'runtime.stand_in.personal.get',
+          { userId: USER },
+          uiTimeoutMs
+        )
+        const currentDingTalk = afterConnections.primary.connections.find(
+          row => row.providerId === DINGTALK && row.kind === 'group'
+        )
+        assert.ok(currentDingTalk, 'The authenticated fixture must expose its DingTalk profile')
         const source = {
           id: 'connection-migration-fixture',
-          profile: 'connection-test-account',
+          profile: currentDingTalk.profile,
           name: '迁移连接',
           kind: 'group',
           policy: { automatic: false, askBeforeAct: true },
@@ -96,7 +206,7 @@ export function createDesktopScenario(options) {
           'runtime.stand_in.personal.save',
           {
             userId: USER,
-            settings: { ...initial, primary },
+            settings: { ...initial, version: afterConnections.version, primary },
           },
           uiTimeoutMs
         )
@@ -110,15 +220,15 @@ export function createDesktopScenario(options) {
           uiTimeoutMs
         )
         assert.deepEqual(loaded.primary.connections, saved.primary.connections)
-        await ensureExperimentalFeaturesEnabled(control)
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+        await reloadMainWindow(control, 'The assistant should read the migrated connection')
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('waitFor', '[data-testid="stand-in-overview"]')
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
         await verifyProjectFieldFocus(control, 'stand-in-primary-open', {
           nextButtonPattern: /^stand-in-(?:overview-role-.+|create-role)$/,
         })
         await verifyStandInProfileNavigation(control, options.captureScreenshot)
+        await verifyStandInProfileBackdrop(control)
         await openStandInSettings(control)
         await verifyProjectFieldFocus(control, 'stand-in-preferences', {
           includeParent: true,
@@ -130,13 +240,62 @@ export function createDesktopScenario(options) {
         )
         await control.command('waitFor', '[data-testid="stand-in-connection-settings"]')
         await verifyStandInConnectionCatalog(control, uiTimeoutMs, options.captureScreenshot)
-        await openConnectionTypePicker(control)
-        await control.command('waitFor', '[data-testid="stand-in-add-dingtalk-connection"]')
-        await control.command('click', '[data-testid="stand-in-add-dingtalk-connection"]')
-        await control.command('waitFor', '[data-testid="stand-in-dingtalk-connections"]')
-        await verifyStandInSessionSettings(control, uiTimeoutMs)
-        await verifyStandInGroupMessageScope(control, uiTimeoutMs)
         await control.command('click', '[data-testid="stand-in-primary-cancel"]')
+        const current = await requestExecutor(
+          control,
+          'runtime.stand_in.personal.get',
+          { userId: USER },
+          uiTimeoutMs
+        )
+        await requestExecutor(
+          control,
+          'runtime.stand_in.personal.save',
+          {
+            userId: USER,
+            settings: {
+              ...current,
+              primary: { ...current.primary, connections: [] },
+              roles: [
+                ...current.roles,
+                {
+                  id: SCENARIO_ROLE,
+                  name: '钉钉连接测试角色',
+                  enabled: false,
+                  prompt: '',
+                  tags: [],
+                  executionDeviceId: current.executionDeviceId,
+                  version: 0,
+                  collaboration: {
+                    enabled: false,
+                    allProjects: false,
+                    projects: [],
+                    excludedProjects: [],
+                    tags: [],
+                  },
+                  connections: current.primary.connections,
+                },
+              ],
+            },
+          },
+          uiTimeoutMs
+        )
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+        await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+        await control.command(
+          'clickWhenEnabled',
+          `[data-testid="stand-in-overview-role-${SCENARIO_ROLE}"]`
+        )
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-open"]')
+        await openConnectionTypePicker(control)
+        await control.command(
+          'clickWhenEnabled',
+          '[data-testid="stand-in-add-dingtalk-connection"]'
+        )
+        await verifyStandInSessionSettings(control, uiTimeoutMs, SCENARIO_ROLE)
+        await verifyStandInGroupMessageScope(control, uiTimeoutMs, SCENARIO_ROLE)
+        await control.command('clickWhenEnabled', '[data-testid="stand-in-cancel"]')
         await verifyStandInProjectConnectionNames(control, uiTimeoutMs)
       } finally {
         const current = await requestExecutor(

@@ -274,7 +274,8 @@
       "revert_hunk": "撤销"
     },
     "review_failed": "加载文件变更失败",
-    "revert_failed": "撤销文件变更失败",
+    "revert_failed": "未能撤销改动。请刷新文件差异，检查工作区是否有新的编辑，再决定是否重试。",
+    "patch_failed": "未能应用文件改动。请刷新差异，检查是否有重叠的编辑，再决定是否重试。",
     "device_offline": "设备离线，无法审查或撤销",
     "reverted": "已撤销",
     "conflicted": "存在后续冲突，未修改工作区",

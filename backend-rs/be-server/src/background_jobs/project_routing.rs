@@ -8,7 +8,7 @@ use super::{
     authority,
     store::{self, COLUMNS, LIVE, Node},
 };
-use crate::state::AppState;
+use crate::{device_identity::DeviceKindRow, state::AppState};
 use anyhow::{Context, Result, bail};
 use brz_mysql::FromMysqlRow;
 use serde_json::{Value, json};
@@ -216,7 +216,11 @@ pub(crate) async fn resolve(
             && super::runner_recovery::available_on(&mut &state.mysql, &issue.id, 0).await?;
         if recovery {
             recovery_from = Some(binding);
-        } else {
+        } else if policy["mode"] != "project_pool"
+            || session_environment_id.is_some()
+            || !super::runner_failover::bound_device_offline(state, &mut &state.mysql, &binding)
+                .await?
+        {
             candidates.retain(|device| device.id.to_string() == binding);
         }
         if candidates.is_empty() {
@@ -311,23 +315,66 @@ pub(crate) async fn candidates_for_snapshot_on(
 ) -> Result<BTreeSet<i64>> {
     let allowed = allowed_devices_on(query, project, agent).await?;
     let devices:Vec<Device>=query.fetch_all("SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
-    let fixed = authority::integer(&snapshot["execution_policy"]["environment_id"]);
     Ok(devices
         .into_iter()
         .filter(|device| {
-            (allowed.contains(&device.id)
-                || super::device_access::personal_fixed_device(
-                    &snapshot["execution_policy"],
-                    actor,
-                    automatic,
-                    super::device_access::personal_owner(device.user_id, &device.json.0),
-                    device.id,
-                ))
-                && (snapshot["execution_policy"]["mode"] != "fixed" || Some(device.id) == fixed)
-                && supports(&device.json.0, &snapshot["model"])
+            matches_snapshot(
+                &allowed,
+                snapshot,
+                actor,
+                automatic,
+                device.id,
+                device.user_id,
+                &device.json.0,
+            )
         })
         .map(|device| device.id)
         .collect())
+}
+
+// Claim validation already has the current owned Device record.
+pub(crate) async fn runner_matches_snapshot_on(
+    query: &mut impl MysqlQuery,
+    project: &str,
+    agent: &str,
+    snapshot: &Value,
+    actor: i64,
+    automatic: bool,
+    (owner, runner): (i64, &DeviceKindRow),
+) -> Result<bool> {
+    let allowed = allowed_devices_on(query, project, agent).await?;
+    Ok(matches_snapshot(
+        &allowed,
+        snapshot,
+        actor,
+        automatic,
+        runner.id,
+        owner,
+        &runner.json,
+    ))
+}
+
+fn matches_snapshot(
+    allowed: &BTreeSet<i64>,
+    snapshot: &Value,
+    actor: i64,
+    automatic: bool,
+    device_id: i64,
+    owner: i64,
+    device: &Value,
+) -> bool {
+    let policy = &snapshot["execution_policy"];
+    (allowed.contains(&device_id)
+        || super::device_access::personal_fixed_device(
+            policy,
+            actor,
+            automatic,
+            super::device_access::personal_owner(owner, device),
+            device_id,
+        ))
+        && (policy["mode"] != "fixed"
+            || Some(device_id) == authority::integer(&policy["environment_id"]))
+        && supports(device, &snapshot["model"])
 }
 
 fn identity(model: &Value) -> Value {
@@ -468,22 +515,39 @@ mod tests {
 
         let owner = Arc::new(AtomicI64::new(7));
         let current_owner = owner.clone();
+        let runner = DeviceKindRow {
+            id: 42,
+            name: "runner".into(),
+            json: json!({"spec":{"runnerCatalog":{"models":[{"runtime":"codex","provider":"p","model_id":"m"}]}}}),
+        };
+        let runner_json = runner.json.to_string();
         let database = MysqlRows::start_results(move |sql| {
             if sql.contains("AS workspace_id") {
                 let row = vec![("workspace_id", Col::I64(9))];
                 return (row.clone(), vec![row]);
             }
             if sql.contains("FROM resource_members") {
-                return (vec![("resource_id", Col::I64(0)), ("status", Col::Text(String::new())), ("role", Col::Text(String::new()))], vec![]);
+                return (
+                    vec![
+                        ("resource_id", Col::I64(0)),
+                        ("status", Col::Text(String::new())),
+                        ("role", Col::Text(String::new())),
+                    ],
+                    vec![],
+                );
             }
-            assert!(sql.contains("kind='Device' AND namespace='default' AND is_active=true"), "{sql}");
+            assert!(
+                sql.contains("kind='Device' AND namespace='default' AND is_active=true"),
+                "{sql}"
+            );
             let row = vec![
                 ("id", Col::I64(42)),
                 ("user_id", Col::I64(current_owner.load(Ordering::SeqCst))),
-                ("json", Col::Text(json!({"spec":{"runnerCatalog":{"models":[{"runtime":"codex","provider":"p","model_id":"m"}]}}}).to_string())),
+                ("json", Col::Text(runner_json.clone())),
             ];
             (row.clone(), vec![row])
-        }).await;
+        })
+        .await;
         let mut snapshot = json!({"execution_policy":{"mode":"fixed","environment_id":"42"},"model":{"runtime":"codex","provider":"p","model_id":"m"}});
         for (actor, automatic, expected) in [
             (7, false, BTreeSet::from([42])),
@@ -503,6 +567,20 @@ mod tests {
                 .unwrap(),
                 expected
             );
+            assert_eq!(
+                runner_matches_snapshot_on(
+                    &mut &database.mysql,
+                    "project",
+                    "",
+                    &snapshot,
+                    actor,
+                    automatic,
+                    (7, &runner),
+                )
+                .await
+                .unwrap(),
+                expected.contains(&runner.id),
+            );
         }
         owner.store(8, Ordering::SeqCst);
         assert!(
@@ -510,6 +588,19 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty()
+        );
+        assert!(
+            !runner_matches_snapshot_on(
+                &mut &database.mysql,
+                "project",
+                "",
+                &snapshot,
+                7,
+                false,
+                (8, &runner),
+            )
+            .await
+            .unwrap()
         );
         owner.store(7, Ordering::SeqCst);
         snapshot["execution_policy"] = json!({"mode":"project_pool"});

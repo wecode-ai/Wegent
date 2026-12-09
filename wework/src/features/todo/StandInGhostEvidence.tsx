@@ -1,3 +1,4 @@
+import { StandInPromptDiff } from './StandInPromptDiff'
 import type { StandInProposal } from '@/api/standIn'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -17,16 +18,7 @@ export function StandInGhostEvidence({
   return (
     <div className="space-y-3 py-3 text-sm" data-testid="stand-in-ghost-evidence">
       <p className="text-text-secondary">{t('standIn.workspace.ghost_applies_to')}</p>
-      <div>
-        <p className="text-xs text-text-muted">{t('standIn.workspace.before_change')}</p>
-        <p className="whitespace-pre-wrap break-words">
-          {training.before || t('standIn.workspace.ghost_empty_prompt')}
-        </p>
-      </div>
-      <div>
-        <p className="text-xs text-text-muted">{t('standIn.workspace.after_change')}</p>
-        <p className="whitespace-pre-wrap break-words">{training.after}</p>
-      </div>
+      <StandInPromptDiff before={training.before} after={training.after} />
       {!resolved && (
         <CollapsibleRoot>
           <CollapsibleTrigger

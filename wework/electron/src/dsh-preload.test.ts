@@ -53,6 +53,27 @@ describe('DSH preload', () => {
       ['cloud-credentials:refresh-access-token', 'https://cloud.example/api', 7],
     ])
   })
+  test('writes exact clipboard text through the dedicated IPC channel', async () => {
+    const exposeInMainWorld = vi.fn()
+    const invoke = vi.fn().mockResolvedValue(2)
+    const compiled = transpileModule(await preloadSource(), {
+      compilerOptions: { module: ModuleKind.CommonJS },
+    }).outputText
+    runInNewContext(compiled, {
+      exports: {},
+      process: { env: {} },
+      location: { protocol: 'http:' },
+      require: () => ({ contextBridge: { exposeInMainWorld }, ipcRenderer: { invoke } }),
+    })
+    const bridge = exposeInMainWorld.mock.calls.find(
+      ([name]) => name === 'weworkElectronClipboard'
+    )![1]
+    expect(Object.keys(bridge)).toEqual(['writeText'])
+    for (const text of ['  text\n', '']) {
+      await expect(bridge.writeText(text)).resolves.toBe(2)
+      expect(invoke).toHaveBeenLastCalledWith('clipboard:write-text', text)
+    }
+  })
   test.each([
     [{}, false],
     [{ VITE_WEWORK_E2E: 'true' }, false],

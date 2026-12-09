@@ -1,3 +1,5 @@
+import { track } from '@/telemetry/client'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { WEWORK_OPEN_SCHEME_EVENT } from './schemeEvents'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 import type { TFunction } from 'i18next'
@@ -12,13 +14,20 @@ import { navigateWorkspaceTab } from '@/features/workspace-tabs/workspaceNavigat
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { inferWorkspaceTabKind } from '@/features/workspace-tabs/workspaceTabs'
 import { parseWeworkScheme, weworkDestinationRoute } from './scheme'
+import { standInConversationTaskId } from '@/api/personalStandIn'
+import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
 import { openRuntimeInteractionsTab } from './runtimeInteractionsNavigation'
+import { resolveDshRoute } from '@/features/dsh-runtime/dshRoutes'
 import { getDshApps, resolveDshApp } from '@/features/dsh-runtime/dshApps'
 import { subscribeDshSlot, WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { openHarnessAppTab } from '@/features/harness-apps/harnessAppTabs'
 import type { AppPreferenceFeatureState } from '@/features/experimental-features/useAppPreferenceFeatureState'
-import { isCollaborationExpPath } from '@/features/collaboration-exp/collaborationExpFeature'
-import { buildCollaborationExpRoute } from '@/features/collaboration-exp/integration/deepLinks'
+import {
+  COLLABORATION_EXP_PATH,
+  buildCollaborationExpRoute,
+  isCollaborationExpPath,
+  canonicalAssistantRoute,
+} from '../../../dsh/ui-collaboration-exp/routing'
 
 function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, contentRoute: string) {
   const pathname = new URL(contentRoute, 'https://wework.invalid').pathname
@@ -37,6 +46,8 @@ function openAuxiliaryRoute(tabs: WorkspaceTabsContextValue, title: string, cont
 
 export interface WeworkSchemeInput {
   tabs: WorkspaceTabsContextValue
+  openPlatformTask?: NonNullable<WorkbenchServices['runtimeWorkApi']>['openPlatformTask']
+  readStandInTask?: NonNullable<WorkbenchServices['standInApi']>['readTask']
   connection: CloudConnectionContextValue | null
   experiment: AppPreferenceFeatureState
   t: TFunction<'common'>
@@ -70,13 +81,26 @@ export function createWeworkSchemeService() {
     const revision = generation
     let destination = parseWeworkScheme(url)
     if (!destination) return true
+    const linkKind = destination.kind
+    const navigated = () => {
+      track('navigation_link_opened', {
+        entry: deferInRenderer ? 'in_app' : 'native',
+        destination: linkKind,
+      })
+      return true
+    }
     const order = ++navigationOrder
     if (destination.kind === 'collaboration-exp') {
+      const assistantRoute = canonicalAssistantRoute(destination.contentRoute)
+      if (assistantRoute !== destination.contentRoute) {
+        navigateWorkspaceTab(input.tabs, 'task', assistantRoute)
+        return navigated()
+      }
       if (!input.experiment.loaded) {
         if (deferInRenderer) pendingUrls.add(url)
         return false
       }
-      if (!input.experiment.enabled) return true
+      if (!input.experiment.enabled || !resolveDshRoute(COLLABORATION_EXP_PATH)) return true
       const params = new URLSearchParams(destination.contentRoute.split('?')[1])
       if (
         params.get('projectStore') === 'backend' &&
@@ -93,13 +117,13 @@ export function createWeworkSchemeService() {
             })
           : destination.contentRoute
       )
-      return true
+      return navigated()
     }
     if (destination.kind === 'interaction') {
       const currentTabs = input.tabs
       const contentRoute = weworkDestinationRoute(destination)
       openRuntimeInteractionsTab(currentTabs, input.t('interactions.title'), contentRoute)
-      return true
+      return navigated()
     }
     if (destination.kind === 'app') {
       const app = resolveDshApp(destination.appId)
@@ -118,7 +142,7 @@ export function createWeworkSchemeService() {
         app.mode === 'native' ? app.path || '/' : `/app/${encodeURIComponent(destination.appId)}`
       const title = input.t(app.labelKey ?? app.id, app.label)
       openAuxiliaryRoute(input.tabs, title, contentRoute)
-      return true
+      return navigated()
     }
     if (destination.kind === 'smart-app') {
       const { smartAppId } = destination
@@ -128,7 +152,7 @@ export function createWeworkSchemeService() {
         const installation = installations.find(item => item.smartAppId === smartAppId)
         if (installation?.state === 'running') {
           openHarnessAppTab(input.tabs, installation)
-          return true
+          return navigated()
         }
       } catch (error) {
         console.warn('[Wework] Failed to resolve Smart app deep link', error)
@@ -139,15 +163,70 @@ export function createWeworkSchemeService() {
         input.t('workbench.smart_apps_title', '智能工作台'),
         weworkDestinationRoute(destination)
       )
-      return true
+      return navigated()
     }
     const cloud = input.connection
     if (
-      (destination.kind === 'personal-issue' ||
+      (destination.kind === 'platform-task' ||
+        destination.kind === 'personal-issue' ||
         (destination.kind === 'board' && destination.projectStore !== 'local')) &&
       (!cloud?.isConnected || !cloud.token)
     ) {
       return deferForCloud(url, deferInRenderer, cloud)
+    }
+    if (destination.kind === 'platform-task') {
+      if (!cloud?.token) return false
+      const client = createHttpClient({
+        baseUrl: cloud.apiBaseUrl ?? getRuntimeConfig().apiBaseUrl,
+        getToken: () => cloud.token,
+        redirectOnUnauthorized: false,
+      })
+      const isCurrent = () =>
+        input &&
+        revision === generation &&
+        order === navigationOrder &&
+        cloud.user?.id === input.connection?.user?.id &&
+        cloud.apiBaseUrl === input.connection?.apiBaseUrl &&
+        input.connection?.isConnected
+      try {
+        if (
+          cloud.apiBaseUrl?.replace(/\/+$/, '') !== destination.apiBaseUrl ||
+          cloud.user?.id !== destination.userId
+        ) {
+          throw new Error(input.t('workbench.task_activity_connection_mismatch'))
+        }
+        const openTask = input.openPlatformTask
+        if (!openTask) throw new Error(input.t('workbench.task_activity_continue_failed'))
+        const task = await client.get<{ device_id?: string; user?: { id: number }; id: number }>(
+          `/tasks/${destination.taskId}`
+        )
+        if (!isCurrent()) return true
+        if (
+          !task.device_id ||
+          task.user?.id !== destination.userId ||
+          task.id !== destination.taskId
+        ) {
+          throw new Error(input.t('workbench.task_activity_connection_mismatch'))
+        }
+        const { taskId } = await openTask(
+          task.device_id,
+          task.id,
+          destination.apiBaseUrl,
+          destination.userId
+        )
+        if (!isCurrent()) return true
+        if (!taskId?.trim()) throw new Error(input.t('workbench.task_activity_continue_failed'))
+        destination = { kind: 'task', deviceId: task.device_id, taskId }
+      } catch (error) {
+        if (isCurrent()) {
+          await invokeDesktopHost('dialog.message', {
+            type: 'error',
+            message: input.t('workbench.task_activity_continue_failed'),
+            detail: error instanceof Error ? error.message : String(error),
+          })
+        }
+        return true
+      }
     }
     if (destination.kind === 'personal-issue' && cloud) {
       const client = createHttpClient({
@@ -177,7 +256,9 @@ export function createWeworkSchemeService() {
       }
     }
     const experimentTab =
-      destination.kind === 'board' && input.experiment.enabled
+      destination.kind === 'board' &&
+      input.experiment.enabled &&
+      resolveDshRoute(COLLABORATION_EXP_PATH)
         ? input.tabs.tabs.find(tab => isCollaborationExpPath(tab.contentRoute))
         : undefined
     if (destination.kind === 'board' && experimentTab) {
@@ -190,14 +271,61 @@ export function createWeworkSchemeService() {
         discussion: null,
         inspector: null,
         timelineFilter: null,
-        projectView: null,
+        projectView: destination.itemId ? null : 'overview',
+        ...(destination.itemId ? {} : { taskMode: 'projects' }),
         assistantDeviceId: null,
         assistantTaskId: null,
         commentId: destination.commentId ?? null,
         focusRequest: destination.itemId ? `${Date.now()}-${++focusRequest}` : null,
       })
       input.tabs.selectTab(experimentTab.id, { contentRoute })
-      return true
+      return navigated()
+    }
+    if (
+      destination.kind === 'task' &&
+      destination.taskId.startsWith('stand-in-chat-') &&
+      input.readStandInTask
+    ) {
+      const readTask = input.readStandInTask
+      const userId = cloud?.user?.id
+      const apiBaseUrl = cloud?.apiBaseUrl
+      const isCurrent = () =>
+        input &&
+        revision === generation &&
+        order === navigationOrder &&
+        input.connection?.user?.id === userId &&
+        input.connection?.apiBaseUrl === apiBaseUrl
+      const sameConnectivity = () => input?.connection?.isConnected === cloud?.isConnected
+      const { deviceId, taskId } = destination
+      const result = await readTask(deviceId, taskId).catch(() => null)
+      if (!input || !isCurrent()) return true
+      const task = result?.task
+      const origin = task?.runtimeHandle?.origin as Record<string, unknown> | undefined
+      if (
+        sameConnectivity() &&
+        task &&
+        origin?.type === 'stand_in_identity' &&
+        typeof origin.userId === 'number' &&
+        origin.conversationScope == null &&
+        task.runtimeHandle?.standInIdentityHistorical !== true
+      ) {
+        const roleId = typeof origin.standInId === 'string' ? origin.standInId : undefined
+        const identity = standInConversationTaskId(origin.userId, roleId)
+        if (isStandInConversationInstance(task, identity)) {
+          const current = await readTask(deviceId, identity, {
+            resolveIdentityConversation: true,
+          }).catch(() => null)
+          if (!input || !isCurrent()) return true
+          if (sameConnectivity() && current?.task?.taskId === taskId) {
+            navigateWorkspaceTab(
+              input.tabs,
+              'task',
+              `/stand-in?${new URLSearchParams({ deviceId, userId: String(origin.userId), profileId: roleId ?? '@primary' })}`
+            )
+            return navigated()
+          }
+        }
+      }
     }
     navigateWorkspaceTab(
       input.tabs,
@@ -210,9 +338,12 @@ export function createWeworkSchemeService() {
           : undefined
       )
     )
-    return true
+    return navigated()
   }
   async function drain() {
+    if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+      console.info('[wework-scheme] drain ' + JSON.stringify({ hasInput: Boolean(input), running }))
+    }
     if (!input || !isElectronRuntime() || getDesktopWindowLabel() !== 'main') return
     requested = true
     if (running) return
@@ -227,7 +358,18 @@ export function createWeworkSchemeService() {
         for (const request of requests) {
           if (!input || revision !== generation) break
           if (!openedSchemeIds.has(request.id)) {
-            if (!(await open(request.url, false))) continue
+            const opened = await open(request.url, false)
+            if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+              console.info(
+                '[wework-scheme] resolved ' +
+                  JSON.stringify({
+                    id: request.id,
+                    kind: parseWeworkScheme(request.url)?.kind,
+                    opened,
+                  })
+              )
+            }
+            if (!opened) continue
             if (!input || revision !== generation) break
             openedSchemeIds.add(request.id)
           }

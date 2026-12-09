@@ -35,6 +35,16 @@ describe('native credential identity for independently signed desktop fixtures',
     ).toBe('WeWork Beta')
   })
 
+  test('uses the existing OS credential identity for explicitly selected saved accounts', () => {
+    expect(
+      desktopE2EApplicationName(
+        'WeWork',
+        { ...environment, WEWORK_E2E_REAL_MODEL_PROFILE: '/workbench/user-data' },
+        'darwin'
+      )
+    ).toBe('WeWork')
+  })
+
   test.each([
     {},
     { ...environment, VITE_WEWORK_E2E: undefined },

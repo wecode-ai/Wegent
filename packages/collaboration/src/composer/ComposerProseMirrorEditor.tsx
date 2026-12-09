@@ -1,3 +1,4 @@
+import type { ComposerAppliedInsertion, ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import {
   forwardRef,
   useCallback,
@@ -10,7 +11,7 @@ import {
 import type { PluginReference } from '@wegent/chat-core/plugin-reference'
 import type { ComposerEditorServices } from './ComposerEditorServices'
 import type { ComposerPrediction } from './ComposerPredictionContext'
-import type { ComposerLinkPayload } from './composerLinks'
+import type { ComposerLinkEditRange, ComposerLinkPayload } from './composerLinks'
 import { createComposerEditorWidget } from './composerEditorWidget'
 export interface ComposerEditorSnapshot {
   value: string
@@ -20,6 +21,12 @@ export interface ComposerEditorSnapshot {
 }
 
 export interface ComposerEditorHandle {
+  getPosition: () => ComposerPosition | undefined
+  applyExternalInsertion(
+    before: string,
+    anchor: ComposerPosition,
+    references: readonly string[]
+  ): ComposerAppliedInsertion | undefined
   captureInsertion: () => { insertText(text: string): boolean }
   element: HTMLElement | null
   focus: () => void
@@ -31,7 +38,8 @@ export interface ComposerEditorHandle {
 export interface ComposerProseMirrorEditorProps {
   services?: ComposerEditorServices
   value: string
-  onChange: (value: string) => void
+  onChange: (value: string, mapPosition?: MapComposerPosition) => void
+  trackPositions?: boolean
   onSnapshotChange: (snapshot: ComposerEditorSnapshot) => void
   onKeyDown: (event: KeyboardEvent, snapshot: ComposerEditorSnapshot) => boolean
   onBeforeInput: (event: InputEvent, snapshot: ComposerEditorSnapshot) => boolean
@@ -48,7 +56,7 @@ export interface ComposerProseMirrorEditorProps {
   onEditComposerLink?: (
     payload: ComposerLinkPayload,
     anchor?: HTMLElement,
-    range?: { start: number; end: number }
+    range?: ComposerLinkEditRange
   ) => void
   onClick: () => void
   onFocus: () => void

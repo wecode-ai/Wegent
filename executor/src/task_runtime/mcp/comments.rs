@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{json, string_argument, TaskRuntime, Value};
-use crate::task_runtime::{store::task_provider, TaskProviderKind, TaskRuntimeError};
+use super::{json, string_argument, SpaceMcpRequestContext, TaskRuntime, Value};
+use crate::protocol::ExecutionRequest;
+use crate::task_runtime::{
+    store::{board_receipts::BoardWriteReceipt, task_provider},
+    LocalCommentCreate, TaskProviderKind, TaskRuntimeError,
+};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -55,27 +59,150 @@ pub(super) fn create_schema() -> Value {
 pub(super) async fn add_local(
     runtime: &TaskRuntime,
     arguments: &Value,
+    context: &SpaceMcpRequestContext,
 ) -> Result<Value, TaskRuntimeError> {
     let project_id = string_argument(arguments, "space_id")?;
     let item_id = string_argument(arguments, "item_id")?;
     let body = string_argument(arguments, "body")?;
-    if arguments.get("reply_to_comment_id").is_some() {
-        return Err(TaskRuntimeError::Invalid(
-            "Threaded Issue replies require a shared Backend project".to_owned(),
-        ));
+    let project = runtime.stand_in_store().get_project(project_id)?;
+    if task_provider(&project)? != TaskProviderKind::Local {
+        if arguments.get("reply_to_comment_id").is_some()
+            || arguments
+                .get("mentions")
+                .is_some_and(|mentions| mentions != &json!([]))
+        {
+            return Err(TaskRuntimeError::Invalid(
+                "Structured replies and mentions require a native Issue".into(),
+            ));
+        }
+        return runtime
+            .add_comment(project_id, item_id, body)
+            .await
+            .and_then(|comment| serde_json::to_value(comment).map_err(super::invalid_json));
     }
-    if arguments
-        .get("mentions")
-        .is_some_and(|mentions| mentions != &json!([]))
-    {
-        return Err(TaskRuntimeError::Invalid(
-            "Structured mentions require a shared Backend project".to_owned(),
-        ));
+    runtime.get_task(project_id, item_id).await?;
+    write_local(runtime, context, project_id, item_id, arguments, None)
+}
+
+/// Only a host-prepared runtime origin may attribute a comment to a role.
+pub(super) fn local_stand_in_origin(request: &ExecutionRequest) -> Option<Value> {
+    let origin = request.extra.get("origin")?;
+    let (owner, role, device, task) = if let Some(identity) = super::stand_in_identity(request) {
+        (
+            identity.user,
+            identity
+                .role
+                .or_else(|| (origin["type"] == "stand_in_identity").then(|| "@primary".into()))?,
+            identity.device,
+            identity.task_id,
+        )
+    } else if origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in" {
+        (
+            origin["userId"].as_i64()?,
+            origin["standInId"].as_str()?.into(),
+            origin["deviceId"].as_str()?.into(),
+            request
+                .extra
+                .get("runtimeLocalTaskId")
+                .and_then(Value::as_str)
+                .or_else(|| origin["runtimeTaskId"].as_str())
+                .unwrap_or(&request.task_id)
+                .into(),
+        )
+    } else {
+        return None;
+    };
+    if owner < 0 || role.is_empty() || device.is_empty() || task.is_empty() {
+        return None;
     }
-    runtime
-        .add_comment(project_id, item_id, body)
-        .await
-        .and_then(|comment| serde_json::to_value(comment).map_err(super::invalid_json))
+    let name = origin["roleName"]
+        .as_str()
+        .or_else(|| origin["standInName"].as_str());
+    Some(json!({"user_id":owner,"role_id":role,"device_id":device,"task_id":task,"name":name}))
+}
+
+/// Internal provenance is added after tool validation and contains no caller-supplied fields.
+pub(super) fn cloud_automation_source(origin: Option<&Value>) -> Option<(&str, &str)> {
+    let origin = origin?;
+    let device = origin["device_id"].as_str().filter(|id| !id.is_empty())?;
+    let task = origin["task_id"].as_str().filter(|id| !id.is_empty())?;
+    Some((device, task))
+}
+
+pub(super) fn validated_mentions(arguments: &Value) -> Result<Vec<Value>, TaskRuntimeError> {
+    let invalid = || TaskRuntimeError::Invalid("Invalid structured mention".into());
+    let Some(mentions) = arguments.get("mentions") else {
+        return Ok(Vec::new());
+    };
+    let mentions = mentions
+        .as_array()
+        .filter(|mentions| mentions.len() <= 64)
+        .ok_or_else(invalid)?;
+    mentions
+        .iter()
+        .map(|mention| {
+            let kind = mention["type"]
+                .as_str()
+                .filter(|kind| matches!(*kind, "user" | "agent"))
+                .ok_or_else(invalid)?;
+            let id = mention["id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.len() <= 128)
+                .ok_or_else(invalid)?;
+            let label = mention["label"]
+                .as_str()
+                .filter(|label| !label.trim().is_empty() && label.chars().count() <= 255)
+                .ok_or_else(invalid)?;
+            if kind == "user" && id.parse::<i64>().ok().is_none_or(|value| value < 0) {
+                return Err(invalid());
+            }
+            Ok(json!({"type":kind,"id":id,"label":label}))
+        })
+        .collect()
+}
+
+pub(super) fn write_local(
+    runtime: &TaskRuntime,
+    context: &SpaceMcpRequestContext,
+    project: &str,
+    issue: &str,
+    arguments: &Value,
+    receipt: Option<&BoardWriteReceipt>,
+) -> Result<Value, TaskRuntimeError> {
+    let body = string_argument(arguments, "body")?;
+    if body.trim().is_empty() {
+        return Err(TaskRuntimeError::Invalid("Comment body is required".into()));
+    }
+    let reply = arguments
+        .get("reply_to_comment_id")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .map(str::to_owned)
+                .ok_or_else(|| TaskRuntimeError::Invalid("Invalid reply target".into()))
+        })
+        .transpose()?;
+    let mentions = validated_mentions(arguments)?;
+    let comment = runtime.stand_in_store().create_mcp_comment(
+        &LocalCommentCreate {
+            project_id: project.into(),
+            task_id: issue.into(),
+            client_message_id: receipt.map(|receipt| receipt.id.clone()),
+            sender_type: "system".into(),
+            sender_id: "wework_space".into(),
+            sender_name: "Wework".into(),
+            content: body.into(),
+            metadata: json!({"activity_type":"mcp_comment","mentions":mentions}),
+            reply_to_message_id: reply,
+        },
+        receipt,
+        context.local_comment_origin.as_ref(),
+    )?;
+    Ok(
+        json!({"id":comment.message_id,"body":comment.content,"author":comment.sender_name,
+        "web_url":null,"created_at":comment.created_at,"updated_at":comment.updated_at}),
+    )
 }
 
 pub(super) async fn list(

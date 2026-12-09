@@ -4,6 +4,7 @@ import { createWorkbenchHomeScenario } from '../modules/workbench-home.mjs'
 import { verifyCustomModelOutputBudget } from '../modules/custom-model-output-budget.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
+import { createNativeContentImportScenario } from '../modules/native-content-import.mjs'
 
 const WORKBENCH_READY_TIMEOUT_MS = 120_000
 
@@ -79,6 +80,24 @@ export async function verifyGeneralSettingsDialogFocus(control) {
   await assertMode(control, 'developer')
 }
 
+async function verifyCodexSignInSettingsEntry(control) {
+  await openGeneralSettings(control)
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="general-external-content-import-button"]'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="external-content-codex-sign-in-settings"]'
+  )
+  await control.command('waitFor', '[data-testid="model-settings-page"]')
+  await control.command('clickWhenEnabled', '[data-testid="codex-account-details-toggle"]')
+  await control.command('waitFor', '[data-testid="local-codex-login-button"]', {
+    enabled: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+}
+
 async function assertHome(control, mode) {
   await control.command('navigate', 'body', { value: '/' })
   await control.command(
@@ -101,11 +120,18 @@ async function assertHome(control, mode) {
 
 export async function createDesktopScenario(options) {
   const workbenchHome = createWorkbenchHomeScenario(options)
+  const nativeContentImport = createNativeContentImportScenario(options)
   return {
     ...workbenchHome,
 
+    async prepareApp(context) {
+      await workbenchHome.prepareApp(context)
+      await nativeContentImport.prepare()
+    },
+
     async verify(control) {
       await workbenchHome.verify(control)
+      await nativeContentImport.verify(control)
       await verifyCustomModelOutputBudget(control)
       await openGeneralSettings(control)
       await assertMode(control, 'developer')
@@ -116,6 +142,7 @@ export async function createDesktopScenario(options) {
       )
       await assertHome(control, 'developer')
 
+      await verifyCodexSignInSettingsEntry(control)
       await verifyGeneralSettingsDialogFocus(control)
       await switchMode(control, 'focus')
       await openGeneralSettings(control)

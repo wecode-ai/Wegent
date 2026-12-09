@@ -1,3 +1,5 @@
+import { track } from '@/telemetry/client'
+import { useIntersectionEvent } from '@wegent/collaboration/dom-events'
 import { Tooltip } from '@/components/ui/tooltip'
 import { DshContributionSlotSurface } from '@/features/dsh-runtime/DshContributionSlotSurface'
 import type {
@@ -20,7 +22,7 @@ import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { GitBranch, Info, Link2 } from 'lucide-react'
-import { memo, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { memo, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { DESKTOP_TOP_BAR_BUTTON_CLASS } from './DesktopTopBar'
 import { EnvironmentSummaryOverview } from './EnvironmentSummaryOverview'
@@ -28,9 +30,40 @@ import { TaskSupervisorStatusButton } from './TaskSupervisorControl'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 
 const EMPTY_MESSAGES: readonly WorkbenchMessage[] = []
-const readEmptyMessages = () => EMPTY_MESSAGES
+const EMPTY_OUTPUTS = buildConversationOutputs(EMPTY_MESSAGES)
+const readEmptyOutputs = () => EMPTY_OUTPUTS
 const ignoreTranscript = () => () => {}
 const EnvironmentContribution = memo(DshContributionSlotSurface)
+
+function observeDeliveryEntry(
+  entries: IntersectionObserverEntry[],
+  observer: IntersectionObserver
+) {
+  if (entries.some(entry => entry.isIntersecting && entry.intersectionRatio >= 0.5)) {
+    track('delivery_entry_shown', {})
+    observer.disconnect()
+  }
+}
+
+function DeliveryButton({ onDeliver, label }: { onDeliver: () => void; label: string }) {
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  useIntersectionEvent(buttonRef, observeDeliveryEntry, { threshold: 0.5 })
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="environment-delivery-button"
+      ref={buttonRef}
+      onClick={onDeliver}
+      className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-muted"
+    >
+      <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
+        <GitBranch className="h-[18px] w-[18px]" />
+      </span>
+      <span>{label}</span>
+    </ControlButton>
+  )
+}
 
 interface EnvironmentInfoPopoverProps {
   info: EnvironmentInfo
@@ -118,12 +151,24 @@ export function EnvironmentInfoPopover({
     onOpenChange(next)
     if (next) void onRefresh?.()
   }
-  const visibleMessages = useSyncExternalStore(
+  const readOutputs = useMemo(() => {
+    if (!open) return readEmptyOutputs
+    let lastMessages: readonly WorkbenchMessage[] | undefined
+    let currentOutputs = EMPTY_OUTPUTS
+    return () => {
+      const messages = transcript.getSnapshot().messages
+      if (messages !== lastMessages) {
+        currentOutputs = buildConversationOutputs(messages)
+        lastMessages = messages
+      }
+      return currentOutputs
+    }
+  }, [open, transcript])
+  const outputs = useSyncExternalStore(
     open ? transcript.subscribe : ignoreTranscript,
-    open ? () => transcript.getSnapshot().messages : readEmptyMessages,
-    readEmptyMessages
+    readOutputs,
+    readEmptyOutputs
   )
-  const outputs = useMemo(() => buildConversationOutputs(visibleMessages), [visibleMessages])
   const workspaceIsGitRepository = gitRepositoryContextValue(info, isGitRepository)
   const contribution = useMemo(() => {
     const environmentService: EnvironmentHostService = {
@@ -223,18 +268,10 @@ export function EnvironmentInfoPopover({
                 </ControlButton>
               )}
               {onDeliver && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="environment-delivery-button"
-                  onClick={onDeliver}
-                  className="flex h-9 w-full items-center gap-3 rounded-md text-left text-sm text-text-primary hover:bg-muted"
-                >
-                  <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center text-text-secondary">
-                    <GitBranch className="h-[18px] w-[18px]" />
-                  </span>
-                  <span>{todoLabel ? t('delivery.action', '交付') : '交付到任务…'}</span>
-                </ControlButton>
+                <DeliveryButton
+                  onDeliver={onDeliver}
+                  label={todoLabel ? t('delivery.action', '交付') : '交付到任务…'}
+                />
               )}
             </section>
           )}
@@ -296,7 +333,7 @@ export function EnvironmentInfoPopover({
             <div
               data-environment-info-popover
               data-testid="environment-info-popover"
-              className="pointer-events-auto ml-2 mr-5 mt-3 rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
+              className="pointer-events-auto mb-14 ml-2 mr-5 mt-3 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background p-5 text-text-primary shadow-lg"
             >
               {content}
             </div>,

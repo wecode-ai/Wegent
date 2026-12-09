@@ -95,20 +95,28 @@ def test_bot_mcp_response_omits_env_values(
 
     test_db.add_all(
         [
-            resource("Ghost", "secure-ghost", {
-                "systemPrompt": "Test",
-                "mcpServers": {
-                    "search": {
-                        "command": "node",
-                        "args": ["server.js"],
-                        "env": {"API_TOKEN": "internal-secret"},
-                    }
+            resource(
+                "Ghost",
+                "secure-ghost",
+                {
+                    "systemPrompt": "Test",
+                    "mcpServers": {
+                        "search": {
+                            "command": "node",
+                            "args": ["server.js"],
+                            "env": {"API_TOKEN": "internal-secret"},
+                        }
+                    },
                 },
-            }),
-            resource("Bot", "secure-bot", {
-                "ghostRef": {"name": "secure-ghost", "namespace": "default"},
-                "shellRef": {"name": "Chat", "namespace": "default"},
-            }),
+            ),
+            resource(
+                "Bot",
+                "secure-bot",
+                {
+                    "ghostRef": {"name": "secure-ghost", "namespace": "default"},
+                    "shellRef": {"name": "Chat", "namespace": "default"},
+                },
+            ),
         ]
     )
     test_db.commit()

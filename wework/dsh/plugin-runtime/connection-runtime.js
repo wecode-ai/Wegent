@@ -1,9 +1,10 @@
 import { ConnectionError, ConnectionRegistry, dependencySources } from './connections.js'
 import { connectionTools } from './connection-tools.js'
-import { collectObservation } from './connection-observations.js'
+import { collectObservation, collectionOptions } from './connection-observations.js'
 import { EventBus } from './event-bus.js'
 
-function queryKey(value) {
+// Diagnostic metadata must not split a shared provider poll.
+function queryKey({ observationId: _observationId, ...value }) {
   return JSON.stringify(value, (_, item) =>
     item && typeof item === 'object' && !Array.isArray(item)
       ? Object.fromEntries(
@@ -18,7 +19,7 @@ function queryKey(value) {
 /** Provider execution depends on read capabilities, never on a model session. */
 export function createConnectionRuntime({ dependencies, request, satisfies, beforeRequest }) {
   const registry = new ConnectionRegistry({
-    inventory: () => dependencies.inventory(),
+    inventory: options => dependencies.inventory(options),
     satisfies,
     context: identity =>
       Object.freeze({
@@ -56,8 +57,8 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
             }
             return groups.values()
           },
-          poll(input, signal) {
-            return collectObservation(registry, providerId, input, { signal })
+          poll(input, signal, publishProgress) {
+            return collectObservation(registry, providerId, input, { signal, publishProgress })
           },
           select: result => result,
         })
@@ -67,7 +68,7 @@ export function createConnectionRuntime({ dependencies, request, satisfies, befo
       const query = {
         source: input.source,
         checkpoint: input.checkpoint ?? null,
-        force: input.force === true,
+        ...collectionOptions(input),
       }
       return events.request(providerId, query, signal)
     },

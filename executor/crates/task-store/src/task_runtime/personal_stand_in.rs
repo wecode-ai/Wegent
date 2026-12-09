@@ -2,25 +2,32 @@
 use super::*;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use wegent_protocol::StandInTaskPermissions;
+use wegent_protocol::{StandInChannelTaskPolicy, StandInTaskPermissions};
 
 #[path = "personal_stand_in_connections.rs"]
 mod connections;
+#[path = "personal_execution_team.rs"]
+mod execution_team;
 use connections::validate_connections;
+pub(super) use execution_team::{definition, project_definition};
 #[path = "personal_stand_in_share_copy.rs"]
 mod share_copy;
 #[path = "personal_stand_in_share_sync.rs"]
 mod share_sync;
+pub use super::stand_in_inbox::temporary_assistant_packages;
 pub use share_copy::assistant_share_copy_revision;
 pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
     connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, stand_in_collection_connection, stand_in_connection, training_memory_scope,
-    training_source_granted,
+    source_provider, source_work_title, stand_in_collection_connection, stand_in_connection,
+    training_memory_scope, training_source_granted,
 };
-pub use teams::{stand_in_team, supports_role_delegation, team_scope_id, StandInTeam};
+pub use teams::{
+    stand_in_team, supports_issue_role_delegation, supports_role_delegation,
+    supports_task_derivation, team_scope_id, StandInTeam,
+};
 
 pub const DINGTALK_PROVIDER: &str = "@wegent/dsh-connection-dingtalk/dingtalk";
 pub const EMAIL_PROVIDER: &str = "@wegent/dsh-connection-runtime/email";
@@ -62,6 +69,22 @@ pub(super) fn normalize_stand_in_identity(
         .get_mut("workspace")
         .and_then(Value::as_object_mut)
         .is_some_and(|workspace| workspace.remove("workspacePath").is_some());
+    if let Some(options) = identity
+        .get_mut("modelOptions")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(effort) = options.remove("reasoningEffort") {
+            if !effort.is_null() {
+                options.entry("reasoning").or_insert(effort);
+            }
+            changed = true;
+        }
+        let before_len = options.len();
+        options.retain(|_, value| !value.is_null());
+        if options.len() != before_len {
+            changed = true;
+        }
+    }
     Ok(changed)
 }
 
@@ -209,10 +232,12 @@ pub(super) fn read_personal(
     user: i64,
     device: &str,
 ) -> Result<Value, TaskRuntimeError> {
-    read_personal_state(connection, user, device).map(|(settings, _)| settings)
+    let (mut settings, _) = read_personal_state(connection, user, device)?;
+    execution_team::bind(&mut settings, user)?;
+    Ok(settings)
 }
 
-fn personal_snapshot(
+pub(super) fn personal_snapshot(
     connection: &Connection,
     user: i64,
     device: &str,
@@ -227,6 +252,7 @@ fn personal_snapshot(
                 .any(|role| role["version"].as_i64().unwrap_or(0) > 0)
         }),
     };
+    execution_team::bind(&mut settings, user)?;
     Ok((settings, needs_persistence))
 }
 
@@ -293,14 +319,17 @@ fn read_personal_state(
 pub(super) fn write_personal(
     connection: &Connection,
     value: &Value,
-) -> Result<(), TaskRuntimeError> {
+) -> Result<Value, TaskRuntimeError> {
     let user = value["userId"].as_i64().unwrap();
+    let mut value = value.clone();
+    execution_team::bind(&mut value, user)?;
     connection.execute(
         "INSERT INTO loop_items (id,resource_type,metadata,created_at,updated_at) VALUES (?1,'personal_stand_in',?2,?3,?3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,updated_at=excluded.updated_at",
         params![personal_key(user),value.to_string(),now()],
     )?;
+    execution_team::persist(connection, &value)?;
     connection.execute("DELETE FROM loop_items WHERE resource_type='stand_in_settings' AND json_extract(metadata,'$.userId')=?1", params![user])?;
-    Ok(())
+    Ok(value)
 }
 
 /// Check effective project intake grants after legacy references have been normalized.
@@ -322,6 +351,89 @@ pub fn role_receives_participating_issues(role: &Value) -> bool {
         && role["collaboration"]["includeParticipatingIssues"] == true
 }
 
+#[derive(Clone, Copy)]
+pub enum IssueIntakeTrigger {
+    Assignment,
+    Mention,
+}
+
+impl IssueIntakeTrigger {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Assignment => "assignment",
+            Self::Mention => "mention",
+        }
+    }
+
+    pub fn matches(self, role: &Value, scope: &str) -> bool {
+        let mode = role["collaboration"].get(scope);
+        mode.map_or(
+            scope != "independentTrigger" || self.key() == "assignment",
+            |mode| mode == "both" || mode == self.key(),
+        )
+    }
+}
+
+const ISSUE_COMMENT_MODE_FIELDS: [&str; 3] = [
+    "projectCommentMode",
+    "participatingCommentMode",
+    "independentCommentMode",
+];
+
+fn issue_comment_scope_active(role: &Value, field: &str) -> bool {
+    let scope = &role["collaboration"];
+    role["enabled"] == true
+        && scope["enabled"] == true
+        && match field {
+            "projectCommentMode" => {
+                scope["allProjects"] == true
+                    || scope["projects"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty())
+            }
+            "participatingCommentMode" => scope["includeParticipatingIssues"] == true,
+            "independentCommentMode" => scope["includeIndependentIssues"] == true,
+            _ => false,
+        }
+}
+
+fn issue_comment_mode_enabled(role: &Value, field: &str, mode: &str) -> bool {
+    issue_comment_scope_active(role, field)
+        && match role["collaboration"][field].as_str() {
+            Some("all") => matches!(mode, "following" | "all"),
+            Some("following") => mode == "following",
+            _ => false,
+        }
+}
+
+/// A passive comment trigger also requires its concrete project/Issue grant and boundary.
+pub fn issue_comment_mode_enabled_after<'a>(
+    role: &'a Value,
+    field: &str,
+    mode: &str,
+) -> Option<&'a str> {
+    if !issue_comment_mode_enabled(role, field, mode) {
+        return None;
+    }
+    role["issueCommentBoundaries"][field][mode].as_str()
+}
+
+pub fn collaboration_scope_tags<'a>(role: &'a Value, scope: &str) -> &'a Value {
+    let source = &role["collaboration"];
+    source["tagFilters"].get(scope).unwrap_or(&source["tags"])
+}
+
+pub fn collaboration_project_tags<'a>(role: &'a Value, project: &str, store: &str) -> &'a Value {
+    let source = &role["collaboration"];
+    if let Some(filter) = source["projectTagFilters"].as_array().and_then(|rows| {
+        rows.iter()
+            .find(|row| row["id"] == project && row["store"] == store)
+    }) {
+        return &filter["tags"];
+    }
+    collaboration_scope_tags(role, "projects")
+}
+
 pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Value {
     let mut config = role.clone();
     if let Some(fields) = config.as_object_mut() {
@@ -331,6 +443,10 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
             "recoveringDispatch",
             "triggerCommentId",
             "triggerMessage",
+            "issueScopeTags",
+            "feedbackScope",
+            "feedbackReason",
+            "issueFeedbackId",
         ] {
             fields.remove(key);
         }
@@ -338,7 +454,7 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
     config["projectId"] = json!(project);
     config["projectStore"] = json!(store);
     config["userId"] = json!(user);
-    config["tags"] = role["collaboration"]["tags"].clone();
+    config["tags"] = collaboration_project_tags(role, project, store).clone();
     config["handlingPolicy"] = project_policy(role, project, store);
     if let Some(boundary) = role["projectBoundaries"].as_array().and_then(|rows| {
         rows.iter()
@@ -349,15 +465,17 @@ pub fn project_role(role: &Value, user: i64, project: &str, store: &str) -> Valu
     config
 }
 
+fn valid_project_ref(project: &Value) -> bool {
+    project["id"]
+        .as_str()
+        .is_some_and(|id| !id.trim().is_empty())
+        && matches!(project["store"].as_str(), Some("local" | "cloud"))
+}
+
 fn validate_projects(value: &Value) -> bool {
-    value.as_array().is_some_and(|projects| {
-        projects.iter().all(|project| {
-            project["id"]
-                .as_str()
-                .is_some_and(|id| !id.trim().is_empty())
-                && matches!(project["store"].as_str(), Some("local" | "cloud"))
-        })
-    })
+    value
+        .as_array()
+        .is_some_and(|projects| projects.iter().all(valid_project_ref))
 }
 
 /// Validate a normalized independent role and its execution and connection settings.
@@ -383,9 +501,20 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
             "invalid personal stand-in role".into(),
         ));
     }
+    validate_learning_model(role)?;
     validate_task_permissions(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
+}
+
+fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
+    if let Some(selection) = identity.get("selfLearningModel") {
+        if selection["model"]["runtime"] != "codex" {
+            return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
+        }
+        super::stand_in::validate_execution_settings(selection)?;
+    }
+    Ok(())
 }
 
 fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
@@ -393,16 +522,21 @@ fn validate_task_permissions(identity: &Value) -> Result<(), TaskRuntimeError> {
         StandInTaskPermissions::deserialize(permissions)
             .map_err(|_| TaskRuntimeError::Invalid("invalid Stand-in task permissions".into()))?;
     }
+    if let Some(policy) = identity.get("channelTaskPolicy") {
+        StandInChannelTaskPolicy::deserialize(policy).map_err(|_| {
+            TaskRuntimeError::Invalid("invalid Stand-in channel task policy".into())
+        })?;
+    }
     Ok(())
 }
 
 fn validate_policy(policy: &Value) -> bool {
     policy["automatic"].is_boolean()
         && policy["askBeforeAct"].is_boolean()
-        && policy.get("immediate").map_or(true, Value::is_boolean)
-        && policy.get("sessionStrategy").map_or(true, |strategy| {
-            matches!(strategy.as_str(), Some("independent" | "reuse"))
-        })
+        && policy.get("immediate").is_none_or(Value::is_boolean)
+        && policy
+            .get("sessionStrategy")
+            .is_none_or(|strategy| matches!(strategy.as_str(), Some("independent" | "reuse")))
 }
 
 #[cfg(test)]
@@ -469,19 +603,53 @@ mod session_policy_tests {
 }
 
 fn valid_collaboration(source: &Value) -> bool {
+    let valid_tags = |value: &Value| {
+        value.as_array().is_some_and(|tags| {
+            tags.iter()
+                .all(|tag| tag.as_str().is_some_and(|tag| !tag.trim().is_empty()))
+        })
+    };
     source["enabled"].is_boolean()
         && source["allProjects"].is_boolean()
         && source
             .get("includeIndependentIssues")
-            .map_or(true, Value::is_boolean)
+            .is_none_or(Value::is_boolean)
         && source
             .get("includeParticipatingIssues")
-            .map_or(true, Value::is_boolean)
+            .is_none_or(Value::is_boolean)
+        && [
+            "projectTrigger",
+            "participatingTrigger",
+            "independentTrigger",
+        ]
+        .iter()
+        .all(|key| {
+            source.get(key).is_none_or(|value| {
+                matches!(value.as_str(), Some("both" | "assignment" | "mention"))
+            })
+        })
+        && ISSUE_COMMENT_MODE_FIELDS.iter().all(|key| {
+            source
+                .get(*key)
+                .is_none_or(|value| matches!(value.as_str(), Some("off" | "following" | "all")))
+        })
         && validate_projects(&source["projects"])
         && validate_projects(&source["excludedProjects"])
-        && source["tags"].as_array().is_some_and(|tags| {
-            tags.iter()
-                .all(|tag| tag.as_str().is_some_and(|tag| !tag.trim().is_empty()))
+        && valid_tags(&source["tags"])
+        && source.get("tagFilters").is_none_or(|filters| {
+            filters.as_object().is_some_and(|filters| {
+                filters.iter().all(|(key, tags)| {
+                    matches!(key.as_str(), "projects" | "participating" | "independent")
+                        && valid_tags(tags)
+                })
+            })
+        })
+        && source.get("projectTagFilters").is_none_or(|filters| {
+            filters.as_array().is_some_and(|filters| {
+                filters
+                    .iter()
+                    .all(|row| valid_project_ref(row) && valid_tags(&row["tags"]))
+            })
         })
 }
 
@@ -502,6 +670,40 @@ pub fn stand_in_identities(settings: &Value) -> Vec<Value> {
         identity["sharedPreferences"] = settings["primary"]["preferences"].clone();
     }
     identities
+}
+
+pub fn is_primary_dingtalk(identity: &Value, source: &Value) -> bool {
+    identity["id"] == "@primary" && source_provider(source) == DINGTALK_PROVIDER
+}
+
+pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
+    // Preserve the confirmation boundary for ordinary DingTalk connections.
+    is_primary_dingtalk(identity, source)
+        && (source["delegated"] == true
+            || source["policy"]["askBeforeAct"] != true
+            || (identity["dingTalkConnectionMode"] != "confirmed"
+                && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
+                    || !is_selected_conversation(source))))
+}
+
+fn is_selected_conversation(source: &Value) -> bool {
+    matches!(source["kind"].as_str(), Some("direct" | "group"))
+        && source["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != "*")
+        && source.get("scope").is_none()
+        && source.get("collectionKey").is_none()
+}
+
+pub fn matches_delegation_account(settings: &Value, role: &Value, source: &Value) -> bool {
+    if source["delegated"] == true {
+        return false;
+    }
+    if role != "@primary" || source_provider(source) != DINGTALK_PROVIDER {
+        return true;
+    }
+    let prior = &settings["primary"]["delegation"];
+    prior["accountId"].is_null() && prior["accountInvalidated"] != true
 }
 
 /// Project a saved identity or team into the fields allowed to leave its account.
@@ -563,6 +765,49 @@ pub fn project_policy(role: &Value, project: &str, store: &str) -> Value {
         .unwrap_or_else(|| json!({"automatic":role["enabled"] == true,"askBeforeAct":false}))
 }
 
+#[derive(Default)]
+pub struct VerifiedPersonalSettings<'a> {
+    pub workspace_owner: bool,
+    pub copy_team_role_id: Option<&'a str>,
+    pub copy_team_prompt: Option<bool>,
+    pub owned_team: Option<&'a Value>,
+}
+
+fn retire_dingtalk_delegation(identity: &mut Value) {
+    if let Some(fields) = identity.as_object_mut() {
+        fields.remove("delegation");
+    }
+    if let Some(sources) = identity
+        .get_mut("connections")
+        .and_then(Value::as_array_mut)
+    {
+        sources.retain(|source| {
+            source_provider(source) != DINGTALK_PROVIDER || source["delegated"] != true
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StandInSaveOptions<'a> {
+    pub(super) workspace_owner: bool,
+    pub(super) backend: Option<&'a str>,
+}
+
+fn stored_role_task_grant(
+    settings: &Value,
+    role: &Value,
+) -> Option<(StandInTaskPermissions, Option<String>)> {
+    if role["enabled"] != true {
+        return None;
+    }
+    let permissions = StandInTaskPermissions::deserialize(&role["taskPermissions"]).ok()?;
+    let device = role["executionDeviceId"]
+        .as_str()
+        .or_else(|| settings["executionDeviceId"].as_str())
+        .map(str::to_owned);
+    Some((permissions, device))
+}
+
 impl LocalTaskStore {
     pub fn materialize_implicit_primary(
         &self,
@@ -579,7 +824,8 @@ impl LocalTaskStore {
         // Persist the UI's implicit default without editing any identity or its version.
         let mut initialized = previous.clone();
         initialized["primary"] = implicit_primary();
-        write_personal(&connection, &initialized)?;
+        let saved = write_personal(&connection, &initialized)?;
+        super::personal_team_project::refresh_changed_sources(&connection, &previous, &saved)?;
         connection.commit()?;
         Ok(Some(previous))
     }
@@ -595,11 +841,13 @@ impl LocalTaskStore {
         let current = read_personal(&connection, user, device)?;
         let mut expected = previous.clone();
         expected["primary"] = implicit_primary();
+        execution_team::bind(&mut expected, user)?;
         if current != expected {
             return Err(TaskRuntimeError::VersionConflict);
         }
         // Compare the entire snapshot so compensation never overwrites a concurrent edit.
         write_personal(&connection, previous)?;
+        super::personal_team_project::refresh_changed_sources(&connection, &current, previous)?;
         connection.commit()?;
         Ok(())
     }
@@ -615,6 +863,68 @@ impl LocalTaskStore {
         let (settings, _) = personal_snapshot(&transaction, user, device)?;
         transaction.commit()?;
         Ok(settings)
+    }
+
+    /// Read an explicit grant from the indexed account record.
+    pub fn stored_assistant_task_permissions(
+        &self,
+        user: i64,
+        role_id: &str,
+    ) -> Result<Option<(StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
+        let Some(settings) = self.stored_assistant_settings(user)? else {
+            return Ok(None);
+        };
+        let role = if role_id == "@primary" {
+            settings.get("primary")
+        } else {
+            settings["roles"]
+                .as_array()
+                .and_then(|roles| roles.iter().find(|role| role["id"] == role_id))
+        };
+        Ok(role.and_then(|role| stored_role_task_grant(&settings, role)))
+    }
+
+    /// Project requested roles from one read of the same explicit settings record.
+    pub fn stored_assistant_task_permissions_for_roles<'a>(
+        &self,
+        user: i64,
+        mut role_ids: HashSet<&'a str>,
+    ) -> Result<HashMap<&'a str, (StandInTaskPermissions, Option<String>)>, TaskRuntimeError> {
+        let mut grants = HashMap::new();
+        if role_ids.is_empty() {
+            return Ok(grants);
+        }
+        let Some(settings) = self.stored_assistant_settings(user)? else {
+            return Ok(grants);
+        };
+        if let Some(id) = role_ids.take("@primary") {
+            if let Some(grant) = settings
+                .get("primary")
+                .and_then(|role| stored_role_task_grant(&settings, role))
+            {
+                grants.insert(id, grant);
+            }
+        }
+        for role in settings["roles"].as_array().into_iter().flatten() {
+            if role_ids.is_empty() {
+                break;
+            }
+            // The first occurrence decides, including when its grant is absent.
+            if let Some(id) = role["id"].as_str().and_then(|id| role_ids.take(id)) {
+                if let Some(grant) = stored_role_task_grant(&settings, role) {
+                    grants.insert(id, grant);
+                }
+            }
+        }
+        Ok(grants)
+    }
+
+    fn stored_assistant_settings(&self, user: i64) -> Result<Option<Value>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        Ok(
+            get_item_from(&connection, &personal_key(user), "personal_stand_in")?
+                .map(|row| row.metadata),
+        )
     }
 
     /// Preserve configured role routes while authenticating learning and delivery evidence.
@@ -640,7 +950,13 @@ impl LocalTaskStore {
         // Re-read under the writer reservation so a concurrent save is never overwritten.
         let (settings, needs_persistence) = personal_snapshot(&transaction, user, device)?;
         if needs_persistence {
+            let previous = read_personal(&transaction, user, device)?;
             write_personal(&transaction, &settings)?;
+            super::personal_team_project::refresh_changed_sources(
+                &transaction,
+                &previous,
+                &settings,
+            )?;
         }
         transaction.commit()?;
         Ok(settings)
@@ -662,9 +978,100 @@ impl LocalTaskStore {
         backend: Option<&str>,
         value: Value,
     ) -> Result<Value, TaskRuntimeError> {
+        self.save_verified_personal_settings(user, device, backend, value, Default::default())
+    }
+
+    /// Remove one role from the current device profile without applying a settings draft.
+    pub fn delete_personal_stand_in_role(
+        &self,
+        user: i64,
+        device: &str,
+        backend: Option<&str>,
+        role_id: &str,
+        version: i64,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let saved = self.save_personal_stand_in_on(&connection, user, device, value, backend)?;
+        let (previous, _) = personal_snapshot(&connection, user, device)?;
+        if previous["version"] != version {
+            return Err(TaskRuntimeError::VersionConflict);
+        }
+        if previous["lifecycle"]["status"] == "stopping" {
+            return Err(TaskRuntimeError::Invalid(
+                "Stand-in cancellation is incomplete".into(),
+            ));
+        }
+        let mut settings = previous.clone();
+        let roles = settings["roles"].as_array_mut().unwrap();
+        let count = roles.len();
+        roles.retain(|role| role["id"] != role_id);
+        if roles.len() == count {
+            return Ok(settings);
+        }
+        if let Some(enabled) = settings
+            .get_mut("lifecycle")
+            .and_then(|lifecycle| lifecycle.get_mut("enabledRoles"))
+            .and_then(Value::as_array_mut)
+        {
+            enabled.retain(|id| *id != role_id);
+        }
+        let saved = persist_personal_settings(
+            &connection,
+            user,
+            &previous,
+            settings,
+            StandInSaveOptions {
+                workspace_owner: false,
+                backend,
+            },
+        )?;
+        connection.commit()?;
+        Ok(saved)
+    }
+
+    pub fn save_verified_personal_settings(
+        &self,
+        user: i64,
+        device: &str,
+        backend: Option<&str>,
+        mut value: Value,
+        verified: VerifiedPersonalSettings<'_>,
+    ) -> Result<Value, TaskRuntimeError> {
+        let mut guard = self.connection()?;
+        let connection = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(role_id) = verified.copy_team_role_id {
+            execution_team::copy_referenced_role(
+                &connection,
+                user,
+                device,
+                role_id,
+                &mut value,
+                verified.copy_team_prompt,
+            )?;
+        }
+        if let Some(team) = verified.owned_team {
+            let role_id = team["roleId"].as_str().ok_or_else(|| {
+                TaskRuntimeError::Invalid("Missing personal role identity".into())
+            })?;
+            let previous = read_personal(&connection, user, device)?;
+            let reference = execution_team::owned_role_reference(user, device, &previous, role_id)?;
+            if reference != execution_team::owned_role_reference(user, device, &value, role_id)? {
+                return Err(TaskRuntimeError::Invalid(
+                    "Configure grants on the currently bound Team".into(),
+                ));
+            }
+            execution_team::replace_bot_grants(&connection, user, &reference, team)?;
+        }
+        let saved = self.save_personal_stand_in_on(
+            &connection,
+            user,
+            device,
+            value,
+            StandInSaveOptions {
+                workspace_owner: verified.workspace_owner,
+                backend,
+            },
+        )?;
         connection.commit()?;
         Ok(saved)
     }
@@ -722,12 +1129,29 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
         value: Value,
-    ) -> Result<(), TaskRuntimeError> {
+    ) -> Result<Value, TaskRuntimeError> {
+        self.validate_personal_settings_for_device_owner(user, device, value, false)
+    }
+
+    pub fn validate_personal_settings_for_device_owner(
+        &self,
+        user: i64,
+        device: &str,
+        value: Value,
+        workspace_owner: bool,
+    ) -> Result<Value, TaskRuntimeError> {
         let mut guard = self.connection()?;
         let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = self
-            .save_personal_stand_in_on(&transaction, user, device, value, None)
-            .map(|_| ());
+        let result = self.save_personal_stand_in_on(
+            &transaction,
+            user,
+            device,
+            value,
+            StandInSaveOptions {
+                workspace_owner,
+                backend: None,
+            },
+        );
         transaction.rollback()?;
         result
     }
@@ -739,11 +1163,23 @@ impl LocalTaskStore {
         user: i64,
         device: &str,
         mut value: Value,
-        backend: Option<&str>,
+        options: StandInSaveOptions<'_>,
     ) -> Result<Value, TaskRuntimeError> {
         migrate_personal_settings(&mut value)?;
+        if let Some(primary) = value.get_mut("primary") {
+            retire_dingtalk_delegation(primary);
+        }
+        if let Some(roles) = value.get_mut("roles").and_then(Value::as_array_mut) {
+            for role in roles {
+                retire_dingtalk_delegation(role);
+            }
+        }
         if let Some(object) = value.as_object_mut() {
             object.remove("selectionErrors");
+            object.remove("bindableTeams");
+            object.remove("teamCopyVersion");
+            object.remove("teamImportVersion");
+            object.remove("portableTeam");
             object.remove("autoSelect");
         }
         let roles = value["roles"]
@@ -769,8 +1205,20 @@ impl LocalTaskStore {
             {
                 return Err(TaskRuntimeError::Invalid("invalid primary stand-in".into()));
             }
+            if let Some(review) = primary.get("reviewModel") {
+                if !review.is_object()
+                    || (!review["model"].is_null() && review["model"]["runtime"] != "codex")
+                {
+                    return Err(TaskRuntimeError::Invalid(
+                        "invalid memory review model".into(),
+                    ));
+                }
+                super::stand_in::validate_execution_settings(review)?;
+            }
+            validate_learning_model(primary)?;
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
+            super::stand_in::validate_execution_settings(primary)?;
         }
         teams::validate_teams(&value)?;
         let mut ids = HashSet::new();
@@ -791,15 +1239,31 @@ impl LocalTaskStore {
             fields.remove("delegationRoutes");
         }
         if value["primary"].is_object() {
+            if value["primary"].get("teamRef").is_none() {
+                value["primary"]["teamRef"] = previous["primary"]["teamRef"].clone();
+            }
+            execution_team::update_owned_definition(
+                connection,
+                user,
+                &previous["primary"],
+                &value["primary"],
+            )?;
             stamp_stand_in_connections(&mut value["primary"], &previous["primary"]);
             stamp_project_enabled(&mut value["primary"], &previous["primary"]);
         }
+        let previous_roles: std::collections::HashMap<_, _> = previous["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|role| Some((role["id"].as_str()?, role)))
+            .collect();
         for role in value["roles"].as_array_mut().unwrap() {
-            let before = previous["roles"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|before| before["id"] == role["id"]);
+            let before = role["id"]
+                .as_str()
+                .and_then(|id| previous_roles.get(id).copied());
+            if let (None, Some(before)) = (role.get("teamRef"), before) {
+                role["teamRef"] = before["teamRef"].clone();
+            }
             if before.is_none()
                 && role["migrationSource"].is_string()
                 && role.get("taskPermissions").is_some()
@@ -811,29 +1275,14 @@ impl LocalTaskStore {
             let version = before
                 .and_then(|before| before["version"].as_i64())
                 .unwrap_or(0);
+            if let Some(before) = before {
+                execution_team::update_owned_definition(connection, user, before, role)?;
+            }
             stamp_stand_in_connections(role, before.unwrap_or(&Value::Null));
             role["version"] = json!(version + 1);
             stamp_project_enabled(role, before.unwrap_or(&Value::Null));
         }
-        value["userId"] = json!(user);
-        value["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
-        write_personal(connection, &value)?;
-        if let Some(backend) = backend.filter(|backend| {
-            !backend.is_empty() && share_sync::share_configuration_changed(&previous, &value)
-        }) {
-            share_sync::queue_assistant_share_sync(connection, user, backend, &value)?;
-        }
-        super::stand_in_ghost_proposals::retire_stale_candidates(
-            connection,
-            user,
-            &value["version"],
-        )?;
-        super::stand_in_inbox::queue_removed_git_connections(connection, user, &previous, &value)?;
-        super::stand_in_processing::update_processing_configuration(
-            connection, user, &previous, &value,
-        )?;
-        super::stand_in_telemetry::configuration_changes(connection, user, &previous, &value);
-        Ok(value)
+        persist_personal_settings(connection, user, &previous, value, options)
     }
 
     pub fn all_personal_stand_ins(&self, device: &str) -> Result<Vec<Value>, TaskRuntimeError> {
@@ -850,6 +1299,59 @@ impl LocalTaskStore {
             .map(|user| self.personal_stand_in(user, device))
             .collect()
     }
+}
+
+fn persist_personal_settings(
+    connection: &Connection,
+    user: i64,
+    previous: &Value,
+    mut value: Value,
+    options: StandInSaveOptions<'_>,
+) -> Result<Value, TaskRuntimeError> {
+    let grants = stand_in_identities(&value)
+        .into_iter()
+        .filter_map(|identity| {
+            let id = identity["teamRef"].as_str()?;
+            (id.starts_with("LA-")
+                && (options.workspace_owner
+                    || previous["workspaceTeamGrants"]
+                        .as_array()
+                        .is_some_and(|old| old.iter().any(|v| v == id))))
+            .then(|| id.to_owned())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    value
+        .as_object_mut()
+        .expect("validated settings")
+        .remove("workspaceTeamGrants");
+    if !grants.is_empty() {
+        value["workspaceTeamGrants"] = json!(grants);
+    }
+    value["userId"] = json!(user);
+    value["version"] = json!(previous["version"].as_i64().unwrap_or(0) + 1);
+    execution_team::bind(&mut value, user)?;
+    execution_team::import_transfer(connection, user, &mut value)?;
+    write_personal(connection, &value)?;
+    super::personal_team_project::refresh_changed_sources(connection, previous, &value)?;
+    if let Some(backend) = options.backend.filter(|backend| {
+        !backend.is_empty() && share_sync::share_configuration_changed(previous, &value)
+    }) {
+        share_sync::queue_assistant_share_sync(connection, user, backend, &value)?;
+    }
+    super::stand_in_ghost_proposals::retire_stale_candidates(connection, user, &value["version"])?;
+    super::stand_in_inbox::queue_removed_git_connections(connection, user, previous, &value)?;
+    super::stand_in_inbox::queue_removed_temporary_connections(
+        connection,
+        user,
+        options.backend,
+        previous,
+        &value,
+    )?;
+    super::stand_in_processing::update_processing_configuration(
+        connection, user, previous, &value,
+    )?;
+    super::stand_in_telemetry::configuration_changes(connection, user, previous, &value);
+    Ok(value)
 }
 
 pub(super) fn stamp_stand_in_connections(identity: &mut Value, previous: &Value) {
@@ -884,6 +1386,37 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
     let preserve = identity["enabled"] == previous["enabled"]
         && identity["collaboration"]["enabled"] == previous["collaboration"]["enabled"];
     let enabled_at = json!(now());
+    let mut trigger_boundaries = serde_json::Map::new();
+    for scope in [
+        "projectTrigger",
+        "participatingTrigger",
+        "independentTrigger",
+    ] {
+        for trigger in [IssueIntakeTrigger::Assignment, IssueIntakeTrigger::Mention] {
+            if !trigger.matches(identity, scope) {
+                continue;
+            }
+            let before = &previous["issueTriggerBoundaries"][scope][trigger.key()];
+            let boundary = if !trigger.matches(previous, scope) {
+                &enabled_at
+            } else {
+                before
+            };
+            if boundary.is_string() {
+                trigger_boundaries
+                    .entry(scope.to_owned())
+                    .or_insert_with(|| json!({}))[trigger.key()] = boundary.clone();
+            }
+        }
+    }
+    if trigger_boundaries.is_empty() {
+        if let Some(fields) = identity.as_object_mut() {
+            fields.remove("issueTriggerBoundaries");
+        }
+    } else {
+        identity["issueTriggerBoundaries"] = Value::Object(trigger_boundaries);
+    }
+    stamp_issue_comment_boundaries(identity, previous, &enabled_at);
     if identity["enabled"] == true && role_receives_participating_issues(identity) {
         identity["participatingIssuesEnabledAfter"] = if preserve
             && role_receives_participating_issues(previous)
@@ -958,6 +1491,29 @@ pub(super) fn stamp_project_enabled(identity: &mut Value, previous: &Value) {
         enabled_at
     };
     identity["projectBoundaries"] = json!(boundaries);
+}
+
+fn stamp_issue_comment_boundaries(identity: &mut Value, previous: &Value, enabled_at: &Value) {
+    let mut boundaries = serde_json::Map::new();
+    for field in ISSUE_COMMENT_MODE_FIELDS {
+        for mode in ["following", "all"] {
+            if issue_comment_mode_enabled(identity, field, mode) {
+                let boundary = issue_comment_mode_enabled_after(previous, field, mode)
+                    .map(|time| json!(time))
+                    .unwrap_or_else(|| enabled_at.clone());
+                boundaries
+                    .entry(field.to_owned())
+                    .or_insert_with(|| json!({}))[mode] = boundary;
+            }
+        }
+    }
+    if boundaries.is_empty() {
+        if let Some(fields) = identity.as_object_mut() {
+            fields.remove("issueCommentBoundaries");
+        }
+    } else {
+        identity["issueCommentBoundaries"] = Value::Object(boundaries);
+    }
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@ const mergedDefaultPreferences = {
   localCodexSubscriptionEnabled: true,
   telemetryConsentRevision: 0,
   telemetryConsentAsked: false,
+  detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
   supervisorPrinciples: '',
@@ -482,6 +483,44 @@ describe('appPreferences', () => {
         },
       ],
     })
+  })
+
+  test('restores quick phrase groups without flattening or skipping messages', async () => {
+    invokeMock.mockResolvedValue({
+      quickPhrases: [
+        { id: 'single', title: 'Review', content: 'Review the change', mode: 'normal' },
+        {
+          id: 'triage',
+          title: ' Triage ',
+          steps: [
+            { content: ' Inspect the log ', mode: 'plan', attachmentPaths: [' /tmp/build.log '] },
+            { content: 'Fix and verify', mode: 'goal' },
+          ],
+        },
+        {
+          id: 'incomplete',
+          title: 'Incomplete sequence',
+          steps: [
+            { content: 'Inspect the log', mode: 'normal' },
+            { content: '', mode: 'goal' },
+          ],
+        },
+      ],
+    })
+
+    const { getAppPreferences } = await import('./appPreferences')
+
+    expect((await getAppPreferences()).quickPhrases).toEqual([
+      { id: 'single', title: 'Review', content: 'Review the change', mode: 'normal' },
+      {
+        id: 'triage',
+        title: 'Triage',
+        steps: [
+          { content: 'Inspect the log', mode: 'plan', attachmentPaths: ['/tmp/build.log'] },
+          { content: 'Fix and verify', mode: 'goal' },
+        ],
+      },
+    ])
   })
 
   test('removes stash phrases after seven days and preserves regular phrases', async () => {

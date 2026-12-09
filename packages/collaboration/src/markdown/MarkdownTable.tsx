@@ -1,6 +1,6 @@
 import { useDeadlineExpired } from '../clock'
-import { useMarkdownServices } from './MarkdownServices'
-import { useRef, useState, type ReactNode } from 'react'
+import { MarkdownOutputActionContext, useMarkdownServices } from './MarkdownServices'
+import { useContext, useRef, useState, type ReactNode } from 'react'
 import type { ExtraProps } from 'streamdown'
 import { Copy, CopyCheck, CircleAlert, Maximize2 } from 'lucide-react'
 import { Button } from './Button'
@@ -15,7 +15,8 @@ export function MarkdownTable({
   children?: ReactNode
   sourceLineAnchors?: boolean
 } & ExtraProps) {
-  const { translate: t, copyText: copyTextToClipboard, onCopy } = useMarkdownServices()
+  const { translate: t, copyText: copyTextToClipboard } = useMarkdownServices()
+  const onOutputAction = useContext(MarkdownOutputActionContext)
   const expandRef = useRef<HTMLButtonElement>(null)
   const [expanded, setExpanded] = useState(false)
   const [feedback, setFeedback] = useState<{
@@ -34,7 +35,7 @@ export function MarkdownTable({
       if (typeof text !== 'string') throw new Error('Table Markdown source is unavailable')
       await copyTextToClipboard(text)
       setFeedback({ status: 'copied', until: Date.now() + 1500 })
-      onCopy?.()
+      onOutputAction?.('copy', 'table')
     } catch {
       setFeedback({ status: 'failed' })
     }

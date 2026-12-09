@@ -248,7 +248,7 @@ fn expired_snapshots_fail_explicitly_and_are_cleaned_on_write() {
 }
 
 #[test]
-fn cleanup_only_sweeps_expired_transfer_snapshots_once_per_interval() {
+fn cleanup_only_sweeps_expired_transfer_snapshots() {
     let root = tempfile::tempdir().unwrap();
     let directory = snapshot_directory(root.path(), &json!({"taskId":"old", "threadId":"s"}));
     fs::create_dir_all(&directory).unwrap();
@@ -268,17 +268,8 @@ fn cleanup_only_sweeps_expired_transfer_snapshots_once_per_interval() {
     };
     expire(&expired_path);
     expire(&unrelated_path);
-    let cleanup = TransferCleanup::default();
-    let now = Instant::now();
-    cleanup.run_if_due(root.path(), now);
+    remove_expired_transfers(root.path()).unwrap();
     assert!(!expired_path.exists());
     assert!(active_path.exists());
-    assert!(unrelated_path.exists());
-
-    expire(&active_path);
-    cleanup.run_if_due(root.path(), now + Duration::from_secs(1));
-    assert!(active_path.exists());
-    cleanup.run_if_due(root.path(), now + TRANSFER_CLEANUP_INTERVAL);
-    assert!(!active_path.exists());
     assert!(unrelated_path.exists());
 }

@@ -131,7 +131,7 @@ class DeviceUpgradeResponse(BaseModel):
 @router.get("/online", response_model=DeviceListResponse)
 async def get_online_devices(
     db: Session = Depends(get_db),
-    current_user: User = Depends(security.get_current_user),
+    account: security.RuntimeAccount = Depends(security.get_runtime_account),
 ):
     """
     Get only online devices for the current user.
@@ -142,7 +142,7 @@ async def get_online_devices(
     Returns:
         DeviceListResponse with online devices list
     """
-    devices = await device_service.get_online_devices(db, current_user.id)
+    devices = await device_service.get_online_devices(db, account.user.id)
     return DeviceListResponse(
         items=[DeviceInfo(**d) for d in devices],
         total=len(devices),

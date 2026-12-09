@@ -43,5 +43,17 @@ export function slimPluginComponentsForCache(
       ...(connector.accountAuth ? { accountAuth: connector.accountAuth } : {}),
       description: connector.description ?? null,
     })),
+    ...(source.configuration
+      ? {
+          configuration: {
+            title: source.configuration.title ?? null,
+            description: source.configuration.description ?? null,
+            ...(source.configuration.errorCode === 'plugin_configuration_invalid' ||
+            source.configuration.errorCode === 'plugin_configuration_read_failed'
+              ? { errorCode: source.configuration.errorCode }
+              : {}),
+          },
+        }
+      : {}),
   }
 }

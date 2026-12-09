@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 8666,
+      "max": 12999
+    },
+    "mysqlRowsExamined": {
+      "expected": 1598,
+      "max": 2397
+    },
+    "redisCommands": {
+      "expected": 78230,
+      "max": 117345
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 126000,
   "ci": {
     "core": {
@@ -11,5 +27,6 @@
       "shard": 4,
       "position": 1000
     }
-  }
+  },
+  "paths": ["wework/e2e/desktop/modules/subagent-parent-guidance.mjs"]
 }

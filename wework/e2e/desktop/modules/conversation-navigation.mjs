@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer'
+
 import {
   assertDesktopComposerDocked,
   countTextOccurrences,
@@ -28,6 +30,10 @@ import {
   E2E_TRANSCRIPT_PAGE_SIZE,
   FOLLOW_UP_COMPLETION_TEXT,
   FOLLOW_UP_PROMPT,
+  GUIDANCE_ATTACHMENT_CONTENT,
+  GUIDANCE_ATTACHMENT_NAME,
+  GUIDANCE_CORRECTION_COMPLETION,
+  GUIDANCE_CORRECTION_PROMPT,
   GUIDANCE_SCROLL_ACTIVE_PROMPT,
   GUIDANCE_SCROLL_COMPLETION_TEXT,
   GUIDANCE_SCROLL_MESSAGE,
@@ -316,7 +322,9 @@ async function verifyQueuedFollowUpNavigation({
     `${projectRowSelector} [data-testid="project-new-conversation-button"]`,
     { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
-  await control.command('waitFor', composerSelector, { timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes('conversation-queue-panel'),
@@ -366,7 +374,11 @@ async function ensurePlanMode(control) {
   })
 }
 
-async function verifyBackgroundTaskPlanRestoration({ composerSelector, control }) {
+async function verifyBackgroundTaskPlanRestoration({
+  composerSelector,
+  control,
+  expectedDeviceId,
+}) {
   const initialSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.ok(
     initialSnapshot.testIds.includes('add-context-button') &&
@@ -379,7 +391,11 @@ async function verifyBackgroundTaskPlanRestoration({ composerSelector, control }
   const taskPlanDebugSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
-  const taskPlanTaskId = taskPlanDebugSnapshot.workbench?.currentRuntimeTask?.taskId
+  const task = taskPlanDebugSnapshot.workbench?.currentRuntimeTask
+  if (expectedDeviceId) {
+    assert.equal(task?.deviceId, expectedDeviceId, 'The plan request reached the wrong executor')
+  }
+  const taskPlanTaskId = task?.taskId
   assert.ok(taskPlanTaskId, 'The task-plan scenario did not expose its runtime task ID')
   const taskPlanTaskRowTestId = `runtime-local-task-row-${taskPlanTaskId}`
   await control.command('waitFor', `[data-testid="${taskPlanTaskRowTestId}"]`, {
@@ -663,9 +679,15 @@ async function verifyBackgroundGuidanceNavigation({
   return runningTaskRowTestId
 }
 
-async function verifyForegroundGuidanceScroll({ composerSelector, control, returnTaskRowTestId }) {
+async function verifyForegroundGuidanceScroll({
+  composerSelector,
+  control,
+  returnTaskRowTestId,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifySubmittedTask,
+}) {
   control.setScenario('guidance_scroll')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -722,6 +744,22 @@ async function verifyForegroundGuidanceScroll({ composerSelector, control, retur
   )
 
   await control.command('fill', composerSelector, { value: GUIDANCE_SCROLL_MESSAGE })
+  await control.command(
+    'selectFile',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="attachment-file-input"]`,
+    {
+      filename: GUIDANCE_ATTACHMENT_NAME,
+      mimeType: 'text/plain',
+      value: Buffer.from(GUIDANCE_ATTACHMENT_CONTENT).toString('base64'),
+    }
+  )
+  await control.command(
+    'waitFor',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-floating-composer-card"]`,
+    {
+      text: GUIDANCE_ATTACHMENT_NAME,
+    }
+  )
   await control.command('click', '[data-testid="send-mode-menu-button"]')
   await control.command('click', '[data-testid="guide-current-turn-option"]')
   await withTimeout(
@@ -799,6 +837,16 @@ async function verifyForegroundGuidanceScroll({ composerSelector, control, retur
     text: GUIDANCE_SCROLL_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  await verifyGuidanceCorrection(control)
+
+  await verifySubmittedTask?.()
+  await verifyAttachmentOnlyGuidance({
+    composerSelector,
+    control,
+    newChatSelector,
+    usesUploadedAttachments: Boolean(verifySubmittedTask),
+  })
+  await verifySubmittedTask?.()
 
   if (returnTaskRowTestId) {
     await ensureTaskRowVisible(control, returnTaskRowTestId)
@@ -809,6 +857,137 @@ async function verifyForegroundGuidanceScroll({ composerSelector, control, retur
       text: BACKGROUND_GUIDANCE,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     })
+  }
+}
+
+async function verifyGuidanceCorrection(control) {
+  const guidance = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"]`
+  await waitForSnapshot(
+    control,
+    snapshot =>
+      !snapshot.testIds.includes('pause-response-button') &&
+      !snapshot.testIds.includes('thinking-indicator') &&
+      !snapshot.testIds.includes('message-assistant-waiting'),
+    'The guided response did not settle before correction'
+  )
+  await control.command('markElementWithText', guidance, {
+    text: GUIDANCE_SCROLL_MESSAGE,
+    value: 'guidance-to-correct',
+  })
+  const marked = `${guidance}[data-e2e-anchor-id="guidance-to-correct"]`
+  await control.command('hover', `${marked} [data-testid="message-hover-region"]`)
+  await control.command(
+    'clickWhenEnabled',
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="edit-message-button"]`
+  )
+  const editor = '[data-testid="edit-user-message-textarea"]'
+  await control.command('waitFor', editor, { text: GUIDANCE_SCROLL_MESSAGE })
+  await control.command('fill', editor, { value: GUIDANCE_CORRECTION_PROMPT })
+  const submit = '[data-testid="submit-edit-user-message-button"]'
+  assert.match(await control.command('getText', submit), /Send correction|发送修正/)
+  const userMessagesBeforeCorrection = await runtimeUserMessageCount(control)
+  await control.command('clickWhenEnabled', submit)
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: GUIDANCE_CORRECTION_COMPLETION,
+  })
+  // Correcting a guidance row re-renders it in place, so the earlier anchor no
+  // longer identifies the node. Re-anchor by the corrected text itself.
+  await control.command('markElementWithText', guidance, {
+    text: GUIDANCE_CORRECTION_PROMPT,
+    value: 'guidance-corrected',
+  })
+  const corrected = `${guidance}[data-e2e-anchor-id="guidance-corrected"]`
+  await control.command('scrollIntoViewAsUser', corrected, {
+    text: GUIDANCE_CORRECTION_PROMPT,
+  })
+  await control.command('waitFor', corrected, { text: GUIDANCE_CORRECTION_PROMPT })
+  const correctedGuidanceText = await control.command('getText', corrected)
+  assert.equal(
+    countTextOccurrences(correctedGuidanceText, GUIDANCE_CORRECTION_PROMPT),
+    1,
+    'The original guidance row was not updated in place'
+  )
+  assert.equal(
+    countTextOccurrences(correctedGuidanceText, GUIDANCE_SCROLL_MESSAGE),
+    0,
+    'The original guidance text remained after correction'
+  )
+  assert.equal(
+    await runtimeUserMessageCount(control),
+    userMessagesBeforeCorrection,
+    'The correction appended a duplicate user message'
+  )
+  await control.command('scrollIntoViewAsUser', '[data-testid="message-assistant"]', {
+    text: GUIDANCE_SCROLL_COMPLETION_TEXT,
+  })
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: GUIDANCE_SCROLL_COMPLETION_TEXT,
+  })
+}
+
+async function runtimeUserMessageCount(control) {
+  const snapshot = JSON.parse(
+    await control.command('getWorkbenchDebugSnapshot', undefined, { value: 'state-only' })
+  )
+  return snapshot.pane?.messageSummary?.byRole?.user ?? 0
+}
+
+async function verifyAttachmentOnlyGuidance({
+  composerSelector,
+  control,
+  newChatSelector,
+  usesUploadedAttachments,
+}) {
+  const scenario = 'guidance_attachment'
+  const filename = 'guidance-file.txt'
+  const fileContent = 'WEWORK_DESKTOP_E2E_GUIDANCE_FILE_CONTENT'
+  control.setScenario(scenario)
+  await control.command('click', newChatSelector)
+  await control.command('waitFor', composerSelector, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+  await selectE2EModel(control)
+  await sendPrompt(control, composerSelector, GUIDANCE_SCROLL_ACTIVE_PROMPT)
+  await control.awaitScenarioRequestCount(scenario, 1)
+  control.releaseGuidanceScrollToolExecution()
+  await control.awaitScenarioRequestCount(scenario, 2)
+
+  await control.command('dropFile', composerSelector, {
+    filename,
+    mimeType: 'text/plain',
+    value: Buffer.from(fileContent).toString('base64'),
+  })
+  await control.command('waitFor', '[data-testid="attachment-badge"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), '')
+  await control.command('click', '[data-testid="send-mode-menu-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="guide-current-turn-option"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const guidedRequest = await control.awaitScenarioRequestCount(scenario, 3)
+  assert.ok(
+    JSON.stringify(guidedRequest.body).includes(fileContent),
+    'Attachment-only guidance did not deliver the file contents to the running turn'
+  )
+  control.releaseGuidanceScrollCompletion()
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: GUIDANCE_SCROLL_COMPLETION_TEXT,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const attachment = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-text-attachment"]`
+  await control.command('waitFor', attachment, {
+    text: usesUploadedAttachments ? filename : fileContent,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  if (usesUploadedAttachments) {
+    await control.command('clickWhenEnabled', attachment)
+    await control.command('waitFor', '[data-code]', {
+      target: '[data-testid="composer-attachment-preview-panel"]',
+      text: fileContent,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('click', '[data-testid="right-workspace-file-tab-close-button"]')
   }
 }
 
@@ -1336,8 +1515,15 @@ async function verifyMultimodalVision({
   )
 }
 
-async function startPausedQueueCase({ composerSelector, control, initialPrompt, queuedPrompts }) {
-  await control.command('click', '[data-testid="new-chat-button"]')
+async function startPausedQueueCase({
+  composerSelector,
+  control,
+  initialPrompt,
+  queuedPrompts,
+  newChatSelector = '[data-testid="new-chat-button"]',
+  verifySubmittedTask,
+}) {
+  await control.command('click', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -1358,6 +1544,7 @@ async function startPausedQueueCase({ composerSelector, control, initialPrompt, 
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
 
+  await verifySubmittedTask?.()
   for (const prompt of queuedPrompts) {
     await control.command('fill', composerSelector, { value: prompt })
     await control.command('press', composerSelector, { key: 'Enter' })
@@ -1388,12 +1575,12 @@ function assertLatestScenarioRequestContains(control, scenario, prompt, message)
   assert.equal(latestModelInputText(request.body).includes(prompt), true, message)
 }
 
-async function verifyPausedQueueLifecycle({ composerSelector, control }) {
+async function verifyPausedQueueLifecycle(options) {
+  const { composerSelector, control } = options
   control.setScenario('queue_management')
 
   const directRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_DIRECT_INITIAL,
     queuedPrompts: [QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND, QUEUE_DIRECT_THIRD],
   })
@@ -1455,6 +1642,13 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
     directRequestOffset + 2,
     'The next queued message was sent before the active queued turn started'
   )
+  const backgroundTask = await options.verifySubmittedTask?.()
+  if (backgroundTask) {
+    await control.command('clickWhenEnabled', options.newChatSelector)
+    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   control.releaseQueueManagementFirstResponse()
   await withTimeout(
     control.awaitScenarioRequestCount(
@@ -1465,6 +1659,33 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
     QUEUE_MANAGEMENT_REQUEST_TIMEOUT_MS,
     'The resumed queue did not drain in its visible order'
   )
+  if (backgroundTask) {
+    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="runtime-local-task-row-${backgroundTask.taskId}"]`
+    )
+    await waitForWorkbenchDebugState(
+      control,
+      snapshot => (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)
+        ?.taskId === backgroundTask.taskId,
+      'The drained cloud task did not become active after reopening'
+    )
+    const restored = await options.verifySubmittedTask()
+    assert.equal(
+      restored.taskId,
+      backgroundTask.taskId,
+      'Reopening the drained cloud queue switched tasks'
+    )
+    for (const prompt of [QUEUE_DIRECT_THIRD, QUEUE_DIRECT_FIRST, QUEUE_DIRECT_SECOND]) {
+      await control.command('waitFor', '[data-testid="message-turn-navigation-preview"]', {
+        text: prompt,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
+  }
   const directRequests = control.scenarioRequests
     .get('queue_management')
     .slice(directRequestOffset + 1, directRequestOffset + 4)
@@ -1479,8 +1700,7 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   )
 
   const preserveRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_PRESERVE_INITIAL,
     queuedPrompts: [QUEUE_PRESERVE_QUEUED],
   })
@@ -1520,8 +1740,7 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   assert.equal(preserveRequests[1].includes(QUEUE_PRESERVE_QUEUED), true)
 
   const clearRequestOffset = await startPausedQueueCase({
-    composerSelector,
-    control,
+    ...options,
     initialPrompt: QUEUE_CLEAR_INITIAL,
     queuedPrompts: [QUEUE_CLEAR_QUEUED],
   })
@@ -1558,9 +1777,14 @@ async function verifyPausedQueueLifecycle({ composerSelector, control }) {
   await captureVerificationScreenshot(control, 'queue-management-03-dialog-paths.png')
 }
 
-async function verifyLastUserMessageEdit({ composerSelector, control, restartDesktopApp }) {
+async function verifyLastUserMessageEdit({
+  composerSelector,
+  control,
+  restartDesktopApp,
+  newChatSelector = '[data-testid="new-chat-button"]',
+}) {
   control.setScenario('message_edit')
-  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('clickWhenEnabled', newChatSelector)
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
@@ -1677,6 +1901,7 @@ async function verifyLastUserMessageEdit({ composerSelector, control, restartDes
   )
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_PROMPT), false)
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT), false)
+  return taskId
 }
 
 async function waitForSuccessfulMatrixSubmission(control, selector, prompt, timeoutMs) {

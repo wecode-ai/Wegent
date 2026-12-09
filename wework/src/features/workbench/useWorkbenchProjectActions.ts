@@ -87,10 +87,18 @@ interface UseWorkbenchProjectActionsOptions {
 }
 
 export function normalizeGitRepositoryUrl(value: string): string {
-  return value
-    .trim()
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
+  let normalized = value.trim()
+  try {
+    const url = new URL(normalized)
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      url.username = ''
+      url.password = ''
+      normalized = url.href
+    }
+  } catch {
+    // SCP-style and local Git remotes keep their original path syntax.
+  }
+  return normalized.replace(/\/+$/, '').replace(/\.git$/i, '')
 }
 
 export async function isMatchingGitCheckout(

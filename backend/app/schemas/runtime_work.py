@@ -224,7 +224,33 @@ class RuntimeMessageSource(BaseModel):
 class RuntimeConnectionEventSource(BaseModel):
     """Attribution for a host-delivered connection event."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     source: Literal["connection_event"]
+    source_name: Optional[str] = Field(
+        default=None,
+        alias="sourceName",
+        exclude_if=lambda value: value is None,
+    )
+
+
+class RuntimeConnectionWorkSource(BaseModel):
+    """Attribution for an automated stand-in connection work source event."""
+
+    source: Literal["connection_work"]
+
+
+class RuntimeStandInActivitySource(BaseModel):
+    """Attribution for an automated stand-in activity update."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source: Literal["stand_in_activity"]
+    task_id: Optional[str] = Field(
+        default=None,
+        alias="taskId",
+        exclude_if=lambda value: value is None,
+    )
 
 
 class NormalizedRuntimeMessage(BaseModel):
@@ -237,13 +263,23 @@ class NormalizedRuntimeMessage(BaseModel):
         default=None, alias="clientUserMessageId"
     )
     runtime_guidance: Optional[bool] = Field(default=None, alias="runtimeGuidance")
+    suppressed_user_message: Optional[bool] = Field(
+        default=None,
+        alias="suppressedUserMessage",
+        exclude_if=lambda value: value is None,
+    )
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     role: Literal["user", "assistant", "system", "tool"]
     content: str = ""
     subtask_id: Optional[str | int] = Field(default=None, alias="subtaskId")
     status: Optional[str] = None
     created_at: Optional[str | int] = Field(default=None, alias="createdAt")
-    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
+    source: Optional[
+        RuntimeMessageSource
+        | RuntimeConnectionEventSource
+        | RuntimeConnectionWorkSource
+        | RuntimeStandInActivitySource
+    ] = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     file_changes: Optional[dict[str, Any]] = Field(default=None, alias="fileChanges")
@@ -479,6 +515,8 @@ class ArchivedConversationItem(BaseModel):
     )
     thread_id: Optional[str] = Field(default=None, alias="threadId")
     title: str
+    model_name: Optional[str] = Field(default=None, alias="modelName")
+    model_provider: Optional[str] = Field(default=None, alias="modelProvider")
     project_id: Optional[int] = Field(default=None, alias="projectId")
     project_key: Optional[str] = Field(default=None, alias="projectKey")
     project_name: Optional[str] = Field(default=None, alias="projectName")
@@ -577,6 +615,9 @@ class RuntimeTranscriptResponse(BaseModel):
     )
     running: Optional[bool] = None
     origin: Optional[dict[str, Any]] = None
+    personal_runtime_control: bool = Field(
+        default=False, alias="personalRuntimeControl", exclude=True
+    )
     accepted_client_user_message_ids: Optional[list[str]] = Field(
         default=None,
         alias="acceptedClientUserMessageIds",
@@ -652,6 +693,15 @@ class RuntimeIMQuestionAnswer(BaseModel):
     question_id: str = Field(..., alias="questionId", min_length=1)
 
 
+class RuntimeGuidanceCorrection(BaseModel):
+    """Display update for an existing guidance message in the continued task."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    client_guidance_id: str = Field(..., alias="clientGuidanceId", pattern=r"\S")
+    content: str
+
+
 class RuntimeSendRequest(BaseModel):
     """Request to continue a native runtime task."""
 
@@ -669,6 +719,9 @@ class RuntimeSendRequest(BaseModel):
     client_user_message_id: Optional[str] = Field(
         default=None,
         alias="clientUserMessageId",
+    )
+    guidance_correction: Optional[RuntimeGuidanceCorrection] = Field(
+        default=None, alias="guidanceCorrection"
     )
     attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
     model_selection: Optional[RuntimeModelSelection] = Field(
@@ -701,6 +754,8 @@ class RuntimeSendResponse(BaseModel):
     queue_position: Optional[int] = Field(default=None, alias="queuePosition")
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     guidance_id: Optional[str] = Field(default=None, alias="guidanceId")
+    sequence_queued: Optional[bool] = Field(default=None, alias="sequenceQueued")
+    sequence_revision: Optional[int] = Field(default=None, alias="sequenceRevision")
     code: Optional[str] = None
     error: Optional[str] = None
 
@@ -943,6 +998,33 @@ class RuntimeTaskQueueReorderResponse(RuntimeTaskCancelResponse):
     ordered_task_ids: list[str] = Field(default_factory=list, alias="orderedTaskIds")
 
 
+class RuntimeProjectSpaceBinding(BaseModel):
+    """Backend project space that owns one runtime creation binding."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    space_id: str = Field(min_length=1)
+    item_id: Optional[str] = Field(default=None, min_length=1)
+    store: Literal["backend"] = "backend"
+
+
+class RuntimeMessageSequenceStep(BaseModel):
+    """One pending message in a device-owned conversation."""
+
+    id: str = Field(min_length=1, max_length=256)
+    mode: Literal["normal", "plan", "goal"]
+    content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
+
+
+class RuntimeMessageSequenceBatch(BaseModel):
+    """A single idempotent submission containing ordered messages."""
+
+    id: str = Field(min_length=1, max_length=256)
+    steps: list[RuntimeMessageSequenceStep] = Field(min_length=1)
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1034,6 +1116,10 @@ class RuntimeTaskCreateRequest(BaseModel):
         default=None,
         alias="initialGoal",
     )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
+    )
     initial_supervisor: Optional[RuntimeSupervisorCreateInput] = Field(
         default=None,
         alias="initialSupervisor",
@@ -1054,6 +1140,10 @@ class RuntimeTaskCreateRequest(BaseModel):
         default=None,
         alias="cloudProjectId",
         min_length=1,
+    )
+    project_space: Optional[RuntimeProjectSpaceBinding] = Field(
+        default=None,
+        alias="projectSpace",
     )
     origin: Optional[dict[str, Any]] = None
     additional_context: Optional[dict[str, dict[str, Any]]] = Field(
@@ -1163,6 +1253,10 @@ class RuntimeTaskCreatePayload(BaseModel):
     initial_supervisor: Optional[dict[str, Any]] = Field(
         default=None,
         alias="initialSupervisor",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     ephemeral: Optional[bool] = None
     side_source: Optional[RuntimeTaskAddress] = Field(

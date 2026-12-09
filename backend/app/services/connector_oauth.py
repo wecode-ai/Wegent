@@ -5,17 +5,21 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 import logging
+import re
 import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import HTTPException, status
 from jose import JWTError, jwt
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -37,6 +41,7 @@ from app.services.connector_apps import (
     create_connector_http_client,
 )
 from app.services.connector_connections import (
+    ConnectorAuthorizationSuperseded,
     ConnectorConnection,
     connector_connection_service,
 )
@@ -48,9 +53,13 @@ GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 GITHUB_USER_URL = "https://api.github.com/user"
 GITHUB_REVOKE_URL = "https://api.github.com/applications/{client_id}/token"
 SESSION_KEY_PREFIX = "connector_oauth_session:"
+EXTERNAL_LINK_KEY_CONTEXT = b"wegent:external-connector-authorization:v1"
+EXTERNAL_LINK_AUDIENCE = "wegent-external-connector-authorization"
 POLL_INTERVAL_SECONDS = 2
 DISCOVERY_TIMEOUT_SECONDS = 15
 logger = logging.getLogger(__name__)
+
+ConnectorOAuthOutcome = Literal["success", "wework_desktop_success", "declined"]
 
 REJECTED_REFRESH_ERRORS = {"invalid_grant", "bad_refresh_token"}
 
@@ -59,11 +68,36 @@ class _RejectedRefresh(ValueError):
     """The provider explicitly rejected the stored refresh grant."""
 
 
-def _refresh_is_rejected(payload: object) -> bool:
-    return (
-        isinstance(payload, dict)
-        and isinstance(payload.get("error"), str)
-        and payload.get("error") in REJECTED_REFRESH_ERRORS
+def _refresh_rejection_code(payload: object) -> str | None:
+    code = payload.get("error") if isinstance(payload, dict) else None
+    return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
+
+
+def _report_refresh_response_failure(
+    slug: str, response: httpx.Response, code: str | None
+) -> None:
+    upstream_request_id = next(
+        (
+            value
+            for name in ("x-acs-request-id", "x-request-id")
+            if (value := response.headers.get(name))
+            and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", value)
+        ),
+        None,
+    )
+    logger.warning(
+        "%s "
+        "connector=%s upstream_http_status=%d oauth_error_code=%s "
+        "upstream_request_id=%s trigger=automatic",
+        (
+            "connector token endpoint rejected the refresh token"
+            if code is not None
+            else "connector token endpoint did not return a usable grant"
+        ),
+        slug,
+        response.status_code,
+        code,
+        upstream_request_id,
     )
 
 
@@ -73,6 +107,37 @@ def _session_key(session_id: str) -> str:
 
 def _state_secret() -> str:
     return settings.CONNECTOR_OAUTH_STATE_SECRET or settings.OIDC_STATE_SECRET_KEY
+
+
+def _validate_external_authorization_ticket(
+    ticket: str, *, app: ConnectorApp, user_id: int
+) -> None:
+    key = hmac.digest(settings.SECRET_KEY.encode(), EXTERNAL_LINK_KEY_CONTEXT, "sha256")
+    try:
+        claims = jwt.decode(
+            ticket,
+            key,
+            algorithms=["HS256"],
+            audience=EXTERNAL_LINK_AUDIENCE,
+            options={"require_aud": True, "require_exp": True},
+        )
+        if int(claims["exp"]) <= int(time.time()):
+            raise JWTError("Authorization ticket expired")
+    except JWTError as exc:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Connector authorization link is invalid or expired",
+        ) from exc
+    if claims.get("user_id") != user_id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Connector authorization link belongs to another user",
+        )
+    if claims.get("app_id") != app.id or claims.get("slug") != app.slug:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Connector authorization link does not match this app",
+        )
 
 
 def _require_github_config() -> None:
@@ -104,6 +169,8 @@ class ConnectorOAuthService:
         *,
         slug: str,
         user_id: int,
+        authorization_ticket: str | None = None,
+        wework_desktop: bool = False,
     ) -> ConnectorOAuthSessionCreateResponse:
         app = ConnectorAppService.get_app_by_slug(db, slug)
         if not app:
@@ -113,9 +180,33 @@ class ConnectorOAuthService:
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Connector app does not use OAuth",
             )
+        external_disconnect_id = None
+        if authorization_ticket is not None:
+            _validate_external_authorization_ticket(
+                authorization_ticket, app=app, user_id=user_id
+            )
+            connection = connector_connection_service.get(
+                db, slug=slug, user_id=user_id, include_inactive=True
+            )
+            if (
+                connection
+                and connection.row.is_active
+                and connector_connection_service.is_usable(connection)
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    {"error_code": "CONNECTOR_ALREADY_AUTHORIZED"},
+                )
+            external_disconnect_id = (
+                connection.oauth_disconnect_id if connection else ""
+            )
         if slug != "github":
             return await ConnectorOAuthService._create_dynamic_session(
-                db, app=app, user_id=user_id
+                db,
+                app=app,
+                user_id=user_id,
+                external_disconnect_id=external_disconnect_id,
+                wework_desktop=wework_desktop,
             )
         _require_github_config()
         now = int(time.time())
@@ -146,6 +237,9 @@ class ConnectorOAuthService:
             "nonce": nonce,
             "code_verifier": verifier,
             "oauth": "github",
+            "wework_desktop": wework_desktop,
+            "external": external_disconnect_id is not None,
+            "oauth_disconnect_id": external_disconnect_id,
             "expires_at": now + ttl,
         }
         if not await cache_manager.set(
@@ -180,6 +274,8 @@ class ConnectorOAuthService:
         *,
         app: ConnectorApp,
         user_id: int,
+        external_disconnect_id: str | None = None,
+        wework_desktop: bool = False,
     ) -> ConnectorOAuthSessionCreateResponse:
         metadata = await discover_connector_oauth(app.mcp_url)
         client = await ConnectorOAuthService._dynamic_client(db, app, metadata)
@@ -211,6 +307,9 @@ class ConnectorOAuthService:
             "nonce": nonce,
             "code_verifier": verifier,
             "oauth": "dynamic",
+            "wework_desktop": wework_desktop,
+            "external": external_disconnect_id is not None,
+            "oauth_disconnect_id": external_disconnect_id,
             "resource": app.mcp_url,
             "authorization_endpoint": metadata["authorization_endpoint"],
             "token_endpoint": metadata["token_endpoint"],
@@ -290,7 +389,7 @@ class ConnectorOAuthService:
         code: str | None,
         state_token: str,
         provider_error: str | None = None,
-    ) -> str:
+    ) -> ConnectorOAuthOutcome:
         claims = ConnectorOAuthService._decode_state(state_token)
         session_id = str(claims["session_id"])
         session = await ConnectorOAuthService._read_session(session_id)
@@ -316,7 +415,7 @@ class ConnectorOAuthService:
         if provider_error:
             session.update({"status": "declined", "error": provider_error})
             await ConnectorOAuthService._write_session(session_id, session)
-            return "Connector authorization was declined. You can close this window."
+            return "declined"
         try:
             if str(session.get("oauth")) == "dynamic":
                 token_payload = await ConnectorOAuthService._exchange_dynamic_code(
@@ -345,7 +444,7 @@ class ConnectorOAuthService:
                 else None
             )
             ConnectorOAuthService._lock_callback_app(db, session)
-            connector_connection_service.save_oauth_connection(
+            saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=str(session["slug"]),
                 user_id=int(session["user_id"]),
@@ -355,9 +454,20 @@ class ConnectorOAuthService:
                 granted_scopes=scopes,
                 external_account_name=account_name,
                 expires_at=expires_at,
+                expected_oauth_disconnect_id=(
+                    session.get("oauth_disconnect_id", "")
+                    if session.get("external") is True
+                    else None
+                ),
             )
-            if str(session.get("oauth")) == "dynamic":
+            if saved is not None and str(session.get("oauth")) == "dynamic":
                 await ConnectorOAuthService._cache_authorized_tools(db, session)
+        except ConnectorAuthorizationSuperseded as exc:
+            db.rollback()
+            message = "Connector was disconnected during authorization"
+            session.update({"status": "failed", "error": message})
+            await ConnectorOAuthService._write_session(session_id, session)
+            raise HTTPException(status.HTTP_409_CONFLICT, message) from exc
         except HTTPException:
             db.rollback()
             session.update(
@@ -381,7 +491,9 @@ class ConnectorOAuthService:
         session.update({"status": "success", "completed_at": int(time.time())})
         session.pop("code_verifier", None)
         await ConnectorOAuthService._write_session(session_id, session)
-        return "Connector is connected. You can close this window."
+        if session.get("wework_desktop") is True:
+            return "wework_desktop_success"
+        return "success"
 
     @staticmethod
     def _lock_callback_app(db: Session, session: dict) -> None:
@@ -507,13 +619,20 @@ class ConnectorOAuthService:
                     data=data,
                 )
                 response.raise_for_status()
-                payload = response.json()
-            if _refresh_is_rejected(payload):
+                try:
+                    payload = response.json()
+                except ValueError:
+                    _report_refresh_response_failure(connection.slug, response, None)
+                    raise
+            if code := _refresh_rejection_code(payload):
+                _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector returned an invalid token payload")
             access_token = str(payload.get("access_token") or "")
             if not access_token or payload.get("error"):
+                _report_refresh_response_failure(connection.slug, response, None)
                 raise ValueError("Connector token refresh failed")
             scope_value = str(payload.get("scope") or "")
             scopes = (
@@ -548,19 +667,18 @@ class ConnectorOAuthService:
         except httpx.HTTPStatusError as error:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
-            try:
-                rejected = (
-                    error.response.status_code < 500
-                    and error.response.status_code != 429
-                    and _refresh_is_rejected(error.response.json())
-                )
-            except ValueError:
-                rejected = False
+            code = None
+            if error.response.status_code < 500 and error.response.status_code != 429:
+                try:
+                    code = _refresh_rejection_code(error.response.json())
+                except ValueError:
+                    pass
+            _report_refresh_response_failure(connection.slug, error.response, code)
             return ConnectorOAuthService._record_refresh_failure(
                 db,
                 connection,
                 grant=grant,
-                clear_refresh_token=rejected,
+                clear_refresh_token=code is not None,
             )
         except _RejectedRefresh:
             return ConnectorOAuthService._record_refresh_failure(
@@ -571,8 +689,14 @@ class ConnectorOAuthService:
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
-        except httpx.HTTPError:
+        except httpx.HTTPError as error:
             # Transport failures are transient; keep the refresh token for a retry.
+            logger.warning(
+                "connector token endpoint request failed "
+                "connector=%s failure=%s trigger=automatic",
+                connection.slug,
+                type(error).__name__,
+            )
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
@@ -591,12 +715,26 @@ class ConnectorOAuthService:
         use the credentials another request just committed; the refresh that
         actually failed returns ``None`` and lets the caller ask for consent.
         """
-        recorded = connector_connection_service.reject_refresh_if_current(
-            db,
-            connection=connection,
-            expected_refresh_token_encrypted=grant,
-            clear_refresh_token=clear_refresh_token,
-        )
+        try:
+            recorded = connector_connection_service.reject_refresh_if_current(
+                db,
+                connection=connection,
+                expected_refresh_token_encrypted=grant,
+                clear_refresh_token=clear_refresh_token,
+            )
+        except SQLAlchemyError:
+            if clear_refresh_token:
+                logger.error(
+                    "could not clear rejected connector refresh token connector=%s",
+                    connection.slug,
+                )
+            raise
+        if clear_refresh_token:
+            logger.info(
+                "rejected connector refresh token cleanup completed connector=%s cleared=%s",
+                connection.slug,
+                recorded is not None,
+            )
         if recorded is not None:
             return None
         return connector_connection_service.get(

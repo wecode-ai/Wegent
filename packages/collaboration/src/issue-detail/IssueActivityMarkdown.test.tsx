@@ -80,6 +80,19 @@ it("uses the desktop code, table, heading and numbered-list renderers in Web act
       .click(),
   );
   expect(copyText).toHaveBeenCalledExactlyOnceWith(table);
+  copyText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
+  const copyCode = container.querySelector<HTMLButtonElement>(
+    '[data-testid="markdown-code-copy-button"]',
+  )!;
+  await act(async () => copyCode.click());
+  expect(
+    container.querySelector('[data-testid="markdown-code-copy-failure-icon"]'),
+  ).not.toBeNull();
+  await act(async () => copyCode.click());
+  expect(
+    container.querySelector('[data-testid="markdown-code-copy-success-icon"]'),
+  ).not.toBeNull();
+  expect(copyText).toHaveBeenLastCalledWith("const value = 1");
 });
 
 it("loads authenticated Web images with the attachment service and releases replaced previews", async () => {

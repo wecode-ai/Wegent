@@ -21,7 +21,7 @@ import {
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { SmartAppRemoveLocalDialog } from './SmartAppRemoveLocalDialog'
 import { SmartAppsSectionNav } from '@/components/smart-apps/SmartAppsSectionNav'
-import { ApplicationContextToolbar } from '@/components/sites/ApplicationContextToolbar'
+import { ApplicationContextToolbar } from './ApplicationContextToolbar'
 import { Button } from '@/components/ui/button'
 import { HarnessAppInstallDialog } from '@/features/harness-apps/HarnessAppInstallDialog'
 import { SmartAppDevelopmentDialog } from '@/features/harness-apps/SmartAppDevelopmentDialog'
@@ -474,7 +474,10 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                     : runtimeStateLabel(installation)
                   : !localReady
                     ? localError
-                      ? t('workbench.smart_apps_load_failed', '智能工作台加载失败。')
+                      ? t(
+                          'workbench.smart_apps_load_failed',
+                          '无法加载智能工作台，请检查连接后重试。'
+                        )
                       : t('workbench.smart_apps_loading', '正在加载')
                     : t('workbench.smart_apps_not_installed', '未安装')
                 return (
@@ -697,7 +700,10 @@ export function SmartAppsMarketplaceView(model: ReturnType<typeof useSmartAppsMa
                         : runtimeStateLabel(state.installation)
                       : !localReady
                         ? localError
-                          ? t('workbench.smart_apps_load_failed', '智能工作台加载失败。')
+                          ? t(
+                              'workbench.smart_apps_load_failed',
+                              '无法加载智能工作台，请检查连接后重试。'
+                            )
                           : t('workbench.smart_apps_loading', '正在加载')
                         : t('workbench.smart_apps_not_installed', '未安装')
                   }

@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{item_type, string_field};
+use super::{item_type, raw_string_field_ref, string_field};
 use crate::agents::runtime_capabilities::workspace_root;
 use crate::logging::log_executor_event;
 use crate::path_compat::strip_windows_verbatim_prefix;
@@ -45,8 +45,13 @@ pub(super) fn insert_image_generation_render_payload(
         payload.insert("revisedPrompt".to_owned(), Value::String(prompt));
     }
 
-    let saved_path = string_field(item, "savedPath").or_else(|| string_field(item, "saved_path"));
-    if let Some(saved_path) = saved_path.as_deref() {
+    let saved_path = raw_string_field_ref(item, "savedPath")
+        .filter(|path| !path.trim().is_empty())
+        .or_else(|| {
+            raw_string_field_ref(item, "saved_path").filter(|path| !path.trim().is_empty())
+        });
+    if let Some(saved_path) = saved_path {
+        payload.insert("savedPath".to_owned(), Value::String(saved_path.to_owned()));
         match materialize_generated_image(saved_path, context.workspace_path) {
             Ok(artifact) => {
                 payload.insert("mimeType".to_owned(), Value::String(artifact.mime_type));

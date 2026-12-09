@@ -57,6 +57,10 @@ pub async fn begin_execution() -> RwLockReadGuard<'static, ()> {
     ACTIVATION.begin_execution().await
 }
 
+pub fn try_begin_execution() -> Option<RwLockReadGuard<'static, ()>> {
+    ACTIVATION.lock.try_read().ok()
+}
+
 pub async fn activate() -> RwLockWriteGuard<'static, ()> {
     ACTIVATION.activate().await
 }

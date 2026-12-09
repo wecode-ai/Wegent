@@ -2,7 +2,9 @@
 use super::stand_in::settings_error;
 use super::*;
 use crate::task_runtime::personal_stand_in::{
-    project_role, role_project_matches, role_receives_participating_issues, stand_in_identities,
+    collaboration_scope_tags, project_role, role_project_matches,
+    role_receives_participating_issues, stand_in_identities, IssueIntakeTrigger,
+    VerifiedPersonalSettings,
 };
 
 pub(super) fn issue_role_config(
@@ -11,26 +13,288 @@ pub(super) fn issue_role_config(
     project: &str,
     kind: &str,
     participant: bool,
+    trigger: Option<IssueIntakeTrigger>,
 ) -> Option<Value> {
-    let project_matches = role_project_matches(role, project, kind);
+    let allows = |scope| trigger.is_none_or(|trigger| trigger.matches(role, scope));
+    let project_matches = role_project_matches(role, project, kind) && allows("projectTrigger");
     let participation = participant
         && role_receives_participating_issues(role)
+        && allows("participatingTrigger")
         && role["participatingIssuesEnabledAfter"].is_string();
     if !project_matches && !participation {
         return None;
     }
     let mut config = project_role(role, user, project, kind);
-    if participation
-        && (!project_matches
-            || config["enabledAfter"].as_str().is_none()
-            || role["participatingIssuesEnabledAfter"].as_str() < config["enabledAfter"].as_str())
+    let boundary = |scope: &str, base: &'_ Value| {
+        let added =
+            trigger.and_then(|event| role["issueTriggerBoundaries"][scope][event.key()].as_str());
+        base.as_str()
+            .into_iter()
+            .chain(added)
+            .max()
+            .map(str::to_owned)
+    };
+    let project_since = project_matches
+        .then(|| boundary("projectTrigger", &config["enabledAfter"]))
+        .flatten();
+    let participation_since = participation
+        .then(|| {
+            boundary(
+                "participatingTrigger",
+                &role["participatingIssuesEnabledAfter"],
+            )
+        })
+        .flatten();
+    if role["collaboration"]["tagFilters"].is_object()
+        || role["collaboration"]["projectTagFilters"].is_array()
     {
-        config["enabledAfter"] = role["participatingIssuesEnabledAfter"].clone();
+        let scopes = [
+            (project_matches, &config["tags"], &project_since),
+            (
+                participation,
+                collaboration_scope_tags(role, "participating"),
+                &participation_since,
+            ),
+        ]
+        .into_iter()
+        .filter(|(matched, _, _)| *matched)
+        .map(|(_, tags, enabled_after)| json!({"tags": tags, "enabledAfter": enabled_after}))
+        .collect::<Vec<_>>();
+        config["issueScopeTags"] = json!(scopes);
+    }
+    if let Some(since) = project_since.into_iter().chain(participation_since).min() {
+        config["enabledAfter"] = json!(since);
     }
     Some(config)
 }
 
+pub(super) fn role_has_automatic_collaboration(role: &Value) -> bool {
+    role["collaboration"]["policy"]["automatic"] != false
+        || role["collaboration"]["projectPolicies"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["policy"]["automatic"] != false))
+}
+
+pub(super) fn cloud_account_role<'a>(account: &'a Value, id: &str) -> Option<&'a Value> {
+    account["definitions"]
+        .as_array()?
+        .iter()
+        .find(|definition| definition["roleId"] == id)
+}
+
+pub(super) fn cloud_account_primary_device(account: &Value) -> Option<&str> {
+    cloud_account_role(account, "@primary")?["bot"]["spec"]["execution_policy"]["environment_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|device| !device.is_empty())
+}
+
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn cloud_assistant_account(&self) -> Result<Option<Value>, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        Self::cloud_assistant_account_on(&connection, true).await
+    }
+
+    pub(super) async fn cloud_assistant_account_on(
+        connection: &ConnectionConfig,
+        allow_unsupported: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let Some(body) = Self::request_cloud_assistant_account(
+            connection,
+            "/v1/personal-assistant",
+            allow_unsupported,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        match body.get("assistant") {
+            Some(Value::Null) => Ok(None),
+            Some(assistant) if assistant.is_object() => Ok(Some(assistant.clone())),
+            _ => Err(AppIpcError::new(
+                "cloud_response_invalid",
+                "Personal assistant account is missing from the response",
+            )),
+        }
+    }
+
+    pub(super) async fn request_cloud_assistant_account(
+        connection: &ConnectionConfig,
+        path: &str,
+        legacy_account_response: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let response =
+            Self::runtime_request_on(connection, reqwest::Method::GET, path, None).await?;
+        if legacy_account_response && matches!(response.status().as_u16(), 404 | 405) {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            let status = response.status();
+            return Err(AppIpcError::new(
+                if !legacy_account_response
+                    && (status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT)
+                {
+                    "cloud_unavailable"
+                } else {
+                    "cloud_request_failed"
+                },
+                format!("Personal assistant account lookup returned {status}"),
+            ));
+        }
+        response
+            .json()
+            .await
+            .map(Some)
+            .map_err(|error| AppIpcError::new("cloud_response_invalid", error.to_string()))
+    }
+
+    pub(super) fn cloud_account_has_stop_intent_here(&self, account: &Value) -> bool {
+        account["stopIntents"].as_array().is_some_and(|intents| {
+            intents.iter().any(|intent| {
+                intent["deviceId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|device| !device.is_empty())
+                    .is_some_and(|device| self.stand_in_device_runs_here(device))
+            })
+        })
+    }
+
+    pub(super) fn cloud_account_authorizes_role(&self, account: &Value, role: &Value) -> bool {
+        let role_id = role["id"].as_str().unwrap_or_default();
+        self.cloud_account_authorizes_definition(
+            account,
+            role_id,
+            cloud_account_role(account, role_id),
+            cloud_account_primary_device(account),
+        )
+    }
+
+    fn cloud_account_authorizes_definition(
+        &self,
+        account: &Value,
+        role_id: &str,
+        definition: Option<&Value>,
+        primary_device: Option<&str>,
+    ) -> bool {
+        if self.cloud_account_has_stop_intent_here(account) {
+            return false;
+        }
+        if role_id != "@primary"
+            && account["retiredRoleIds"]
+                .as_array()
+                .is_some_and(|retired| retired.iter().any(|id| id == role_id))
+        {
+            return false;
+        }
+        if definition.is_some_and(|definition| definition["stopped"] == true) {
+            return false;
+        }
+        if role_id == "@primary" {
+            return primary_device.is_none_or(|device| self.stand_in_device_runs_here(device));
+        }
+        let Some(definition) = definition else {
+            // Non-retired secondary roles absent from cloud definitions are device-owned;
+            // their local executionDeviceId governs placement.
+            return true;
+        };
+        let configured_device = definition["bot"]["spec"]["execution_policy"]["environment_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|device| !device.is_empty())
+            .or(primary_device);
+        configured_device.is_none_or(|device| self.stand_in_device_runs_here(device))
+    }
+
+    pub(super) fn has_local_cloud_stand_in_issue_task(
+        &self,
+        user: Option<i64>,
+        role_id: &str,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
+        !role_id.is_empty()
+            && self.store.any_unarchived_task(|task| {
+                let origin = &task.runtime_handle["origin"];
+                origin["initiatedBy"] == "stand_in"
+                    && origin["type"] == "issue_dispatch"
+                    && origin["projectStore"] == "cloud"
+                    && origin["standInId"] == role_id
+                    && user.is_none_or(|id| origin["userId"] == id)
+                    && issue.is_none_or(|(project, item)| {
+                        origin["cloudProjectId"] == project && origin["loopItemId"] == item
+                    })
+            })
+    }
+
+    pub(super) fn cloud_account_allows_existing_issue_continuation(
+        &self,
+        account: &Value,
+        user: i64,
+        role: &Value,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
+        let role_id = role["id"].as_str().unwrap_or_default();
+        self.cloud_account_allows_existing_definition_continuation(
+            account,
+            user,
+            role_id,
+            cloud_account_role(account, role_id),
+            issue,
+        )
+    }
+
+    fn cloud_account_allows_existing_definition_continuation(
+        &self,
+        account: &Value,
+        user: i64,
+        role_id: &str,
+        definition: Option<&Value>,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
+        if self.cloud_account_has_stop_intent_here(account) {
+            return false;
+        }
+        if role_id.is_empty()
+            || role_id == "@primary"
+            || definition.is_some_and(|role| role["stopped"] == true)
+        {
+            return false;
+        }
+        let retired = account["retiredRoleIds"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == role_id));
+        !retired && self.has_local_cloud_stand_in_issue_task(Some(user), role_id, issue)
+    }
+
+    pub(super) fn cloud_account_has_any_role_here(&self, account: &Value) -> bool {
+        if self.cloud_account_has_stop_intent_here(account) {
+            return false;
+        }
+        let primary_device = cloud_account_primary_device(account);
+        let retired = account["retiredRoleIds"].as_array();
+        account["definitions"]
+            .as_array()
+            .is_some_and(|definitions| {
+                definitions.iter().any(|definition| {
+                    if definition["stopped"] == true {
+                        return false;
+                    }
+                    let role_id = definition["roleId"].as_str().unwrap_or_default();
+                    if role_id != "@primary"
+                        && retired.is_some_and(|rows| rows.iter().any(|id| id == role_id))
+                    {
+                        return false;
+                    }
+                    let device = definition["bot"]["spec"]["execution_policy"]["environment_id"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .or(primary_device);
+                    device.is_none_or(|id| self.stand_in_device_runs_here(id))
+                })
+            })
+    }
+
     pub(super) async fn issue_intake_roles(
         &self,
         roles: &[Value],
@@ -38,15 +302,18 @@ impl RuntimeWorkRpcHandler {
         project: &str,
         kind: &str,
         issue_id: &str,
+        trigger: Option<IssueIntakeTrigger>,
     ) -> Result<Vec<Value>, AppIpcError> {
-        let participant = if roles.iter().any(role_receives_participating_issues) {
+        let participant = if roles.iter().any(|role| {
+            role_receives_participating_issues(role)
+                && trigger.is_none_or(|event| event.matches(role, "participatingTrigger"))
+        }) {
             if kind == "local" {
                 let store =
                     LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
                 store
-                    .participating_issue_ids(project, &[0, user])
+                    .is_participating_issue(project, issue_id, &[0, user])
                     .map_err(settings_error)?
-                    .contains(issue_id)
             } else {
                 self.verify_runtime_user(&json!({"userId":user})).await?;
                 let members = self
@@ -72,7 +339,7 @@ impl RuntimeWorkRpcHandler {
         };
         Ok(roles
             .iter()
-            .filter_map(|role| issue_role_config(role, user, project, kind, participant))
+            .filter_map(|role| issue_role_config(role, user, project, kind, participant, trigger))
             .collect())
     }
 
@@ -82,7 +349,36 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         project: &str,
         issue_id: &str,
+        trigger: IssueIntakeTrigger,
     ) -> Result<Vec<Value>, AppIpcError> {
+        let account = self.cloud_assistant_account().await?;
+        self.cloud_issue_intake_configs_with_account(
+            settings,
+            user,
+            project,
+            issue_id,
+            trigger,
+            account.as_ref(),
+        )
+        .await
+    }
+
+    pub(super) async fn cloud_issue_intake_configs_with_account(
+        &self,
+        settings: &[Value],
+        user: i64,
+        project: &str,
+        issue_id: &str,
+        trigger: IssueIntakeTrigger,
+        account: Option<&Value>,
+    ) -> Result<Vec<Value>, AppIpcError> {
+        let definitions = account
+            .and_then(|account| account["definitions"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|definition| Some((definition["roleId"].as_str()?, definition)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let primary_device = account.and_then(cloud_account_primary_device);
         let roles = settings
             .iter()
             .filter(|settings| {
@@ -91,29 +387,84 @@ impl RuntimeWorkRpcHandler {
                     && settings["lifecycle"]["status"].is_null()
             })
             .flat_map(stand_in_identities)
+            .filter(|role| {
+                account.is_none_or(|account| {
+                    let id = role["id"].as_str().unwrap_or_default();
+                    let definition = definitions.get(id).copied();
+                    self.cloud_account_authorizes_definition(
+                        account,
+                        id,
+                        definition,
+                        primary_device,
+                    ) || self.cloud_account_allows_existing_definition_continuation(
+                        account,
+                        user,
+                        id,
+                        definition,
+                        Some((project, issue_id)),
+                    )
+                })
+            })
+            .map(|mut role| {
+                if let Some(definition) = role["id"].as_str().and_then(|id| definitions.get(id)) {
+                    super::stand_in_conversations::apply_account_role_definition(
+                        &mut role, definition,
+                    );
+                }
+                role
+            })
             .collect::<Vec<_>>();
-        self.issue_intake_roles(&roles, user, project, "cloud", issue_id)
+        self.issue_intake_roles(&roles, user, project, "cloud", issue_id, Some(trigger))
             .await
     }
 
-    pub(super) async fn personal_stand_in_projects(&self) -> Result<Vec<Value>, AppIpcError> {
+    pub(super) async fn personal_stand_in_projects(
+        &self,
+        user_id: i64,
+        include_disabled: bool,
+    ) -> Result<Vec<Value>, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let personal = store
+        let personal: Vec<Value> = store
             .all_personal_stand_ins(&self.device_id)
-            .map_err(settings_error)?;
-        let local = store.list_projects().map_err(settings_error)?;
-        let cloud = if personal.iter().any(|settings| {
-            stand_in_identities(settings).iter().any(|role| {
-                role["collaboration"]["enabled"] == true
-                    && (role["collaboration"]["allProjects"] == true
-                        || role["collaboration"]["projects"]
-                            .as_array()
-                            .is_some_and(|projects| {
-                                projects.iter().any(|project| project["store"] == "cloud")
-                            }))
+            .map_err(settings_error)?
+            .into_iter()
+            .filter(|settings| {
+                settings["userId"] == user_id
+                    && settings["executionDeviceId"] == self.device_id
+                    && settings["lifecycle"]["status"].is_null()
             })
-        }) && self.backend_connection_snapshot()?.is_some()
-        {
+            .collect();
+        if personal.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cloud_connected = self.backend_connection_snapshot()?.is_some();
+        let cloud_account = if user_id > 0 && cloud_connected {
+            self.cloud_assistant_account().await?
+        } else {
+            None
+        };
+        let role_visible = |role: &Value| {
+            self.stand_in_role_runs_here(role)
+                && cloud_account
+                    .as_ref()
+                    .is_none_or(|account| self.cloud_account_authorizes_role(account, role))
+                && (include_disabled
+                    || (role["enabled"] == true && role_has_automatic_collaboration(role)))
+        };
+        let local = store.list_projects().map_err(settings_error)?;
+        let cloud = if cloud_connected
+            && personal.iter().any(|settings| {
+                stand_in_identities(settings).iter().any(|role| {
+                    role_visible(role)
+                        && role["collaboration"]["enabled"] == true
+                        && (role["collaboration"]["allProjects"] == true
+                            || role["collaboration"]["projects"].as_array().is_some_and(
+                                |projects| {
+                                    projects.iter().any(|project| project["store"] == "cloud")
+                                },
+                            ))
+                })
+            }) {
             match self
                 .runtime_http(reqwest::Method::GET, "/v1/cloud-projects", None)
                 .await
@@ -142,7 +493,10 @@ impl RuntimeWorkRpcHandler {
                 .map(|id| (id.to_owned(), "cloud".to_owned()))
         }));
         for settings in &personal {
-            for role in stand_in_identities(settings).iter() {
+            for role in stand_in_identities(settings)
+                .iter()
+                .filter(|role| role_visible(role))
+            {
                 for project in role["collaboration"]["projects"]
                     .as_array()
                     .into_iter()
@@ -159,11 +513,22 @@ impl RuntimeWorkRpcHandler {
         Ok(projects
             .into_iter()
             .flat_map(|(id, kind)| self.stand_in_project_configs(&personal, &id, &kind))
+            .filter(|row| {
+                self.stand_in_role_runs_here(row)
+                    && cloud_account
+                        .as_ref()
+                        .is_none_or(|account| self.cloud_account_authorizes_role(account, row))
+                    && (include_disabled
+                        || (row["enabled"] == true && row["handlingPolicy"]["automatic"] != false))
+            })
             .collect())
     }
 
     pub(super) fn local_stand_in_projects(&self) -> Result<Vec<Value>, AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let personal = store
             .all_personal_stand_ins(&self.device_id)
             .map_err(settings_error)?;
@@ -174,7 +539,10 @@ impl RuntimeWorkRpcHandler {
             .flat_map(|project| {
                 personal
                     .iter()
-                    .filter(|settings| settings["executionDeviceId"] == self.device_id)
+                    .filter(|settings| {
+                        settings["executionDeviceId"] == self.device_id
+                            && settings["lifecycle"]["status"].is_null()
+                    })
                     .flat_map(stand_in_identities)
                     .filter(|role| {
                         role_project_matches(role, &project.id, "local")
@@ -296,7 +664,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn copy_stand_in_share(&self, payload: Value) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share recipient must match the connected account",
@@ -307,7 +675,7 @@ impl RuntimeWorkRpcHandler {
             .filter(|id| *id > 0)
             .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
         let (kind, source) = assistant_share_ref(&payload)?;
-        let share = Self::assistant_share_request_on(
+        let share = Self::runtime_http_on(
             &connection,
             reqwest::Method::GET,
             &format!("/v1/assistant-shares/{owner}/{kind}/{source}/snapshot/copy"),
@@ -354,7 +722,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
-        if Self::connected_runtime_user(&connection).await? != user {
+        if self.connected_runtime_user(&connection).await? != user {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Share account must match the connected account",
@@ -417,7 +785,7 @@ impl RuntimeWorkRpcHandler {
                     .as_i64()
                     .filter(|id| *id > 0)
                     .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
-                Self::assistant_share_request_on(
+                Self::runtime_http_on(
                     &connection,
                     Method::PATCH,
                     &format!("/v1/assistant-shares/{owner}/{kind}/{source}"),
@@ -457,6 +825,11 @@ impl RuntimeWorkRpcHandler {
             .as_i64()
             .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let workspace_owner = self
+            .backend_connection_snapshot()?
+            .as_ref()
+            .and_then(|c| c.authenticated_user_id)
+            == Some(user);
         if save {
             if let Some(route) = payload.get("delegationRoute") {
                 if payload.get("transferRoleId").is_some() {
@@ -476,7 +849,30 @@ impl RuntimeWorkRpcHandler {
             let previous = store
                 .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
+            if let Some(role_id) = payload.get("deleteRoleId") {
+                let role_id = role_id
+                    .as_str()
+                    .filter(|id| !id.is_empty() && *id != "@primary")
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid role to delete"))?;
+                let version = payload["settings"]["version"].as_i64().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "Settings version is required")
+                })?;
+                let connection = self.backend_connection_snapshot()?;
+                return store
+                    .delete_personal_stand_in_role(
+                        user,
+                        &self.device_id,
+                        connection.as_ref().map(|entry| entry.backend_url.as_str()),
+                        role_id,
+                        version,
+                    )
+                    .map_err(settings_error);
+            }
             let mut settings = payload["settings"].clone();
+            if let Some(fields) = settings.as_object_mut() {
+                fields.remove("transferredTeamDefinition");
+                fields.remove("portableTeam");
+            }
             if let Some(transfer) = payload.get("transferRoleId") {
                 let invalid =
                     || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
@@ -496,28 +892,217 @@ impl RuntimeWorkRpcHandler {
                     .and_then(Value::as_object_mut)
                     .ok_or_else(invalid)?;
                 role.remove("taskPermissions");
+                if let Some(definition) = payload.get("portableTeam") {
+                    self.verify_local_stand_in_owner(user)?;
+                    role.remove("teamRef");
+                    settings["transferredTeamDefinition"] =
+                        json!({"roleId":id,"definition":definition});
+                }
+            }
+            let copy_team_role_id = payload
+                .get("copyTeamRoleId")
+                .map(|role| {
+                    role.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Invalid assistant Team copy")
+                    })
+                })
+                .transpose()?;
+            if copy_team_role_id.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+            }
+            let owned_team = payload.get("ownedTeam");
+            if owned_team.is_some() {
+                self.verify_local_stand_in_owner(user)?;
+                if user != 0 && !workspace_owner {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Connect the Team owner account to configure local grants",
+                    ));
+                }
+                if payload.get("transferRoleId").is_some() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Configure local grants after the Team transfer",
+                    ));
+                }
             }
             store
-                .validate_personal_stand_in_settings(user, &self.device_id, settings.clone())
+                .validate_personal_settings_for_device_owner(
+                    user,
+                    &self.device_id,
+                    settings.clone(),
+                    workspace_owner,
+                )
                 .map_err(settings_error)?;
             self.preflight_git_connections(&settings, &previous).await?;
             self.prepare_connection_boundaries(&mut settings, &previous)
                 .await?;
             let connection = self.backend_connection_snapshot()?;
             let saved = store
-                .save_personal_stand_in_for_backend(
+                .save_verified_personal_settings(
                     user,
                     &self.device_id,
                     connection.as_ref().map(|entry| entry.backend_url.as_str()),
                     settings,
+                    VerifiedPersonalSettings {
+                        workspace_owner,
+                        owned_team,
+                        copy_team_role_id,
+                        copy_team_prompt: payload["copyTeamPrompt"].as_bool(),
+                    },
                 )
                 .map_err(settings_error)?;
             Ok(saved)
         } else {
-            store
+            let mut settings = store
                 .read_personal_stand_in(user, &self.device_id)
-                .map_err(settings_error)
+                .map_err(settings_error)?;
+            if payload["checkTeamCopy"] == true {
+                settings["teamCopyVersion"] = json!(1);
+            }
+            settings["teamImportVersion"] = json!(1);
+            if let Some(role_id) = payload["exportTeamRoleId"].as_str() {
+                // A stopped installation-local identity can migrate to its connected account.
+                let stopped_local_source =
+                    user == 0 && settings["lifecycle"]["status"] == "stopped" && {
+                        let binding = self.stand_in_binding(json!({"operation": "get"}))?;
+                        binding["status"] == "stopped"
+                            && binding["target"]["userId"] == 0
+                            && binding["target"]["deviceId"].as_str()
+                                == Some(self.device_id.as_str())
+                    };
+                if !stopped_local_source {
+                    self.verify_local_stand_in_owner(user)?;
+                }
+                settings["portableTeam"] = store
+                    .portable_personal_team(user, &self.device_id, role_id)
+                    .map_err(settings_error)?;
+            }
+            if let Some(role_id) = payload["promptTeamRoleId"].as_str() {
+                self.verify_local_stand_in_owner(user)?;
+                let role = if role_id == "@primary" {
+                    settings.get("primary")
+                } else {
+                    settings["roles"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|role| role["id"] == role_id)
+                };
+                let reference = role
+                    .and_then(|role| role["teamRef"].as_str())
+                    .filter(|id| id.starts_with("LA-"))
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "Role no longer references a local Team")
+                    })?;
+                let team = store
+                    .personal_execution_team(user, reference)
+                    .map_err(settings_error)?;
+                settings["referencedTeamPrompt"] =
+                    json!(team["system_prompt"].as_str().unwrap_or_default());
+            }
+            if payload["includeTeams"] == true {
+                self.verify_local_stand_in_owner(user)?;
+                settings["bindableTeams"] = json!(store
+                    .bindable_personal_teams(user, workspace_owner)
+                    .map_err(settings_error)?);
+            }
+            Ok(settings)
         }
+    }
+
+    pub(super) async fn reconcile_temporary_connection_cleanups(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+    ) -> Result<(), AppIpcError> {
+        use crate::runtime_work::connection_host::{assistant_scope, call_scoped};
+        use crate::task_runtime::personal_stand_in::temporary_assistant_packages;
+        use tokio::time::{timeout_at, Instant};
+
+        let backend = self.temporary_cleanup_backend(user)?;
+        let pending = store
+            .pending_temporary_connection_cleanups(user, backend.as_deref())
+            .map_err(settings_error)?;
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let saved = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let retained = temporary_assistant_packages(&saved);
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        for row in pending {
+            if Instant::now() >= deadline || self.temporary_cleanup_backend(user)? != backend {
+                break;
+            }
+            let (Some(id), Some(role), Some(package), Some(provider)) = (
+                row["id"].as_str(),
+                row["roleId"].as_str(),
+                row["package"].as_str(),
+                row["providerId"].as_str(),
+            ) else {
+                continue;
+            };
+            let still_bound = retained
+                .get(&(role.to_owned(), package.to_owned()))
+                .is_some_and(|(_, device)| {
+                    device
+                        .as_str()
+                        .filter(|device| !device.is_empty())
+                        .is_none_or(|device| self.stand_in_device_runs_here(device))
+                });
+            let completed = if still_bound || !self.stand_in_role_runs_here(&row) {
+                true
+            } else {
+                let scope = assistant_scope(user, role);
+                let result = timeout_at(
+                    deadline,
+                    call_scoped("stopTemporary", Some(provider), Value::Null, Some(&scope)),
+                )
+                .await;
+                if self.temporary_cleanup_backend(user)? != backend {
+                    break;
+                }
+                match result {
+                    Ok(Ok(receipt)) => receipt["stopped"] == true,
+                    Ok(Err(error)) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", error.code)],
+                        );
+                        false
+                    }
+                    Err(_) => {
+                        log_executor_event(
+                            "Temporary assistant connection cleanup deferred",
+                            &[("code", "request_timeout".to_owned())],
+                        );
+                        false
+                    }
+                }
+            };
+            store
+                .record_temporary_connection_cleanup(id, completed)
+                .map_err(settings_error)?;
+        }
+        Ok(())
+    }
+
+    fn temporary_cleanup_backend(&self, user: i64) -> Result<Option<String>, AppIpcError> {
+        let connected = self.backend_connection_snapshot()?;
+        if connected
+            .as_ref()
+            .and_then(|entry| entry.authenticated_user_id)
+            .unwrap_or(0)
+            == user
+        {
+            return Ok(connected.map(|entry| entry.backend_url));
+        }
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Temporary connection cleanup account has changed",
+        ))
     }
 
     pub(super) async fn prepare_connection_boundaries(
@@ -577,6 +1162,39 @@ impl RuntimeWorkRpcHandler {
                 .into_iter()
                 .flatten()
             {
+                let provider = crate::task_runtime::personal_stand_in::source_provider(source);
+                if crate::runtime_work::connection_host::is_temporary_provider(provider) {
+                    let already_bound = before.is_some_and(|role| {
+                        crate::task_runtime::personal_stand_in::stand_in_collection_connection(
+                            role, source,
+                        )
+                        .is_some()
+                    });
+                    if !already_bound || !preserve && enabled {
+                        let user = previous["userId"].as_i64().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant owner is missing",
+                            )
+                        })?;
+                        let role = id.as_str().ok_or_else(|| {
+                            AppIpcError::new(
+                                "connection_scope_invalid",
+                                "Assistant identity is missing",
+                            )
+                        })?;
+                        let scope =
+                            crate::runtime_work::connection_host::assistant_scope(user, role);
+                        crate::runtime_work::connection_host::call_scoped(
+                            "validate",
+                            Some(provider),
+                            source.clone(),
+                            Some(&scope),
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
                 if crate::task_runtime::personal_stand_in::source_provider(source)
                     != crate::task_runtime::personal_stand_in::EMAIL_PROVIDER
                     && !(crate::task_runtime::personal_stand_in::source_provider(source)
@@ -635,17 +1253,20 @@ impl RuntimeWorkRpcHandler {
 pub(super) fn matching_personal_roles<'a>(configs: &'a [Value], issue: &Value) -> Vec<&'a Value> {
     configs
         .iter()
-        .filter(|role| {
-            role["tags"].as_array().map_or(true, Vec::is_empty)
-                || role["tags"].as_array().is_some_and(|tags| {
-                    tags.iter().any(|tag| {
-                        issue["tags"]
-                            .as_array()
-                            .is_some_and(|tags| tags.contains(tag))
-                    })
-                })
+        .filter(|role| match role["issueScopeTags"].as_array() {
+            Some(scopes) => scopes.iter().any(|scope| issue_tags_match(scope, issue)),
+            None => issue_tags_match(role, issue),
         })
         .collect()
+}
+
+pub(super) fn issue_tags_match(config: &Value, issue: &Value) -> bool {
+    config["tags"].as_array().is_none_or(|wanted| {
+        wanted.is_empty()
+            || issue["tags"]
+                .as_array()
+                .is_some_and(|actual| wanted.iter().any(|tag| actual.contains(tag)))
+    })
 }
 
 pub(super) fn automatic_assignment_roles<'a>(
@@ -657,7 +1278,16 @@ pub(super) fn automatic_assignment_roles<'a>(
         .filter(|role| dispatch_authorizes_role(role, issue))
         // One automatic assignment selects one role; explicit role dispatch is separate.
         .min_by_key(|role| {
-            if role["tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+            let tagged = |scope: &Value| {
+                scope["tags"]
+                    .as_array()
+                    .is_some_and(|tags| !tags.is_empty())
+                    && issue_tags_match(scope, issue)
+            };
+            if role["issueScopeTags"]
+                .as_array()
+                .map_or_else(|| tagged(role), |scopes| scopes.iter().any(tagged))
+            {
                 0
             } else {
                 1

@@ -40,6 +40,9 @@ async def resolve_continuation_address(
         raise HTTPException(502, "Runtime returned a different continuation identity")
     handle = dict(address.runtime_handle or {})
     handle.update(runtime=history.runtime, origin=history.origin)
+    handle.pop("personalRuntimeControl", None)
+    if history.personal_runtime_control:
+        handle["personalRuntimeControl"] = True
     origin = history.origin or {}
     handle["cloudProjectId"] = origin.get("cloudProjectId") or origin.get(
         "cloud_project_id"

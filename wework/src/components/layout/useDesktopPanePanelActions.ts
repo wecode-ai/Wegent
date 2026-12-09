@@ -1,4 +1,5 @@
 import { useDialogRequests } from '@/components/common/useDialogRequests'
+import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useDesktopPaneBrowserActions } from './useDesktopPaneBrowserActions'
@@ -97,6 +98,8 @@ interface Input {
   setEnvironmentInfoOpen: (open: boolean) => void
   effectiveRightPanelTabs: RightWorkspacePanelTab[]
   workspacePanelTarget: WorkspaceTarget | null
+  workspacePanelPrefersLocalTerminal: boolean
+  bottomPanelOpen: boolean
   bottomPanelWorkspaceKey: string
   rememberActiveBottomPanelContext: () => void
   paneMessages: WorkbenchMessage[]
@@ -157,6 +160,8 @@ export function useDesktopPanePanelActions({
   setEnvironmentInfoOpen,
   effectiveRightPanelTabs,
   workspacePanelTarget,
+  workspacePanelPrefersLocalTerminal,
+  bottomPanelOpen,
   bottomPanelWorkspaceKey,
   rememberActiveBottomPanelContext,
   paneMessages,
@@ -166,6 +171,10 @@ export function useDesktopPanePanelActions({
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
+  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const terminalDeviceId = workspacePanelPrefersLocalTerminal
+    ? null
+    : workspacePanelTarget?.deviceId
   const openRightPanelTab = useCallback(
     (tab: RightWorkspacePanelTab) => {
       setRightPanelOpen(true)
@@ -175,8 +184,13 @@ export function useDesktopPanePanelActions({
     [setRightPanelOpen, setRightPanelTabs, setRightPanelView]
   )
   const backgroundTerminals = useMemo(
-    () => conversationTerminals(paneMessages, currentRuntimeTask?.taskId ?? paneKey),
-    [paneMessages, currentRuntimeTask?.taskId, paneKey]
+    () =>
+      conversationTerminals(
+        paneMessages,
+        currentRuntimeTask?.taskId ?? paneKey,
+        effectiveRightPanelTabs
+      ),
+    [paneMessages, currentRuntimeTask?.taskId, paneKey, effectiveRightPanelTabs]
   )
   const runningBackgroundTerminals = backgroundTerminals.filter(terminal => terminal.background)
   const openBackgroundTerminal = useCallback(
@@ -417,7 +431,15 @@ export function useDesktopPanePanelActions({
     ) {
       return
     }
-    track('workspace_panel_removed', { panel: rightPanelTabType(tab) })
+    track('workspace_panel_removed', {
+      panel: rightPanelTabType(tab),
+      source: 'close_action',
+      ...(tab === 'files'
+        ? { file_view: 'tree' as const }
+        : isWorkspaceFileTab(tab)
+          ? { file_view: 'document' as const }
+          : {}),
+    })
     if (tab.startsWith('chat:')) {
       temporaryChatInitialInputsRef.current.delete(tab as RightWorkspaceChatTab)
       setTemporaryChatAddresses(current => {
@@ -499,7 +521,8 @@ export function useDesktopPanePanelActions({
   }, [openBrowserTab])
   const selectTerminalView = useCallback(() => {
     openRightPanelTab(allocateTerminalTab())
-  }, [allocateTerminalTab, openRightPanelTab])
+    remindOnUse?.(terminalDeviceId)
+  }, [allocateTerminalTab, openRightPanelTab, remindOnUse, terminalDeviceId])
   const selectChatView = useCallback(() => {
     openTemporaryChatTab()
   }, [openTemporaryChatTab])
@@ -530,15 +553,13 @@ export function useDesktopPanePanelActions({
     setRightPanelExpanded(expanded => !expanded)
   }
   const toggleBottomPanel = () => {
+    if (!bottomPanelOpen) remindOnUse?.(terminalDeviceId)
     rememberActiveBottomPanelContext()
     onPaneResourceRetained(paneKey, 'bottom-panel', true)
     setBottomPanelOpenByKey(current => {
       const open = current[bottomPanelWorkspaceKey] ?? false
       return { ...current, [bottomPanelWorkspaceKey]: !open }
     })
-  }
-  const openTerminalPanel = () => {
-    toggleBottomPanel()
   }
   const closeBottomPanelContext = useCallback(
     (key: string) => {
@@ -575,7 +596,6 @@ export function useDesktopPanePanelActions({
     toggleRightPanel,
     toggleRightPanelExpanded,
     toggleBottomPanel,
-    openTerminalPanel,
     closeBottomPanelContext,
     handleTerminalTabsEmpty,
   }

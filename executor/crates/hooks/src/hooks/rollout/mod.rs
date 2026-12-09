@@ -49,6 +49,8 @@ pub struct CodexRolloutObserver {
 
 struct Inner {
     database: PathBuf,
+    scan_store: Mutex<Option<Store>>,
+    delivery_store: Mutex<Option<Store>>,
     codex_home: PathBuf,
     started: AtomicBool,
     unresolved: AtomicU64,
@@ -59,6 +61,8 @@ impl CodexRolloutObserver {
         Self {
             inner: Arc::new(Inner {
                 database,
+                scan_store: Mutex::new(None),
+                delivery_store: Mutex::new(None),
                 codex_home,
                 started: AtomicBool::new(false),
                 unresolved: AtomicU64::new(0),
@@ -79,7 +83,7 @@ impl CodexRolloutObserver {
         if thread_id.trim().is_empty() {
             return Ok(());
         }
-        self.inner.with_store(|store| {
+        self.inner.with_store(&self.inner.delivery_store, |store| {
             store.register_root(
                 thread_id,
                 &SessionContext {
@@ -139,7 +143,7 @@ impl CodexRolloutObserver {
                         // observe. An install is picked up on the next pass.
                         return Ok(());
                     }
-                    inner.with_store(|store| {
+                    inner.with_store(&inner.scan_store, |store| {
                         scan::scan(store, &inner.codex_home, subscribers.enabled, &startup)
                             .map(|outcome| log_scan_outcome(&inner, &outcome))
                     })
@@ -168,11 +172,16 @@ impl CodexRolloutObserver {
 impl Inner {
     fn with_store<T>(
         &self,
+        connection: &Mutex<Option<Store>>,
         action: impl FnOnce(&mut Store) -> Result<T, String>,
     ) -> Result<T, String> {
-        // Separate connections keep a long log scan from holding a process-wide
-        // mutex across thread registration or delivery acknowledgements.
-        action(&mut Store::open(&self.database)?)
+        // Keep WAL and SHM open between ticks. Scans use a separate connection
+        // so their filesystem work does not lock out registration or delivery.
+        let mut connection = connection.lock().map_err(|error| error.to_string())?;
+        if connection.is_none() {
+            *connection = Some(Store::open(&self.database)?);
+        }
+        action(connection.as_mut().expect("rollout store is open"))
     }
 }
 
@@ -213,7 +222,8 @@ async fn deliver(
     registry: &HookRegistryStore,
     events: &Arc<Mutex<Option<broadcast::Sender<Value>>>>,
 ) -> Result<(), String> {
-    let Some((id, input)) = inner.with_store(|store| store.next(now()))? else {
+    let Some((id, input)) = inner.with_store(&inner.delivery_store, |store| store.next(now()))?
+    else {
         return Ok(());
     };
     let subscribers = subscribed_plugins(registry);
@@ -250,7 +260,7 @@ async fn deliver(
             emit_run_event(events, &run);
         }
     }
-    inner.with_store(|store| {
+    inner.with_store(&inner.delivery_store, |store| {
         if deliveries > 0 && succeeded {
             store.complete(id)
         } else {

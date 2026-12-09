@@ -8,7 +8,7 @@ import {
 import { selectionTriggerClasses } from '../controls/recipes'
 import { Popover, PopoverTrigger, PopoverContent } from '../controls/Popover'
 import { Bot, Plus, Search, UserRound, UsersRound } from 'lucide-react'
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   CollaborationParticipantsTabs,
   type ParticipantTab,
@@ -115,7 +115,9 @@ export function ProjectCollaboratorPicker({
     </div>
   )
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const focusSearch = useCallback((input: HTMLInputElement | null) => {
+    searchInput.current = input
     input?.focus({ preventScroll: true })
   }, [])
   const modalContainer = trigger?.closest<HTMLElement>(
@@ -199,7 +201,11 @@ export function ProjectCollaboratorPicker({
                     key={user.id}
                     type="button"
                     data-testid={`collaboration-project-create-member-${user.id}`}
-                    onClick={() => onSelectPerson(user)}
+                    onClick={() => {
+                      onSelectPerson(user)
+                      searchInput.current?.focus({ preventScroll: true })
+                      searchInput.current?.select()
+                    }}
                   >
                     <UserRound aria-hidden="true" />
                     <span>

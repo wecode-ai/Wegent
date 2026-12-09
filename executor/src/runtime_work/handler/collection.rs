@@ -149,9 +149,11 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) fn link_from_thread(&self, thread: &Value) -> Option<RuntimeTaskLink> {
-        let thread_id = string_field(thread, "id")?;
-        let local_link = self.local_task_by_thread_id(&thread_id);
+    pub(super) fn link_from_thread(
+        &self,
+        thread: &Value,
+        local_link: Option<RuntimeTaskLink>,
+    ) -> RuntimeTaskLink {
         let local_active = local_link
             .as_ref()
             .is_some_and(|link| self.is_active_local_task(&link.local_task_id));
@@ -172,7 +174,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(path) = string_field(thread, "path") {
             link.runtime_handle["threadPath"] = Value::String(path);
         }
-        Some(link)
+        link
     }
 
     pub(super) fn local_task_links(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
@@ -192,11 +194,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn mark_archived_link_deleted(&self, link: &RuntimeTaskLink) -> std::io::Result<()> {
-        let mut ids = vec![link.local_task_id.clone()];
-        if let Some(thread_id) = &link.thread_id {
-            ids.push(thread_id.clone());
-        }
-        self.store.mark_deleted_archived_task_ids(ids)
+        self.store.mark_deleted_archived_link(link)
     }
 
     pub(super) async fn archived_cleanup_links(
@@ -218,7 +216,26 @@ impl RuntimeWorkRpcHandler {
             let local_task_id = runtime_task_id(&item)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
             let payload_thread_id = runtime_session_id_from_payload(&item);
-            let link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
+            let mut link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
+            let persisted = self
+                .store
+                .read_task(&link.local_task_id, Clone::clone)
+                .or_else(|| {
+                    runtime_session_id_from_link(&link)
+                        .and_then(|thread_id| self.local_task_by_thread_id(&thread_id))
+                });
+            if let Some(existing) = persisted {
+                if link.managed_worktree_paths.is_empty()
+                    && !existing.managed_worktree_paths.is_empty()
+                {
+                    link.managed_worktree_paths = existing.managed_worktree_paths;
+                }
+                if link.runtime_workspace_roots.is_empty()
+                    && !existing.runtime_workspace_roots.is_empty()
+                {
+                    link.runtime_workspace_roots = existing.runtime_workspace_roots;
+                }
+            }
             if seen.insert(link.local_task_id.clone()) {
                 links.push(link);
             }
@@ -231,9 +248,12 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn canonical_local_task_id(&self, task_id: &str) -> String {
-        self.local_task_link(task_id)
-            .or_else(|| self.local_task_by_thread_id(task_id))
-            .map(|link| link.local_task_id)
+        self.store
+            .read_task(task_id, |link| link.local_task_id.clone())
+            .or_else(|| {
+                self.local_task_by_thread_id(task_id)
+                    .map(|link| link.local_task_id)
+            })
             .unwrap_or_else(|| task_id.to_owned())
     }
 
@@ -252,6 +272,76 @@ impl RuntimeWorkRpcHandler {
         let gate = Arc::new(AsyncMutex::new(()));
         gates.insert(canonical_task_id, Arc::downgrade(&gate));
         gate
+    }
+}
+
+pub(super) struct WorktreeLifecycleGuard {
+    key: String,
+    gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for WorktreeLifecycleGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        if let Ok(mut map) = self.gates.lock() {
+            if map
+                .get(&self.key)
+                .is_some_and(|gate| gate.strong_count() == 0)
+            {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(super) async fn lock_worktree_lifecycle_paths(
+        &self,
+        paths: &[String],
+    ) -> Vec<WorktreeLifecycleGuard> {
+        let mut keys: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let key = crate::runtime_work::worktrees::association_path_key(path);
+                if cfg!(any(windows, target_os = "macos")) {
+                    key.to_lowercase()
+                } else {
+                    key
+                }
+            })
+            .filter(|key| !key.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let gates: Vec<(String, Arc<AsyncMutex<()>>)> = {
+            let mut map = self
+                .worktree_lifecycle_gates
+                .lock()
+                .expect("worktree lifecycle gate map lock should not be poisoned");
+            keys.into_iter()
+                .map(|key| {
+                    let gate = if let Some(gate) = map.get(&key).and_then(Weak::upgrade) {
+                        gate
+                    } else {
+                        let gate = Arc::new(AsyncMutex::new(()));
+                        map.insert(key.clone(), Arc::downgrade(&gate));
+                        gate
+                    };
+                    (key, gate)
+                })
+                .collect()
+        };
+        let mut guards = Vec::with_capacity(gates.len());
+        for (key, gate) in gates {
+            let guard = gate.lock_owned().await;
+            guards.push(WorktreeLifecycleGuard {
+                key,
+                gates: self.worktree_lifecycle_gates.clone(),
+                guard: Some(guard),
+            });
+        }
+        guards
     }
 
     pub(super) fn upsert_local_task(&self, link: RuntimeTaskLink) {
@@ -333,17 +423,24 @@ impl RuntimeWorkRpcHandler {
         settle_inactive: bool,
     ) {
         let goal_is_active = goal_status.as_deref() == Some("active");
-        self.store.update_task(local_task_id, |link| {
-            if link.goal_status == goal_status {
-                return;
-            }
-            link.goal_status = goal_status;
-            if update_activity_time {
-                link.updated_at = now_ms();
-            }
-        });
+        let goal_completed = goal_status.as_deref() == Some("complete");
+        let mut changed = false;
+        self.store
+            .update_task_without_snapshot(local_task_id, |link| {
+                if link.goal_status == goal_status {
+                    return;
+                }
+                link.goal_status = goal_status;
+                changed = true;
+                if update_activity_time {
+                    link.updated_at = now_ms();
+                }
+            });
         if !goal_is_active && settle_inactive {
             self.clear_active_goal_turn(local_task_id);
+        }
+        if changed && goal_completed {
+            self.wake_message_sequence(local_task_id);
         }
     }
 }

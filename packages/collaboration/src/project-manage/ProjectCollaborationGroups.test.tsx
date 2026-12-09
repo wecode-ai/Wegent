@@ -125,7 +125,7 @@ describe('project collaboration-group loading', () => {
     const api = apiFor(listMembers)
     await render(api)
     expect(container.textContent).toContain('Delivery')
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Members unavailable')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Failed to load project members')
     expect(view.props!.agents).toEqual([agent])
     const input = {
       name: 'Delivery',
@@ -198,7 +198,7 @@ describe('project collaboration-group loading', () => {
       new Error('Groups unavailable')
     )
     await render(api)
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Groups unavailable')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Failed to load collaboration groups')
     expect(view.props!.members).toEqual([member])
   })
 })
@@ -237,7 +237,7 @@ it.each(['success', 'failure'] as const)(
       outcome === 'success' ? [{ ...group, id: 'workspace-b' }] : []
     )
     expect(view.props!.agents).toEqual(outcome === 'success' ? [{ ...agent, id: 'b' }] : [])
-    expect(container.textContent?.includes('B unavailable')).toBe(outcome === 'failure')
+    expect(container.textContent?.includes('Failed to load collaboration groups')).toBe(outcome === 'failure')
     if (outcome === 'success') {
       await act(async () => {
         await view.props!.commands.updateCollaborationGroup!(bGroup.id, {
@@ -270,7 +270,7 @@ it('clears loaded A members and editor selections while B is pending, rejected, 
   expect(container.querySelector<HTMLInputElement>('input')!.value).toBe('')
   await act(async () => b.reject('B members unavailable'))
   expect(view.props!.members).toEqual([])
-  expect(container.textContent).toContain('B members unavailable')
+  expect(container.textContent).toContain('Failed to load project members')
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>('[data-testid="project-group-members-retry"]')!
@@ -344,7 +344,7 @@ it('ignores an earlier same-scope reload after a newer reload fails', async () =
     await first
   })
   expect(view.props!.groups).toEqual([group])
-  expect(container.textContent).toContain('Latest reload failed')
+  expect(container.textContent).toContain('Failed to load collaboration groups')
 })
 
 it('keeps groups scoped when the real metadata-only controller switches cached projects in one batch', async () => {
@@ -433,3 +433,49 @@ it('accepts updated agent props without restarting member or group reads', async
   expect(api.projects.listCollaborationGroups).toHaveBeenCalledOnce()
   expect(api.members.list).toHaveBeenCalledOnce()
 })
+
+it.each([1, 2])(
+  'resolves a legacy creator receipt only for one new Agent (%i added)',
+  async (count) => {
+    const api = apiFor()
+    let acknowledge: () => Promise<void>
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () =>
+      root!.render(
+        <ProjectCollaborationGroups
+          api={api}
+          projectId="project"
+          agents={[agent]}
+          members={[]}
+          canManage
+          locale="en"
+          location="local"
+          agentConfiguration={{
+            renderLocalAgentCreator: ({ onCreated }) => {
+              acknowledge = onCreated
+              return null
+            },
+          }}
+        />,
+      ),
+    )
+    const added = Array.from({ length: count }, (_, index) => ({
+      id: 'new-' + index,
+      name: 'Reviewer',
+    }))
+    const accept = vi.fn(async () => {})
+    view.props!.agentActions!.renderCreator!({
+      onCreated: accept,
+      onClose: () => {},
+    })
+    vi.mocked(api.agents.list).mockResolvedValue([agent, ...added])
+    await act(async () => {
+      if (count === 1) await acknowledge()
+      else await expect(acknowledge()).rejects.toThrow()
+    })
+    if (count === 1) expect(accept).toHaveBeenCalledWith(added[0])
+    else expect(accept).not.toHaveBeenCalled()
+  },
+)

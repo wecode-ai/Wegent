@@ -5,14 +5,17 @@
 """Load and merge one-level Ghost capability inheritance."""
 
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
-from app.schemas.kind import Ghost, GhostRef, SkillRefMeta
+from app.schemas.kind import BaseGhostRef, Ghost, GhostRef, SkillRefMeta
 from app.services.readers import KindType, kindReader
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -26,6 +29,7 @@ class MergedGhostCapabilities:
     preload_skills: list[str] = field(default_factory=list)
     preload_skill_refs: dict[str, SkillRefMeta] = field(default_factory=dict)
     plugins: list[dict[str, Any]] = field(default_factory=list)
+    exclusive_resources: list[str] = field(default_factory=list)
 
 
 def load_ghost_chain(
@@ -33,6 +37,7 @@ def load_ghost_chain(
     *,
     owner_user_id: int,
     ghost_ref: GhostRef,
+    allow_invalid_base: bool = False,
 ) -> list[tuple[Kind, Ghost]]:
     """Load an optional public base Ghost and the custom Ghost."""
     ghost = kindReader.get_by_name_and_namespace(
@@ -46,33 +51,48 @@ def load_ghost_chain(
         return []
 
     ghost_crd = Ghost.model_validate(ghost.json)
-    chain: list[tuple[Kind, Ghost]] = []
     base_ref = ghost_crd.spec.baseGhostRef
-    if base_ref is not None:
-        if (
-            base_ref.user_id == owner_user_id
-            and base_ref.namespace == ghost_ref.namespace
-            and base_ref.name == ghost_ref.name
-        ):
-            raise ValueError("Ghost cannot inherit from itself")
-        base_ghost = kindReader.get_by_name_and_namespace(
-            db,
-            base_ref.user_id,
-            KindType.GHOST,
-            base_ref.namespace,
-            base_ref.name,
-        )
-        if not base_ghost or not base_ghost.json:
-            raise ValueError(
-                f"Base Ghost '{base_ref.namespace}/{base_ref.name}' is unavailable"
-            )
-        base_crd = Ghost.model_validate(base_ghost.json)
-        if base_crd.spec.baseGhostRef is not None:
-            raise ValueError("Nested base Ghost inheritance is not supported")
-        chain.append((base_ghost, base_crd))
+    if base_ref is None:
+        return [(ghost, ghost_crd)]
 
-    chain.append((ghost, ghost_crd))
-    return chain
+    try:
+        base = _load_base_ghost(db, owner_user_id, ghost_ref, base_ref)
+    except ValueError:
+        if not allow_invalid_base:
+            raise
+        logger.warning(
+            "Ignoring unavailable or invalid base Ghost for resource declarations on %s/%s",
+            ghost_ref.namespace,
+            ghost_ref.name,
+        )
+        return [(ghost, ghost_crd)]
+    return [base, (ghost, ghost_crd)]
+
+
+def _load_base_ghost(
+    db: Session, owner_user_id: int, ghost_ref: GhostRef, base_ref: BaseGhostRef
+) -> tuple[Kind, Ghost]:
+    if (
+        base_ref.user_id == owner_user_id
+        and base_ref.namespace == ghost_ref.namespace
+        and base_ref.name == ghost_ref.name
+    ):
+        raise ValueError("Ghost cannot inherit from itself")
+    base_ghost = kindReader.get_by_name_and_namespace(
+        db,
+        base_ref.user_id,
+        KindType.GHOST,
+        base_ref.namespace,
+        base_ref.name,
+    )
+    if not base_ghost or not base_ghost.json:
+        raise ValueError(
+            f"Base Ghost '{base_ref.namespace}/{base_ref.name}' is unavailable"
+        )
+    base_crd = Ghost.model_validate(base_ghost.json)
+    if base_crd.spec.baseGhostRef is not None:
+        raise ValueError("Nested base Ghost inheritance is not supported")
+    return base_ghost, base_crd
 
 
 def merge_ghost_capabilities(
@@ -83,6 +103,7 @@ def merge_ghost_capabilities(
     seen_skills: set[str] = set()
     seen_preload_skills: set[str] = set()
     plugins_by_key: dict[str, dict[str, Any]] = {}
+    exclusive_resources: dict[str, None] = {}
 
     for ghost, ghost_crd in ghost_chain:
         merged.mcp_servers.update(ghost_crd.spec.mcpServers or {})
@@ -99,8 +120,10 @@ def merge_ghost_capabilities(
         merged.preload_skill_refs.update(ghost_crd.spec.preload_skill_refs or {})
         for plugin in ghost_crd.spec.plugins or []:
             plugins_by_key[_plugin_merge_key(plugin)] = plugin
+        exclusive_resources.update(dict.fromkeys(ghost_crd.spec.exclusive_resources))
 
     merged.plugins = list(plugins_by_key.values())
+    merged.exclusive_resources = list(exclusive_resources)
     return merged
 
 

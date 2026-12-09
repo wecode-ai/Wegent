@@ -168,6 +168,9 @@ export function createIssueActivityScrollController() {
     followCard(rootId: string) {
       followCard = rootId
     },
+    checkVisibleRead() {
+      schedule(false, false)
+    },
     revealCardBottom,
     scrollTaskCommentsToBottom,
   }
@@ -259,7 +262,7 @@ function markVisibleActivitiesRead(
         state.revision = Math.max(state.revision ?? 0, unreadRevision)
       }
     } catch {
-      // The host reports the failure. Keep the cursor retryable on visibility.
+      // Keep the cursor retryable on the next visibility change.
     } finally {
       state.pending.delete(key)
     }

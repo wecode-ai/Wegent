@@ -1,6 +1,8 @@
 //! Account-owned assistant definitions and recipient-specific use grants.
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "assistant_project_binding.rs"]
+mod project_binding;
 #[path = "assistant_share_storage.rs"]
 mod storage;
 use storage::{COPY, DIRECT, GRANTS, PUBLICATIONS, RECEIPT, RECEIPTS, SHARE};
@@ -12,7 +14,11 @@ use wegent_protocol::assistant_share::{
     AssistantShareDefinition as Definition, AssistantShareSnapshot, VersionedShareDefinition,
 };
 
-use crate::{auth::SessionUser, http_compat::FastApiError, state::AppState};
+use crate::{
+    auth::{RuntimeAccount, SessionUser},
+    http_compat::FastApiError,
+    state::AppState,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,9 +150,9 @@ fn authorized_share() -> String {
 #[brz_http_server::get("/api/v1/assistant-shares")]
 async fn list_shares(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<ShareList, FastApiError> {
-    let id = user.0.id;
+    let id = user.id;
     let select = share_list_select();
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
     state.mysql.with_transaction(async |tx| {
@@ -204,17 +210,14 @@ async fn list_shares(
                 (id,),
             )
              .await?;
-        let sources: Vec<ShareSource> = tx.fetch_all(
-            format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=?"), (id,)
-        ) .await?;
-        let publication_revisions = sources
-            .into_iter()
-            .map(|row| (format!("{}:{}", row.kind, row.source), row.revision))
-            .collect();
+        let revisions: Vec<(String, u64)> = tx.fetch_all(
+            format!("SELECT CONCAT(d.resource_kind, ':', d.source_id), d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=?"),
+            (id,),
+        ).await?;
         Ok(ShareList {
             received,
             sent,
-            publication_revisions,
+            publication_revisions: revisions.into_iter().collect(),
         })
     }).await.map_err(internal)
 }
@@ -222,10 +225,10 @@ async fn list_shares(
 #[brz_http_server::post("/api/v1/assistant-shares")]
 async fn publish_share(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: PublishShare,
 ) -> Result<SharePreview, FastApiError> {
-    let owner = user.0.id;
+    let owner = user.id;
     if !body.valid(owner) {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -357,13 +360,13 @@ struct DirectUse {
 #[brz_http_server::patch("/api/v1/assistant-shares/:owner/:kind/:source")]
 async fn set_direct_use(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
     body: DirectUse,
 ) -> Result<SharePreview, FastApiError> {
-    let recipient = user.0.id;
+    let recipient = user.id;
     let row: Option<DefinitionRow> = state
         .mysql
         .with_transaction(async |tx| {
@@ -395,12 +398,12 @@ async fn set_direct_use(
 #[brz_http_server::delete("/api/v1/assistant-shares/:kind/:source/recipients/:recipient")]
 async fn revoke_share(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     kind: &str,
     source: &str,
     recipient: i32,
 ) -> Result<serde_json::Value, FastApiError> {
-    let owner = user.0.id;
+    let owner = user.id;
     state.mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(()); }
         if let Some(root) = storage::publication(tx, owner, kind, source).await? {
@@ -459,13 +462,13 @@ impl DefinitionRow {
 #[brz_http_server::get("/api/v1/assistant-shares/:owner/:kind/:source/snapshot/:mode")]
 async fn get_snapshot(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
     mode: &str,
 ) -> Result<AssistantShareSnapshot, FastApiError> {
-    let recipient = user.0.id;
+    let recipient = user.id;
     let team_copy_access = storage::team_copy_access("c.entity_id", true);
     let snapshot = state.mysql.with_transaction(async |tx| {
         let root: Option<DefinitionRow> = tx.fetch_optional(
@@ -509,6 +512,8 @@ fn snapshot_allowed(row: &DefinitionRow, mode: &str) -> bool {
 
 #[derive(FromMysqlRow, Serialize)]
 struct ShareSource {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    roster_only: bool,
     kind: String,
     source: String,
     revision: u64,
@@ -517,12 +522,12 @@ struct ShareSource {
 #[brz_http_server::get("/api/v1/assistant-shares/owner-sync")]
 async fn owned_share_sources(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
 ) -> Result<Vec<ShareSource>, FastApiError> {
     let active_definition = storage::active_definition();
     state.mysql.fetch_all(
-        format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
-        (user.0.id,),
+        format!("SELECT d.resource_kind AS kind,d.source_id AS source,d.revision,(d.resource_kind='team' AND NOT EXISTS(SELECT 1 FROM resource_members g WHERE g.resource_type='{SHARE}' AND g.resource_id=d.id AND g.entity_type='user' AND g.status='approved')) AS roster_only FROM {PUBLICATIONS} d WHERE d.owner_user_id=? AND {active_definition}"),
+        (user.id,),
     ).await.map_err(internal)
 }
 
@@ -538,11 +543,11 @@ struct SyncDefinition {
 #[brz_http_server::put("/api/v1/assistant-shares/owner-sync")]
 async fn sync_definition(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     body: SyncDefinition,
 ) -> Result<serde_json::Value, FastApiError> {
     use crate::background_jobs::project::notifications;
-    let owner = user.0.id;
+    let owner = user.id;
     let (kind, source) = body.root.key();
     let valid_assistants = body.assistants.iter().all(|entry|
         matches!(entry, Definition::Assistant(_)) && valid_definition(entry)
@@ -567,6 +572,11 @@ async fn sync_definition(
             return Ok(SyncOutcome::VersionConflict);
         }
         if let Definition::Team(team) = &body.root {
+            let active: Option<i64> = tx.fetch_optional("SELECT 1 FROM resource_members WHERE resource_type=? AND resource_id=? AND entity_type='user' AND status='approved' LIMIT 1",(SHARE,old.id)).await?;
+            if active.is_none() {
+                storage::update_publication(tx, &old, &body.root).await?;
+                return Ok(SyncOutcome::Committed(Vec::new()));
+            }
             let supplied: std::collections::BTreeSet<_> = body.assistants.iter().map(|row| row.key().1).collect();
             for id in team.members.keys() {
                 if !supplied.contains(id.as_str()) && storage::publication(tx, owner, "assistant", id).await?.is_none() {
@@ -674,7 +684,7 @@ struct CopyReceipt {
 #[brz_http_server::post("/api/v1/assistant-shares/:owner/:kind/:source/copied")]
 async fn record_copy(
     #[inject(state)] state: &AppState,
-    #[auth] user: SessionUser,
+    #[auth] user: RuntimeAccount,
     owner: i32,
     kind: &str,
     source: &str,
@@ -683,7 +693,7 @@ async fn record_copy(
     if !matches!(kind, "assistant" | "team") || !valid_id(source) || body.revision == 0 {
         return Err(missing());
     }
-    let recipient = user.0.id;
+    let recipient = user.id;
     let team_copy_access = storage::team_copy_access("?", false);
     let accepted = state.mysql.with_transaction(async |tx| {
         if !storage::lock_publisher(tx, owner).await? { return Ok(false); }
@@ -727,6 +737,10 @@ mod tests {
         .unwrap();
         let routes = crate::RouteTable::compile(config).unwrap();
         assert!(routes.matches(&http::Method::POST, "/api/v1/assistant-shares"));
+        assert!(routes.matches(
+            &http::Method::PUT,
+            "/api/v1/cloud-projects/8201/personal-team-bindings/weekly"
+        ));
         assert!(routes.matches(&http::Method::GET, "/api/v1/assistant-shares/7/team/weekly"));
         assert!(routes.matches(
             &http::Method::PATCH,

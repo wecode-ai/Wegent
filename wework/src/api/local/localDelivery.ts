@@ -144,6 +144,8 @@ interface LocalAccessRecord {
 }
 
 export interface LocalProjectChatAgent {
+  teamRef?: string
+  sourceProjectId?: string
   executionPolicy?: AgentExecutionPolicy
   modelPolicy?: AgentModelPolicy
   id: string
@@ -464,6 +466,8 @@ export function createExternalIssueApi(request: LocalRequest) {
 }
 
 type LocalAgentRecord = Record<string, unknown> & {
+  team_ref?: string
+  source_project_id?: string
   execution_policy?: AgentExecutionPolicy
   model_policy?: AgentModelPolicy
   id: string
@@ -507,6 +511,8 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
   return {
     id: record.id,
     projectId: record.project_id ?? '',
+    teamRef: record.team_ref,
+    sourceProjectId: record.source_project_id,
     name: record.name ?? 'AI',
     displayName: record.display_name ?? record.name ?? 'AI',
     namespace: record.namespace ?? 'default',
@@ -624,14 +630,16 @@ export function createLocalProjectChatAgentApi(
     listModels,
     async list(
       projectId: string,
-      options?: { forceRefresh?: boolean }
+      options?: { forceRefresh?: boolean; includeArchived?: boolean }
     ): Promise<LocalProjectChatAgent[]> {
-      if (options?.forceRefresh) cache.invalidate(`agents:${projectId}`)
+      const key = `agents:${projectId}:${options?.includeArchived ? 'all' : 'active'}`
+      if (options?.forceRefresh) cache.invalidate(key)
       return cache.get(
-        `agents:${projectId}`,
+        key,
         async () => {
           const records = await request<LocalAgentRecord[]>('chat_agents.list', {
             project_id: projectId,
+            ...(options?.includeArchived ? { include_archived: true } : {}),
           })
           return records.map(projectChatAgentFromRecord)
         },
@@ -640,11 +648,11 @@ export function createLocalProjectChatAgentApi(
     },
     async create(
       projectId: string,
-      input: LocalProjectChatAgentCreateInput
+      input: LocalProjectChatAgentCreateInput | { team_ref: string }
     ): Promise<LocalProjectChatAgent> {
       const record = await request<LocalAgentRecord>('chat_agents.create', {
         project_id: projectId,
-        agent: createPayload(input),
+        agent: 'team_ref' in input ? { team_ref: input.team_ref } : createPayload(input),
       })
       cache.invalidate('agents:')
       return projectChatAgentFromRecord(record)
@@ -991,6 +999,8 @@ export function createLocalDeliveryApi(
 ): LocalProjectSpaceApi {
   const taskProjects = new Map<string, CloudProjectId>()
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
+  const myWorkListeners = new Set<() => void>()
+  const notifyMyWorkChanged = () => myWorkListeners.forEach(listener => listener())
   let cachedProjectRecords: LocalLoopItemRecord[] | null = null
   let projectCatalogGeneration = 0
   let projectRecordsRequest: {
@@ -1052,7 +1062,7 @@ export function createLocalDeliveryApi(
     runnerSelection?: RunnerSelection
   ) {
     let todo = localTaskUpdate(data)
-    delete todo.notify_assignee
+    if (!data.redeliver) delete todo.notify_assignee
     if (Array.isArray(data.tags)) {
       const current = await request<LocalLoopItemRecord>('todos.get', {
         project_id: projectId,
@@ -1091,10 +1101,46 @@ export function createLocalDeliveryApi(
       todo,
     })
     taskProjects.set(record.id, projectId)
+    notifyMyWorkChanged()
     return localTask(record)
   }
 
   const api = {
+    subscribeMyWorkChanges(listener: () => void) {
+      myWorkListeners.add(listener)
+      return () => {
+        myWorkListeners.delete(listener)
+      }
+    },
+    async adoptPersonalTeam(
+      userId: number,
+      projectId: string,
+      { definition, memberAgentIds }: import('@wegent/collaboration').PersonalTeamAdoptionInput
+    ) {
+      await request('runtime.project_coordinator.adopt_personal_team', {
+        userId,
+        projectId,
+        definition,
+        memberAgentIds,
+      })
+      invalidateProjectRecords()
+    },
+    issueCoordination: {
+      get(userId: number, projectId: string, loopItemId: string) {
+        return request<import('@wegent/collaboration').IssueCoordination | null>(
+          'runtime.issue_coordination.get',
+          { userId, projectId, input: { loopItemId } }
+        )
+      },
+      async write(
+        action: 'submit' | 'decide',
+        userId: number,
+        projectId: string,
+        input: Record<string, unknown>
+      ) {
+        await request(`runtime.issue_coordination.${action}`, { userId, projectId, input })
+      },
+    },
     async listCloudProjects() {
       const records = await loadProjectRecords(true)
       return {
@@ -1410,6 +1456,7 @@ export function createLocalDeliveryApi(
         },
       })
       taskProjects.set(record.id, projectId)
+      notifyMyWorkChanged()
       return localTask(record)
     },
     async updateLoopItem(itemId: string, data: Record<string, unknown> & { version: number }) {
@@ -1518,6 +1565,7 @@ export function createLocalDeliveryApi(
         task_id: itemId,
       })
       taskProjects.delete(itemId)
+      notifyMyWorkChanged()
     },
     async listArchivedLoopItems(
       projectId: CloudProjectId,
@@ -1544,6 +1592,7 @@ export function createLocalDeliveryApi(
         task_id: itemId,
       })
       rememberTasks(projectId, records)
+      notifyMyWorkChanged()
       return { items: records.map(record => localTask(record)) }
     },
     async reorderLoopItems(

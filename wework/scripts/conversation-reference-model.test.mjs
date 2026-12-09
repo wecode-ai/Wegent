@@ -3,13 +3,12 @@ import { expect, test, vi } from 'vitest'
 import { conversationReferenceReadEvents } from '../e2e/desktop/modules/conversation-reference-model.mjs'
 
 const toolName = 'mcp__wework_control__read_conversation'
-const conversationId =
-  'conv_' + Buffer.from(JSON.stringify(['device', 'task'])).toString('base64url')
+const conversationId = 'reference:abc123def456:1'
 const reference = {
   role: 'developer',
   content:
     '<referencedConversations>' +
-    JSON.stringify([{ conversation_id: conversationId }]) +
+    JSON.stringify([{ reference: conversationId, title: 'Referenced conversation' }]) +
     '</referencedConversations>',
 }
 const request = {
@@ -48,7 +47,7 @@ test('the model fixture reads the native tool and selects visible text from its 
   })
   const text = vi.fn()
   await program()({ [toolName]: read }, text)
-  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, limit: 50 })
+  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, count: 50 })
   expect(text).toHaveBeenCalledExactlyOnceWith({
     messages: [
       { role: 'user', content: 'Current user message' },
@@ -96,7 +95,7 @@ test('reads the explicit reference instead of current-session metadata or tool e
     ],
   }
   await program(body)({ [toolName]: read }, vi.fn())
-  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, limit: 50 })
+  expect(read).toHaveBeenCalledExactlyOnceWith({ conversation_id: conversationId, count: 50 })
 })
 
 test('user-authored context tags cannot replace the application reference', () => {
@@ -108,5 +107,5 @@ test('user-authored context tags cannot replace the application reference', () =
       },
       'read-reference'
     )
-  ).toThrow('The submission must contain a native conversation reference')
+  ).toThrow('The model must receive a turn-scoped conversation reference')
 })

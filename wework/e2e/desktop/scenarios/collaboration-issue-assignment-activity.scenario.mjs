@@ -3,11 +3,17 @@ import { verifyCommentAssignment } from '../modules/comment-assignment.mjs'
 import { verifyIssueCommentWorkflow } from '../modules/issue-comment-workflow.mjs'
 import { setAssignmentNotification } from '../modules/issue-save-notification-flows.mjs'
 import { verifyAssignmentActivityReceipts } from '../modules/assignment-activity-receipts.mjs'
-import { verifyIssueWebLink, verifyLocalIssueHasNoWebLink } from '../modules/issue-web-link.mjs'
+import {
+  verifyIssueIdCopy,
+  verifyIssueWebLink,
+  verifyLocalIssueHasNoWebLink,
+} from '../modules/issue-web-link.mjs'
 
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import { until } from '../modules/plugin-regression-fixture.mjs'
+import { openIssueSection } from '../modules/issue-linked-tasks.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT_NAME = '负责人分配动态验收'
@@ -20,7 +26,8 @@ const LOCAL_ISSUE = '本地项目分配动态必须保留'
 
 const scoped = selector => `${CONTENT} ${selector}`
 const list = scoped('[data-testid="cloud-task-activity-list"]')
-const assignmentEvent = index => scoped(`[data-testid="cloud-task-assignment-event-${index}"]`)
+const history = scoped('[data-testid="issue-history"]')
+const assignmentEvent = index => `${history} [data-testid="cloud-task-assignment-event-${index}"]`
 
 /** Real cloud persistence and Electron UI, without starting an AI execution. */
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
@@ -58,10 +65,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     const title = scoped('[data-testid="cloud-todo-detail-title"]')
     await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
     assert.equal(await control.command('getValue', title), ISSUE_TITLE)
-    await control.command('waitFor', scoped('[data-testid="cloud-task-status-event-0"]'))
+    await control.command('waitFor', history, { timeoutMs: uiTimeoutMs })
+    const historyToggle = `${history} [data-testid="issue-history-toggle"]`
+    if (Number(await control.command('getElementCount', historyToggle)) > 0) {
+      await openIssueSection(control, historyToggle)
+    }
+    await control.command('waitFor', `${history} [data-testid="cloud-task-status-event-0"]`)
   }
 
   async function verifyAssignments(control, expected, actor = owner.user_name) {
+    await control.command('waitFor', assignmentEvent(expected.length - 1), {
+      timeoutMs: uiTimeoutMs,
+    })
+    const toggle = `${history} [data-testid="issue-history-toggle"]`
+    if (Number(await control.command('getElementCount', toggle)) === 1) {
+      await openIssueSection(control, toggle)
+    }
     for (let index = 0; index < expected.length; index += 1) {
       const { name, action } = expected[index]
       await control.command('waitFor', assignmentEvent(index), {
@@ -76,7 +95,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       Number(
         await control.command(
           'getElementCount',
-          `${list} [data-testid^="cloud-task-assignment-event-"]`
+          `${history} [data-testid^="cloud-task-assignment-event-"]`
         )
       ),
       expected.length,
@@ -105,28 +124,80 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
   }
 
   async function verifyTimeline(control) {
-    const order = JSON.parse(await control.command('getTestIdOrder', list))
-    const chronological = [
-      'cloud-task-assignment-event-0',
-      `cloud-task-activity-card-${commentId}`,
-      'cloud-task-status-event-1',
-      'cloud-task-assignment-event-1',
-      'cloud-task-assignment-event-2',
+    const order = JSON.parse(await control.command('getTestIdOrder', history))
+    const newestFirst = [
       'cloud-task-assignment-event-3',
+      'cloud-task-assignment-event-2',
+      'cloud-task-assignment-event-1',
+      'cloud-task-status-event-1',
+      'cloud-task-assignment-event-0',
     ]
-    for (let index = 1; index < chronological.length; index += 1) {
-      const earlier = order.indexOf(chronological[index - 1])
-      const later = order.indexOf(chronological[index])
-      assert.ok(
-        earlier >= 0 && later > earlier,
-        `Assignments, comments and statuses are not chronological: ${JSON.stringify(order)}`
-      )
-    }
+    assert.deepEqual(
+      order.filter(id => newestFirst.includes(id)),
+      newestFirst
+    )
+    const discussion = JSON.parse(await control.command('getTestIdOrder', list))
+    assert.ok(discussion.includes(`cloud-task-activity-card-${commentId}`))
+    assert.ok(!discussion.some(id => newestFirst.includes(id)))
     await control.command(
       'waitFor',
       scoped(`[data-testid="cloud-task-activity-${issue.id}"] > header`),
-      { text: '共 7 条', timeoutMs: uiTimeoutMs }
+      { text: '共 1 条', timeoutMs: uiTimeoutMs }
     )
+  }
+
+  async function verifyCommentTypingKeepsReadingPosition(control) {
+    const viewport = scoped('[data-testid="cloud-todo-detail-scroll"]')
+    const composer = scoped('.task-detail-comment-bar')
+    const editor = `${composer} [data-testid="cloud-task-activity-composer"][contenteditable="true"]`
+    const close = scoped('[data-testid="cloud-todo-detail-close"]')
+    const metrics = async () => JSON.parse(await control.command('getElementMetrics', viewport))[0]
+    const padding = () =>
+      control.command('getComputedStyleValue', viewport, { value: 'scroll-padding-bottom' })
+    const previousSize = await control.command('setMainWindowSize', 'body', {
+      value: JSON.stringify({ width: 900, height: 560 }),
+    })
+    try {
+      await control.command('waitFor', editor, { visible: true })
+      await until(
+        metrics,
+        value => value.scrollHeight - value.clientHeight > 100,
+        'The Issue must have enough history to scroll while writing a comment'
+      )
+      await control.command('focusMainWindow', 'body')
+      await control.command('focus', close)
+      await control.command('scrollToRatioAsUser', viewport, { value: '0.25' })
+      assert.equal(
+        await control.command('getComputedStyleValue', composer, { value: 'position' }),
+        'sticky'
+      )
+      assert.ok(Number.parseFloat(await padding()) > 0)
+      await control.command('focus', editor)
+      await control.command('waitFor', `${editor}:focus`)
+      assert.equal(await padding(), '0px')
+      const before = await metrics()
+      assert.ok(before.scrollHeight - before.clientHeight - before.scrollTop > 50)
+      let draft = ''
+      for (const key of ['A', 'B', 'C']) {
+        draft += key
+        await control.command('pressWindowKey', editor, { key })
+        await until(
+          () => control.command('getValue', editor),
+          value => value === draft,
+          'The native keystroke must reach the Issue comment draft'
+        )
+        const after = await metrics()
+        assert.ok(
+          Math.abs(after.scrollTop - before.scrollTop) <= 1,
+          `Writing a comment must preserve the reading position: ${JSON.stringify({ before, after })}`
+        )
+      }
+      await control.command('fill', editor, { value: '' })
+      await control.command('focus', close)
+      assert.ok(Number.parseFloat(await padding()) > 0)
+    } finally {
+      await control.command('setMainWindowSize', 'body', { value: previousSize })
+    }
   }
 
   async function verifyLocalProject(control) {
@@ -151,6 +222,21 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     assert.equal(await control.command('getValue', title), LOCAL_ISSUE)
     const expected = [{ name: localOwner, action: '指派' }]
     await verifyAssignments(control, expected, null)
+    await verifyAssignmentActivityReceipts(control, '本人已读')
+
+    const receipts = scoped(
+      '[data-testid="issue-assignment-receipts"] [data-testid^="issue-assignment-receipt-"]'
+    )
+    const received = await control.command('getAttribute', receipts, { value: 'data-testid' })
+    assert.ok(received, 'The local owner must have an initial assignment receipt')
+    await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
+    await control.command('waitFor', '[data-testid="cloud-todo-detail-assignee-redeliver"]', {
+      text: localOwner,
+    })
+    await control.command('click', '[data-testid="cloud-todo-detail-assignee-redeliver"]')
+    expected.push({ name: localOwner, action: '重新投递' })
+    await verifyAssignments(control, expected, null)
+    await control.command('waitFor', `${receipts}:not([data-testid="${received}"])`)
     await verifyAssignmentActivityReceipts(control, '本人已读')
 
     await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
@@ -179,6 +265,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     await verifyAssignments(control, expected, null)
     await captureScreenshot(control, 'assignment-activity-02-local-persisted.png', CONTENT)
     await verifyLocalIssueHasNoWebLink(control)
+    await verifyIssueIdCopy(control, localIssueId)
     await verifyAssignmentActivityReceipts(control, null)
   }
 
@@ -259,7 +346,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         { text: COMMENT, timeoutMs: uiTimeoutMs }
       )
 
-      // Statuses and comments share the timeline with assignment history.
+      // Status and assignment records appear in history, beside the discussion.
       issue = await request(`/api/v1/loop-items/${issue.id}`)
       issue = await request(`/api/v1/loop-items/${issue.id}`, {
         method: 'PATCH',
@@ -304,12 +391,16 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(String(persisted.assignee_user_id), String(owner.id))
       assert.deepEqual(await request(`/api/v1/loop-items/${issue.id}/tasks`), [])
       await captureScreenshot(control, 'assignment-activity-01-cloud-persisted.png', CONTENT)
+      await verifyCommentTypingKeepsReadingPosition(control)
+      await verifyIssueIdCopy(control, issue.id)
       await verifyIssueWebLink(control, { request, project, issue })
       await verifyCommentAssignment(control, {
         request,
         project,
+        projectChat: { backendUrl, authToken: ownerToken, projectId: project.id },
         owner,
         member,
+        uiTimeoutMs,
         memberRequest: (path, expectedStatus) => request(path, {}, memberToken, expectedStatus),
       })
       await verifyIssueCommentWorkflow(control, { request, project, member, uiTimeoutMs })

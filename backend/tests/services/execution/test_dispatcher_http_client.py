@@ -7,6 +7,7 @@
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import jwt
 import pytest
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 
@@ -17,6 +18,7 @@ from shared.models import ExecutionRequest
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_subscription", [False, True])
 @pytest.mark.parametrize(
     "outcome",
     [
@@ -30,7 +32,7 @@ from shared.models import ExecutionRequest
     ],
 )
 async def test_background_dispatch_closes_client_without_replaying(
-    outcome, monkeypatch
+    outcome, is_subscription: bool, monkeypatch
 ) -> None:
     """Use the production SDK retry policy and send each background POST once."""
     monkeypatch.setattr(settings, "INTERNAL_SERVICE_TOKEN", "service-token")
@@ -52,7 +54,9 @@ async def test_background_dispatch_closes_client_without_replaying(
         return client
 
     dispatcher = ExecutionDispatcher()
-    request = ExecutionRequest(task_id=101, subtask_id=202)
+    request = ExecutionRequest(
+        task_id=101, subtask_id=202, user_id=303, is_subscription=is_subscription
+    )
     target = ExecutionTarget(
         mode=CommunicationMode.HTTP_CALLBACK, url="http://executor-manager"
     )
@@ -80,7 +84,26 @@ async def test_background_dispatch_closes_client_without_replaying(
                 emitter.emit_start.assert_not_awaited()
 
         assert len(requests) == 1
-        assert requests[0].headers["authorization"] == "Bearer service-token"
+        authorization = requests[0].headers["authorization"]
+        if is_subscription:
+            assert (
+                requests[0].headers["x-wegent-internal-authorization"]
+                == "Bearer service-token"
+            )
+            scheme, token = authorization.split(" ", 1)
+            assert scheme == "WegentExecutorBinding"
+            claims = jwt.decode(
+                token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+            )
+            assert claims.pop("exp") > 0
+            assert claims == {
+                "type": "executor_binding",
+                "task_id": 101,
+                "subtask_id": 202,
+                "user_id": 303,
+            }
+        else:
+            assert authorization == "Bearer service-token"
         assert len(clients) == 1
         assert clients[0].is_closed()
     finally:

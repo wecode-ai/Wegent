@@ -68,6 +68,8 @@ pub(super) const METHODS: &[&str] = &[
     "executor.health",
     "runtime.connections.host",
     "runtime.connections.dependencies.inventory",
+    "runtime.connections.packages",
+    "runtime.connections.temporary.approved",
     "runtime.connections.mcp",
     "runtime.connections.cli",
     "runtime.connections.git.read",

@@ -1,10 +1,28 @@
 //! One durable background conversation coordinates device-owned stand-in work.
 use super::runtime_owner::runtime_user;
 use super::stand_in::settings_error;
+use super::stand_in_conversations::is_primary_stand_in_origin;
 use super::*;
+use crate::task_runtime::personal_stand_in::IssueIntakeTrigger;
 use crate::task_runtime::personal_stand_in::{
-    stand_in_collection_connection, stand_in_connection, stand_in_identities,
+    source_provider, stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
+use crate::task_runtime::stand_in_projection::{project_visible_work, source_bindings_visible};
+
+mod feedback_attention;
+
+pub(super) fn validate_followup_issue_lifecycle(
+    issue: &Value,
+    require_active_issue: bool,
+) -> Result<(), AppIpcError> {
+    if require_active_issue && super::stand_in_issue_follow::issue_is_terminal(&issue["status"]) {
+        return Err(AppIpcError::new(
+            "issue_terminal",
+            "The linked Issue is completed or cancelled",
+        ));
+    }
+    Ok(())
+}
 
 const MAX_INTAKE_WORKERS: usize = 8;
 const INTAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -16,6 +34,28 @@ fn stand_in_work_signature(link: &RuntimeTaskLink) -> Value {
         link.completed_at,
         link.status
     ])
+}
+
+fn stand_in_work_needs_review(
+    state: &Value,
+    task_id: &str,
+    changed_at: i64,
+    signature: &Value,
+) -> bool {
+    let needs_followup = signature[1]
+        .as_str()
+        .is_some_and(|status| !status.is_empty())
+        || matches!(signature[0].as_str(), Some("failed" | "cancelled"))
+        || matches!(signature[3].as_str(), Some("failed" | "cancelled"));
+    needs_followup
+        && state["observed"].get(task_id).map_or_else(
+            || {
+                state["observedSince"]
+                    .as_i64()
+                    .is_some_and(|since| changed_at >= since)
+            },
+            |previous| previous != signature,
+        )
 }
 
 struct IntakeWorker {
@@ -54,6 +94,10 @@ mod session_policy;
 #[cfg(test)]
 #[path = "stand_in_processing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stand_in_remote_worker_tests.rs"]
+mod remote_worker_tests;
 
 #[cfg(test)]
 #[path = "stand_in_scheduler_tests.rs"]
@@ -116,7 +160,7 @@ fn due(event: &Value, now: chrono::DateTime<chrono::Utc>) -> bool {
         && event["notBefore"]
             .as_str()
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-            .map_or(true, |at| at <= now)
+            .is_none_or(|at| at <= now)
 }
 
 impl RuntimeWorkRpcHandler {
@@ -136,6 +180,9 @@ impl RuntimeWorkRpcHandler {
             .local_task_link(&task_id(user))
             .is_some_and(|link| waits_for_user(&link)));
         state["taskId"] = json!(task_id(user));
+        state["feedbackAttention"] = self
+            .stand_in_feedback_attention(&store, user)
+            .unwrap_or_else(|error| json!({"errors":{"owner":error.code}}));
         let actions = store
             .recent_stand_in_actions(user, 30)
             .map_err(settings_error)?;
@@ -209,12 +256,41 @@ impl RuntimeWorkRpcHandler {
                 {
                     continue;
                 }
-            } else if self
-                .validate_followup_role(store, user, role, &link)
-                .await
-                .is_err()
-            {
-                continue;
+            } else {
+                let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
+                // Role attempts share the execution envelope with source-message tasks.
+                // Include them in inventory so continue_task can verify the saved ledger and grant.
+                let ledger_task = role["id"] == "@primary"
+                    && crate::task_runtime::personal_stand_in::supports_task_derivation(origin)
+                    && super::stand_in_role_delegation::owned_role_task(
+                        &link,
+                        user,
+                        &self.device_id,
+                    )
+                    && delegation.get("sourceMessageId").is_none()
+                    && delegation["roleDelegation"] == origin["roleDelegation"]
+                    && origin["sourceTaskId"].as_str().is_some_and(|source| {
+                        self.store
+                            .read_task(source, |parent| {
+                                let parent_origin = &parent.runtime_handle["origin"];
+                                is_primary_stand_in_origin(parent_origin)
+                                    && parent_origin["conversationScope"].is_null()
+                                    && super::stand_in_role_delegation::owned_role_task(
+                                        parent,
+                                        user,
+                                        &self.device_id,
+                                    )
+                            })
+                            .unwrap_or(false)
+                    });
+                if !ledger_task
+                    && self
+                        .validate_followup_role(store, user, role, &link)
+                        .await
+                        .is_err()
+                {
+                    continue;
+                }
             }
             works.push(json!({"taskId":link.local_task_id,"title":link.title,"roleId":link.runtime_handle["origin"]["standInId"],"origin":link.runtime_handle["origin"],"status":link.status,"interactionStatus":link.interaction_status}));
         }
@@ -280,8 +356,38 @@ impl RuntimeWorkRpcHandler {
             .tasks
             .retain(|(owner, id), _| *owner != user || pending_ids.contains(id.as_str()));
         pending.sort_by_key(|event| intake_order(&identities, event, now));
+        let inquiries = if pending.iter().any(|event| {
+            event["kind"] == "connection"
+                && source_provider(&event["source"])
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+        }) {
+            self.current_dingtalk_inquiries(user)?
+        } else {
+            Vec::new()
+        };
         let mut events = Vec::new();
         for mut event in pending {
+            if event["kind"] == "connection"
+                && !inquiries.is_empty()
+                && source_provider(&event["source"])
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+            {
+                use super::control::connection_events::InquiryIntake;
+                match self
+                    .claim_dingtalk_inquiry_reply(&inquiries, &event)
+                    .await?
+                {
+                    InquiryIntake::Ordinary => {}
+                    InquiryIntake::AwaitingReceipt => continue,
+                    InquiryIntake::Claimed => {
+                        event["status"] = json!("handled");
+                        store
+                            .save_stand_in_event(user, &event)
+                            .map_err(settings_error)?;
+                        continue;
+                    }
+                }
+            }
             event = self.resolve_connection_event_binding(&event, &identities);
             let result = if self.intake_uses_cloud(&event) {
                 let Some(result) = self
@@ -464,9 +570,12 @@ impl RuntimeWorkRpcHandler {
     fn has_stand_in_work_change(&self, user: i64, state: &Value) -> bool {
         self.store.any_unarchived_task(|link| {
             stand_in_owns_work(link, user)
-                && state["observed"]
-                    .get(&link.local_task_id)
-                    .map_or(true, |previous| *previous != stand_in_work_signature(link))
+                && stand_in_work_needs_review(
+                    state,
+                    &link.local_task_id,
+                    link.updated_at.max(link.created_at),
+                    &stand_in_work_signature(link),
+                )
         })
     }
 
@@ -483,29 +592,14 @@ impl RuntimeWorkRpcHandler {
             |link| {
                 (
                     link.local_task_id.clone(),
-                    link.created_at,
+                    link.updated_at.max(link.created_at),
                     stand_in_work_signature(link),
                     link.runtime_handle["origin"]["standInId"].clone(),
                 )
             },
         );
-        for (task_id, created_at, signature, role_id) in work_states {
-            let changed = observed.get(&task_id).map_or_else(
-                || {
-                    state["observedSince"]
-                        .as_i64()
-                        .is_some_and(|since| created_at >= since)
-                        && (!signature[0].is_null()
-                            || !signature[1].is_null()
-                            || !signature[2].is_null()
-                            || matches!(
-                                signature[3].as_str(),
-                                Some("done" | "failed" | "cancelled")
-                            ))
-                },
-                |previous| *previous != signature,
-            );
-            if changed {
+        for (task_id, changed_at, signature, role_id) in work_states {
+            if stand_in_work_needs_review(state, &task_id, changed_at, &signature) {
                 store.enqueue_stand_in_event(user, json!(["work-state",task_id,signature]), json!({"kind":"work_state","taskId":task_id,"state":signature,"roleIds":[role_id]})).map_err(settings_error)?;
             }
             observed.insert(task_id, signature);
@@ -534,9 +628,10 @@ impl RuntimeWorkRpcHandler {
             store
                 .save_stand_in_action(user, &action)
                 .map_err(settings_error)?;
-            let result = self
-                .execute_coordinator_action(store, user, settings, &action)
-                .await;
+            let result = super::dispatch::boxed_rpc(|| {
+                self.execute_coordinator_action(store, user, settings, &action)
+            })
+            .await;
             match result {
                 Ok(Some(value)) if value["state"] == "abandoned" && action["kind"] == "assess" => {
                     self.retire_abandoned_assessment(store, user, &mut action, value)?;
@@ -639,13 +734,7 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
                 result = self
-                    .dispatch_intake_events(
-                        store,
-                        user,
-                        role,
-                        &selected,
-                        Some(required(args, "title")?),
-                    )
+                    .dispatch_intake_events(store, user, role, &selected)
                     .await?;
             }
             "continue_work" | "wait_for_work" => {
@@ -663,7 +752,12 @@ impl RuntimeWorkRpcHandler {
                             "Target is not an active stand-in work",
                         )
                     })?;
-                if waits_for_user(&link) {
+                let source_followup =
+                    matches!(
+                        link.runtime_handle["origin"]["type"].as_str(),
+                        Some("connection_work" | "dingtalk_work")
+                    ) && selected.iter().any(|event| event["kind"] == "connection");
+                if !source_followup && waits_for_user(&link) {
                     return Ok(None);
                 }
                 let role = roles
@@ -679,11 +773,6 @@ impl RuntimeWorkRpcHandler {
                 }
                 self.validate_followup_role(store, user, role, &link)
                     .await?;
-                let source_followup =
-                    matches!(
-                        link.runtime_handle["origin"]["type"].as_str(),
-                        Some("connection_work" | "dingtalk_work")
-                    ) && selected.iter().any(|event| event["kind"] == "connection");
                 if source_followup {
                     for event in selected
                         .iter()
@@ -892,17 +981,20 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         }
-        if event["kind"] == "connection"
-            && !stand_in_collection_connection(role, &event["source"])
-                .is_some_and(|source| source["policy"]["automatic"] == true)
-        {
-            return Err(AppIpcError::new(
-                "source_removed",
-                "Source is no longer automatic or connected",
-            ));
-        }
         if event["kind"] == "connection" {
-            let source = stand_in_collection_connection(role, &event["source"]).unwrap();
+            let source = stand_in_collection_connection(role, &event["source"])
+                .filter(|source| {
+                    source["policy"]["automatic"] == true
+                        && !crate::task_runtime::personal_stand_in::requires_dingtalk_delegation(
+                            role, source,
+                        )
+                })
+                .ok_or_else(|| {
+                    AppIpcError::new(
+                        "source_removed",
+                        "Source is no longer automatic or connected",
+                    )
+                })?;
             if !super::stand_in_ingress::source_accepts_message(source, &event["message"]) {
                 return Err(AppIpcError::new(
                     "source_removed",
@@ -920,13 +1012,38 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
+        self.validate_followup_role_for_issue_lifecycle(store, user, role, link, false)
+            .await
+    }
+
+    pub(super) async fn validate_followup_role_for_issue_lifecycle(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role: &Value,
+        link: &RuntimeTaskLink,
+        require_active_issue: bool,
+    ) -> Result<(), AppIpcError> {
         let origin = &link.runtime_handle["origin"];
+        if origin["type"] == "issue_dispatch" && origin["feedbackScope"].is_string() {
+            return self
+                .validate_passive_comment_followup(store, user, role, origin, require_active_issue)
+                .await;
+        }
         if origin["type"] == "stand_in_task" {
             if role["id"] != "@primary" || origin["userId"] != user {
                 return Err(AppIpcError::new(
                     "permission_denied",
                     "Only the owning primary stand-in can follow this work",
                 ));
+            }
+            if link.runtime_handle["executionRequest"]["standInDelegation"].is_object() {
+                self.source_task_parent(link).map_err(|_| {
+                    AppIpcError::new(
+                        "permission_denied",
+                        "Source task evidence is no longer visible to the current account",
+                    )
+                })?;
             }
             return Ok(());
         }
@@ -950,10 +1067,32 @@ impl RuntimeWorkRpcHandler {
             origin["type"].as_str(),
             Some("connection_work" | "dingtalk_work")
         ) {
-            let work = store
-                .stand_in_work(user, &link.local_task_id)
+            let work_id = origin["workId"].as_str().unwrap_or(&link.local_task_id);
+            let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
+            let settings = store
+                .personal_stand_in(user, &self.device_id)
                 .map_err(settings_error)?;
-            if !stand_in_connection(role, &work["source"])
+            let messages = store
+                .stand_in_messages(user, work_id)
+                .map_err(settings_error)?;
+            let Some(visible) = project_visible_work(&settings, work, messages) else {
+                return Err(AppIpcError::new(
+                    "source_removed",
+                    "Work has no source events visible to the current account",
+                ));
+            };
+            if !source_bindings_visible(
+                &settings,
+                &visible.work["roleId"],
+                link.runtime_handle["executionRequest"].get("standInSourceBindings"),
+                &visible.messages,
+            ) {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "Work source bindings include a message outside the current account",
+                ));
+            }
+            if !stand_in_connection(role, &visible.work["source"])
                 .is_some_and(|source| source["policy"]["automatic"] == true)
             {
                 return Err(AppIpcError::new(
@@ -961,10 +1100,7 @@ impl RuntimeWorkRpcHandler {
                     "Work source is no longer connected",
                 ));
             }
-            for message in store
-                .stand_in_messages(user, &link.local_task_id)
-                .map_err(settings_error)?
-            {
+            for message in visible.messages {
                 if !stand_in_connection(role, &message["source"])
                     .is_some_and(|source| source["policy"]["automatic"] == true)
                 {
@@ -975,85 +1111,114 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
-            let project = origin["cloudProjectId"].as_str().unwrap_or_default();
-            let kind = origin["projectStore"].as_str().unwrap_or_default();
-            let issue_id = origin["loopItemId"].as_str().unwrap_or_default();
-            let independent = kind == super::stand_in_personal_issues::INDEPENDENT;
-            let config = if independent {
+            self.validated_issue_followup(store, user, role, origin, require_active_issue, false)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn validated_issue_followup(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        role: &Value,
+        origin: &Value,
+        require_active_issue: bool,
+        require_assignment_intake: bool,
+    ) -> Result<(Value, Value), AppIpcError> {
+        let project = origin["cloudProjectId"].as_str().unwrap_or_default();
+        let kind = origin["projectStore"].as_str().unwrap_or_default();
+        let issue_id = origin["loopItemId"].as_str().unwrap_or_default();
+        let independent = kind == super::stand_in_personal_issues::INDEPENDENT;
+        let trigger = match origin["trigger"].as_str() {
+            Some("mention") => Some(IssueIntakeTrigger::Mention),
+            Some("assignment") => Some(IssueIntakeTrigger::Assignment),
+            _ => None,
+        };
+        let config = if independent {
+            if require_assignment_intake {
                 super::stand_in_personal_issues::personal_issue_role(role, user)
             } else {
-                self.issue_intake_roles(std::slice::from_ref(role), user, project, kind, issue_id)
-                    .await?
-                    .into_iter()
-                    .next()
+                super::stand_in_personal_issues::personal_issue_followup_role(role, user)
             }
-            .ok_or_else(|| {
-                let message = if independent {
-                    "Independent Issue work is no longer connected"
-                } else {
-                    "Work project is no longer connected"
-                };
-                AppIpcError::new("permission_denied", message)
-            })?;
-            let mut issue = self.read_stand_in_issue(store, user, origin).await?;
-            if kind == "local" {
-                issue["tags"] = issue["metadata"]["tags"].clone();
-            }
-            if (independent
-                && !super::stand_in_personal_issues::personal_assignment_after_enable(
-                    &issue, &config,
-                ))
-                || super::personal_stand_in::matching_personal_roles(
-                    std::slice::from_ref(&config),
-                    &issue,
-                )
-                .is_empty()
-            {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Issue no longer matches this role",
-                ));
-            }
-            let mention = origin["trigger"] == "mention";
-            if mention {
-                self.read_stand_in_issue_mention(origin).await?;
-            }
-            if !mention && issue["assignee_user_id"] != user {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Issue is no longer assigned to you",
-                ));
-            }
-            if config["handlingPolicy"]["automatic"] == false {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Automatic project handling is disabled",
-                ));
-            }
-            if !mention
-                && kind == "cloud"
-                && issue["human_task_binding"]["humanAssignmentId"] != origin["humanAssignmentId"]
-            {
+        } else {
+            self.issue_intake_roles(
+                std::slice::from_ref(role),
+                user,
+                project,
+                kind,
+                issue_id,
+                trigger,
+            )
+            .await?
+            .into_iter()
+            .next()
+        }
+        .ok_or_else(|| {
+            let message = if independent {
+                "Independent Issue work is no longer connected"
+            } else {
+                "Work project is no longer connected"
+            };
+            AppIpcError::new("permission_denied", message)
+        })?;
+        let mut issue = self.read_stand_in_issue(store, user, origin).await?;
+        validate_followup_issue_lifecycle(&issue, require_active_issue)?;
+        if kind == "local" {
+            issue["tags"] = issue["metadata"]["tags"].clone();
+        }
+        if (independent
+            && !super::stand_in_personal_issues::personal_assignment_after_enable(&issue, &config))
+            || super::personal_stand_in::matching_personal_roles(
+                std::slice::from_ref(&config),
+                &issue,
+            )
+            .is_empty()
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue no longer matches this role",
+            ));
+        }
+        let mention = matches!(trigger, Some(IssueIntakeTrigger::Mention));
+        if mention {
+            self.read_stand_in_issue_mention(origin).await?;
+        }
+        if !mention && issue["assignee_user_id"] != user {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Issue is no longer assigned to you",
+            ));
+        }
+        if config["handlingPolicy"]["automatic"] == false {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Automatic project handling is disabled",
+            ));
+        }
+        if !mention
+            && kind == "cloud"
+            && issue["human_task_binding"]["humanAssignmentId"] != origin["humanAssignmentId"]
+        {
+            return Err(AppIpcError::new(
+                "invalid_assignment",
+                "Work assignment changed",
+            ));
+        }
+        if !mention && kind == "local" {
+            let history = issue["metadata"]["assignment_history"]
+                .as_array()
+                .ok_or_else(|| {
+                    AppIpcError::new("invalid_assignment", "Missing assignment history")
+                })?;
+            if origin["humanAssignmentId"] != format!("{issue_id}-{}", history.len()) {
                 return Err(AppIpcError::new(
                     "invalid_assignment",
                     "Work assignment changed",
                 ));
             }
-            if !mention && kind == "local" {
-                let history = issue["metadata"]["assignment_history"]
-                    .as_array()
-                    .ok_or_else(|| {
-                        AppIpcError::new("invalid_assignment", "Missing assignment history")
-                    })?;
-                if origin["humanAssignmentId"] != format!("{issue_id}-{}", history.len()) {
-                    return Err(AppIpcError::new(
-                        "invalid_assignment",
-                        "Work assignment changed",
-                    ));
-                }
-            }
         }
-        Ok(())
+        Ok((issue, config))
     }
 
     async fn dispatch_intake_events(
@@ -1062,7 +1227,6 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role: &Value,
         events: &[Value],
-        title: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let echoes = events
             .iter()
@@ -1119,47 +1283,19 @@ impl RuntimeWorkRpcHandler {
             }
             let event = &events[0];
             let kind = required(event, "projectStore")?;
+            let super::stand_in_assignment_intake::AssignmentIntake {
+                mut config,
+                issue,
+                binding,
+            } = self
+                .read_assignment_intake(store, user, role, event)
+                .await?;
+            config["intakeRouted"] = json!(true);
             if kind == super::stand_in_personal_issues::INDEPENDENT {
-                let mut config = super::stand_in_personal_issues::personal_issue_role(role, user)
-                    .ok_or_else(|| {
-                    AppIpcError::new(
-                        "source_removed",
-                        "Independent Issues are no longer connected",
-                    )
-                })?;
-                config["intakeRouted"] = json!(true);
-                let (issue, binding) = self
-                    .read_assignment_intake(store, user, role, event)
-                    .await?;
                 self.execute_stand_in_task(&config, &issue, &binding)
                     .await?;
                 return Ok(json!({"success":true}));
             }
-            let project = required(event, "projectId")?;
-            let mut config = self
-                .issue_intake_roles(
-                    std::slice::from_ref(role),
-                    user,
-                    project,
-                    kind,
-                    required(event, "issueId")?,
-                )
-                .await?
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                    AppIpcError::new("source_removed", "Issue scope is no longer connected")
-                })?;
-            config["intakeRouted"] = json!(true);
-            if config["handlingPolicy"]["automatic"] == false {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Project source is no longer automatic or connected",
-                ));
-            }
-            let (issue, binding) = self
-                .read_assignment_intake(store, user, role, event)
-                .await?;
             if kind == "cloud" {
                 self.start_cloud_stand_in_with_roles(&[config], &issue)
                     .await?;
@@ -1177,7 +1313,7 @@ impl RuntimeWorkRpcHandler {
                 "Only incoming source events can create work",
             ));
         }
-        self.dispatch_connection_intake(store, user, role, events, title)
+        self.dispatch_connection_intake(store, user, role, events)
             .await
     }
 }

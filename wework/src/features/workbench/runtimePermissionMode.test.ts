@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   DEFAULT_RUNTIME_PERMISSION_MODE,
+  runtimeCommandApprovalMode,
   runtimePermissionMode,
   runtimePermissionProfile,
 } from './runtimePermissionMode'
@@ -13,6 +14,12 @@ describe('runtimePermissionMode', () => {
   test('uses full access by default', () => {
     expect(runtimePermissionMode()).toBe(DEFAULT_RUNTIME_PERMISSION_MODE)
     expect(runtimePermissionProfile(runtimePermissionMode())).toBe(':danger-full-access')
+  })
+
+  test('defaults to AI command review and preserves an explicit choice', () => {
+    expect(runtimeCommandApprovalMode()).toBe('ai')
+    expect(runtimeCommandApprovalMode({ commandApproval: 'manual' })).toBe('manual')
+    expect(runtimeCommandApprovalMode({ commandApproval: 'automatic' })).toBe('automatic')
   })
 
   test('maps supported modes to Codex permission profiles', () => {
@@ -26,6 +33,13 @@ describe('runtimePermissionMode', () => {
 
   test('ignores an unknown persisted value', () => {
     expect(runtimePermissionMode({ permissionMode: 'unknown' })).toBe('full-access')
+  })
+
+  test('restores the selected turn mode for an unclassified model', () => {
+    const model: UnifiedModel = { name: 'custom-responses', type: 'public' }
+    expect(normalizeModelOptions(model, { collaborationMode: 'plan' })).toMatchObject({
+      collaborationMode: 'plan',
+    })
   })
 
   test('survives model option normalization and session restoration', () => {

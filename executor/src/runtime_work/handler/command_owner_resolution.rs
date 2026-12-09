@@ -124,12 +124,7 @@ impl RuntimeWorkRpcHandler {
             return Err(self.command_resolution_active(&task, "local-before-commit", None));
         }
         self.check_command_resolution_owner(&command, user)?;
-        let previous = self
-            .command_journal
-            .lock()
-            .expect("command journal poisoned")
-            .clone();
-        {
+        let previous = {
             let mut commands = self
                 .command_journal
                 .lock()
@@ -142,24 +137,14 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(conflict());
             }
+            let previous = current.clone();
             current.owner_resolution = Some(
                 json!({"requestId":request_id,"userId":user,"deviceId":self.device_id,
                 "at":now_ms(),"previousState":"recovery_required","nativeOutcome":"unknown"}),
             );
-        }
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-            *self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned") = previous;
-            return Err(error);
-        }
+            previous
+        };
+        self.persist_changed_command_locked(previous).await?;
         let mut receipt = self
             .command_journal
             .lock()
@@ -205,10 +190,12 @@ impl RuntimeWorkRpcHandler {
     }
 
     fn command_resolution_has_goal(&self, task: &str) -> bool {
-        self.active_goal_turns
+        let has_active_goal = self
+            .active_goal_turns
             .lock()
             .expect("active goal map poisoned")
-            .contains_key(task)
+            .contains_key(task);
+        has_active_goal
             || self
                 .local_task_link(task)
                 .is_some_and(|link| link.goal_status.as_deref() == Some("active"))

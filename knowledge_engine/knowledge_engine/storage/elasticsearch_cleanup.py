@@ -8,6 +8,7 @@ from typing import Any
 
 from elasticsearch import Elasticsearch
 
+from knowledge_engine.storage.index_writes import check_index_write
 from shared.knowledge_cleanup import ExternalEngineCleanupError
 
 
@@ -16,6 +17,7 @@ def delete_matching_chunks(
 ) -> int:
     if not client.indices.exists(index=index_name):
         return 0
+    check_index_write()
     result = client.delete_by_query(
         index=index_name, query={"bool": {"filter": filters}}, refresh=True
     )

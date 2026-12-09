@@ -9,12 +9,12 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAgent, CollaborationGroup, CollaborationMember } from '../types'
 import { WorkspaceCollaborationGroupsConfiguration } from '../platform/WorkspaceResourceConfiguration'
+import { createSharedAgentBindingInput } from '../project-agent-config/model'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import { readTemplateAgents, templateRoutingResolver } from '../templates/agents'
 import { applyProjectTemplate } from '../templates/projectConfiguration'
 import { templateMessages } from '../templates/messages'
 import { createCollaborationTranslator } from '../i18n'
-import { requestFailureMessage } from '../controls/requestFailure'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
@@ -98,22 +98,12 @@ function ScopedProjectCollaborationGroups({
     membersResource.getSnapshot
   )
   const availableMembers = memberSnapshot.data ?? initialMembers
-  const membersError =
-    memberSnapshot.status === 'error'
-      ? String(
-          memberSnapshot.error instanceof Error
-            ? memberSnapshot.error.message
-            : memberSnapshot.error
-        )
-      : null
+  const membersFailed = memberSnapshot.status === 'error'
   const groups = collection.data?.groups ?? []
   const workspaceGroups = collection.data?.workspaceGroups ?? []
   const collectionState =
     collection.status === 'ready' ? 'ready' : collection.status === 'error' ? 'error' : 'loading'
-  const groupsError =
-    collection.status === 'error'
-      ? String(collection.error instanceof Error ? collection.error.message : collection.error)
-      : null
+  const groupsFailed = collection.status === 'error'
   const [agentCatalog, setAgentCatalog] = useState({
     data: collection.data,
     source: agents,
@@ -165,17 +155,18 @@ function ScopedProjectCollaborationGroups({
                   onCreated(agent: CollaborationAgent): Promise<void>
                 }) => {
                   if (location === 'local' && agentConfiguration.renderLocalAgentCreator) {
-                    const previousIds = new Set(availableAgents.map(agent => agent.id))
+                    const known = new Set(availableAgents.map(agent => agent.id))
                     return agentConfiguration.renderLocalAgentCreator({
                       projectId,
                       onClose,
-                      onCreated: async () => {
+                      onCreated: async agentId => {
                         requireActive()
                         const projectAgents = await reload()
                         requireActive()
-                        const created =
-                          projectAgents.find(agent => !previousIds.has(agent.id)) ??
-                          projectAgents.at(-1)
+                        const candidates = projectAgents.filter(agent =>
+                          agentId ? agent.id === agentId : !known.has(agent.id)
+                        )
+                        const created = candidates.length === 1 ? candidates[0] : undefined
                         if (!created) {
                           throw new Error('Created collaboration group agent was not found')
                         }
@@ -192,9 +183,10 @@ function ScopedProjectCollaborationGroups({
                     onClose,
                     onCreated: async resource => {
                       requireActive()
-                      const created = await api.agents.create(projectId, {
-                        team_id: resource.teamId,
-                      })
+                      const created = await api.agents.create(
+                        projectId,
+                        createSharedAgentBindingInput({ name: resource.name, team_id: resource.teamId })
+                      )
                       await reload()
                       requireActive()
                       await onCreated(created)
@@ -215,7 +207,6 @@ function ScopedProjectCollaborationGroups({
                     version: undefined,
                     name: `copied-agent-${suffix}`,
                     displayName: locale === 'zh-CN' ? `${source.name} 副本` : `${source.name} copy`,
-                    runtime: record.runtime === 'claude_code' ? 'claude_code' : 'codex',
                   })
                   await reload()
                   return created
@@ -232,13 +223,10 @@ function ScopedProjectCollaborationGroups({
         testId="project-groups-refresh"
         translate={translate}
       />
-      {groupsError ? (
+      {groupsFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-groups-load-error">
           {locale === 'zh-CN' ? '加载协作小组失败：' : 'Failed to load collaboration groups: '}
-          {requestFailureMessage(
-            groupsError,
-            translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-          )}
+          {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             type="button"
             className="collaboration-link-button"
@@ -249,13 +237,10 @@ function ScopedProjectCollaborationGroups({
           </ControlButton>
         </div>
       ) : null}
-      {membersError ? (
+      {membersFailed ? (
         <div className="collaboration-alert" role="alert" data-testid="project-group-members-error">
           {locale === 'zh-CN' ? '加载项目成员失败：' : 'Failed to load project members: '}
-          {requestFailureMessage(
-            membersError,
-            translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')
-          )}
+          {translate('todo.settings_connection_failed', '无法连接服务，请检查连接后重试。')}
           <ControlButton variant="unstyled"
             className="collaboration-link-button"
             data-testid="project-group-members-retry"
@@ -266,6 +251,16 @@ function ScopedProjectCollaborationGroups({
           </ControlButton>
         </div>
       ) : null}
+      {canManage && api.projects.adoptPersonalTeam &&
+        agentConfiguration?.renderPersonalTeamAdoption?.({
+          projectId, location,
+          agents: availableAgents,
+          adopt: async input => {
+            requireActive()
+            await api.projects.adoptPersonalTeam!(projectId, input)
+            await reloadAfterMutation()
+          },
+        })}
       <WorkspaceCollaborationGroupsConfiguration
         groups={groups}
         collectionState={collectionState}

@@ -51,6 +51,18 @@ export class DesktopPreferencesController {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ): Promise<Record<string, unknown>> {
+    if (
+      Object.keys(patch).every(key =>
+        [
+          'telemetryEnabled',
+          'telemetryConsentAsked',
+          'detailedTelemetryEnabled',
+          'detailedTelemetryDestination',
+        ].includes(key)
+      )
+    ) {
+      return this.store.update(patch, expectedTelemetryConsentRevision)
+    }
     const result = this.operation.then(() => this.apply(patch, expectedTelemetryConsentRevision))
     this.operation = result.then(
       () => undefined,
@@ -68,6 +80,12 @@ export class DesktopPreferencesController {
     const changesRecording = Object.hasOwn(patch, 'performanceRecordingEnabled')
     if (changesRecording && typeof patch.performanceRecordingEnabled !== 'boolean') {
       throw new Error('performanceRecordingEnabled must be a boolean')
+    }
+    if (
+      Object.hasOwn(patch, 'browserFullControl') &&
+      typeof patch.browserFullControl !== 'boolean'
+    ) {
+      throw new Error('browserFullControl must be a boolean')
     }
     if (!changesPopoutShortcut && !changesAppshotsShortcut && !changesRecording)
       return this.store.update(patch, expectedTelemetryConsentRevision)

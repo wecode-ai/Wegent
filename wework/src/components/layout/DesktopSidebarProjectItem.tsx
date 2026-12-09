@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Archive,
@@ -14,6 +15,7 @@ import {
 import { useContext, useMemo, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
@@ -326,6 +328,7 @@ export function ProjectItem({
       ).length,
     [allRuntimeTaskItems, unreadTaskKeys]
   )
+  const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey
     if (!projectKey || !projectStateDeviceId || !onSetRuntimeProjectPinned) return
@@ -357,7 +360,7 @@ export function ProjectItem({
     } catch (error) {
       console.error('[Wework] Failed to update project appearance', error)
       workbench?.setWorkbenchError(
-        error instanceof Error ? error.message : t('workbench.change_project_appearance')
+        formatOperationError(error, t('operation_errors.project_appearance'))
       )
     }
   }
@@ -481,6 +484,17 @@ export function ProjectItem({
                 <span data-testid={`project-title-${project.id}`} className="min-w-0 truncate">
                   {project.name}
                 </span>
+                {!expanded && projectActiveTaskCount > 0 && (
+                  <span
+                    data-testid={`project-running-status-${project.id}`}
+                    role="status"
+                    aria-label={projectRunningLabel}
+                    title={projectRunningLabel}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
+                  >
+                    <SteppedDotSpinner className="h-4 w-4" />
+                  </span>
+                )}
                 <ChevronRight
                   data-testid={`project-collapsed-hover-indicator-${project.id}`}
                   className={cn(

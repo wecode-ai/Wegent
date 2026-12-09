@@ -194,17 +194,27 @@ function deduplicateNavigationItems(
   return Array.from(uniqueItems.values())
 }
 
+const userPromptPreviews = new WeakMap<NavigationMessage, string>()
+const assistantPreviews = new WeakMap<NavigationMessage, string>()
+
 function getUserPromptPreview(message: NavigationMessage) {
-  return truncatePreview(visibleRuntimeUserMessage(message.content), USER_PREVIEW_LENGTH)
+  const existing = userPromptPreviews.get(message)
+  if (existing !== undefined) return existing
+  const preview = truncatePreview(visibleRuntimeUserMessage(message.content), USER_PREVIEW_LENGTH)
+  userPromptPreviews.set(message, preview)
+  return preview
 }
 
 function getAssistantPreview(message: NavigationMessage) {
-  const textBlockContent = getFirstTextBlockContent(message)
-  const previewSource = message.content.trim() || textBlockContent
+  const existing = assistantPreviews.get(message)
+  if (existing !== undefined) return existing
+  const previewSource = message.content.trim() || getFirstTextBlockContent(message)
   const prose = splitCodexInlineVisualizations(previewSource)
     .map(part => part.kind === 'markdown' ? part.content : (part.title ?? ''))
     .join('\n')
-  return truncatePreview(prose, RESPONSE_PREVIEW_LENGTH)
+  const preview = truncatePreview(prose, RESPONSE_PREVIEW_LENGTH)
+  assistantPreviews.set(message, preview)
+  return preview
 }
 
 function getFirstTextBlockContent(message: NavigationMessage) {

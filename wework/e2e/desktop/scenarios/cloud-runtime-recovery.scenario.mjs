@@ -3,12 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createCloudModelRecovery } from './cloud-model-recovery.scenario.mjs'
+import { createDesktopScenario as createGoalOverloadRecovery } from './goal-overload-recovery.scenario.mjs'
+import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
+import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
   fetchJson,
+  selectE2EModel,
 } from '../modules/shared.mjs'
 import {
   createSse,
@@ -23,6 +28,11 @@ import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
 import { createCloudQuestionAttachments } from '../modules/cloud-question-attachments.mjs'
+import { createCloudConsecutiveQuestions } from '../modules/cloud-consecutive-questions.mjs'
+import {
+  archivedTaskInteractionEvents,
+  verifyCloudArchivedTaskInteractionCleanup,
+} from '../modules/human-interaction-archived-task.mjs'
 
 const PROMPT = 'WEWORK_E2E_CLOUD_STREAM_RECOVERY'
 const PARTIAL = 'CLOUD_STREAM_PARTIAL'
@@ -39,14 +49,20 @@ export async function assertSingleRecoveredCloudAnswer(control) {
 // Only the model is scripted; the relay, history, task state and Electron stay real.
 export function createDesktopScenario(options) {
   const existing = createCloudModelRecovery(options)
+  const goalOverload = createGoalOverloadRecovery(options)
   const notifications = createRuntimeNotificationReconnect(options)
   const questions = createRuntimeImQuestions(options)
   const questionFiles = createCloudQuestionAttachments(options)
-  const appEnvironment = { ...existing.appEnvironment }
+  const consecutiveQuestions = createCloudConsecutiveQuestions(options)
+  const appEnvironment = {
+    ...existing.appEnvironment,
+    LOCAL_HEARTBEAT_CALL_TIMEOUT: '2',
+  }
   let cloud
   let proxy
   let active = false
   let finishModel
+  let questionResponseCount = 0
 
   return {
     ...existing,
@@ -70,7 +86,13 @@ export function createDesktopScenario(options) {
       cloud = value
       existing.setCloudEnvironment(value)
     },
+    async prepareRemoteEnvironment(environment) {
+      await existing.prepareRemoteEnvironment?.(environment)
+      await goalOverload.prepareRemoteEnvironment(environment)
+      environment.appEnvironment.WEGENT_CODEX_STREAM_DEBUG = '1'
+    },
     async handleHttp(request, response, url) {
+      if (goalOverload.goalOverloadActive) return goalOverload.handleHttp(request, response, url)
       if (await questions.handleHttp(request, response, url)) return true
       if (await notifications.handleHttp(request, response, url)) return true
       if (!active) return existing.handleHttp?.(request, response, url) ?? false
@@ -78,14 +100,18 @@ export function createDesktopScenario(options) {
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      const questionEvents = questionFiles.respond(body)
+      const questionResponseId = `cloud-question-${++questionResponseCount}`
+      const questionEvents =
+        questionFiles.respond(body) ??
+        archivedTaskInteractionEvents(body) ??
+        (await consecutiveQuestions.respond(body, questionResponseId))
       if (questionEvents) {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(
           createSse([
-            responseCreated('cloud-question'),
+            responseCreated(questionResponseId),
             ...questionEvents,
-            responseCompleted('cloud-question'),
+            responseCompleted(questionResponseId),
           ])
         )
         return true
@@ -208,11 +234,40 @@ export function createDesktopScenario(options) {
       active = true
       try {
         await questionFiles.verify(cloud, control)
+        await consecutiveQuestions.verify(cloud, control)
+        await verifyCloudArchivedTaskInteractionCleanup(
+          cloud,
+          control,
+          options.modelResponseTimeoutMs
+        )
       } finally {
         active = false
       }
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
+
+      await control.command('navigate', 'body', { value: '/' })
+      const goalWorkspace = join(cloud.runtimeWorkspaceRoot, 'goal-overload-recovery')
+      await mkdir(goalWorkspace, { recursive: true })
+      const { projectRowSelector } = await createCloudProjectFixture(control, goalWorkspace)
+      const newChatSelector = `${projectRowSelector} [data-testid="project-new-conversation-button"]`
+      await withCloudRuntimeRequest(cloud, rpc =>
+        goalOverload.verifyGoalOverload(control, {
+          executorLogPath: cloud.remoteExecutorLogPath,
+          async prepareConversation() {
+            await control.command('clickWhenEnabled', newChatSelector)
+            await selectE2EModel(control)
+          },
+          async request(method, params) {
+            assert.equal(params.address.deviceId, CLOUD_DEVICE_ID)
+            return rpc(method, params, CLOUD_DEVICE_ID)
+          },
+          async verifyTaskOwner(address) {
+            const ownerAddress = await readCloudProjectTask(control, cloud, goalWorkspace)
+            assert.equal(ownerAddress.taskId, address.taskId)
+          },
+        })
+      )
     },
     async cleanup() {
       const errors = []

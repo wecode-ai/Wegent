@@ -70,3 +70,28 @@ it('shows the latest activity first across projects and chats and preserves it w
     'issue-existing-task-local-release-project',
   ])
 })
+
+it('reads the current cloud task index when the picker opens', async () => {
+  const user = userEvent.setup()
+  const loadCloudWork = vi.fn(async () => ({
+    projects: [],
+    chats: [workspace('cloud', 'fresh-task', { updatedAt: '2026-11-23T15:00:00Z' })],
+    totalTasks: 1,
+  }))
+  render(
+    <IssueExistingTaskAction
+      source={{
+        work: { projects: [], chats: [], totalTasks: 0 },
+        loadCloudWork,
+        port: { bindTask: vi.fn(), unbindTask: vi.fn() },
+      }}
+      issue={{ id: 'ISSUE-1' }}
+      onLinked={vi.fn()}
+    />
+  )
+
+  expect(loadCloudWork).not.toHaveBeenCalled()
+  await user.click(screen.getByTestId('issue-link-existing-task'))
+  expect(await screen.findByTestId('issue-existing-task-cloud-fresh-task')).toBeVisible()
+  expect(loadCloudWork).toHaveBeenCalledTimes(1)
+})

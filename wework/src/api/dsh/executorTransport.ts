@@ -8,7 +8,10 @@ import type { DeviceInfo } from '@/types/api'
 import { createRequestId } from '@/lib/request-id'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
 import { deliverRuntimeTransport } from '@/e2e/runtime-transport-gates'
-import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import {
+  logRuntimeTaskCreateStage,
+  runtimeSubscriberSources,
+} from '@/lib/runtime-create-diagnostics'
 
 const EXECUTOR_BASE_PATH = '/wework/executor/v1'
 const executorEventReconnectors = new Set<() => void>()
@@ -19,6 +22,7 @@ let disconnectExecutorEventStream: (() => void) | null = null
 const INITIAL_RECONNECT_DELAY_MS = 500
 const MAX_RECONNECT_DELAY_MS = 10_000
 const EVENT_DELIVERY_SLICE_MS = 8
+const EVENT_DELIVERY_BLOCK_SIZE = 256
 const modelDiagnosticsDeadline = performance.now() + 30_000
 const modelDiagnosticMethods = new Set([
   'runtime.tasks.list',
@@ -55,10 +59,10 @@ interface DshExecutorEventEnvelope {
   payload: Record<string, unknown>
 }
 
-interface PendingExecutorEvent {
-  event: DshExecutorEventEnvelope
+interface PendingExecutorEvents {
+  events: DshExecutorEventEnvelope[]
   throughSubscriber: number
-  next?: PendingExecutorEvent
+  next?: PendingExecutorEvents
 }
 
 interface DshExecutorErrorBody {
@@ -183,15 +187,17 @@ async function performDshExecutorRequest<T>(
     })
   }
   const requestBody = JSON.stringify({ id: requestId, method, params })
-  const bodyBytes = new TextEncoder().encode(requestBody).byteLength
+  // The one-second connection heartbeat already has correlated host-side RPC logs.
+  const traceLifecycle = method !== 'executor.backend.status'
+  const bodyBytes = () => new TextEncoder().encode(requestBody).byteLength
   const timeoutFailure = (phase: string) => {
-    transportDiagnostic('deadline_exceeded', { phase, bodyBytes })
+    if (traceLifecycle) transportDiagnostic('deadline_exceeded', { phase, bodyBytes: bodyBytes() })
     return new DshExecutorTransportError(
       'transport_timeout',
       `Executor request ${method} timed out`
     )
   }
-  transportDiagnostic('dispatch', { bodyBytes })
+  if (traceLifecycle) transportDiagnostic('dispatch', { bodyBytes: bodyBytes() })
   const callerSignal = isCancellableRuntimeRead(method) ? options.signal : undefined
   const deadline = AbortSignal.timeout(dshRpcTimeoutMs(method))
   const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
@@ -270,7 +276,7 @@ async function performDshExecutorRequest<T>(
     })
     throw error
   }
-  transportDiagnostic('response_done', { status: response.status })
+  if (traceLifecycle) transportDiagnostic('response_done', { status: response.status })
   return body.result
 }
 
@@ -296,12 +302,7 @@ export function subscribeDshExecutorEvents(
   executorEventSubscribers.set(subscription, listener)
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
   if (e2e) {
-    executorEventSubscriberSources.set(
-      subscription,
-      [...(new Error().stack ?? '').matchAll(/([^/\s()]+\.js):(\d+):(\d+)/g)]
-        .slice(1, 5)
-        .map(match => `${match[1]}:${match[2]}:${match[3]}`)
-    )
+    executorEventSubscriberSources.set(subscription, runtimeSubscriberSources(new Error()))
   }
   if (!disconnectExecutorEventStream) {
     disconnectExecutorEventStream = connectDshExecutorEventStream((event, throughSubscriber) => {
@@ -354,8 +355,9 @@ function connectDshExecutorEventStream(
   // microtask checkpoint (and a React commit) after each listener. Deliver
   // bursts together so presentation observes the ordered state once per slice.
   const delivery = new MessageChannel()
-  let head: PendingExecutorEvent | undefined
-  let tail: PendingExecutorEvent | undefined
+  let head: PendingExecutorEvents | undefined
+  let tail: PendingExecutorEvents | undefined
+  let headIndex = 0
   let deliveryScheduled = false
   function scheduleDelivery() {
     if (deliveryScheduled) return
@@ -371,9 +373,13 @@ function connectDshExecutorEventStream(
       | { status: string; sequence: number; startedAt: number; endedAt: number }
       | undefined
     while (head) {
-      const { event, throughSubscriber, next } = head
-      head = next
-      if (!head) tail = undefined
+      const { events, throughSubscriber, next } = head
+      const event = events[headIndex++]
+      if (headIndex === events.length) {
+        head = next
+        headIndex = 0
+        if (!head) tail = undefined
+      }
       const status =
         import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
           ? (event.payload.data as { status?: unknown } | undefined)?.status
@@ -425,10 +431,17 @@ function connectDshExecutorEventStream(
 
   function enqueue(event: DshExecutorEventEnvelope, throughSubscriber: number) {
     if (closed) return
-    const entry = { event, throughSubscriber }
-    if (tail) tail.next = entry
-    else head = entry
-    tail = entry
+    if (
+      tail?.throughSubscriber === throughSubscriber &&
+      tail.events.length < EVENT_DELIVERY_BLOCK_SIZE
+    ) {
+      tail.events.push(event)
+      return
+    }
+    const block = { events: [event], throughSubscriber }
+    if (tail) tail.next = block
+    else head = block
+    tail = block
     scheduleDelivery()
   }
 
@@ -447,73 +460,77 @@ function connectDshExecutorEventStream(
     const nextSource = new EventSource(
       `${EXECUTOR_BASE_PATH}/events?after=${encodeURIComponent(String(cursor))}&replay=${
         connected ? '1' : '0'
-      }`
+      }&batch=1`
     )
     source = nextSource
     nextSource.onopen = () => {
       if (source === nextSource) connected = true
     }
-    nextSource.onmessage = message => {
-      if (source !== nextSource) return
-      const parseStartedAt = import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() : 0
-      let event: DshExecutorEventEnvelope
-      try {
-        event = JSON.parse(message.data) as DshExecutorEventEnvelope
-      } catch (error) {
-        console.error('[Wework] Executor event frame is not valid JSON', {
-          bytes: message.data.length,
-          error,
-        })
-        nextSource.close()
-        source = null
-        scheduleReconnect()
-        return
-      }
-      if (
-        event.protocolVersion !== 1 ||
-        !Number.isSafeInteger(event.sequence) ||
-        typeof event.event !== 'string'
-      ) {
-        console.error('[Wework] Executor event frame has an invalid envelope')
-        nextSource.close()
-        source = null
-        scheduleReconnect()
-        return
-      }
-      if (event.sequence <= cursor) return
-      if (import.meta.env.VITE_WEWORK_E2E === 'true' && performance.now() - parseStartedAt >= 50)
-        logRuntimeTaskCreateStage('executor-slow-event-parse', {
-          event: event.event,
-          sequence: event.sequence,
-          durationMs: performance.now() - parseStartedAt,
-          bytes: message.data.length,
-        })
-      cursor = event.sequence
-      reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
-      if (event.event === 'executor.stream.cursor') return
-      const throughSubscriber = lastExecutorEventSubscriber
-      try {
-        if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-          deliverRuntimeTransport('event', event.event, event, () =>
-            enqueue(event, throughSubscriber)
-          )
-        } else {
-          enqueue(event, throughSubscriber)
-        }
-      } catch (error) {
-        console.error('[Wework] Executor event listener failed', {
-          event: event.event,
-          sequence: event.sequence,
-          error,
-        })
-      }
-    }
-    nextSource.onerror = () => {
+    const reconnectSource = () => {
       if (source !== nextSource) return
       nextSource.close()
       source = null
       scheduleReconnect()
     }
+    nextSource.onmessage = message => {
+      if (source !== nextSource) return
+      const parseStartedAt = import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() : 0
+      let frame: DshExecutorEventEnvelope | DshExecutorEventEnvelope[]
+      try {
+        frame = JSON.parse(message.data)
+      } catch (error) {
+        console.error('[Wework] Executor event frame is not valid JSON', {
+          bytes: message.data.length,
+          error,
+        })
+        reconnectSource()
+        return
+      }
+      const events = Array.isArray(frame) ? frame : [frame]
+      let parseDurationMs =
+        import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() - parseStartedAt : 0
+      const throughSubscriber = lastExecutorEventSubscriber
+      for (const event of events) {
+        if (
+          event?.protocolVersion !== 1 ||
+          !Number.isSafeInteger(event.sequence) ||
+          typeof event.event !== 'string'
+        ) {
+          console.error('[Wework] Executor event frame has an invalid envelope')
+          reconnectSource()
+          return
+        }
+        if (event.sequence <= cursor) continue
+        if (parseDurationMs >= 50) {
+          logRuntimeTaskCreateStage('executor-slow-event-parse', {
+            event: event.event,
+            sequence: event.sequence,
+            durationMs: parseDurationMs,
+            bytes: message.data.length,
+          })
+          parseDurationMs = 0
+        }
+        cursor = event.sequence
+        reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
+        if (event.event === 'executor.stream.cursor') continue
+        try {
+          if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+            deliverRuntimeTransport('event', event.event, event, () =>
+              enqueue(event, throughSubscriber)
+            )
+          } else {
+            enqueue(event, throughSubscriber)
+          }
+        } catch (error) {
+          console.error('[Wework] Executor event listener failed', {
+            event: event.event,
+            sequence: event.sequence,
+            error,
+          })
+        }
+      }
+    }
+    nextSource.onerror = reconnectSource
   }
 
   const reconnect = () => {

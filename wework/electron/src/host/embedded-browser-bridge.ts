@@ -1,15 +1,48 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  sameTargetPage,
+  type BrowserTargetPage,
+  type BrowserNativeClickTargetSnapshot,
+  type BrowserUploadTargetSnapshot,
+} from './browser-approved-targets.js'
 import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import {
+  BROWSER_DEVICE_MAX_DIMENSION,
+  BROWSER_DEVICE_MIN_HEIGHT,
+  BROWSER_DEVICE_MIN_WIDTH,
+  BrowserViewportResizeSupersededError,
+  type BrowserViewportSize,
+} from '../shared/browser-viewport.js'
+import {
+  BrowserExpressionError,
+  takeDomApprovalTarget,
+  type BrowserDomApprovalTarget,
+  type BrowserScriptEvaluationOptions,
+} from './browser-script-evaluator.js'
+import {
+  uploadFileIdentity,
+  type ApprovedUploadFile,
+  type ApprovedUploadSnapshot,
+} from './browser-approved-uploads.js'
+import {
+  BATCH_FAILED_STEP,
+  runEmbeddedBrowserBatch,
+  type EmbeddedBrowserBatchResult,
+} from './embedded-browser-batch.js'
+import { loadBrowserRuntimeScript } from './browser-runtime-scripts.js'
+import { BrowserMutationLeaseManager } from './embedded-browser-mutation-lease.js'
+import { BROWSER_OPERATION_DEADLINE, withTimeout } from './browser-operation-timeout.js'
 
 const RUNTIME_FILE = 'embedded-browser-bridge.json'
 const DEFAULT_LABEL = 'workspace-browser'
 const OPEN_TIMEOUT_MS = 15_000
 const DEFAULT_EVAL_TIMEOUT_MS = 10_000
+const WAIT_DEADLINE_MESSAGE = 'Embedded browser wait deadline exceeded'
 const MAX_BODY_BYTES = 1024 * 1024
 const EMBEDDED_BROWSER_DATA_KINDS = ['cookies', 'cache', 'storage', 'history'] as const
 type EmbeddedBrowserDataKind = (typeof EMBEDDED_BROWSER_DATA_KINDS)[number]
@@ -21,18 +54,30 @@ interface BrowserBridgeRequest {
   path?: string
   expression?: string
   selector?: string
+  role?: string
+  name?: string
+  exact?: boolean
   text?: string
   key?: string
   x?: number
   y?: number
   timeoutMs?: number
+  cursorTimeoutMs?: number
+  waitForTargetMs?: number
+  autoSettle?: boolean
+  settleMs?: number
   label?: string
   browserSessionId?: string
+  expectedGuestId?: number
+  onResolvedTarget?: (target: { label: string; guestId: number | null }) => void
   options?: Record<string, unknown>
   inspectId?: string
   index?: number
   ref?: string
   kinds?: string[]
+  steps?: BrowserBridgeRequest[]
+  inspectAfter?: boolean
+  inspectOptions?: Record<string, unknown>
 }
 
 interface BrowserBridgeResponse {
@@ -55,7 +100,8 @@ export class EmbeddedBrowserBridge {
   private baseUrl: string | null = null
   private token: string | null = null
   private readonly inFlight = new Set<AbortController>()
-  private readonly scripts = new Map<string, string>()
+  private readonly activeObservableOps = new Map<string, number>()
+  private readonly mutationLeases = new BrowserMutationLeaseManager()
 
   constructor(
     private readonly browser: EmbeddedBrowserManager,
@@ -82,14 +128,15 @@ export class EmbeddedBrowserBridge {
       throw new Error('Failed to read embedded browser bridge address')
     }
     const runtimePath = join(this.executorHome, 'runtime', RUNTIME_FILE)
+    const record: RuntimeRecord = {
+      schemaVersion: 1,
+      pid: process.pid,
+      address: `127.0.0.1:${address.port}`,
+      token,
+      startedAtUnixMs: Date.now(),
+    }
     try {
-      await writeRuntimeRecord(runtimePath, {
-        schemaVersion: 1,
-        pid: process.pid,
-        address: `127.0.0.1:${address.port}`,
-        token,
-        startedAtUnixMs: Date.now(),
-      })
+      await writeRuntimeRecord(runtimePath, record)
     } catch (error) {
       server.close()
       throw error
@@ -205,7 +252,22 @@ export class EmbeddedBrowserBridge {
       })
       return result
     }
-    if (observable) this.browser.emitAgentState(label, 'running', { action, target })
+    if (observable) {
+      this.activeObservableOps.set(label, (this.activeObservableOps.get(label) ?? 0) + 1)
+      this.browser.emitAgentState(label, 'running', {
+        action,
+        target,
+        startedOperation: { action, target },
+      })
+    }
+
+    const releaseObservable = (): number => {
+      if (!observable) return 0
+      const remaining = Math.max(0, (this.activeObservableOps.get(label) ?? 1) - 1)
+      if (remaining === 0) this.activeObservableOps.delete(label)
+      else this.activeObservableOps.set(label, remaining)
+      return remaining
+    }
 
     try {
       const result = await this.dispatchWithApproval(baseLabel, label, request, signal)
@@ -214,23 +276,40 @@ export class EmbeddedBrowserBridge {
           ? (result as Record<string, unknown>)
           : null
       if (observable) {
+        const remaining = releaseObservable()
         const error = object?.error as { code?: unknown; message?: unknown } | undefined
-        this.browser.emitAgentState(label, object?.ok === false ? 'needs_user' : 'idle', {
-          action,
-          target,
-          message: typeof error?.message === 'string' ? error.message : null,
-          errorCode: typeof error?.code === 'string' ? error.code : null,
-        })
+        const errorCode = typeof error?.code === 'string' ? error.code : null
+        const nextStatus = object?.ok === false ? 'needs_user' : 'idle'
+        if (nextStatus !== 'idle' || remaining === 0) {
+          const failedStep =
+            action === 'batch' && errorCode === 'approval_expired'
+              ? (object as EmbeddedBrowserBatchResult | null)?.[BATCH_FAILED_STEP]
+              : undefined
+          const failedRequest = failedStep ? request.steps?.[failedStep.index] : undefined
+          const resultLabel = failedStep?.label ?? label
+          if (resultLabel !== label && remaining === 0) {
+            this.browser.emitAgentState(label, 'idle', { action, target })
+          }
+          this.browser.emitAgentState(resultLabel, nextStatus, {
+            action: failedStep?.action ?? action,
+            target: failedRequest ? actionTarget(failedRequest) : target,
+            message: typeof error?.message === 'string' ? error.message : null,
+            errorCode,
+          })
+        }
       }
       return result
     } catch (error) {
       if (observable) {
-        this.browser.emitAgentState(label, 'error', {
-          action,
-          target,
-          message: errorMessage(error),
-          errorCode: 'operation_failed',
-        })
+        const remaining = releaseObservable()
+        if (remaining === 0 && !(error instanceof BrowserViewportResizeSupersededError)) {
+          this.browser.emitAgentState(label, 'error', {
+            action,
+            target,
+            message: errorMessage(error),
+            errorCode: 'operation_failed',
+          })
+        }
       }
       throw error
     }
@@ -240,63 +319,133 @@ export class EmbeddedBrowserBridge {
     baseLabel: string,
     label: string,
     request: BrowserBridgeRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    deadline?: number
   ): Promise<unknown> {
-    if (isMutatingAction(request.action) && (await this.fullControlEnabled())) {
+    const mutating = isMutatingAction(request.action)
+    if (mutating && (await this.readFullControlEnabled(signal, request.timeoutMs, deadline))) {
       if (signal.aborted) throw new Error('Browser operation cancelled')
       if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
-      return this.dispatchAction(baseLabel, label, {
-        ...request,
-        options: { ...request.options, riskApproved: true },
-      })
+      return this.dispatchAction(
+        baseLabel,
+        label,
+        { ...request, options: { ...request.options, riskApproved: true } },
+        signal,
+        true,
+        undefined,
+        true
+      )
     }
-    const result = await this.dispatchAction(baseLabel, label, request)
-    if (
-      !isMutatingAction(request.action) ||
-      !result ||
-      typeof result !== 'object' ||
-      Array.isArray(result)
-    )
-      return result
-    const approval = this.browser.registerAgentApproval(
+    const page =
+      mutating && request.action !== 'clearData' ? this.browser.approvalPage(label) : null
+    const result = await this.dispatchAction(
+      baseLabel,
       label,
-      request.action,
-      result as Record<string, unknown>
+      mutating ? { ...request, options: { ...request.options, riskApproved: false } } : request,
+      signal
     )
-    if (!approval) return result
-    const decision = this.browser.waitForAgentApproval(label, approval.approvalId, signal)
-    this.browser.emitAgentState(label, 'needs_user', {
-      action: request.action,
-      errorCode: 'approval_required',
-    })
-    const outcome = await decision
-    if (outcome !== 'approved' || signal.aborted) {
-      const code = signal.aborted ? 'cancelled' : outcome
-      return {
-        ...result,
-        approval: null,
-        error: {
-          code: `approval_${code}`,
-          message: `Browser action approval was ${code}.`,
-          recoverable: false,
-        },
+    if (!mutating || !result || typeof result !== 'object' || Array.isArray(result)) return result
+    const response = result as Record<string, unknown>
+    const domTarget = takeDomApprovalTarget(response)
+    const pendingTarget: ApprovedBrowserTarget | null =
+      domTarget && page
+        ? { kind: 'dom', target: domTarget, page }
+        : takePendingApprovalTarget(response)
+    try {
+      if ((response.error as { code?: unknown } | undefined)?.code !== 'approval_required')
+        return result
+      if (
+        request.action !== 'clearData' &&
+        (!pendingTarget || !page || !this.approvalPageMatches(label, page))
+      ) {
+        return approvalTargetChangedResult(
+          request.action,
+          'The browser document or target changed before approval.'
+        )
       }
+      const source = response.approval as { pageUrl?: string; pageTitle?: string } | undefined
+      if (signal.aborted) throw new Error('Browser operation cancelled')
+      const approval = this.browser.registerAgentApproval(
+        label,
+        request.action,
+        response,
+        {
+          pageUrl: pendingTarget?.kind === 'dom' ? source?.pageUrl : page?.url,
+          pageTitle: pendingTarget?.kind === 'dom' ? source?.pageTitle : page?.title,
+        },
+        deadline
+      )
+      if (!approval) return result
+      const decision = this.browser.waitForAgentApproval(label, approval.approvalId, signal)
+      this.browser.emitAgentState(label, 'needs_user', {
+        action: request.action,
+        errorCode: 'approval_required',
+      })
+      const outcome = await decision
+      if (outcome === 'approved' && signal.reason === BROWSER_OPERATION_DEADLINE) {
+        throw new Error('Browser operation deadline elapsed after approval')
+      }
+      if (outcome !== 'approved' || signal.aborted) {
+        const code =
+          signal.aborted && signal.reason !== BROWSER_OPERATION_DEADLINE ? 'cancelled' : outcome
+        return {
+          ...response,
+          approval: null,
+          error: {
+            code: `approval_${code}`,
+            message: `Browser action approval was ${code}.`,
+            recoverable: false,
+          },
+        }
+      }
+      const remaining = deadline === undefined ? undefined : Math.ceil(deadline - performance.now())
+      if (remaining !== undefined && remaining <= 0) {
+        throw new Error('Browser operation deadline elapsed after approval')
+      }
+      if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
+      if (
+        this.browser.activeLabel(baseLabel) !== label ||
+        (page && !this.approvalPageMatches(label, page))
+      ) {
+        return approvalTargetChangedResult(
+          request.action,
+          'The approved browser document changed before execution.'
+        )
+      }
+      this.browser.emitAgentState(label, 'running', {
+        action: request.action,
+        target: actionTarget(request),
+      })
+      return await this.dispatchAction(
+        baseLabel,
+        label,
+        {
+          ...request,
+          ...(remaining !== undefined ? { timeoutMs: remaining } : {}),
+          options: { ...request.options, riskApproved: true },
+        },
+        signal,
+        true,
+        pendingTarget
+      )
+    } finally {
+      domTarget?.release()
     }
-    if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
-    this.browser.emitAgentState(label, 'running', {
-      action: request.action,
-      target: actionTarget(request),
-    })
-    return this.dispatchAction(baseLabel, label, {
-      ...request,
-      options: { ...request.options, riskApproved: true },
-    })
+  }
+
+  private approvalPageMatches(label: string, expected: BrowserTargetPage): boolean {
+    const page = this.browser.approvalPage(label)
+    return page !== null && sameTargetPage(expected, page)
   }
 
   private async dispatchAction(
     baseLabel: string,
     label: string,
-    request: BrowserBridgeRequest
+    request: BrowserBridgeRequest,
+    signal: AbortSignal,
+    riskApproved = false,
+    approvedTarget?: ApprovedBrowserTarget | null,
+    fullControlGrant = false
   ): Promise<unknown> {
     switch (request.action) {
       case 'status':
@@ -305,10 +454,45 @@ export class EmbeddedBrowserBridge {
         return this.browser.state(label)
       case 'open':
       case 'navigate':
-        return this.open(baseLabel, label, request)
-      case 'reload':
-        this.browser.reload(label)
-        return { ok: true }
+        return this.open(baseLabel, label, request, signal)
+      case 'reload': {
+        const reloadTimeoutMs = clampNumber(
+          request.timeoutMs,
+          500,
+          OPEN_TIMEOUT_MS,
+          OPEN_TIMEOUT_MS
+        )
+        if (this.browser.isAgentControlPaused(label)) {
+          return agentControlPausedResult(request.action)
+        }
+        if (this.browser.activeLabel(baseLabel) !== label) {
+          return approvalTargetChangedResult(
+            request.action,
+            'Active browser tab changed before reload.'
+          )
+        }
+        if (
+          request.expectedGuestId != null &&
+          typeof this.browser.guestIdentity === 'function' &&
+          this.browser.guestIdentity(label) !== request.expectedGuestId
+        ) {
+          return approvalTargetChangedResult(
+            request.action,
+            'Active browser tab changed before reload.'
+          )
+        }
+        if (typeof this.browser.reloadAndWait === 'function') {
+          await this.browser.reloadAndWait(label, reloadTimeoutMs, signal)
+        } else {
+          this.browser.reload(label)
+        }
+        return { ok: true, action: 'reload', ...this.browser.state(label) }
+      }
+      case 'resize': {
+        const size = viewportResizeSize(request.options ?? {})
+        const viewport = await this.browser.requestViewportResize(label, size, signal)
+        return { ok: true, kind: 'browser.viewport', mode: size ? 'fixed' : 'panel', ...viewport }
+      }
       case 'close':
         await this.browser.requestClose(label)
         return { ok: true }
@@ -319,20 +503,54 @@ export class EmbeddedBrowserBridge {
         this.browser.goForward(label)
         return { ok: true }
       case 'evaluate':
-        return this.evaluate(
+        return this.evaluateDiagnostic(
           label,
-          expressionScript(requiredString(request.expression, 'expression'))
+          requiredString(request.expression, 'expression'),
+          request.timeoutMs,
+          signal
         )
-      case 'inspect':
-        return this.evaluate(
-          label,
-          (await this.loadScript('embedded_browser_inspect.js')).replace(
-            '__WEWORK_INSPECT_OPTIONS__',
-            JSON.stringify(request.options ?? {})
+      case 'inspect': {
+        const inspectScript = (
+          await loadBrowserRuntimeScript('embedded_browser_inspect.js')
+        ).replace('__WEWORK_INSPECT_OPTIONS__', () => JSON.stringify(request.options ?? {}))
+        if (
+          request.expectedGuestId != null &&
+          typeof this.browser.guestIdentity === 'function' &&
+          this.browser.guestIdentity(label) !== request.expectedGuestId
+        ) {
+          return approvalTargetChangedResult(
+            request.action,
+            'Active browser tab changed before inspect.'
           )
+        }
+        const inspectResult = await this.evaluate(
+          label,
+          inspectScript,
+          undefined,
+          Math.min(request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS, DEFAULT_EVAL_TIMEOUT_MS),
+          signal
         )
+        if (
+          request.expectedGuestId != null &&
+          typeof this.browser.guestIdentity === 'function' &&
+          this.browser.guestIdentity(label) !== request.expectedGuestId
+        ) {
+          return approvalTargetChangedResult(
+            request.action,
+            'Active browser tab changed during inspect.'
+          )
+        }
+        return inspectResult
+      }
       case 'click':
-        return this.runClickAction(label, request)
+        return this.runClickAction(
+          baseLabel,
+          label,
+          request,
+          signal,
+          fullControlGrant,
+          approvedTarget?.kind === 'dom' ? approvedTarget : undefined
+        )
       case 'typeText':
       case 'fill':
       case 'hover':
@@ -342,13 +560,113 @@ export class EmbeddedBrowserBridge {
       case 'scroll':
       case 'scrollIntoView':
       case 'press':
-        return this.runAction(label, request)
-      case 'nativeClick':
-        this.browser.clickAt(
+        return this.runAction(
+          baseLabel,
           label,
-          requiredCoordinate(request.x, 'x'),
-          requiredCoordinate(request.y, 'y')
+          request,
+          signal,
+          false,
+          fullControlGrant,
+          approvedTarget?.kind === 'dom' ? approvedTarget : undefined
         )
+      case 'nativeClick': {
+        const x = requiredCoordinate(request.x, 'x')
+        const y = requiredCoordinate(request.y, 'y')
+        const timeoutMs = Math.min(
+          request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS,
+          DEFAULT_EVAL_TIMEOUT_MS
+        )
+        if (!this.browser.has(label)) throw new Error(`Embedded browser is unavailable: ${label}`)
+        if (!riskApproved) {
+          const clickTarget = await withTimeout(
+            this.browser.inspectNativeClickTarget(label, x, y),
+            timeoutMs,
+            'Timed out inspecting embedded browser native click target',
+            signal
+          )
+          const pending = browserApprovalRequired(
+            request.action,
+            `Click browser position (${x}, ${y})?`,
+            {
+              x,
+              y,
+            }
+          )
+          attachPendingApprovalTarget(pending, { kind: 'nativeClick', target: clickTarget })
+          return pending
+        }
+        try {
+          if (!fullControlGrant && approvedTarget?.kind !== 'nativeClick') {
+            return approvalTargetChangedResult(
+              request.action,
+              'The approved click target could not be verified.'
+            )
+          }
+          const actionDeadline = performance.now() + timeoutMs
+          const preCheck = await this.checkMutationDispatchState(
+            baseLabel,
+            label,
+            request.action,
+            signal,
+            fullControlGrant,
+            timeoutMs,
+            'Browser control settings changed before click.',
+            request.expectedGuestId
+          )
+          if (preCheck) return preCheck
+          const lease = await this.acquireMutationLease(
+            label,
+            request.action,
+            Math.max(1, Math.ceil(actionDeadline - performance.now())),
+            signal
+          )
+          if (!lease.ok) return lease.response
+          try {
+            const postCheck = await this.checkMutationDispatchState(
+              baseLabel,
+              label,
+              request.action,
+              signal,
+              fullControlGrant,
+              Math.ceil(actionDeadline - performance.now()),
+              'Browser control settings changed before click.',
+              request.expectedGuestId
+            )
+            if (postCheck) return postCheck
+            const remainingTimeoutMs = Math.ceil(actionDeadline - performance.now())
+            if (remainingTimeoutMs <= 0) {
+              throw new Error('Timed out waiting for embedded browser native click')
+            }
+            const clickOperation = lease.attach(
+              this.browser.clickAt(
+                label,
+                x,
+                y,
+                approvedTarget?.kind === 'nativeClick' ? approvedTarget.target : undefined,
+                () => {
+                  if (performance.now() >= actionDeadline) {
+                    throw new Error('Timed out waiting for embedded browser native click')
+                  }
+                  this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+                }
+              )
+            )
+            await withTimeout(
+              clickOperation,
+              remainingTimeoutMs,
+              'Timed out waiting for embedded browser native click',
+              signal
+            )
+          } finally {
+            lease.release()
+          }
+        } catch (error) {
+          if ((error as { code?: unknown })?.code === 'user_control')
+            return agentControlPausedResult(request.action)
+          if ((error as { code?: unknown })?.code === 'approval_target_changed')
+            return approvalTargetChangedResult(request.action, errorMessage(error))
+          throw error
+        }
         return {
           ok: true,
           kind: 'browser.action',
@@ -357,12 +675,23 @@ export class EmbeddedBrowserBridge {
           executionKind: 'trusted-event',
           synthetic: false,
         }
+      }
       case 'waitFor':
-        return this.waitForCondition(label, request)
+        return this.waitForCondition(label, request, signal)
+      case 'batch':
+        return this.runBatch(baseLabel, label, request, signal)
       case 'uploadFile':
-        return this.uploadFile(label, request)
+        return this.uploadFile(
+          baseLabel,
+          label,
+          request,
+          signal,
+          riskApproved,
+          approvedTarget?.kind === 'uploadFile' ? approvedTarget.target : undefined,
+          fullControlGrant
+        )
       case 'clearData':
-        return this.clearData(request)
+        return this.clearData(label, request, riskApproved)
       case 'screenshot':
         if (!embeddedBrowserScreenshotAvailable()) {
           throw new Error('Embedded browser screenshots are currently supported on macOS only')
@@ -380,9 +709,12 @@ export class EmbeddedBrowserBridge {
   private async open(
     baseLabel: string,
     label: string,
-    request: BrowserBridgeRequest
+    request: BrowserBridgeRequest,
+    signal?: AbortSignal
   ): Promise<{ ok: true }> {
     const url = requiredString(request.url, 'url')
+    const timeoutMs = request.timeoutMs ?? OPEN_TIMEOUT_MS
+    const openDeadline = performance.now() + timeoutMs
     let resolvedLabel = label
     if (!this.browser.has(resolvedLabel)) {
       this.browser.requestOpen({
@@ -395,80 +727,458 @@ export class EmbeddedBrowserBridge {
         parentLabel: null,
         browserSessionId: request.browserSessionId ?? null,
       })
-      await waitFor(() => {
-        const activeLabel = this.browser.activeLabel(baseLabel)
-        if (this.browser.has(activeLabel)) {
-          resolvedLabel = activeLabel
-          return true
-        }
-        return this.browser.has(resolvedLabel)
-      }, request.timeoutMs ?? OPEN_TIMEOUT_MS)
+      await waitFor(
+        () => {
+          const activeLabel = this.browser.activeLabel(baseLabel)
+          if (this.browser.has(activeLabel)) {
+            resolvedLabel = activeLabel
+            return true
+          }
+          return this.browser.has(resolvedLabel)
+        },
+        Math.max(1, Math.ceil(openDeadline - performance.now())),
+        signal
+      )
+    }
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
+    if (Math.ceil(openDeadline - performance.now()) <= 0) {
+      throw new Error('Timed out waiting for embedded browser navigation')
     }
     const state = this.browser.state(resolvedLabel)
-    if (state.url !== url) await this.browser.navigate(resolvedLabel, url)
-    await withTimeout(
-      this.browser.waitForNavigation(resolvedLabel, request.timeoutMs ?? OPEN_TIMEOUT_MS),
-      request.timeoutMs ?? OPEN_TIMEOUT_MS,
-      'Timed out waiting for embedded browser navigation'
-    )
+    const navController = new AbortController()
+    let waitNavigationToken: number | undefined
+    let waitNavigationGuestId: number | undefined
+    const onExternalAbort = () => {
+      navController.abort()
+      if (waitNavigationToken !== undefined) {
+        this.browser.stopNavigation?.(resolvedLabel, waitNavigationToken, waitNavigationGuestId)
+      }
+    }
+    signal?.addEventListener('abort', onExternalAbort, { once: true })
+    try {
+      if (state.url !== url) {
+        const navigateRemaining = Math.max(1, Math.ceil(openDeadline - performance.now()))
+        await withTimeout(
+          this.browser.navigate(resolvedLabel, url, {
+            signal: navController.signal,
+            deadlineEpochMs: openDeadline,
+          }),
+          navigateRemaining,
+          'Timed out waiting for embedded browser navigation',
+          navController.signal
+        )
+      }
+      const waitRemaining = Math.ceil(openDeadline - performance.now())
+      if (waitRemaining <= 0) {
+        throw new Error('Timed out waiting for embedded browser navigation')
+      }
+      waitNavigationToken = this.browser.navigationToken?.(resolvedLabel) ?? undefined
+      waitNavigationGuestId = this.browser.guestIdentity?.(resolvedLabel) ?? undefined
+      await withTimeout(
+        this.browser.waitForNavigation(resolvedLabel, waitRemaining),
+        waitRemaining,
+        'Timed out waiting for embedded browser navigation',
+        navController.signal
+      )
+    } catch (error) {
+      if (signal?.aborted || errorMessage(error).startsWith('Timed out')) {
+        navController.abort()
+        if (waitNavigationToken !== undefined) {
+          this.browser.stopNavigation?.(resolvedLabel, waitNavigationToken, waitNavigationGuestId)
+        }
+      }
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', onExternalAbort)
+    }
+    if (typeof request.onResolvedTarget === 'function') {
+      request.onResolvedTarget({
+        label: resolvedLabel,
+        guestId: waitNavigationGuestId ?? this.browser.guestIdentity?.(resolvedLabel) ?? null,
+      })
+    }
     return { ok: true }
+  }
+
+  private readFullControlEnabled(
+    signal: AbortSignal,
+    timeoutMs?: number,
+    deadline?: number
+  ): Promise<boolean> {
+    if (signal.aborted) return Promise.reject(new Error('Browser operation cancelled'))
+    const effectiveTimeoutMs =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+        ? Math.min(Math.ceil(timeoutMs), DEFAULT_EVAL_TIMEOUT_MS)
+        : DEFAULT_EVAL_TIMEOUT_MS
+    if (effectiveTimeoutMs <= 0) {
+      return Promise.reject(new Error('Timed out reading browser control settings'))
+    }
+    // Let the batch or step timer classify its deadline without racing a second timer.
+    const settingsTimeoutMs =
+      deadline !== undefined && deadline - performance.now() <= effectiveTimeoutMs
+        ? undefined
+        : effectiveTimeoutMs
+    return withTimeout(
+      this.fullControlEnabled(),
+      settingsTimeoutMs,
+      'Timed out reading browser control settings',
+      signal
+    )
+  }
+
+  private async checkMutationDispatchState(
+    baseLabel: string,
+    label: string,
+    action: string,
+    signal: AbortSignal,
+    fullControlGrant: boolean,
+    timeoutMs?: number,
+    revokedMessage = 'Browser control settings changed before execution.',
+    expectedGuestId?: number
+  ): Promise<Record<string, unknown> | null> {
+    if (fullControlGrant && !(await this.readFullControlEnabled(signal, timeoutMs))) {
+      return approvalTargetChangedResult(action, revokedMessage)
+    }
+    if (signal.aborted) throw new Error('Browser operation cancelled')
+    if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(action)
+    if (this.browser.activeLabel(baseLabel) !== label) {
+      return approvalTargetChangedResult(action, 'Active browser tab changed before execution.')
+    }
+    if (
+      expectedGuestId != null &&
+      typeof this.browser.guestIdentity === 'function' &&
+      this.browser.guestIdentity(label) !== expectedGuestId
+    ) {
+      return approvalTargetChangedResult(action, 'Active browser tab changed before execution.')
+    }
+    return null
+  }
+
+  private mutationLeaseKey(label: string): string {
+    const guestId = this.browser.guestIdentity?.(label)
+    return guestId != null ? `guest:${guestId}` : `label:${label}`
+  }
+
+  private acquireMutationLease(
+    label: string,
+    action: string,
+    timeoutMs: number,
+    signal: AbortSignal
+  ) {
+    return this.mutationLeases.acquire(
+      this.mutationLeaseKey(label),
+      action,
+      timeoutMs,
+      signal,
+      withTimeout
+    )
   }
 
   private async evaluate(
     label: string,
     expression: string,
-    options?: { awaitPromise?: boolean }
+    options?: BrowserScriptEvaluationOptions,
+    timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
+    signal?: AbortSignal,
+    timeoutMessage = 'Timed out waiting for embedded browser evaluation',
+    attachOperation?: <T>(operation: Promise<T>) => Promise<T>
   ): Promise<unknown> {
-    return withTimeout(
-      this.browser.evaluate(label, expression, options),
-      DEFAULT_EVAL_TIMEOUT_MS,
-      'Timed out waiting for embedded browser evaluation'
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
+    const effectiveTimeoutMs = Math.ceil(timeoutMs)
+    if (!Number.isFinite(effectiveTimeoutMs) || effectiveTimeoutMs <= 0) {
+      throw new Error(timeoutMessage)
+    }
+    const operation = this.browser.evaluate(label, expression, {
+      ...options,
+      timeoutMs: effectiveTimeoutMs,
+      ...(signal ? { signal } : {}),
+    })
+    if (attachOperation) {
+      attachOperation(operation)
+    } else {
+      // Prevent late CDP rejections after a timeout race from surfacing unhandled.
+      void operation.catch(() => undefined)
+    }
+    try {
+      return await withTimeout(operation, effectiveTimeoutMs, timeoutMessage, signal)
+    } catch (error) {
+      if (options?.captureDomApproval) {
+        // A timed-out native evaluation may still return a retained DOM handle.
+        void operation.then(
+          value => {
+            if (value && typeof value === 'object')
+              takeDomApprovalTarget(value as Record<string, unknown>)?.release()
+          },
+          () => undefined
+        )
+      }
+      throw error
+    }
+  }
+
+  private evaluateReadOnly(
+    label: string,
+    expression: string,
+    timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    return this.evaluate(label, `(${expression})`, { readOnly: true }, timeoutMs, signal)
+  }
+
+  private async evaluateDiagnostic(
+    label: string,
+    expression: string,
+    timeoutMs?: number,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    try {
+      return {
+        ok: true,
+        value: await this.evaluateReadOnly(
+          label,
+          expression,
+          Math.min(timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS, DEFAULT_EVAL_TIMEOUT_MS),
+          signal
+        ),
+      }
+    } catch (error) {
+      if (error instanceof BrowserExpressionError && error.kind === 'read_only_rejected') {
+        return readOnlyExpressionRejectedResult()
+      }
+      throw error
+    }
+  }
+
+  private withBrowserSession<T>(label: string, operation: () => Promise<T>): Promise<T> {
+    if (typeof this.browser.withDebuggerSession === 'function') {
+      return this.browser.withDebuggerSession(label, operation)
+    }
+    return operation()
+  }
+
+  private runBatch(
+    baseLabel: string,
+    label: string,
+    request: BrowserBridgeRequest,
+    signal: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    return runEmbeddedBrowserBatch(
+      {
+        has: targetLabel => this.browser.has(targetLabel),
+        activeLabel: targetBase => this.browser.activeLabel(targetBase),
+        guestIdentity: targetLabel => this.browser.guestIdentity?.(targetLabel) ?? null,
+        isAgentControlPaused: targetLabel => this.browser.isAgentControlPaused(targetLabel),
+        withBrowserSession: (targetLabel, operation) =>
+          this.withBrowserSession(targetLabel, operation),
+        dispatchWithApproval: (targetBase, targetLabel, stepRequest, stepSignal, deadline) => {
+          const request = stepRequest as BrowserBridgeRequest
+          this.browser.emitAgentStepStarted(targetLabel, {
+            action: request.action,
+            target: actionTarget(request),
+          })
+          return this.dispatchWithApproval(targetBase, targetLabel, request, stepSignal, deadline)
+        },
+        waitForSettle: (targetLabel, timeoutMs, quietMs, stepSignal) =>
+          this.waitForBatchSettle(targetLabel, timeoutMs, quietMs, stepSignal),
+        dispatchInspect: (
+          targetBase,
+          targetLabel,
+          options,
+          timeoutMs,
+          stepSignal,
+          expectedGuestId
+        ) =>
+          this.dispatchAction(
+            targetBase,
+            targetLabel,
+            {
+              action: 'inspect',
+              options,
+              timeoutMs,
+              ...(expectedGuestId != null ? { expectedGuestId } : {}),
+            },
+            stepSignal
+          ),
+        isMutatingAction,
+        approvalTargetChangedResult,
+        agentControlPausedResult,
+      },
+      baseLabel,
+      label,
+      request as Parameters<typeof runEmbeddedBrowserBatch>[3],
+      signal
     )
   }
 
-  private async runClickAction(label: string, request: BrowserBridgeRequest): Promise<unknown> {
-    const preview = await this.runAction(label, request, true)
-    const point = actionCursorPoint(request, preview)
-    if (!point) return preview
-    const moveSequence = this.browser.showAgentCursor(label, point.x, point.y)
-    const arrived = await this.browser.waitForAgentCursorArrival(
-      label,
-      moveSequence,
-      request.timeoutMs
-    )
-    if (!arrived) throw new Error('Timed out waiting for embedded browser agent cursor arrival')
-    if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
-    return this.runAction(label, request)
+  private async runClickAction(
+    baseLabel: string,
+    label: string,
+    request: BrowserBridgeRequest,
+    signal: AbortSignal,
+    fullControlGrant: boolean,
+    approvedTarget?: ApprovedDomAction
+  ): Promise<unknown> {
+    return this.withBrowserSession(label, async () => {
+      const clickDeadline = performance.now() + (request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS)
+      const remaining = () => Math.ceil(clickDeadline - performance.now())
+      const preview = await this.runAction(
+        baseLabel,
+        label,
+        request,
+        signal,
+        true,
+        false,
+        approvedTarget
+      )
+      const point = actionCursorPoint(request, preview)
+      if (!point) return preview
+      const cursorTimeoutMs = Math.min(request.cursorTimeoutMs ?? Infinity, remaining())
+      if (cursorTimeoutMs <= 0) {
+        throw new Error('Timed out waiting for embedded browser agent cursor arrival')
+      }
+      const moveSequence = this.browser.showAgentCursor(label, point.x, point.y)
+      const arrived = await withTimeout(
+        this.browser.waitForAgentCursorArrival(label, moveSequence, cursorTimeoutMs),
+        cursorTimeoutMs,
+        'Timed out waiting for embedded browser agent cursor arrival',
+        signal
+      )
+      if (!arrived) throw new Error('Timed out waiting for embedded browser agent cursor arrival')
+      if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
+      const timeoutMs = remaining()
+      if (timeoutMs <= 0) throw new Error('Timed out waiting for embedded browser evaluation')
+      return this.runAction(
+        baseLabel,
+        label,
+        { ...request, timeoutMs },
+        signal,
+        false,
+        fullControlGrant,
+        approvedTarget
+      )
+    })
   }
 
   private async runAction(
+    baseLabel: string,
     label: string,
     request: BrowserBridgeRequest,
-    previewOnly = false
+    signal: AbortSignal,
+    previewOnly = false,
+    fullControlGrant = false,
+    approvedTarget?: ApprovedDomAction
   ): Promise<unknown> {
-    const input = {
-      action: request.action === 'typeText' ? 'type' : request.action,
-      selector: request.selector ?? null,
-      text: request.text ?? null,
-      key: request.key ?? null,
-      x: request.x ?? null,
-      y: request.y ?? null,
-      inspectId: request.inspectId ?? null,
-      index: request.index ?? null,
-      ref: request.ref ?? null,
-      options: request.options ?? null,
-      previewOnly,
-    }
-    return this.evaluate(
+    const timeoutMs = Math.min(
+      request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS,
+      DEFAULT_EVAL_TIMEOUT_MS
+    )
+    const actionDeadline = performance.now() + timeoutMs
+    const scriptTemplate = await loadBrowserRuntimeScript('embedded_browser_action.js')
+    const preCheck = await this.checkMutationDispatchState(
+      baseLabel,
       label,
-      (await this.loadScript('embedded_browser_action.js')).replace(
-        '__WEWORK_ACTION_INPUT__',
-        JSON.stringify(input)
-      ),
-      // This script returns synchronously. A Promise callback can be destroyed by
-      // the navigation that the action itself dispatched.
-      { awaitPromise: false }
-    ).catch(error => {
+      request.action,
+      signal,
+      fullControlGrant,
+      timeoutMs,
+      undefined,
+      request.expectedGuestId
+    )
+    if (preCheck) return preCheck
+    const leaseBudgetMs = Math.ceil(actionDeadline - performance.now())
+    if (!previewOnly && leaseBudgetMs <= 0) {
+      throw new Error('Timed out waiting for embedded browser evaluation')
+    }
+    const lease = previewOnly
+      ? null
+      : await this.acquireMutationLease(label, request.action, leaseBudgetMs, signal)
+    if (lease && !lease.ok) return lease.response
+    try {
+      if (lease) {
+        const postCheck = await this.checkMutationDispatchState(
+          baseLabel,
+          label,
+          request.action,
+          signal,
+          fullControlGrant,
+          Math.ceil(actionDeadline - performance.now()),
+          undefined,
+          request.expectedGuestId
+        )
+        if (postCheck) return postCheck
+      }
+      const remainingTimeoutMs = Math.ceil(actionDeadline - performance.now())
+      if (remainingTimeoutMs <= 0) {
+        throw new Error('Timed out waiting for embedded browser evaluation')
+      }
+      if (approvedTarget && !this.approvalPageMatches(label, approvedTarget.page)) {
+        return approvalTargetChangedResult(
+          request.action,
+          'The approved browser document changed before execution.'
+        )
+      }
+      const captureDomApproval = request.options?.riskApproved !== true
+      const input = {
+        action: request.action === 'typeText' ? 'type' : request.action,
+        selector: request.selector ?? null,
+        role: request.role ?? null,
+        name: request.name ?? null,
+        exact: request.exact === true,
+        text: request.text ?? null,
+        key: request.key ?? null,
+        x: request.x ?? null,
+        y: request.y ?? null,
+        inspectId: request.inspectId ?? null,
+        index: request.index ?? null,
+        ref: request.ref ?? null,
+        options: request.options ?? null,
+        previewOnly,
+        captureDomApproval,
+        ...(!previewOnly ? { deadlineEpochMs: Date.now() + remainingTimeoutMs } : {}),
+      }
+      const script = scriptTemplate.replace('__WEWORK_ACTION_INPUT__', () => JSON.stringify(input))
+      const result = await this.evaluate(
+        label,
+        script,
+        // This script returns synchronously. A Promise callback can be destroyed by
+        // the navigation that the action itself dispatched.
+        {
+          awaitPromise: false,
+          captureDomApproval,
+          approvedDomTarget: approvedTarget?.target,
+          ...(approvedTarget
+            ? {
+                beforeApprovedReplay: () => {
+                  this.assertApprovedDispatch(baseLabel, label, signal, request.expectedGuestId)
+                  if (!this.approvalPageMatches(label, approvedTarget.page)) {
+                    throw Object.assign(
+                      new Error('The approved browser document changed before execution.'),
+                      { code: 'approval_target_changed' }
+                    )
+                  }
+                },
+              }
+            : {}),
+        },
+        remainingTimeoutMs,
+        signal,
+        undefined,
+        lease?.attach
+      )
+      if (!previewOnly && request.action !== 'click') {
+        const point = actionCursorPoint(request, result)
+        if (point) {
+          this.browser.showAgentCursor(label, point.x, point.y)
+        }
+      }
+      return result
+    } catch (error) {
+      if ((error as { code?: unknown })?.code === 'user_control') {
+        return agentControlPausedResult(request.action)
+      }
+      if ((error as { code?: unknown })?.code === 'approval_target_changed') {
+        return approvalTargetChangedResult(request.action, errorMessage(error))
+      }
       console.warn('[embedded-browser-action]', {
         label,
         action: request.action,
@@ -476,59 +1186,175 @@ export class EmbeddedBrowserBridge {
         error: errorMessage(error),
       })
       throw error
-    })
+    } finally {
+      lease?.release()
+    }
   }
 
-  private async waitForCondition(label: string, request: BrowserBridgeRequest): Promise<unknown> {
+  private async waitForBatchSettle(
+    label: string,
+    timeoutMs: number,
+    quietMs: number,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (!this.browser.has(label) || timeoutMs <= 0 || signal.aborted) return
+    const deadline = performance.now() + timeoutMs
+    if (this.browser.state(label).isLoading) {
+      const navBudget = Math.max(1, Math.ceil(deadline - performance.now()))
+      try {
+        await withTimeout(
+          this.browser.waitForNavigation(label, navBudget),
+          navBudget,
+          'Timed out waiting for embedded browser navigation settle',
+          signal
+        )
+      } catch (error) {
+        if (signal.aborted) throw error
+      }
+    }
+    const remaining = Math.ceil(deadline - performance.now())
+    if (remaining <= 0 || signal.aborted) return
+    await this.waitForConditionLoop(
+      label,
+      {
+        action: 'waitFor',
+        timeoutMs: remaining,
+        options: {
+          waitUntil: 'pageStable',
+          quietMs,
+          pollMs: 40,
+          sinceLastAction: true,
+        },
+      },
+      signal
+    )
+  }
+
+  private async waitForCondition(
+    label: string,
+    request: BrowserBridgeRequest,
+    signal: AbortSignal
+  ): Promise<unknown> {
+    return this.withBrowserSession(label, () => this.waitForConditionLoop(label, request, signal))
+  }
+
+  private async waitForConditionLoop(
+    label: string,
+    request: BrowserBridgeRequest,
+    signal: AbortSignal
+  ): Promise<unknown> {
     const timeoutMs = request.timeoutMs ?? DEFAULT_EVAL_TIMEOUT_MS
-    const pollMs = clampNumber(request.options?.pollMs, 50, 1000, 100)
-    const startedAt = Date.now()
+    const pollMs = clampNumber(request.options?.pollMs, 25, 1000, 50)
+    const rawCondition = request.options?.condition
+    const condition =
+      rawCondition && typeof rawCondition === 'object' && !Array.isArray(rawCondition)
+        ? { ...(rawCondition as Record<string, unknown>) }
+        : {}
+    const expression = condition.expression || request.expression
+    if (expression && typeof expression !== 'string') return readOnlyExpressionRejectedResult()
+    delete condition.expression
+    delete condition.expressionMatched
+    const options = { ...request.options, condition }
+    const startedAt = performance.now()
+    const deadline = startedAt + timeoutMs
     const waitId = `electron-wait-${randomBytes(8).toString('hex')}`
+    const script = await loadBrowserRuntimeScript('embedded_browser_wait.js')
+    const input = {
+      waitId,
+      selector: request.selector ?? null,
+      text: request.text ?? null,
+      url: request.url ?? null,
+      timeoutMs,
+      options,
+    }
+    let waitState: Record<string, unknown> | undefined
+    const remaining = () => Math.max(0, deadline - performance.now())
+    const pause = () =>
+      delay(Math.min(pollMs, remaining()), undefined, { signal }).catch(error => {
+        if (signal.aborted) throw new Error('Browser operation cancelled')
+        throw error
+      })
+    const probe = async (serializedInput: string, readOnly = false) => {
+      if (signal.aborted) throw new Error('Browser operation cancelled')
+      const budget = remaining()
+      if (!budget) throw new Error(WAIT_DEADLINE_MESSAGE)
+      try {
+        const result = await this.evaluate(
+          label,
+          script.replace('__WEWORK_WAIT_INPUT__', () => serializedInput),
+          readOnly ? { readOnly: true } : undefined,
+          budget,
+          signal,
+          WAIT_DEADLINE_MESSAGE
+        )
+        if (signal.aborted) throw new Error('Browser operation cancelled')
+        if (!remaining()) throw new Error(WAIT_DEADLINE_MESSAGE)
+        return result
+      } catch (error) {
+        if (signal.aborted) throw error
+        if (!remaining()) throw new Error(WAIT_DEADLINE_MESSAGE, { cause: error })
+        throw error
+      }
+    }
     let lastResult: Record<string, unknown> = {
       ok: false,
       kind: 'browser.wait',
       backend: 'electron-webcontentsview-js',
       reason: 'not_started',
     }
-    while (Date.now() - startedAt <= timeoutMs) {
+    while (remaining()) {
+      if (signal.aborted) throw new Error('Browser operation cancelled')
       if (!this.browser.has(label)) {
-        await new Promise(resolve => setTimeout(resolve, pollMs))
+        waitState = undefined
+        await pause()
         continue
       }
-      const input = {
-        waitId,
-        selector: request.selector ?? null,
-        text: request.text ?? null,
-        url: request.url ?? null,
-        expression: request.expression ?? null,
-        timeoutMs,
-        options: request.options ?? null,
-      }
       let result: unknown
+      let readOnly = false
       try {
-        result = await this.evaluate(
-          label,
-          (await this.loadScript('embedded_browser_wait.js')).replace(
-            '__WEWORK_WAIT_INPUT__',
-            JSON.stringify(input)
+        if (typeof expression === 'string' && expression) {
+          if (!waitState) {
+            const prepared = await probe(JSON.stringify({ ...input, probeMode: 'prepare' }))
+            if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) {
+              throw new Error('Embedded browser wait preparation failed')
+            }
+            waitState = prepared as Record<string, unknown>
+          }
+          // Keep the expression and structured checks in one synchronous Chromium
+          // evaluation. Initialization is trusted code and never receives the expression.
+          readOnly = true
+          const guardedInput = JSON.stringify({ ...input, probeMode: 'guarded', waitState })
+          result = await probe(
+            `${guardedInput.slice(0, -1)},"evaluateExpression":() => (${expression})}`,
+            true
           )
-        )
+        } else {
+          result = await probe(JSON.stringify(input))
+        }
       } catch (error) {
-        if (!isRetryableWaitError(error, label)) throw error
-        await new Promise(resolve => setTimeout(resolve, pollMs))
+        if (signal.aborted) throw error
+        if (errorMessage(error) === WAIT_DEADLINE_MESSAGE) break
+        if (isRetryableWaitError(error, label)) {
+          waitState = undefined
+        } else if (readOnly && error instanceof BrowserExpressionError) {
+          if (error.kind === 'read_only_rejected') return readOnlyExpressionRejectedResult()
+          lastResult = { ...lastResult, ok: false, reason: 'expression_not_met' }
+        } else throw error
+        await pause()
         continue
       }
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         lastResult = result as Record<string, unknown>
       }
       if (lastResult.ok === true) return lastResult
-      await new Promise(resolve => setTimeout(resolve, pollMs))
+      if (lastResult.reason === 'observation_unavailable') waitState = undefined
+      await pause()
     }
     return {
       ...lastResult,
       ok: false,
       reason: 'timeout',
-      elapsedMs: Date.now() - startedAt,
+      elapsedMs: performance.now() - startedAt,
       error: {
         code: 'wait_timeout',
         message: 'Timed out waiting for embedded browser condition.',
@@ -539,15 +1365,23 @@ export class EmbeddedBrowserBridge {
   }
 
   private async uploadFile(
+    baseLabel: string,
     label: string,
-    request: BrowserBridgeRequest
+    request: BrowserBridgeRequest,
+    signal: AbortSignal,
+    riskApproved: boolean,
+    approvedUploadTarget?: ApprovedUploadTarget | null,
+    fullControlGrant = false
   ): Promise<Record<string, unknown>> {
     const path = requiredString(request.path, 'path')
     if (!isAbsolute(path)) {
       throw new Error(`Embedded browser upload requires an absolute local file path: ${path}`)
     }
-    const fileStat = await stat(path).catch(() => null)
-    if (!fileStat?.isFile()) {
+    const resolvedPath = await realpath(path).catch(() => null)
+    const fileStat = resolvedPath
+      ? await stat(resolvedPath, { bigint: true }).catch(() => null)
+      : null
+    if (!resolvedPath || !fileStat?.isFile()) {
       throw new Error(`Embedded browser upload file does not exist or is not a file: ${path}`)
     }
     if (request.ref || request.inspectId !== undefined || request.index !== undefined) {
@@ -556,18 +1390,152 @@ export class EmbeddedBrowserBridge {
       )
     }
     const selector = request.selector?.trim() || null
-    const result = await this.browser.uploadFiles(label, selector, [path])
-    return {
-      ok: true,
-      kind: 'browser.action',
-      action: 'uploadFile',
-      backend: 'electron-cdp-setFileInputFiles',
-      selector: result.selector,
-      fileCount: 1,
+    if (!this.browser.has(label)) throw new Error(`Embedded browser is unavailable: ${label}`)
+    if (!riskApproved) {
+      const domTarget = await this.browser.inspectUploadTarget(label, selector)
+      const url = domTarget.url
+      const pending = browserApprovalRequired(
+        request.action,
+        `Allow this page to access the local file ${resolvedPath}?`,
+        { path: resolvedPath, selector: domTarget.selector, url: url || null }
+      )
+      attachPendingApprovalTarget(pending, {
+        kind: 'uploadFile',
+        target: {
+          realPath: resolvedPath,
+          fileIdentity: uploadFileIdentity(fileStat),
+          size: fileStat.size,
+          domTarget,
+        },
+      })
+      return pending
+    }
+    if (signal.aborted) throw new Error('Browser operation cancelled')
+    if (this.browser.isAgentControlPaused(label)) return agentControlPausedResult(request.action)
+    if (!fullControlGrant && !approvedUploadTarget) {
+      return approvalTargetChangedResult(
+        request.action,
+        'The approved upload target could not be verified.'
+      )
+    }
+    if (approvedUploadTarget) {
+      if (
+        resolvedPath !== approvedUploadTarget.realPath ||
+        uploadFileIdentity(fileStat) !== approvedUploadTarget.fileIdentity
+      ) {
+        return approvalTargetChangedResult(
+          request.action,
+          'Browser upload target or local file changed before approval completed.'
+        )
+      }
+    }
+    let snapshot: ApprovedUploadSnapshot | undefined
+    let dispatched = false
+    try {
+      const result = approvedUploadTarget
+        ? await this.browser.uploadFiles(
+            label,
+            selector,
+            [approvedUploadTarget.realPath],
+            approvedUploadTarget.domTarget,
+            async () => {
+              this.assertApprovedDispatch(baseLabel, label, signal)
+              snapshot = await this.browser.stageApprovedUpload(approvedUploadTarget, signal)
+              this.assertApprovedDispatch(baseLabel, label, signal)
+              return [snapshot.path]
+            },
+            () => {
+              this.assertApprovedDispatch(baseLabel, label, signal)
+              // The command may reach Chromium even if its response is lost.
+              // Keep the private file until the browser manager stops once dispatched.
+              dispatched = true
+            }
+          )
+        : await this.browser.uploadFiles(label, selector, [path], undefined, async () => {
+            if (
+              fullControlGrant &&
+              !(await this.readFullControlEnabled(signal, request.timeoutMs))
+            ) {
+              throw Object.assign(new Error('Browser control settings changed before upload.'), {
+                code: 'approval_target_changed',
+              })
+            }
+            this.assertApprovedDispatch(baseLabel, label, signal)
+          })
+      return {
+        ok: true,
+        kind: 'browser.action',
+        action: 'uploadFile',
+        backend: 'electron-cdp-setFileInputFiles',
+        selector: result.selector,
+        fileCount: 1,
+      }
+    } catch (error) {
+      if ((error as { code?: unknown })?.code === 'user_control') {
+        return agentControlPausedResult(request.action)
+      }
+      if ((error as { code?: unknown })?.code === 'approval_target_changed') {
+        return approvalTargetChangedResult(request.action, errorMessage(error))
+      }
+      if ((error as { code?: unknown })?.code === 'upload_snapshot_unavailable') {
+        return {
+          ok: false,
+          kind: 'browser.action',
+          action: request.action,
+          error: {
+            code: 'upload_snapshot_unavailable',
+            message: errorMessage(error),
+            recoverable: true,
+          },
+        }
+      }
+      throw error
+    } finally {
+      if (snapshot && !dispatched) {
+        await snapshot
+          .discard()
+          .catch(() =>
+            console.warn(
+              '[embedded-browser-upload] Failed to remove an unused approved upload snapshot.'
+            )
+          )
+      }
     }
   }
 
-  private async clearData(request: BrowserBridgeRequest): Promise<Record<string, unknown>> {
+  private assertApprovedDispatch(
+    baseLabel: string,
+    label: string,
+    signal: AbortSignal,
+    expectedGuestId?: number
+  ): void {
+    if (signal.aborted) throw new Error('Browser operation cancelled')
+    if (this.browser.isAgentControlPaused(label)) {
+      throw Object.assign(new Error('User is controlling the embedded browser.'), {
+        code: 'user_control',
+      })
+    }
+    if (this.browser.activeLabel(baseLabel) !== label) {
+      throw Object.assign(new Error('Active browser tab changed before execution.'), {
+        code: 'approval_target_changed',
+      })
+    }
+    if (
+      expectedGuestId != null &&
+      typeof this.browser.guestIdentity === 'function' &&
+      this.browser.guestIdentity(label) !== expectedGuestId
+    ) {
+      throw Object.assign(new Error('Active browser tab changed before execution.'), {
+        code: 'approval_target_changed',
+      })
+    }
+  }
+
+  private async clearData(
+    label: string,
+    request: BrowserBridgeRequest,
+    riskApproved: boolean
+  ): Promise<Record<string, unknown>> {
     const optionKinds = request.options?.kinds
     const rawKinds = request.kinds ?? (Array.isArray(optionKinds) ? optionKinds : null)
     const kinds = rawKinds
@@ -579,6 +1547,14 @@ export class EmbeddedBrowserBridge {
       )
     }
     const requestedKinds = kinds && kinds.length > 0 ? kinds : [...DEFAULT_CLEAR_DATA_KINDS]
+    if (!riskApproved) {
+      if (!this.browser.has(label)) throw new Error(`Embedded browser is unavailable: ${label}`)
+      return browserApprovalRequired(
+        request.action,
+        `Clear browser data: ${requestedKinds.join(', ')}?`,
+        { kinds: requestedKinds }
+      )
+    }
     await this.browser.clearData([...requestedKinds])
     return {
       ok: true,
@@ -628,15 +1604,6 @@ export class EmbeddedBrowserBridge {
       capturedAtUnixMs: Date.now(),
       warnings: [],
     }
-  }
-
-  private async loadScript(filename: string): Promise<string> {
-    const cached = this.scripts.get(filename)
-    if (cached) return cached
-    const path = join(dirname(fileURLToPath(import.meta.url)), 'browser-runtime', filename)
-    const script = await readFile(path, 'utf8')
-    this.scripts.set(filename, script)
-    return script
   }
 }
 
@@ -688,15 +1655,15 @@ function requiredString(value: string | undefined, name: string): string {
   return value
 }
 
-function expressionScript(expression: string): string {
-  return `(() => {
-    try {
-      const value = (() => { return (${expression}) })()
-      return { ok: true, value }
-    } catch (error) {
-      return { ok: false, error: String(error?.stack || error?.message || error) }
-    }
-  })()`
+function readOnlyExpressionRejectedResult(): Record<string, unknown> {
+  return {
+    ok: false,
+    error: {
+      code: 'read_only_expression_rejected',
+      message: 'The browser expression could not be evaluated safely in read-only mode.',
+      recoverable: true,
+    },
+  }
 }
 
 function browserCapabilities(): Record<string, unknown> {
@@ -769,6 +1736,8 @@ function isObservableAction(action: string): boolean {
   return [
     'open',
     'navigate',
+    'reload',
+    'resize',
     'inspect',
     'click',
     'nativeClick',
@@ -782,6 +1751,7 @@ function isObservableAction(action: string): boolean {
     'scrollIntoView',
     'press',
     'waitFor',
+    'batch',
     'screenshot',
     'uploadFile',
     'clearData',
@@ -792,6 +1762,8 @@ function isMutatingAction(action: string): boolean {
   return [
     'open',
     'navigate',
+    'reload',
+    'resize',
     'click',
     'nativeClick',
     'typeText',
@@ -808,10 +1780,34 @@ function isMutatingAction(action: string): boolean {
   ].includes(action)
 }
 
+function viewportResizeSize(options: Record<string, unknown>): BrowserViewportSize | null {
+  const { width, height, reset } = options
+  if (reset === true && width === undefined && height === undefined) return null
+  if (
+    (reset !== undefined && reset !== false) ||
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < BROWSER_DEVICE_MIN_WIDTH ||
+    height < BROWSER_DEVICE_MIN_HEIGHT ||
+    width > BROWSER_DEVICE_MAX_DIMENSION ||
+    height > BROWSER_DEVICE_MAX_DIMENSION
+  ) {
+    throw new Error(
+      `Specify integer viewport width (${BROWSER_DEVICE_MIN_WIDTH}–${BROWSER_DEVICE_MAX_DIMENSION}) and height (${BROWSER_DEVICE_MIN_HEIGHT}–${BROWSER_DEVICE_MAX_DIMENSION}), or reset=true without dimensions.`
+    )
+  }
+  return { width, height }
+}
+
 function actionTarget(request: BrowserBridgeRequest): string | null {
   if (request.ref) return request.ref
   if (request.index !== undefined) return `index ${request.index}`
   if (request.selector) return request.selector
+  if (request.role || request.name) {
+    return [request.role, request.name].filter(Boolean).join(' ')
+  }
   return request.url ?? null
 }
 
@@ -847,6 +1843,75 @@ function actionCursorPoint(
   return {
     x: x + width / 2,
     y: y + height / 2,
+  }
+}
+
+interface ApprovedUploadTarget extends ApprovedUploadFile {
+  domTarget: BrowserUploadTargetSnapshot
+}
+
+type ApprovedBrowserTarget =
+  | { kind: 'uploadFile'; target: ApprovedUploadTarget }
+  | { kind: 'nativeClick'; target: BrowserNativeClickTargetSnapshot }
+  | ApprovedDomAction
+
+interface ApprovedDomAction {
+  kind: 'dom'
+  target: BrowserDomApprovalTarget
+  page: BrowserTargetPage
+}
+
+const PENDING_APPROVAL_TARGET = Symbol('pendingApprovalTarget')
+
+function attachPendingApprovalTarget(
+  result: Record<string, unknown>,
+  target: ApprovedBrowserTarget
+): void {
+  Object.defineProperty(result, PENDING_APPROVAL_TARGET, {
+    value: target,
+    enumerable: false,
+    configurable: true,
+  })
+}
+
+function takePendingApprovalTarget(result: Record<string, unknown>): ApprovedBrowserTarget | null {
+  const value = (result as Record<symbol, ApprovedBrowserTarget | undefined>)[
+    PENDING_APPROVAL_TARGET
+  ]
+  if (value) delete (result as Record<symbol, unknown>)[PENDING_APPROVAL_TARGET]
+  return value ?? null
+}
+
+function approvalTargetChangedResult(action: string, message: string): Record<string, unknown> {
+  return {
+    ok: false,
+    kind: 'browser.action',
+    action,
+    error: {
+      code: 'approval_target_changed',
+      message,
+      recoverable: true,
+      suggestedNextAction: 'inspect',
+    },
+  }
+}
+
+function browserApprovalRequired(
+  action: string,
+  reason: string,
+  target: Record<string, unknown>
+): Record<string, unknown> {
+  return {
+    ok: false,
+    kind: 'browser.action',
+    action,
+    approval: { risk: 'high', actionKind: action, reason, target },
+    error: {
+      code: 'approval_required',
+      message: 'Browser action requires user approval.',
+      recoverable: true,
+      suggestedNextAction: 'ask_user_to_confirm',
+    },
   }
 }
 
@@ -914,25 +1979,20 @@ function pngDimensions(bytes: Buffer): { width: number; height: number } {
   }
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs: number): Promise<void> {
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() <= deadline) {
+    if (signal?.aborted) throw new Error('Browser operation cancelled')
     if (predicate()) return
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await delay(20, undefined, { signal }).catch(() => {
+      throw new Error('Browser operation cancelled')
+    })
   }
   throw new Error('Timed out waiting for embedded browser')
-}
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-    }),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
 }
 
 function errorMessage(error: unknown): string {

@@ -7,9 +7,15 @@ import { verifyRoundStandInAssignment } from '../modules/stand-in-round-assignme
 import { verifyOrphanStandInRecovery } from '../modules/stand-in-orphan-binding-recovery.mjs'
 import { verifyStandInStartupRecovery } from '../modules/stand-in-startup-recovery.mjs'
 import { verifyStandInWorkspaceRecovery } from '../modules/stand-in-workspace-recovery.mjs'
+import { sendStandInNotificationFollowUp } from '../modules/stand-in-flows.mjs'
+import {
+  currentRuntimeTaskFromDebugSnapshot,
+  waitForWorkbenchDebugState,
+} from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
   createSse,
+  latestModelInputText,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -17,6 +23,8 @@ import {
 
 const RESULT = 'Reassignment work completed.'
 const ROLE_NAME = 'Reassignment reviewer'
+const ADDRESS_CHANGE_PROMPT = 'Reply in the same conversation after the connection changes.'
+const ADDRESS_CHANGE_REPLY = 'The existing Issue conversation replied.'
 
 export function createDesktopScenario({
   uiTimeoutMs,
@@ -26,9 +34,9 @@ export function createDesktopScenario({
 }) {
   let cloud, user, other, otherToken, project, environment, settings
   const evidence = []
-  async function request(path, body, token = cloud.authToken) {
+  async function request(path, body, token = cloud.authToken, method = body ? 'POST' : 'GET') {
     const response = await fetch(`${cloud.backendUrl}/api${path}`, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(uiTimeoutMs),
@@ -50,10 +58,10 @@ export function createDesktopScenario({
     }
     assert.fail(`${message}: ${JSON.stringify(latest)}`)
   }
-  async function record(stage, issue) {
+  async function record(stage, issue, knownTasks) {
     const detail = await request(`/v1/loop-items/${issue.id}`)
     const assignments = await request(`/v1/loop-items/${issue.id}/assignments`)
-    const tasks = await request(`/v1/loop-items/${issue.id}/tasks`)
+    const tasks = knownTasks ?? (await request(`/v1/loop-items/${issue.id}/tasks`))
     const row = {
       stage,
       issueId: issue.id,
@@ -77,6 +85,102 @@ export function createDesktopScenario({
       rows => rows.filter(row => row.body === RESULT && row.author === ROLE_NAME).length === count,
       `Expected ${count} persisted public result(s) before continuing the assignment flow`
     )
+  }
+  async function verifyRepliesAfterAddressChange(control, rpc, issue, binding, original) {
+    const profile = JSON.parse(
+      await control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' })
+    )
+    const alias = new URL(cloud.backendUrl)
+    assert.equal(alias.hostname, '127.0.0.1')
+    alias.hostname = 'localhost'
+    assert.notEqual(alias.origin, original.runtimeHandle.origin.backendUrl)
+    const applyProfile = async next => {
+      await control.command('setAppPreferences', 'body', {
+        value: JSON.stringify({ cloudConnection: next }),
+      })
+      const readyCount = control.readyCount
+      await control.command('reloadMainWindow', 'body')
+      await control.awaitReadyAfter(readyCount)
+      await until(
+        () => rpc('executor.backend.status', {}),
+        value => value.connected === true && value.backend_url === next.backendUrl,
+        'The device did not register at the changed backend address'
+      )
+    }
+    const taskId = binding.task_id
+    const saved = await rpc('runtime.tasks.permissions.set', {
+      userId: user.id,
+      taskId,
+      taskPermissions: { permissionMode: 'read-only' },
+    })
+    assert.equal(saved.taskPermissions.permissionMode, 'read-only')
+    const waitForTurn = async previous => {
+      const value = await until(
+        () => rpc('runtime.tasks.get', { taskId }),
+        ({ task }) => {
+          assert.notEqual(task?.status, 'failed', 'The existing Issue reply failed to execute')
+          const latest = task?.executionState?.latestTurnId
+          return task?.status === 'done' && latest && latest !== previous
+        },
+        'Expected a new completed turn in the existing Issue conversation'
+      )
+      assert.equal(value.task.threadId, original.threadId)
+      return value.task.executionState.latestTurnId
+    }
+    try {
+      await applyProfile({
+        ...profile,
+        backendUrl: alias.origin,
+        apiBaseUrl: `${alias.origin}/api`,
+        webUrl: alias.origin,
+      })
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://tasks/${encodeURIComponent(binding.device_id)}/${encodeURIComponent(taskId)}`,
+      })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot =>
+          currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId === taskId &&
+          snapshot.workbench?.composer?.scopeKey?.endsWith(`:${taskId}`),
+        'The existing Issue conversation did not open after reconnecting',
+        uiTimeoutMs
+      )
+      await sendStandInNotificationFollowUp(
+        control,
+        '[data-workspace-tab-content][aria-hidden="false"]',
+        ADDRESS_CHANGE_PROMPT
+      )
+      const manualTurn = await waitForTurn(original.executionState.latestTurnId)
+      await until(
+        () => request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`),
+        rows => rows.some(row => row.body === ADDRESS_CHANGE_REPLY && row.author === ROLE_NAME),
+        'The manual reply must reach the original Issue'
+      )
+
+      const current = await request(`/v1/loop-items/${issue.id}`)
+      const redelivery = await request(
+        `/v1/loop-items/${issue.id}`,
+        {
+          version: current.version,
+          assignee_user_id: user.id,
+          notify_assignee: true,
+          redeliver: true,
+        },
+        cloud.authToken,
+        'PATCH'
+      )
+      await waitForTurn(manualTurn)
+      await expectPublicResults(issue, 4)
+      const bindings = await request(`/v1/loop-items/${issue.id}/tasks`)
+      assert.deepEqual(
+        bindings.map(row => row.task_id),
+        [taskId]
+      )
+      assert.equal(bindings[0].assignment_id, redelivery.human_task_binding.assignmentId)
+      await record('manual-and-automatic-replies-after-address-change', issue, bindings)
+    } finally {
+      await applyProfile(profile)
+    }
   }
   return {
     requiresCloudEnvironment: true,
@@ -115,12 +219,13 @@ export function createDesktopScenario({
     async handleHttp(req, response, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
-      await readRequestBody(req)
+      const body = await readRequestBody(req)
+      const reply = latestModelInputText(body).includes(ADDRESS_CHANGE_PROMPT)
+        ? ADDRESS_CHANGE_REPLY
+        : RESULT
       const id = `reassignment-${Date.now()}`
       response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      response.end(
-        createSse([responseCreated(id), assistantMessage(RESULT), responseCompleted(id)])
-      )
+      response.end(createSse([responseCreated(id), assistantMessage(reply), responseCompleted(id)]))
       return true
     },
     async verify(control) {
@@ -320,6 +425,79 @@ export function createDesktopScenario({
         'Manual delegation must resolve the second assignment'
       )
       await record('second-completed-and-manual-resolved', issue)
+
+      // Explicit redelivery to the current owner must trigger one new native turn automatically.
+      const beforeRedelivery = await request(`/v1/loop-items/${issue.id}`)
+      const secondIdentity = beforeRedelivery.human_task_binding
+      issue = await request(
+        `/v1/loop-items/${issue.id}`,
+        {
+          version: beforeRedelivery.version,
+          assignee_user_id: user.id,
+          notify_assignee: true,
+          redeliver: true,
+        },
+        cloud.authToken,
+        'PATCH'
+      )
+      const thirdIdentity = issue.human_task_binding
+      assert.equal(issue.id, beforeRedelivery.id)
+      assert.equal(issue.assignee_user_id, beforeRedelivery.assignee_user_id)
+      assert.ok(thirdIdentity?.assignmentId && thirdIdentity.humanAssignmentId)
+      assert.notEqual(thirdIdentity.assignmentId, secondIdentity.assignmentId)
+      assert.notEqual(thirdIdentity.humanAssignmentId, secondIdentity.humanAssignmentId)
+      await record('explicitly-redelivered', issue)
+      await refresh()
+      const thirdBindings = await until(
+        () => request(`/v1/loop-items/${issue.id}/tasks`),
+        rows =>
+          rows.length === 1 && rows[0].human_assignment_id === thirdIdentity.humanAssignmentId,
+        'Explicit redelivery did not bind the new grant to the existing assistant conversation'
+      )
+      assert.equal(thirdBindings[0].task_id, secondTask)
+      assert.equal(thirdBindings[0].assignment_id, thirdIdentity.assignmentId)
+      const thirdConversation = await until(
+        () => rpc('runtime.tasks.get', { taskId: secondTask }),
+        value => {
+          assert.notEqual(value.task?.status, 'failed', JSON.stringify(value))
+          const turnId = value.task?.executionState?.latestTurnId
+          return (
+            value.task?.status === 'done' &&
+            Boolean(turnId) &&
+            turnId !== secondConversation.task.executionState.latestTurnId
+          )
+        },
+        'Explicit redelivery did not complete a new native turn'
+      )
+      assert.equal(thirdConversation.task.threadId, secondConversation.task.threadId)
+      assert.equal(thirdConversation.task.runtimeHandle.origin.standInId, 'recovery-reviewer')
+      assert.equal(thirdConversation.task.runtimeHandle.origin.trigger, 'assignment')
+      assert.equal(
+        thirdConversation.task.runtimeHandle.origin.assignmentId,
+        thirdIdentity.assignmentId
+      )
+      assert.equal(
+        thirdConversation.task.runtimeHandle.origin.humanAssignmentId,
+        thirdIdentity.humanAssignmentId
+      )
+      await expectPublicResults(issue, 3)
+      await until(
+        () => request(`/v1/loop-items/${issue.id}/assignments`),
+        value =>
+          value.items.some(
+            row => row.id === thirdIdentity.assignmentId && row.stand_in_received_at
+          ),
+        'Explicit redelivery did not acknowledge the new assignment receipt'
+      )
+      await record('redelivered-and-completed', issue)
+      await verifyRepliesAfterAddressChange(
+        control,
+        rpc,
+        issue,
+        thirdBindings[0],
+        thirdConversation.task
+      )
+
       await verifyRoundStandInAssignment({
         cloud,
         request,
@@ -339,7 +517,7 @@ export function createDesktopScenario({
         resultDir,
       })
       console.log(
-        '[stand-in-assignment-recovery] PASS: same Issue processed twice after transfer away and back'
+        '[stand-in-assignment-recovery] PASS: same Issue processed after transfer back and explicit redelivery'
       )
     },
     diagnostics() {

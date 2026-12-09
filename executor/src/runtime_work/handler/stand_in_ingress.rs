@@ -1,10 +1,12 @@
 //! Every connected identity receives source messages under its saved session policy.
 use super::stand_in::settings_error;
 use super::*;
+use crate::runtime_work::connection_host::{assistant_scope, call_scoped, is_temporary_provider};
 use crate::task_runtime::personal_stand_in::{
-    source_collection_namespace, source_provider, stand_in_collection_connection,
-    stand_in_connection, stand_in_identities,
+    requires_dingtalk_delegation, source_collection_namespace, source_provider,
+    stand_in_collection_connection, stand_in_connection, stand_in_identities,
 };
+use crate::task_runtime::stand_in_projection::project_visible_work;
 
 #[derive(Clone, Copy)]
 enum ConnectionSubscriber {
@@ -12,7 +14,7 @@ enum ConnectionSubscriber {
     Conversation,
     Observations,
     SidebarLease,
-    GitDisconnects,
+    DisconnectedProviders,
 }
 
 #[derive(Default)]
@@ -61,7 +63,7 @@ impl RuntimeWorkRpcHandler {
             (ConnectionSubscriber::Conversation, true),
             (ConnectionSubscriber::Observations, true),
             (ConnectionSubscriber::SidebarLease, maintenance),
-            (ConnectionSubscriber::GitDisconnects, maintenance),
+            (ConnectionSubscriber::DisconnectedProviders, maintenance),
         ] {
             let index = kind as usize;
             if !enabled
@@ -84,7 +86,9 @@ impl RuntimeWorkRpcHandler {
                         handler.poll_connection_observation_sources().await
                     }
                     ConnectionSubscriber::SidebarLease => handler.poll_ui_observers().await,
-                    ConnectionSubscriber::GitDisconnects => handler.poll_git_disconnections().await,
+                    ConnectionSubscriber::DisconnectedProviders => {
+                        handler.poll_disconnected_providers().await
+                    }
                 };
                 if let Err(error) = result {
                     log_executor_event("Connection subscriber failed", &[("code", error.code)]);
@@ -93,7 +97,7 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    async fn poll_git_disconnections(&self) -> Result<(), AppIpcError> {
+    async fn poll_disconnected_providers(&self) -> Result<(), AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         for settings in store
             .all_personal_stand_ins(&self.device_id)
@@ -113,6 +117,19 @@ impl RuntimeWorkRpcHandler {
                     &[("code", error.code)],
                 );
             }
+            let gate = self.task_send_gate(&format!("stand-in-git-settings:{user}"));
+            let Ok(_guard) = gate.try_lock() else {
+                continue;
+            };
+            if let Err(error) = self
+                .reconcile_temporary_connection_cleanups(&store, user)
+                .await
+            {
+                log_executor_event(
+                    "Temporary assistant connection cleanup deferred",
+                    &[("code", error.code)],
+                );
+            }
         }
         Ok(())
     }
@@ -124,7 +141,9 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?
         {
             let user = settings["userId"].as_i64().unwrap_or_default();
-            let identities = stand_in_identities(&settings);
+            let stopped = store.stopped_assistant_ids(user).map_err(settings_error)?;
+            let mut identities = stand_in_identities(&settings);
+            identities.retain(|role| !role["id"].as_str().is_some_and(|id| stopped.contains(id)));
             let receiving: Vec<Value> = identities
                 .iter()
                 .filter(|role| self.stand_in_role_runs_here(role))
@@ -157,10 +176,22 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             for mut work in store
-                .list_stand_in_work(user, None)
+                .stand_in_dispatch_candidates(user)
                 .map_err(settings_error)?
             {
-                self.reconcile_connection_dispatch(&store, user, &mut work)?;
+                let messages = match self.read_reconciled_stand_in_messages(&store, user, &mut work)
+                {
+                    Ok(messages) => messages,
+                    Err(error) if error.code == "stand_in_incomplete_dispatch" => {
+                        log_executor_event("Stand-in dispatch deferred", &[("code", error.code)]);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let Some(visible) = project_visible_work(&settings, work, messages) else {
+                    continue;
+                };
+                let work = visible.work;
                 if work["status"] != "pending" {
                     continue;
                 }
@@ -170,14 +201,13 @@ impl RuntimeWorkRpcHandler {
                 else {
                     continue;
                 };
-                for message in store
-                    .stand_in_messages(user, work["id"].as_str().unwrap_or_default())
-                    .map_err(settings_error)?
-                {
+                for message in visible.messages {
                     let source = &message["source"];
                     if message["dispatchStatus"] != "pending"
-                        || !stand_in_collection_connection(role, source)
-                            .is_some_and(|connection| connection["policy"]["automatic"] == true)
+                        || !stand_in_collection_connection(role, source).is_some_and(|connection| {
+                            connection["policy"]["automatic"] == true
+                                && !requires_dingtalk_delegation(role, connection)
+                        })
                     {
                         continue;
                     }
@@ -254,28 +284,41 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
-        let page = self
-            .connection_call(
-                "collectObservation",
-                Some(source_provider(source)),
-                json!({"source":source,"checkpoint":checkpoint}),
-            )
-            .await?;
+        let provider = source_provider(source);
+        let scope = if is_temporary_provider(provider) {
+            let [role] = roles else {
+                return Err(AppIpcError::new(
+                    "connection_scope_invalid",
+                    "Temporary provider requires exactly one bound assistant",
+                ));
+            };
+            role["id"].as_str().map(|role| assistant_scope(user, role))
+        } else {
+            None
+        };
+        let page = call_scoped(
+            "collectObservation",
+            Some(provider),
+            json!({"source":source,"checkpoint":checkpoint}),
+            scope.as_deref(),
+        )
+        .await?;
         let messages = page["events"]
             .as_array()
             .ok_or_else(|| {
                 AppIpcError::new("connection_response_invalid", "Missing connection events")
             })?
             .clone();
-        let checkpoint = page["nextCheckpoint"].as_object().ok_or_else(|| {
+        let checkpoint = page["nextCheckpoint"].as_object().cloned().ok_or_else(|| {
             AppIpcError::new(
                 "connection_response_invalid",
                 "Missing connection checkpoint",
             )
         })?;
         validate_collection_version(store, user, &self.device_id, settings_version)?;
+        let next = json!({"checkpoint":checkpoint});
         let event_count = messages.len();
-        let page = (messages, json!({"checkpoint":checkpoint}));
+        let page = (messages, next);
         let next = self
             .collect_connection_page(store, user, source, roles, page)
             .await?;
@@ -295,7 +338,7 @@ impl RuntimeWorkRpcHandler {
         Ok(next)
     }
 
-    async fn collect_connection_page(
+    pub(super) async fn collect_connection_page(
         &self,
         store: &LocalTaskStore,
         user: i64,
@@ -343,6 +386,9 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 };
                 matched = true;
+                if requires_dingtalk_delegation(role, grant) {
+                    continue;
+                }
                 if !source_accepts_message(grant, &message) {
                     log_dingtalk_group_intake(
                         source,
@@ -463,6 +509,9 @@ fn collection_sources(
         .filter(|identity| identity["enabled"] == true)
     {
         for source in identity["connections"].as_array().into_iter().flatten() {
+            if requires_dingtalk_delegation(identity, source) {
+                continue;
+            }
             let key = json!([
                 source_collection_namespace(source),
                 source["kind"],
@@ -606,8 +655,18 @@ fn save_collection_result(
                     .saturating_add(1)
                     .min(10);
                 next["failures"] = json!(failures);
-                let retry_after_ms = if is_dingtalk_group_timeout(source, &next["error"]["code"]) {
+                let group_timeout = is_dingtalk_group_timeout(source, &next["error"]["code"]);
+                if group_timeout {
                     recover_dingtalk_group_checkpoint(source, &mut next, now);
+                }
+                let direct_read = source_provider(source)
+                    == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
+                    && source["kind"] == "direct"
+                    && matches!(
+                        error.code.as_str(),
+                        "connection_cli_request_unavailable" | "request_timeout"
+                    );
+                let retry_after_ms = if group_timeout || direct_read {
                     30_000
                 } else {
                     (30_000_i64 << failures.saturating_sub(1).min(7)).min(3_600_000)
@@ -706,8 +765,13 @@ pub(super) fn source_accepts_message(source: &Value, message: &Value) -> bool {
         .as_str()
         .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
         .is_some_and(|enabled| {
-            message_time(&message["at"])
-                .is_ok_and(|received| received >= enabled.timestamp_millis())
+            message_time(&message["at"]).is_ok_and(|received| {
+                wegent_protocol::connection_events::matches_activation_time(
+                    message,
+                    enabled.timestamp_millis(),
+                    received,
+                )
+            })
         })
 }
 

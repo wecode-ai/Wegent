@@ -342,7 +342,7 @@ flowchart TD
 建议写入范围：
 
 - `wework/src/features/workbench/useWorkbenchRuntimeTasks.ts`
-- `wework/src/components/settings/WorktreesSettingsPage.tsx`
+- `wework/dsh/ui-git/src/WorktreesSettingsPage.tsx`
 - Terminal、code-server、文件树相关 workspace action
 - 对应单元测试
 

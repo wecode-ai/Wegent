@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 
+const CHECKPOINT_PROGRESS_PREFIX = '[desktop-e2e] checkpoint progress:'
+
 export const RELEASE_PREPARATION_PHASE_TIMEOUT_MS = 300_000
 export const RELEASE_PREPARATION_PROGRESS_PREFIX = '[release-preparation-stage] '
 
@@ -55,7 +57,7 @@ export function spawnReleaseProcess(executable, args, { env, maxBuffer = 1024 * 
 export function prepareReleaseProcess(
   executable,
   args,
-  { env, progress, releaseId, version, stop }
+  { env, progress, releaseId, version, stop, onProgress }
 ) {
   const preparation = spawnReleaseProcess(executable, args, {
     env,
@@ -66,6 +68,7 @@ export function prepareReleaseProcess(
     preparation.child.stdout.on('data', chunk => {
       output += chunk
     })
+  let lastPhase = null
   const monitored = waitForReleasePreparation(
     preparation,
     async () => {
@@ -80,7 +83,14 @@ export function prepareReleaseProcess(
       }
       return releasePreparationProgress(log, releaseId, version)
     },
-    { stop }
+    {
+      stop,
+      onProgress: phase => {
+        if (phase === lastPhase) return
+        lastPhase = phase
+        onProgress?.({ phase })
+      },
+    }
   )
   monitored.child = preparation.child
   return monitored
@@ -111,7 +121,11 @@ export function releasePreparationProgress(log, releaseId, version, source = 'jo
   return { phase }
 }
 
-export async function waitForReleasePreparation(preparation, readProgress, { stop, ...timing }) {
+export async function waitForReleasePreparation(
+  preparation,
+  readProgress,
+  { stop, onProgress, ...timing }
+) {
   let outcome
   const settled = preparation.then(
     value => {
@@ -124,8 +138,25 @@ export async function waitForReleasePreparation(preparation, readProgress, { sto
   try {
     await waitForPreparationPhases(
       async () => {
-        if (!outcome) return readProgress()
-        if (outcome.error) throw outcome.error
+        if (!outcome) {
+          const progress = await readProgress()
+          onProgress?.(progress.phase)
+          return progress
+        }
+        if (outcome.error) {
+          if (!preparation.child && typeof outcome.error.stderr !== 'string') throw outcome.error
+          const { phase } = await readProgress()
+          const detail =
+            typeof outcome.error.stderr === 'string'
+              ? outcome.error.stderr.match(/^\[release-preparation\] (.+)$/m)?.[1]
+              : outcome.error.message
+          throw new Error(
+            `Release preparation failed during ${phase}${detail ? `: ${detail}` : ''}`,
+            {
+              cause: outcome.error,
+            }
+          )
+        }
         return { phase: 'ready' }
       },
       { ...timing, phases: RELEASE_PHASES, description: 'Release preparation' }
@@ -172,4 +203,8 @@ export async function waitForPreparationPhases(
     if (progress.phase === 'ready') return progress
     await sleep(250)
   }
+}
+
+export function preparationPhaseProgress(label, phase) {
+  return `${CHECKPOINT_PROGRESS_PREFIX} ${label} phase=${phase}`
 }

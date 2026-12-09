@@ -15,11 +15,19 @@ pub(super) enum CommandState {
     RecoveryRequired,
 }
 
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) enum TerminalDelivery {
+    Pending(Box<crate::emitter::EventEnvelope>),
+    Acknowledged,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RuntimeCommand {
     pub(super) id: String,
     pub(super) fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending_terminal: Option<TerminalDelivery>,
     pub(super) state: CommandState,
     pub(super) accepted_at: i64,
     pub(super) turn: SpawnTurnRequest,
@@ -35,6 +43,14 @@ pub(super) struct RuntimeCommand {
 
 pub(super) type CommandJournal = std::collections::BTreeMap<String, RuntimeCommand>;
 
+#[path = "interrupted_command_recovery.rs"]
+mod interrupted_recovery;
+#[cfg(test)]
+use interrupted_recovery::interrupted_native_binding;
+pub(super) use interrupted_recovery::{
+    restore_interrupted_turns, CONTINUATION_BINDING, INTERRUPTED_TURN,
+};
+
 fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
     let Some(value) = turn.request.extra.get("runtime_command_id") else {
         return Ok(None);
@@ -47,6 +63,34 @@ fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
 
 pub(super) fn key(task: &str, command: &str) -> String {
     json!([task, command]).to_string()
+}
+
+pub(super) fn command_fingerprint(task: &str, runtime: &str, input: &Value) -> String {
+    // Authorization secrets, refresh times and execution generations are not identity.
+    let identity = json!({"taskId":task, "runtime":runtime, "input":input});
+    format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
+}
+
+/// An early platform cancellation precedes the request and has no payload fingerprint to match.
+pub(super) fn replayed_command<'a>(
+    journal: &'a CommandJournal,
+    incoming: &RuntimeCommand,
+) -> Result<Option<&'a RuntimeCommand>, AppIpcError> {
+    let Some(existing) = journal.get(&incoming.key()) else {
+        return Ok(None);
+    };
+    let early_cancel = existing.state == CommandState::Cancelled
+        && existing.turn.platform_command.is_some()
+        && existing
+            .turn
+            .request
+            .extra
+            .get("runtime_command_input")
+            .is_some_and(|input| input[1].as_str() == Some(""));
+    if !early_cancel {
+        existing.validate_replay(incoming)?;
+    }
+    Ok(Some(existing))
 }
 
 impl RuntimeCommand {
@@ -73,28 +117,26 @@ impl RuntimeCommand {
                 "commandId must contain 1-256 bytes without surrounding whitespace",
             ));
         }
-        if !turn
-            .request
-            .extra
-            .get("user_id")
-            .and_then(Value::as_i64)
-            .is_some_and(|user| user >= 0)
+        if turn.platform_command.is_none()
+            && !turn
+                .request
+                .extra
+                .get("user_id")
+                .and_then(Value::as_i64)
+                .is_some_and(|user| user >= 0)
         {
             return Err(AppIpcError::new(
                 "bad_request",
                 "A command requires its execution user identity",
             ));
         }
-        // Authorization secrets, refresh times and execution generations are not identity.
-        let input = json!({"taskId":turn.local_task_id, "runtime":turn.runtime,
-            "input":turn.request.extra.get("runtime_command_input")});
-        if turn.request.extra.get("runtime_command_input").is_none() {
+        let Some(input) = turn.request.extra.get("runtime_command_input") else {
             return Err(AppIpcError::new(
                 "bad_request",
                 "Command input identity is missing",
             ));
-        }
-        let fingerprint = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
+        };
+        let fingerprint = command_fingerprint(&turn.local_task_id, &turn.runtime, input);
         let resource_event_keys = match turn.request.extra.get("resource_event_keys") {
             None => Vec::new(),
             Some(value) => {
@@ -121,6 +163,7 @@ impl RuntimeCommand {
         Ok(Some(Self {
             id,
             fingerprint,
+            pending_terminal: None,
             state,
             accepted_at: now_ms(),
             turn: turn.clone(),
@@ -136,6 +179,18 @@ impl RuntimeCommand {
     }
 
     pub(super) fn validate_replay(&self, incoming: &Self) -> Result<(), AppIpcError> {
+        if self
+            .turn
+            .request
+            .extra
+            .get("user_id")
+            .is_some_and(|actor| Some(actor) != incoming.turn.request.extra.get("user_id"))
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Execution replay belongs to a different owner",
+            ));
+        }
         if self.fingerprint == incoming.fingerprint {
             return Ok(());
         }
@@ -152,26 +207,51 @@ impl RuntimeCommand {
         self
     }
 
+    pub(super) fn legacy_owner_replay_key(
+        &self,
+        device: &str,
+    ) -> Option<submitted_model::LegacyOwnerReplayKey> {
+        submitted_model::legacy_owner_replay_key(
+            self,
+            |key| self.turn.request.extra.get(key),
+            device,
+        )
+    }
+
     fn retire_request(&mut self) {
-        let user = self.turn.request.extra.get("user_id").cloned();
-        let subtask = self.turn.request.subtask_id.clone();
+        let binding = self.turn.request.extra.get(submitted_model::BINDING_KEY);
+        let legacy = binding
+            .and_then(|binding| binding["deviceId"].as_str())
+            .is_some_and(|device| self.legacy_owner_replay_key(device).is_some());
+        let distinguishes_gateway_id = submitted_model::legacy_gateway_command(&self.id)
+            && binding.is_some_and(|binding| binding["generatedCommandId"].is_boolean());
+        let mut extra = std::mem::take(&mut self.turn.request.extra);
+        extra.retain(|key, _| {
+            key == "user_id"
+                || (legacy && key == "client_user_message_id")
+                || ((legacy || distinguishes_gateway_id) && key == submitted_model::BINDING_KEY)
+        });
+        if legacy {
+            extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":extra["user_id"]}),
+            );
+        }
         self.turn.request = ExecutionRequest {
-            subtask_id: subtask,
+            subtask_id: self.turn.request.subtask_id.clone(),
+            extra,
             ..Default::default()
         };
-        if let Some(user) = user {
-            self.turn.request.extra.insert("user_id".into(), user);
-        }
         self.turn.send_payload = None;
         self.turn.fork_thread_path = None;
         self.turn.initial_thread_goal = None;
     }
 
-    fn finish(&mut self, generation: Option<u64>, state: CommandState) -> bool {
+    pub(super) fn finish(&mut self, generation: Option<u64>, state: CommandState) -> bool {
         if self
             .native
             .as_ref()
-            .is_some_and(|(recorded, _, _)| Some(*recorded) != generation)
+            .is_some_and(|(recorded, _, _)| *recorded != 0 && Some(*recorded) != generation)
         {
             return false;
         }
@@ -226,38 +306,41 @@ pub(super) fn project_queue(
     starting: &[SpawnTurnRequest],
 ) -> Result<(), AppIpcError> {
     let mut present = HashSet::new();
-    for (turns, state) in [
-        (queued.iter().collect::<Vec<_>>(), CommandState::Queued),
-        (starting.iter().collect(), CommandState::Dispatching),
-    ] {
-        for turn in turns {
-            let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
-                continue;
-            };
-            let id = command.key();
-            present.insert(id.clone());
-            if let Some(existing) = journal.get_mut(&id) {
-                // A Goal recovery request intentionally has an empty prompt. Its
-                // immutable command input remains the identity of the accepted request.
-                existing.validate_replay(&command)?;
-                if matches!(
-                    existing.state,
-                    CommandState::Settled
-                        | CommandState::AwaitingUser
-                        | CommandState::Cancelled
-                        | CommandState::Failed
-                        | CommandState::RecoveryRequired
-                ) {
-                    return Err(AppIpcError::new(
-                        "command_not_dispatchable",
-                        "An ended or unconfirmed command cannot re-enter the execution queue",
-                    ));
-                }
-                existing.state = state.clone();
-                existing.turn = turn.clone();
-            } else {
-                journal.insert(id, command);
+    for (turn, state) in queued
+        .iter()
+        .map(|turn| (turn, CommandState::Queued))
+        .chain(
+            starting
+                .iter()
+                .map(|turn| (turn, CommandState::Dispatching)),
+        )
+    {
+        let Some(command) = RuntimeCommand::from_turn(turn, state.clone())? else {
+            continue;
+        };
+        let id = command.key();
+        present.insert(id.clone());
+        if let Some(existing) = journal.get_mut(&id) {
+            // A Goal recovery request intentionally has an empty prompt. Its
+            // immutable command input remains the identity of the accepted request.
+            existing.validate_replay(&command)?;
+            if matches!(
+                existing.state,
+                CommandState::Settled
+                    | CommandState::AwaitingUser
+                    | CommandState::Cancelled
+                    | CommandState::Failed
+                    | CommandState::RecoveryRequired
+            ) {
+                return Err(AppIpcError::new(
+                    "command_not_dispatchable",
+                    "An ended or unconfirmed command cannot re-enter the execution queue",
+                ));
             }
+            existing.state = state;
+            existing.turn = command.turn;
+        } else {
+            journal.insert(id, command);
         }
     }
     for (id, command) in journal.iter_mut() {
@@ -325,6 +408,20 @@ impl RuntimeWorkRpcHandler {
             .map(|(_, thread)| thread))
     }
 
+    pub(super) async fn persist_changed_command_locked(
+        &self,
+        previous: RuntimeCommand,
+    ) -> Result<(), AppIpcError> {
+        if let Err(error) = self.write_commands_locked(&[&previous.key()]).await {
+            self.command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .insert(previous.key(), previous);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(super) async fn persist_guidance_command(
         &self,
         key: &str,
@@ -341,16 +438,27 @@ impl RuntimeWorkRpcHandler {
                 None => journal.remove(key),
             }
         };
+        let removing = next.is_none();
         let previous = update(next);
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
+        if let Err(error) = self.write_commands_locked(&[key]).await {
             update(previous);
             return Err(error);
+        }
+        if let Some(previous) = previous.filter(|_| removing) {
+            if let Some(identity) = previous.legacy_owner_replay_key(&self.device_id) {
+                let mut aliases = self
+                    .legacy_owner_replays
+                    .lock()
+                    .expect("legacy owner replay index poisoned");
+                if let std::collections::btree_map::Entry::Occupied(mut entry) =
+                    aliases.entry(identity)
+                {
+                    entry.get_mut().remove(&(previous.fingerprint, previous.id));
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -370,6 +478,8 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
         let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".to_owned());
         let turn = SpawnTurnRequest {
+            scoped_followup: None,
+            platform_command: None,
             task_kind: None,
             local_task_id: task,
             runtime,
@@ -406,10 +516,12 @@ impl RuntimeWorkRpcHandler {
             .command_journal
             .lock()
             .expect("command journal lock should not be poisoned");
-        let existing = if let Some(existing) = commands.get(&incoming.key()) {
-            existing.validate_replay(&incoming)?;
+        let existing = if let Some(existing) = replayed_command(&commands, &incoming)? {
             existing
         } else {
+            if incoming.resource_event_keys.is_empty() {
+                return Ok(None);
+            }
             self.validate_resource_event_keys(&turn.local_task_id, &incoming.resource_event_keys)?;
             let same_owner = |command: &&RuntimeCommand| {
                 command.turn.local_task_id == turn.local_task_id
@@ -417,13 +529,11 @@ impl RuntimeWorkRpcHandler {
                         == turn.request.extra.get("user_id")
             };
             let owned: Vec<_> = commands.values().filter(same_owner).collect();
-            if incoming.resource_event_keys.is_empty()
-                || !incoming.resource_event_keys.iter().all(|key| {
-                    owned
-                        .iter()
-                        .any(|command| command.resource_event_keys.contains(key))
-                })
-            {
+            if !incoming.resource_event_keys.iter().all(|key| {
+                owned
+                    .iter()
+                    .any(|command| command.resource_event_keys.contains(key))
+            }) {
                 return Ok(None);
             }
             let relevant: Vec<_> = owned
@@ -551,12 +661,7 @@ impl RuntimeWorkRpcHandler {
             if !handler.is_current_local_task_execution(&task, generation) {
                 return;
             }
-            let previous = handler
-                .command_journal
-                .lock()
-                .expect("command journal poisoned")
-                .clone();
-            {
+            let previous = {
                 let mut commands = handler
                     .command_journal
                     .lock()
@@ -572,24 +677,18 @@ impl RuntimeWorkRpcHandler {
                 {
                     return;
                 }
+                let previous = command.clone();
                 command.state = CommandState::Started;
                 command.native = Some((generation, thread, turn));
-            }
-            let queued = handler
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = handler.persist_turn_queue(queued, None, &[]).await {
-                *handler
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned") = previous;
+                previous
+            };
+            if let Err(error) = handler.persist_changed_command_locked(previous).await {
                 log_executor_event(
                     "runtime command binding persistence failed",
                     &[("task_id", task), ("code", error.code)],
                 );
+            } else {
+                handler.publish_sequence_turn_started(&task, &id);
             }
         });
     }
@@ -600,8 +699,29 @@ impl RuntimeWorkRpcHandler {
         generation: u64,
         id: Option<&str>,
         outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
     ) {
         let operation = self.turn_queue_operation.clone().lock_owned().await;
+        self.finish_command_execution_locked(
+            task,
+            generation,
+            id,
+            outcome,
+            reservation_owner,
+            operation,
+        )
+        .await;
+    }
+
+    pub(super) async fn finish_command_execution_locked(
+        &self,
+        task: &str,
+        generation: u64,
+        id: Option<&str>,
+        outcome: Option<CommandState>,
+        reservation_owner: Option<ReservationOwner>,
+        operation: tokio::sync::OwnedMutexGuard<()>,
+    ) {
         {
             if self
                 .active_local_executions
@@ -613,52 +733,54 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
             if let Some(id) = id {
-                let previous = self
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned")
-                    .clone();
-                {
+                let id = key(task, id);
+                let changed = {
                     let mut commands = self
                         .command_journal
                         .lock()
                         .expect("command journal poisoned");
-                    if let Some(command) = commands.get_mut(&key(task, id)) {
-                        if command
-                            .native
-                            .as_ref()
-                            .is_some_and(|(recorded, _, _)| *recorded != generation)
+                    match commands.get_mut(&id) {
+                        Some(command) if command.turn.reservation_owner() != reservation_owner => {
+                            None
+                        }
+                        Some(command)
+                            if command.native.as_ref().is_some_and(|(recorded, _, _)| {
+                                *recorded != 0 && *recorded != generation
+                            }) =>
                         {
-                            return;
+                            return
                         }
-                        if matches!(
-                            command.state,
-                            CommandState::Dispatching | CommandState::Started
-                        ) {
-                            let outcome = outcome.unwrap_or(CommandState::RecoveryRequired);
-                            command.finish(Some(generation), outcome);
+                        Some(command)
+                            if matches!(
+                                command.state,
+                                CommandState::Dispatching | CommandState::Started
+                            ) =>
+                        {
+                            let previous = command.clone();
+                            command.finish(
+                                Some(generation),
+                                outcome.unwrap_or(CommandState::RecoveryRequired),
+                            );
+                            Some(previous)
                         }
+                        _ => None,
                     }
-                }
-                let queued = self
-                    .turn_scheduler
-                    .lock()
-                    .expect("turn scheduler poisoned")
-                    .queued_turns
-                    .clone();
-                if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-                    *self
-                        .command_journal
-                        .lock()
-                        .expect("command journal poisoned") = previous;
-                    log_executor_event(
-                        "runtime command result persistence failed",
-                        &[("task_id", task.to_owned()), ("code", error.code)],
-                    );
+                };
+                if let Some(previous) = changed {
+                    if let Err(error) = self.persist_changed_command_locked(previous).await {
+                        log_executor_event(
+                            "runtime command result persistence failed",
+                            &[("task_id", task.to_owned()), ("code", error.code)],
+                        );
+                    }
                 }
             }
         }
-        self.finish_scheduled_turn_locked(task, operation).await;
+        // Native completion may already have admitted the next queued turn.
+        // Its admission receipt, rather than its lifecycle phase, owns the new reservation.
+        self.finish_owned_scheduled_turn_locked(task, reservation_owner, operation)
+            .await;
+        self.wake_message_sequence(task);
     }
 }
 
@@ -696,7 +818,18 @@ impl RuntimeWorkRpcHandler {
                 // Binding proves acceptance, not the terminal outcome. Verify the
                 // exact native turn asynchronously when its receipt is requested.
                 command.native = Some((0, thread, turn));
-                continue;
+            } else if link.as_ref().is_some_and(|link| {
+                link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                    && super::super::conversation_sessions::is_identity_conversation(link)
+                    && link.thread_id.is_none()
+                    && link.interaction_status.is_none()
+                    && link.status == "active"
+                    && link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
+                    && !self.is_busy_local_task(&command.turn.local_task_id)
+            }) {
+                if let Err(error) = command.require_confirmed_delivery() {
+                    self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
+                }
             }
         }
     }
@@ -774,12 +907,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let _operation = self.turn_queue_operation.lock().await;
-        let previous = self
-            .command_journal
-            .lock()
-            .expect("command journal poisoned")
-            .clone();
-        {
+        let previous = {
             let mut commands = self
                 .command_journal
                 .lock()
@@ -793,25 +921,14 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(());
             }
+            let previous = current.clone();
             current.state = outcome;
             if current.state != CommandState::Started {
                 current.retire_request();
             }
-        }
-        let queued = self
-            .turn_scheduler
-            .lock()
-            .expect("turn scheduler poisoned")
-            .queued_turns
-            .clone();
-        if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-            *self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned") = previous;
-            return Err(error);
-        }
-        Ok(())
+            previous
+        };
+        self.persist_changed_command_locked(previous).await
     }
 }
 
@@ -826,51 +943,51 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let operation = self.turn_queue_operation.clone().lock_owned().await;
-        if self
-            .active_local_executions
-            .lock()
-            .expect("active execution map poisoned")
-            .contains_key(&turn.local_task_id)
+        self.take_issue_grant_preparation(turn);
+        let owner = turn.reservation_owner();
+        let still_owns_reservation = self
+            .with_reservation_owner(&turn.local_task_id, owner, || ())
+            .is_some();
+        if (still_owns_reservation || owner.is_none())
+            && self
+                .active_local_executions
+                .lock()
+                .expect("active execution map poisoned")
+                .contains_key(&turn.local_task_id)
         {
             return;
         }
         if let Ok(Some(id)) = command_id(turn) {
-            let previous = self
-                .command_journal
-                .lock()
-                .expect("command journal poisoned")
-                .clone();
-            {
+            let previous = {
                 let mut commands = self
                     .command_journal
                     .lock()
                     .expect("command journal poisoned");
                 if let Some(command) = commands.get_mut(&key(&turn.local_task_id, &id)) {
-                    if command.native.is_some() {
-                        return;
+                    if command.turn.reservation_owner() == owner {
+                        // Restored bindings use generation zero until this attempt launches.
+                        // finish() preserves any binding already owned by a running generation.
+                        let previous = command.clone();
+                        command.finish(None, state).then_some(previous)
+                    } else {
+                        None
                     }
-                    command.finish(None, state);
+                } else {
+                    None
+                }
+            };
+            if let Some(previous) = previous {
+                if let Err(error) = self.persist_changed_command_locked(previous).await {
+                    log_executor_event(
+                        "prepared command result persistence failed",
+                        &[("code", error.code)],
+                    );
                 }
             }
-            let queued = self
-                .turn_scheduler
-                .lock()
-                .expect("turn scheduler poisoned")
-                .queued_turns
-                .clone();
-            if let Err(error) = self.persist_turn_queue(queued, None, &[]).await {
-                *self
-                    .command_journal
-                    .lock()
-                    .expect("command journal poisoned") = previous;
-                log_executor_event(
-                    "prepared command result persistence failed",
-                    &[("code", error.code)],
-                );
-            }
         }
-        self.finish_scheduled_turn_locked(&turn.local_task_id, operation)
+        self.finish_owned_scheduled_turn_locked(&turn.local_task_id, owner, operation)
             .await;
+        self.wake_message_sequence(&turn.local_task_id);
     }
 }
 

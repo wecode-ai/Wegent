@@ -945,19 +945,6 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       return
     }
 
-    // Get the new Leader's actual shell type
-    const newLeaderShellType = getActualShellType(newLeader?.shell_type || '', shellMap)
-
-    // Clear all selected members that are incompatible with the new Leader type
-    setSelectedBotKeys(prev =>
-      prev.filter(key => {
-        const bot = bots.find(b => b.id === Number(key))
-        if (!bot) return false
-        const botShellType = getActualShellType(bot.shell_type, shellMap)
-        return botShellType === newLeaderShellType
-      })
-    )
-
     setLeaderBotId(botId)
   }
 
@@ -1258,6 +1245,25 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
           allBotIds.push(id)
         }
       })
+    }
+
+    if (mode !== 'pipeline' && allBotIds.length > 1) {
+      const botsById = new Map(bots.map(bot => [bot.id, bot]))
+      const leader = botsById.get(leaderBotId)
+      const leaderShell = leader && getActualShellType(leader.shell_type, shellMap).toLowerCase()
+      const conflicts = allBotIds.flatMap(id => {
+        const bot = botsById.get(id)
+        if (!leaderShell || !bot?.shell_type) return []
+        const shell = getActualShellType(bot.shell_type, shellMap)
+        return shell.toLowerCase() === leaderShell ? [] : [`${bot.name} (${shell})`]
+      })
+      if (conflicts.length > 0) {
+        toast({
+          variant: 'destructive',
+          title: t('common:team.member_shell_mismatch', { members: conflicts.join(', ') }),
+        })
+        return
+      }
     }
 
     const finalPipelineBotId = mode === 'pipeline' ? allBotIds[allBotIds.length - 1] : null

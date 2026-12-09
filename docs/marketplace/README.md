@@ -44,7 +44,7 @@ public catalog is a P1 decision and is not part of the enterprise workflow.
 | Package parsing and scanning  | `backend/app/services/plugin_package_parser.py`                           |
 | Package storage               | `backend/app/services/plugin_package_storage.py`                          |
 | Publication records           | `backend/app/models/plugin_publication.py`                                |
-| Desktop marketplace           | `wework/src/components/plugins/PluginsWorkspace.tsx`                      |
+| Desktop marketplace           | `wework/dsh/ui-plugin-center/src/PluginsWorkspace.tsx`                      |
 | Web administrator review      | `frontend/src/features/admin/components/PluginPublicationReviewQueue.tsx` |
 | Local Codex integration       | `wework/src/api/local/codexPlugins.ts`                                    |
 

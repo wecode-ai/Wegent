@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 211000,
   "scenario": "./scenarios/dsh-owner-capture.scenario.mjs",
   "ci": {

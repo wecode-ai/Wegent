@@ -7,6 +7,7 @@ import type {
 
 export interface ProjectCoordinationSnapshot {
   state: ProjectCoordinationState
+  mine: boolean
   processing?: ProjectCoordinationProcessing
   processingError?: unknown
 }
@@ -47,28 +48,36 @@ export function createProjectCoordinationResource(
       const state = await api.projectCoordination(userId, deviceId, target)
       if (!current(revision)) return
       const mine =
-        state.binding?.enabled &&
+        !!state.binding?.enabled &&
         state.binding.userId === userId &&
-        state.binding.deviceId === deviceId
+        (state.binding.deviceId === deviceId ||
+          (target.projectStore === 'cloud' &&
+            state.binding.deviceId === (await api.deviceIdentity(deviceId)).backendDeviceId))
+      if (!current(revision)) return
       // Stop and takeover controls must not wait for processing diagnostics.
       publish({
         status: mine ? 'loading' : 'ready',
         settled: true,
-        data: { state },
+        data: { state, mine },
         error: undefined,
       })
       if (!mine || !current(revision)) return
       try {
         const processing = await api.projectProcessing(userId, deviceId, target)
         if (current(revision))
-          publish({ status: 'ready', settled: true, data: { state, processing }, error: undefined })
+          publish({
+            status: 'ready',
+            settled: true,
+            data: { state, mine, processing },
+            error: undefined,
+          })
       } catch (cause) {
         if (!current(revision)) return
         const processingError = cause ?? new Error('Processing read failed')
         publish({
           status: 'error',
           settled: true,
-          data: { state, processingError },
+          data: { state, mine, processingError },
           error: processingError,
         })
       }

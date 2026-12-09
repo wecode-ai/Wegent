@@ -1,6 +1,10 @@
 import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { isUsableDevice } from '@/lib/device-capabilities'
-import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import {
+  isPersonalStandInConversation,
+  isStandInCoordinatorTask,
+  isStandInMemoryReviewTask,
+} from '@/lib/runtime-task-visibility'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -15,7 +19,7 @@ import type {
 import { EMPTY_RUNTIME_WORK } from './workbenchCloudStatus'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 
-const REMOTE_RUNTIME_WORK_CACHE_VERSION = 4
+const REMOTE_RUNTIME_WORK_CACHE_VERSION = 5
 const REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX = 'wework.workbench.remoteRuntimeWork.v4'
 
 export function workbenchCacheScope(ownershipKey: string, userId: number): string {
@@ -290,16 +294,20 @@ function parsePersistedTask(value: unknown, workspacePath: string): PersistedRun
   const runtime = stringValue(task.runtime)
   if (!taskId || !title || !runtime) return null
 
+  const identity = { taskId, runtimeHandle: recordValue(task.runtimeHandle) }
+  if (isPersonalStandInConversation(identity)) return null
   const gitInfo = sanitizeGitInfo(task.gitInfo)
-  const memoryReview = isStandInMemoryReviewTask({ runtimeHandle: recordValue(task.runtimeHandle) })
+  const origin = isStandInMemoryReviewTask(identity)
+    ? { type: 'stand_in_schedule', memoryReview: true }
+    : isStandInCoordinatorTask(identity)
+      ? { type: 'stand_in_coordinator' }
+      : undefined
   return {
     taskId,
     title,
     runtime: runtime as RuntimeTaskSummary['runtime'],
-    // Preserve visibility for offline work without storing the native runtime handle.
-    ...(memoryReview
-      ? { runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview } } }
-      : {}),
+    // Preserve visibility and reminder rules without storing the native runtime handle.
+    ...(origin ? { runtimeHandle: { origin } } : {}),
     workspacePath: stringValue(task.workspacePath) ?? workspacePath,
     ...(nullableStringValue(task.threadId) !== undefined
       ? { threadId: nullableStringValue(task.threadId) }

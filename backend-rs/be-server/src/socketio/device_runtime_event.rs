@@ -104,13 +104,58 @@ pub fn working_envelope(data: &Map<String, Value>, logical_device_id: &str) -> V
     }
     Value::Object(envelope)
 }
+
+#[path = "device_platform_mirror.rs"]
+mod platform_projection;
+pub(super) use platform_projection::{MirrorCache, platform_mirror};
+
+pub(super) const ROLE_RESULT_READY_EVENT: &str = "runtime.stand_in.role_task.result_ready";
+
+pub(super) async fn forward_role_result_ready(
+    state: &AppState,
+    session: &super::session::SessionSnapshot,
+    data: &Map<String, Value>,
+) {
+    let Some(device) = session.device.device_id.as_deref() else {
+        return;
+    };
+    let logical_device = session
+        .device
+        .logical_device_id
+        .as_deref()
+        .unwrap_or(device);
+    let payload = data.get("payload").unwrap_or(&Value::Null);
+    if let (Some(source), Some(task), Some(attempt)) = (
+        payload["sourceRoute"].as_str(),
+        payload["taskId"].as_str(),
+        payload["attempt"].as_u64(),
+    ) && device != source
+        && logical_device != source
+        && session.user_id > 0
+        && payload["userId"].as_i64() == Some(session.user_id)
+    {
+        let services = crate::runtime_work::request_services(state);
+        // A missing hint does not affect the persisted result or its polling recovery.
+        wegent_runtime_work::relay_role_result_ready(
+            &services,
+            session.user_id,
+            [device, logical_device],
+            source,
+            task,
+            attempt,
+        )
+        .await;
+    }
+}
+
 /// `_forward_runtime_event`: project, relay to the Runtime namespace room,
 /// publish on the Task live channel, then run the IM-only side effects.
-pub async fn forward(
+pub(super) async fn forward(
     state: &std::sync::Arc<AppState>,
     runtime: &std::sync::Arc<SocketRuntime>,
     session: &super::session::SessionSnapshot,
     data: &Map<String, Value>,
+    cache: &MirrorCache,
 ) -> Result<Value, crate::BoxError> {
     let user_id = session.user_id;
     let device_id = session
@@ -129,7 +174,13 @@ pub async fn forward(
     );
     let envelope = working_envelope(data, logical_device_id);
     log_terminal_relay(&envelope, user_id, device_id, "received");
-    let project_message = project_event(state, runtime, user_id, device_id, &envelope).await?;
+    let cache = envelope["event"]
+        .as_str()
+        .filter(|event| event.ends_with(".delta"))
+        .map(|_| cache);
+    let mirror = platform_mirror(state, session, &envelope["payload"], cache).await?;
+    let project_message =
+        !mirror && project_event(state, runtime, user_id, device_id, &envelope).await?;
     let relay_envelope = if session.device.device_type == Some(super::device::DeviceType::App) {
         working_envelope(envelope.as_object().expect("event object"), device_id)
     } else {
@@ -141,10 +192,16 @@ pub async fn forward(
     if personal_allowed {
         publish_live(state, user_id, device_id, &relay_envelope).await;
     }
-    forward_channel_event(state, logical_device_id, &envelope).await;
-    notify_runtime_event(state, user_id, logical_device_id, &envelope).await;
+    let mut reply = accepted();
+    if !mirror {
+        if let Some(receipt) = forward_channel_event(state, logical_device_id, &envelope).await {
+            reply["standInMessagesSent"] = json!([receipt]);
+            reply["userId"] = json!(user_id);
+        }
+        notify_runtime_event(state, user_id, logical_device_id, &envelope).await;
+    }
     log_terminal_relay(&envelope, user_id, device_id, "forwarded");
-    Ok(accepted())
+    Ok(reply)
 }
 
 async fn project_event(
@@ -291,23 +348,25 @@ fn truthy_task_id(value: Option<&Value>) -> Option<String> {
 
 /// `LocalTaskResponsesHandler.forward_runtime_event_to_channels`: IM channel
 /// callbacks only, and only for an `im` source envelope.
-async fn forward_channel_event(state: &AppState, device_id: &str, envelope: &Value) {
+async fn forward_channel_event(
+    state: &AppState,
+    device_id: &str,
+    envelope: &Value,
+) -> Option<Value> {
     use super::device_responses::{
         forward_local_task_callbacks, local_execution_event, runtime_subtask_id,
     };
     use crate::internal_callback::event::{EventType, ExecutionEvent};
 
-    let Some(payload) = envelope.get("payload").and_then(Value::as_object) else {
-        return;
-    };
+    let payload = envelope.get("payload")?.as_object()?;
     let source = payload.get("source");
     if source.is_none_or(|source| source.get("source").and_then(Value::as_str) != Some("im")) {
-        return;
+        return None;
     }
     let task_id = stripped_field(payload, "taskId");
     let event_type = stripped_field(payload, "event_type");
     if task_id.is_empty() || event_type.is_empty() {
-        return;
+        return None;
     }
     let subtask_id = runtime_subtask_id(payload, device_id, &task_id);
     let event_data = payload
@@ -331,14 +390,19 @@ async fn forward_channel_event(state: &AppState, device_id: &str, envelope: &Val
     } else {
         match local_execution_event(&event_type, &Value::Object(event_data), subtask_id, None) {
             Ok(Some(event)) => event,
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(_) => {
                 tracing::warn!(event_type, "Invalid IM Runtime execution event");
-                return;
+                return None;
             }
         }
     };
-    forward_local_task_callbacks(state, device_id, &task_id, source, &event).await;
+    let sent = forward_local_task_callbacks(state, device_id, &task_id, source, &event).await;
+    let source = source?;
+    if !sent || source["stand_in"] != true {
+        return None;
+    }
+    Some(json!({"channel":source["channel_type"],"id":source["callback_id"].as_str()?}))
 }
 
 /// Notify task updates and schedule business questions outside the ordered event turn.

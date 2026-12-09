@@ -434,6 +434,7 @@ async def test_credential_events_bypass_payload_tracing(monkeypatch):
         "plugin.auth.transfer.prepare",
         "plugin.auth.transfer.finish",
         "plugin.auth.transfer.abort",
+        "plugin.auth.accounts",
         "plugin.auth.execute",
         "plugin.auth.enroll",
         "plugin.auth.read",
@@ -451,3 +452,90 @@ async def test_credential_events_bypass_payload_tracing(monkeypatch):
         "device:heartbeat", "socket", {"device_id": "runtime"}
     )
     extract.assert_called_once()
+
+
+def test_list_accounts_returns_only_granted_connected_accounts_without_secrets():
+    from app.schemas.plugin_account_auth import (
+        PluginAccountAuthDefinition,
+        PluginNativeAccounts,
+    )
+    from app.services.plugin_auth_execution import PluginAuthExecutionService
+
+    definition = PluginAccountAuthDefinition(
+        protocolVersion=1,
+        credentialType="oauth2",
+        adapter="scripts/account-auth.py",
+    )
+    expected_def = definition.model_dump(exclude_none=True)
+    binding = {"fingerprint": "dev-fp"}
+    rows = [
+        SimpleNamespace(
+            json={
+                "spec": {
+                    "installedPluginId": 42,
+                    "connectorSlug": "dingtalk",
+                    "status": "connected",
+                    "credential": {"ciphertext": "secret-1"},
+                    "authDefinition": expected_def,
+                    "deviceGrants": {"logical-1": binding},
+                    "accountId": "corp2:user2",
+                }
+            }
+        ),
+        SimpleNamespace(
+            json={
+                "spec": {
+                    "installedPluginId": 42,
+                    "connectorSlug": "dingtalk",
+                    "status": "connected",
+                    "credential": {"ciphertext": "secret-2"},
+                    "authDefinition": expected_def,
+                    "deviceGrants": {"logical-1": binding},
+                    "accountId": "corp1:user1",
+                }
+            }
+        ),
+        SimpleNamespace(
+            json={
+                "spec": {
+                    "installedPluginId": 42,
+                    "connectorSlug": "dingtalk",
+                    "status": "disconnected",
+                    "credential": None,
+                    "authDefinition": expected_def,
+                    "deviceGrants": {"logical-1": binding},
+                    "accountId": "corp3:user3",
+                }
+            }
+        ),
+        SimpleNamespace(
+            json={
+                "spec": {
+                    "installedPluginId": 42,
+                    "connectorSlug": "dingtalk",
+                    "status": "connected",
+                    "credential": {"ciphertext": "secret-4"},
+                    "authDefinition": expected_def,
+                    "deviceGrants": {"other-device": binding},
+                    "accountId": "corp4:user4",
+                }
+            }
+        ),
+    ]
+    query = Mock()
+    query.all.return_value = rows
+    connections = SimpleNamespace(
+        _plugin=Mock(return_value=(SimpleNamespace(id=42), definition)),
+        _device_binding=Mock(return_value=("logical-1", binding)),
+        _query=Mock(return_value=query),
+    )
+    service = PluginAuthExecutionService(connections)
+
+    result = service.list_accounts(
+        db=Mock(),
+        user_id=12,
+        device_id="runtime",
+        request=PluginNativeAccounts(installed_plugin_id=42, connector_slug="dingtalk"),
+    )
+
+    assert result == {"account_ids": ["corp1:user1", "corp2:user2"]}

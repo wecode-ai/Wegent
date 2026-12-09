@@ -80,7 +80,7 @@ fn device_type(row: &DeviceKindRow) -> DeviceType {
     }
 }
 
-fn identity_from_row(row: &DeviceKindRow) -> Option<RuntimeIdentity> {
+pub(crate) fn identity_from_row(row: &DeviceKindRow) -> Option<RuntimeIdentity> {
     let kind = device_type(row);
     let runtime_device_id = runtime_device_route_id(row, kind);
     if runtime_device_id.is_empty() {

@@ -120,10 +120,17 @@ def _request_skill_plan(metadata: Dict[str, Any]) -> Dict[str, Any]:
 class SandboxSkillSynchronizer:
     """Fetch task Skills and require executor confirmation before sandbox use."""
 
-    async def resolve(self, sandbox: Sandbox) -> ResolvedTaskSkills:
-        """Resolve the task's Skills with its task-scoped authorization token."""
+    async def resolve(
+        self,
+        sandbox: Sandbox,
+        *,
+        activation_metadata: Dict[str, Any] | None = None,
+    ) -> ResolvedTaskSkills:
+        """Resolve task Skills and use only the current activation's bot plan."""
         required = required_skill_names(sandbox.metadata)
-        request_plan = _request_skill_plan(sandbox.metadata)
+        request_plan = _request_skill_plan(
+            sandbox.metadata if activation_metadata is None else activation_metadata
+        )
         auth_token = str(sandbox.metadata.get("auth_token") or "").strip()
         if not auth_token:
             if required:
@@ -218,8 +225,8 @@ class SandboxSkillSynchronizer:
         request_plan: Dict[str, Any] | None = None,
     ) -> ResolvedTaskSkills:
         """Validate and normalize the Backend response."""
-        skills = _string_list(payload.get("skills"))
-        preload_skills = _string_list(payload.get("preload_skills"))
+        skills = set(_string_list(payload.get("skills")))
+        preload_skills = set(_string_list(payload.get("preload_skills")))
         skill_refs = _object(payload.get("skill_refs"))
         preload_skill_refs = _object(payload.get("preload_skill_refs"))
 
@@ -234,34 +241,40 @@ class SandboxSkillSynchronizer:
         # Backend for this chat turn and arrive through bot_config. Merge only
         # currently required Skills so inactive candidates are not deployed.
         for skill_name in required:
-            request_ref = request_preload_refs.get(skill_name) or request_refs.get(
-                skill_name
-            )
-            if (
-                skill_name not in request_skills
-                or not isinstance(request_ref, dict)
-                or not isinstance(request_ref.get("skill_id"), int)
-            ):
+            if skill_name not in request_skills:
                 continue
-            if skill_name not in skills:
-                skills.append(skill_name)
+            request_ref = next(
+                (
+                    ref
+                    for ref in (
+                        request_preload_refs.get(skill_name),
+                        request_refs.get(skill_name),
+                    )
+                    if isinstance(ref, dict)
+                    and type(ref.get("skill_id")) is int
+                    and ref["skill_id"] > 0
+                ),
+                None,
+            )
+            if request_ref is None:
+                continue
+            skills.add(skill_name)
             skill_refs[skill_name] = request_ref
             if skill_name in request_preload:
-                if skill_name not in preload_skills:
-                    preload_skills.append(skill_name)
+                preload_skills.add(skill_name)
+            # The executor prefers the preload map over the regular map.
+            if skill_name in preload_skills or skill_name in preload_skill_refs:
                 preload_skill_refs[skill_name] = request_ref
 
-        skills.sort()
-        preload_skills.sort()
-        missing = sorted(set(required) - set(skills))
+        missing = sorted(set(required) - skills)
         if missing:
             raise SandboxSkillSyncError(
                 f"Required task Skills are unavailable: {', '.join(missing)}"
             )
         return ResolvedTaskSkills(
             team_namespace=str(payload.get("team_namespace") or "default"),
-            skills=skills,
-            preload_skills=preload_skills,
+            skills=sorted(skills),
+            preload_skills=sorted(preload_skills),
             skill_refs=skill_refs,
             preload_skill_refs=preload_skill_refs,
             required_skills=required,

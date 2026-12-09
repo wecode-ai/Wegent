@@ -32,6 +32,8 @@ const marketplaceServers = [
 
 const states = new MockScopeStore(() => ({
   toolCalls: [] as McpToolCall[],
+  emptyToolLists: 0,
+  probeCalls: new Map<string, Array<{ tool: string; receipt?: string }>>(),
   contentGates: new Map<
     string,
     { waiting: boolean; promise: Promise<void>; release: () => void }
@@ -143,6 +145,22 @@ function handleScopedRequest(
   port: number
 ): boolean {
   const url = new URL(req.url || '/', `http://localhost:${port}`)
+  const probe = url.pathname.match(/^\/mcp-control\/probe-calls\/([a-z0-9-]+)$/)?.[1]
+  if (probe) {
+    const probes = states.current().probeCalls
+    if (req.method === 'POST') {
+      const call = JSON.parse(body)
+      if (typeof call.tool !== 'string') {
+        writeControlJson(res, 400, { error: 'Missing tool' })
+        return true
+      }
+      const calls = probes.get(probe) ?? []
+      calls.push({ tool: call.tool, receipt: call.receipt })
+      probes.set(probe, calls)
+    } else if (req.method === 'DELETE') probes.delete(probe)
+    writeControlJson(res, 200, probes.get(probe) ?? [])
+    return true
+  }
   if (url.pathname === '/mock-mcp-catalog/servers' && req.method === 'GET') {
     writeControlJson(res, 200, {
       success: true,
@@ -164,9 +182,14 @@ function handleScopedRequest(
     writeControlJson(res, 200, states.current().toolCalls)
     return true
   }
+  if (url.pathname === '/mcp-control/empty-tool-lists' && req.method === 'GET') {
+    writeControlJson(res, 200, states.current().emptyToolLists)
+    return true
+  }
   if (url.pathname === '/mcp-control/reset' && req.method === 'POST') {
     setPausedContentNodes([])
     states.current().toolCalls.length = 0
+    states.current().emptyToolLists = 0
     states.current().deniedNodeIds.clear()
     states.current().documentNames = { 'doc-d1': 'Doc-D1_新设计' }
     states.current().documentContents = {}
@@ -260,6 +283,7 @@ async function handleMcpRequestAsync(
 
   let result: unknown
   let completedToolCall: McpToolCall | null = null
+  let emptyToolList = false
   if (message.method === 'initialize') {
     result = {
       protocolVersion: '2025-03-26',
@@ -267,7 +291,9 @@ async function handleMcpRequestAsync(
       serverInfo: { name: 'wegent-e2e-provider-mcp', version: '1.0.0' },
     }
   } else if (message.method === 'tools/list') {
-    result = { tools: toolsForRequest(req, port) }
+    const listedTools = toolsForRequest(req, port)
+    emptyToolList = listedTools.length === 0
+    result = { tools: listedTools }
   } else if (message.method === 'tools/call') {
     const params = message.params || {}
     const name = String(params.name || '')
@@ -308,11 +334,13 @@ async function handleMcpRequestAsync(
     // Deletion E2E scenarios use this as the provider-fetch completion signal
     // before observing the backend's guarded attachment-write stability window.
     if (completedToolCall) states.current().toolCalls.push(completedToolCall)
+    if (emptyToolList) states.current().emptyToolLists += 1
   })
 }
 
 function toolsForRequest(req: http.IncomingMessage, port: number): typeof tools {
   const service = new URL(req.url || '/mcp', `http://localhost:${port}`).searchParams.get('service')
+  if (service === 'empty') return []
   if (service === 'wikispace') return tools.filter(tool => tool.name === 'list_wikiSpaces')
   if (service === 'ai_table') {
     return tools.filter(tool => tool.name === 'get_ai_table_records')

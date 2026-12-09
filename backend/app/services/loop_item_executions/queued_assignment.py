@@ -1,5 +1,6 @@
 """Durable assignment admission and execution preparation by queue consumers."""
 
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -140,6 +141,11 @@ def _project_preparation(
     service: "LoopItemExecutionService", db: Session, row: LoopItemExecution
 ) -> None:
     row.version += 1
+    if row.status == "queued":
+        # Clear any pre-preparation backoff so Rust's ready-queue dispatcher
+        # indexes the newly prepared execution immediately.
+        row.dispatch_device_id = 0
+        row.next_dispatch_at = datetime(1970, 1, 1)
     activity = service._linked_activity(db, row)
     if activity is not None:
         activity.runtime_device_id = row.runtime_device_id or ""

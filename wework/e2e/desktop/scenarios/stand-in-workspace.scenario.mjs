@@ -16,7 +16,6 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
-import { readStandInBinding } from '../modules/stand-in-instance-flows.mjs'
 import { verifyStandInInstantReturn } from '../modules/stand-in-instant-open.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
@@ -28,6 +27,7 @@ import {
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   functionCall,
   isReplyPredictionRequest,
   requestContainsToolOutput,
@@ -119,6 +119,13 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(request)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const id = `stand-in-workspace-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(createSse([responseCreated(id), ...resultEvents, responseCompleted(id)]))
+        return true
+      }
       let events = [assistantMessage('已完成核对。')]
       if (JSON.stringify(body.input ?? []).includes(MARKER)) {
         const pending = [
@@ -248,9 +255,9 @@ export function createDesktopScenario({
       await control.command('click', '[data-testid="stand-in-advanced-open"]')
       assert.equal(await control.command('getElementCount', '[data-testid="stand-in-device"]'), '0')
       assert.equal(
-        (await readStandInBinding(control, uiTimeoutMs)).target.deviceId,
+        JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId,
         beforeSave.executionDeviceId,
-        'Workspace settings must remain on the bound Executor'
+        'Workspace settings must remain on the local Executor'
       )
       await clickVisibleControl(
         control,
@@ -478,6 +485,8 @@ export function createDesktopScenario({
         'Denied native review evidence must persist in the transcript'
       )
 
+      assert.ok(!JSON.stringify(audit).includes('SYNTHETIC_SOURCE_PRIVATE_DATA'))
+
       const skillDirectory = join(workspacePath, '.agents', 'skills', 'stand-in-catalog')
       await mkdir(skillDirectory, { recursive: true })
       try {
@@ -485,7 +494,9 @@ export function createDesktopScenario({
           join(skillDirectory, 'SKILL.md'),
           '---\nname: stand-in-catalog\ndescription: Verify the stand-in composer catalog.\n---\nInspect the current task.\n'
         )
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('openWeworkScheme', 'body', {
+          value: `wework://boards/local/${encodeURIComponent(project.id)}`,
+        })
         await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
           connect: true,
         })

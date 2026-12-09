@@ -7,6 +7,7 @@ import {
   parseComposerMarkdown,
 } from "./composerMarkdownParser";
 import {
+  serializeComposerLinkNode,
   serializeMarkdownDocument,
   serializeMarkdownFragment,
 } from "./composerMarkdownSerializer";
@@ -25,8 +26,8 @@ import {
 } from "./composerMentions";
 import {
   createComposerLinkElement,
+  parseComposerLinkElement,
   parseComposerLinks,
-  serializeComposerLink,
   type ComposerLinkPayload,
   type ParsedComposerLink,
 } from "./composerLinks";
@@ -90,15 +91,15 @@ const linkNodeSpec: NodeSpec = {
       tag: "span[data-composer-link-url]",
       getAttrs(element) {
         if (!(element instanceof HTMLElement)) return false;
-        return {
-          url: element.getAttribute("data-composer-link-url") ?? "",
-          label:
-            element.getAttribute("data-composer-link-label") ??
-            element.getAttribute("aria-label") ??
-            "",
-          iconUrl: element.querySelector("img")?.getAttribute("src") ?? "",
-          provider: element.getAttribute("data-composer-link-provider") ?? "",
-        };
+        return parseComposerLinkElement(element);
+      },
+    },
+    {
+      tag: "a[data-composer-link-url], a[href]",
+      priority: 60,
+      getAttrs(element) {
+        if (!(element instanceof HTMLElement)) return false;
+        return parseComposerLinkElement(element);
       },
     },
   ],
@@ -255,11 +256,7 @@ function mergeComposerTokens(
     .sort((a, b) => a.start - b.start);
 }
 
-export function serializeComposerLinkNode(node: ProseMirrorNode): string {
-  const label = String(node.attrs.label ?? "");
-  const url = String(node.attrs.url ?? "");
-  return serializeComposerLink({ label, url });
-}
+export { serializeComposerLinkNode };
 
 export function serializeComposerDocument(doc: ProseMirrorNode): string {
   return serializeMarkdownDocument(doc).text;

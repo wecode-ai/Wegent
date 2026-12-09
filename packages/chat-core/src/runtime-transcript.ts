@@ -1,4 +1,5 @@
 import type {
+  Attachment,
   RuntimeMessagePresentationReference,
   NormalizedRuntimeMessage,
   RuntimeTranscriptTurn,
@@ -9,6 +10,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from "./runtime-conversation";
+import { getFileExtension } from './attachment-response'
 import { stripCodexUiDirectives } from "./codex-directives";
 import { normalizeTurnFileChanges } from "./turn-file-changes";
 
@@ -19,6 +21,23 @@ import {
   isRecord,
 } from "./runtime-transcript-blocks";
 const RUNTIME_MESSAGE_CONTENT_TRUNCATION_THRESHOLD_CHARS = 200_000;
+
+function normalizeTranscriptAttachments(
+  attachments: NormalizedRuntimeMessage['attachments']
+): Attachment[] | undefined {
+  return attachments?.map(attachment => ({
+    ...attachment,
+    mime_type:
+      typeof attachment.mime_type === 'string' && attachment.mime_type.trim()
+        ? attachment.mime_type
+        : 'application/octet-stream',
+    file_extension:
+      typeof attachment.file_extension === 'string' && attachment.file_extension.trim()
+        ? attachment.file_extension
+        : getFileExtension(attachment.filename ?? ''),
+  }))
+}
+
 export function runtimeMessagesToWorkbenchMessages(
   messages: NormalizedRuntimeMessage[],
 ): WorkbenchMessage[] {
@@ -37,6 +56,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
       return [];
     const fallbackTimestamp = runtimeTurnFallbackTimestamp(turn);
     const items: RuntimeConversationItem[] = [];
+    let clientUserMessageId: string | undefined;
     for (const item of turn.items) {
       if (!item || typeof item.id !== "string" || !item.id.trim()) continue;
       const position =
@@ -47,6 +67,10 @@ export function runtimeTranscriptTurnsToConversationTurns(
         case "user_message": {
           const message = runtimeMessageToWorkbenchMessage(item.message);
           if (message.role === "user") {
+            clientUserMessageId ??= message.id;
+            // A guidance correction continues the conversation from the
+            // revised content without becoming a second user message.
+            if (message.suppressedUserMessage === true) break;
             items.push({
               id: item.id,
               position,
@@ -98,8 +122,7 @@ export function runtimeTranscriptTurnsToConversationTurns(
         position:
           turn.position ??
           items.find((item) => item.position !== undefined)?.position,
-        clientUserMessageId: items.find((item) => item.type === "user_message")
-          ?.message.id,
+        clientUserMessageId,
         runtimeMessageIndex:
           typeof turn.messageIndex === "number" ? turn.messageIndex : undefined,
         itemMerge: turn.itemMerge,
@@ -154,6 +177,7 @@ export function runtimeMessageToWorkbenchMessage(
     role === "user" &&
     (message.source?.source === "im" ||
       message.source?.source === "connection_event" ||
+      message.source?.source === "connection_work" ||
       message.source?.source === "stand_in_activity")
       ? ({ ...message.source } as MessageSource)
       : undefined;
@@ -203,10 +227,14 @@ export function runtimeMessageToWorkbenchMessage(
       message.errorCode ?? message.errorType ?? message.error_type ?? undefined,
     errorInfo: message.errorInfo ?? message.error_info ?? undefined,
     source,
-    attachments: message.attachments,
+    attachments: normalizeTranscriptAttachments(message.attachments),
     runtimeGoalRequest: normalizeRuntimeGoalRequest(message),
     runtimeGuidance:
       message.runtimeGuidance ?? message.runtime_guidance ?? undefined,
+    suppressedUserMessage:
+      message.suppressedUserMessage ??
+      message.suppressed_user_message ??
+      undefined,
     blocks: blocks.length > 0 ? blocks : undefined,
     fileChanges: normalizeTurnFileChanges(
       message.fileChanges ?? message.file_changes,

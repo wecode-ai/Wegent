@@ -55,7 +55,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
             let called = client.post(&next.url).bearer_auth(&endpoint.token)
                 .header(CONTEXT_HANDLE_HEADER, &next.headers["X-Wework-Mcp-Context"])
                 .header(MCP_SESSION_ID_HEADER, &session)
-                .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_context","arguments":{}}}))
+                .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_control_context","arguments":{}}}))
                 .send().await.unwrap();
             assert_eq!(called.status(), StatusCode::OK);
             assert_eq!(called.json::<Value>().await.unwrap()["result"]["structuredContent"]["turn"], "second-turn");
@@ -108,8 +108,20 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 StatusCode::UNAUTHORIZED
             );
 
-            request.extra.insert("origin".into(), json!({"type":"stand_in_identity","userId":7}));
-            assert!(super::super::mcp::control_mcp_client_config(&request).unwrap().is_none());
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"stand_in_identity","userId":7}),
+            );
+            assert!(super::super::mcp::control_mcp_client_config(&request)
+                .unwrap()
+                .is_some());
+            request.extra.insert(
+                "origin".into(),
+                json!({"type":"connection_work","userId":7}),
+            );
+            assert!(super::super::mcp::control_mcp_client_config(&request)
+                .unwrap()
+                .is_none());
         });
 }
 
@@ -197,7 +209,7 @@ fn control_http_binds_every_request_and_delete_to_its_context_and_surface() {
                 .any(|tool| tool["name"] == "submit_workflow_plan"));
             let called = client.post(&url).bearer_auth(&endpoint.token).header(MCP_SESSION_ID_HEADER, &session)
                 .header(CONTEXT_HANDLE_HEADER, &first.context_handle)
-                .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_current_context","arguments":{}}}))
+                .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_control_context","arguments":{}}}))
                 .send().await.unwrap().json::<Value>().await.unwrap();
             assert_eq!(
                 called["result"]["structuredContent"]["device_id"],

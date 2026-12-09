@@ -22,6 +22,10 @@ contextBridge.exposeInMainWorld('weworkElectronFiles', {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 })
 
+contextBridge.exposeInMainWorld('weworkElectronClipboard', {
+  writeText: (text: string) => ipcRenderer.invoke('clipboard:write-text', text),
+})
+
 contextBridge.exposeInMainWorld('weworkElectronLifecycle', {
   getWorkbenchActivity: () => ipcRenderer.invoke('window:get-workbench-activity'),
   onWorkbenchActivityChanged: (listener: (activity: unknown) => void) => {

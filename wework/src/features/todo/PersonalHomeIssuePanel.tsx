@@ -1,4 +1,6 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
+import { InvitedIssuePanel } from '@wegent/collaboration'
 import type {
   CollaborationIssue,
   CollaborationIssueDetailRenderContext,
@@ -90,7 +92,11 @@ export function PersonalHomeIssuePanel({
   }
   const detail = current.detail
   return (
-    <div
+    <InvitedIssuePanel
+      key={detail.issue.id}
+      issue={detail.issue}
+      requestedIssueId={issue.id}
+      onViewed={active && !current.failed ? reportInvitedIssueViewed : undefined}
       className="relative flex h-full min-h-0 flex-1 flex-col"
       data-testid="work-item-context-panel"
     >
@@ -105,6 +111,6 @@ export function PersonalHomeIssuePanel({
         onOpenRelatedIssue: onOpenIssue,
         onCreateTask: onCreateTask ? () => void onCreateTask(detail.issue) : undefined,
       })}
-    </div>
+    </InvitedIssuePanel>
   )
 }

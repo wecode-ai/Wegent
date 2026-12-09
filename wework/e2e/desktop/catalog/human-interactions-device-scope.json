@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 744,
+      "max": 1116
+    },
+    "mysqlRowsExamined": {
+      "expected": 357,
+      "max": 536
+    },
+    "redisCommands": {
+      "expected": 4183,
+      "max": 6275
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 6100,
   "scenario": "./scenarios/interaction-reminder-device-scope.scenario.mjs",
   "scenarioOnly": true,

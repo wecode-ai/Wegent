@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import apiClient from './client'
+import type { TaskDetailSubtask as HistorySubtask, TaskHistoryCursor } from '@wegent/chat-core'
 import type { TaskDetailSubtask } from '@/types/api'
 
 export interface MessageEditRequest {
@@ -31,6 +32,17 @@ export interface ListSubtasksParams {
 }
 
 export const subtaskApis = {
+  listOlderHistory: async (taskId: number, before: TaskHistoryCursor) => {
+    const query = new URLSearchParams({
+      task_id: String(taskId),
+      before_message_id: String(before.message_id),
+      before_subtask_id: String(before.id),
+      before_created_at: before.created_at,
+      limit: '50',
+    })
+    return apiClient.get<{ items: HistorySubtask[]; has_more: boolean }>(`/subtasks?${query}`)
+  },
+
   /**
    * Get subtasks for a specific task (paginated).
    * By default (fromLatest=true), returns the latest N messages.

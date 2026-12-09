@@ -148,8 +148,11 @@ impl RuntimeWorkRpcHandler {
             .find(|link| link.local_task_id == task)
             .ok_or_else(invalid)?;
         let current = self.local_task_link(&task).ok_or_else(invalid)?;
-        if !self.memory_review_source_visible(original, identity.user, &store)
-            || !self.memory_review_source_visible(&current, identity.user, &store)
+        let scope = self.conversation_scope(identity, &store)?;
+        if !self.conversation_visible(original, identity, &scope, &store)
+            || !self.conversation_visible(&current, identity, &scope, &store)
+            || !self.source_visible_for_search(original, identity, &scope, &store)
+            || !self.source_visible_for_search(&current, identity, &scope, &store)
         {
             return Err(AppIpcError::new(
                 "permission_denied",
@@ -191,6 +194,13 @@ impl RuntimeWorkRpcHandler {
             .and_then(Value::as_object_mut)
         {
             context.remove("wework.stand-in.recall");
+        }
+        if request
+            .extra
+            .get("origin")
+            .is_some_and(crate::task_runtime::personal_stand_in::supports_issue_role_delegation)
+        {
+            return;
         }
         let Some(identity) = crate::task_runtime::mcp::stand_in_identity(request) else {
             return;
@@ -246,13 +256,20 @@ impl RuntimeWorkRpcHandler {
         }
         // Revalidate every returned source after all awaited reads.
         let store = LocalTaskStore::open(self.task_store_path.as_ref());
+        let scope = store
+            .as_ref()
+            .ok()
+            .and_then(|store| self.conversation_scope(&identity, store).ok());
         hits.retain(|hit| {
+            let Some(scope) = &scope else {
+                return false;
+            };
             store.as_ref().ok().is_some_and(|store| {
                 self.local_task_link(hit["taskId"].as_str().unwrap_or_default())
                     .is_some_and(|link| {
                         self.validate_history_delivery(&identity, &link, store)
                             .is_ok()
-                            && self.memory_review_source_visible(&link, identity.user, store)
+                            && self.source_visible_for_search(&link, &identity, scope, store)
                     })
             })
         });
@@ -478,6 +495,14 @@ mod tests {
         )
         .unwrap();
         assert!(recall["items"].as_array().unwrap().is_empty());
+        request.prompt = json!("发布计划");
+        request.extra.insert("origin".into(), json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"actor","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","userId":7,"deviceId":"mac","standInId":"default"}));
+        Box::pin(handler.recall_stand_in_context(&mut request)).await;
+        assert!(request.extra["additionalContext"]
+            .get("wework.stand-in.recall")
+            .is_none());
+        request.extra["additionalContext"]["wework.stand-in.recall"] =
+            json!({"kind":"untrusted","value":"stale"});
         request.extra.remove("origin");
         Box::pin(handler.recall_stand_in_context(&mut request)).await;
         assert!(request.extra["additionalContext"]

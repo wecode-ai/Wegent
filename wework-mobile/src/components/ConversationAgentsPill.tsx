@@ -265,9 +265,6 @@ function SubagentConversation({
       {content.map(message => (
         <View key={message.id} style={styles.group}>
           <ProcessingTimeline message={message} />
-          {message.content.trim() ? (
-            <AssistantMarkdown streaming={running}>{message.content}</AssistantMarkdown>
-          ) : null}
         </View>
       ))}
       {output ? <AssistantMarkdown streaming={running}>{output}</AssistantMarkdown> : null}

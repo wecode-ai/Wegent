@@ -21,6 +21,7 @@ export class RuntimeTaskMachine {
       executionPhase: 'unknown',
       turnPhase: 'idle',
       turnOutcome: null,
+      sendCancelled: false,
       activeTurnId: null,
       latestTurnId: null,
       goalStatus: null,
@@ -139,6 +140,7 @@ export class RuntimeTaskMachine {
         latestId: this.state.latestTurnId,
         outcome: turnOutcome,
       },
+      ...(this.state.sendCancelled ? { sendCancelled: true } : {}),
       goalStatus,
       interactionStatus,
       continuable,
@@ -154,7 +156,8 @@ export class RuntimeTaskMachine {
         canQueue: continuable && isBusy,
         shouldShowSidebarRunning: isRunning && !hasPendingUserInput,
         shouldShowSidebarWaiting: hasPendingUserInput,
-        shouldShowUnread: unread && !isRunning && !hasPendingUserInput,
+        shouldShowUnread:
+          unread && !isRunning && !hasPendingUserInput && !task?.supervisorCompletionPending,
       },
     }
     return this.snapshot

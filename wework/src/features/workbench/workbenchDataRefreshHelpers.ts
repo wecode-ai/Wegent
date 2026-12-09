@@ -42,10 +42,9 @@ export interface CloudBackgroundRequest {
 
 export interface CloudBackgroundRefreshOptions {
   projects: ProjectWithTasks[]
-  standaloneDeviceId: string | null
-  standaloneWorkspacePath?: string | null
   trigger?: 'bootstrap' | 'manual-refresh' | 'device-event'
   refreshDevices?: boolean
+  localWorkReady?: Promise<void>
   isCancelled?: () => boolean
 }
 

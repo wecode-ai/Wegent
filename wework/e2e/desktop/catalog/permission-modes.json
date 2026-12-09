@@ -1,10 +1,29 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 2673, "max": 4010 },
+    "mysqlRowsExamined": { "expected": 503, "max": 755 },
+    "redisCommands": { "expected": 28514, "max": 42771 },
+    "reason": "Initial cloud estimate from the resilience checkpoint's measured remote inspection and approval workload. Calibrate with the permission-modes CI report."
+  },
   "order": 129000,
+  "paths": [
+    "executor/src/agents/codex/elicitation.rs",
+    "executor/src/agents/codex/url_elicitation.rs",
+    "wework/e2e/desktop/modules/mcp-concurrent-input-flow.mjs",
+    "wework/e2e/desktop/modules/mcp-elicitation-*.mjs",
+    "wework/e2e/desktop/modules/permission-mode-runtime.mjs"
+  ],
   "ci": {
     "core": {
       "order": 78000,
       "shard": 4,
       "position": 17000
+    },
+    "cloud": {
+      "order": 48100,
+      "shard": 8,
+      "position": 9100
     }
   }
 }

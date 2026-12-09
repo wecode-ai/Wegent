@@ -58,7 +58,7 @@ fn frame_end(input: &str) -> Option<(usize, usize)> {
 }
 
 fn line_end(input: &str, start: usize) -> Option<(usize, usize)> {
-    let end = start + input[start..].find(['\r', '\n'])?;
+    let end = start + memchr::memchr2(b'\r', b'\n', &input.as_bytes()[start..])?;
     let crlf = input.as_bytes()[end] == b'\r' && input.as_bytes().get(end + 1) == Some(&b'\n');
     Some((end, end + if crlf { 2 } else { 1 }))
 }

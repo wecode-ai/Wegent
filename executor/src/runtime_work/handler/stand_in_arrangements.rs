@@ -38,7 +38,6 @@ impl RuntimeWorkRpcHandler {
             if let Some(automation) = self.automation_store.get(&run.automation_id) {
                 if memory_review(&automation)
                     && run.status == AutomationRunStatus::Pending
-                    && run.trigger != "manual"
                     && !self.memory_review_run_has_work(store, run)?
                 {
                     continue;
@@ -158,7 +157,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
             match self.current_arrangement(&run) {
-                Ok(ref arrangement) if memory_review(arrangement) && run.trigger != "manual"
+                Ok(ref arrangement) if memory_review(arrangement)
                     && run.status == AutomationRunStatus::Pending
                     && !self.memory_review_run_has_work(store, &run)? => {}
                 Ok(_) => facts.push(json!({"id":run.id,"userId":user,"roleId":binding.role_id,"automationId":run.automation_id,"automationVersion":binding.automation_version,"taskId":binding.task_id,"scheduledFor":run.scheduled_for})),
@@ -281,7 +280,7 @@ impl RuntimeWorkRpcHandler {
                 AutomationRunStatus::NeedsAttention,
                 Some("The original work is waiting for your answer or approval".into()),
             ),
-            Some("settled") => (AutomationRunStatus::Succeeded, None),
+            Some("settled") => self.completed_arrangement_status(run, binding.user_id),
             Some("failed") => (
                 AutomationRunStatus::Failed,
                 Some("The scheduled command failed; inspect the original work".into()),
@@ -298,8 +297,40 @@ impl RuntimeWorkRpcHandler {
         };
         if run.status != status {
             self.settle_arrangement(run, status, Some(binding.task_id.clone()), error)?;
+            if receipt["state"] == "settled" && status == AutomationRunStatus::NeedsAttention {
+                self.start_stand_in_ghost_evaluation(run);
+            }
         }
         Ok(true)
+    }
+
+    fn completed_arrangement_status(
+        &self,
+        run: &AutomationRun,
+        user: i64,
+    ) -> (AutomationRunStatus, Option<String>) {
+        if !self
+            .automation_store
+            .get(&run.automation_id)
+            .is_some_and(|entry| memory_review(&entry))
+        {
+            return (AutomationRunStatus::Succeeded, None);
+        }
+        let unfinished = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(settings_error)
+            .and_then(|store| {
+                self.unfinished_training_connections(
+                    &store,
+                    user,
+                    run.scheduled_for.timestamp_millis(),
+                )
+            });
+        let error = match unfinished {
+            Ok(0) => return (AutomationRunStatus::Succeeded, None),
+            Ok(count) => format!("Memory review did not finish reading {count} connected sources"),
+            Err(error) => format!("Could not verify memory review coverage ({})", error.code),
+        };
+        (AutomationRunStatus::NeedsAttention, Some(error))
     }
 
     async fn execute_arrangement_actions(

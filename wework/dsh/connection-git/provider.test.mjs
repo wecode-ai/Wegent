@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { createProvider, normalizeWebhook, parseProfile } from './provider.js'
+import { bindGitProvider } from './runtime-bridge.js'
 import {
   collectObservation,
   initializeObservation,
@@ -1101,33 +1102,43 @@ test('activity deduplication survives the generic thirty-day checkpoint cleanup'
   assert.equal(next.events.length, 0)
 })
 
-test('the GitHub sidebar branch observes a PR that appears after registration', async () => {
-  const provider = createProvider('github')
+test('the GitHub sidebar observes an upstream PR from its exact fork branch in one read', async () => {
+  const providerId = '@wegent/dsh-connection-git/github'
   const instance = 'https://github.com'
   const profile = JSON.stringify([instance, '7'])
   const branch = 'fix/failure'
   const url = `${instance}/org/repo/pull/7`
   let opened = false
-  const ctx = {
-    git: {
-      read: async ({ operation, number }) => {
-        if (operation === 'identity') return { profile, instance }
-        if (operation === 'repository') return { data: { id: 42, full_name: 'org/repo' } }
-        if (operation === 'api')
-          return {
-            data: opened ? [{ number: 7, state: 'open', head: { ref: branch } }] : [],
+  const calls = []
+  const provider = bindGitProvider(providerId, createProvider('github'), async (method, input) => {
+    assert.equal(method, 'runtime.connections.git.read')
+    calls.push(input)
+    if (input.operation === 'repository')
+      return { profile, data: { id: 42, full_name: 'fork/repo' } }
+    assert.equal(input.operation, 'github_branch_status')
+    assert.equal(input.repository, 'fork/repo')
+    assert.equal(input.repositoryId, '42')
+    assert.equal(input.branch, branch)
+    assert.equal(input.profile, profile)
+    return {
+      data: opened
+        ? {
+            number: 7,
+            url,
+            headRefName: branch,
+            state: 'OPEN',
+            headRepository: { databaseId: 42 },
+            repository: { nameWithOwner: 'org/repo', databaseId: 84 },
           }
-        assert.equal(operation, 'change_request_status')
-        assert.equal(number, 7)
-        return { data: { number, url, headRefName: branch, state: 'OPEN' } }
-      },
-    },
-  }
+        : null,
+    }
+  })
+  const ctx = { providerId, signal: new AbortController().signal }
   const {
     items: [source],
   } = await provider.listResources(ctx, {
     kind: 'repository',
-    query: JSON.stringify({ instance, repository: 'org/repo', branch }),
+    query: JSON.stringify({ instance, repository: 'fork/repo', branch }),
   })
   assert.equal(source.branch, branch)
   await provider.validate(ctx, source)
@@ -1143,5 +1154,9 @@ test('the GitHub sidebar branch observes a PR that appears after registration', 
   assert.deepEqual(
     second.resourceStates.map(state => state.topicId),
     [url]
+  )
+  assert.deepEqual(
+    calls.map(input => input.operation),
+    ['repository', 'github_branch_status', 'github_branch_status']
   )
 })

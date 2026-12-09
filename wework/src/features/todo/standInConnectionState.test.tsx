@@ -1,19 +1,458 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useRef, useState } from 'react'
 import { expect, it, vi } from 'vitest'
-import type { PersonalStandInSettings } from '@/api/personalStandIn'
+import { newStandInPrimaryRole, type PersonalStandInSettings } from '@/api/personalStandIn'
 import {
   isStandInBindingOwner,
   type StandInExecutorApi,
   type StandInInboxWork,
-  type StandInInstanceBinding,
 } from '@/api/standIn'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
+import {
+  StandInConnectionSettings,
+  type StandInConnectionNavigationHandle,
+} from './StandInConnectionSettings'
+import { createGitConnectionsModel } from './standInGitConnectionsModel'
+import {
+  createConnectionSettingsModel,
+  hasConnectionDraft,
+  rebaseConnectionDraft,
+} from './standInConnectionSettingsModel'
 import { useStandInInbox } from './useStandInInbox'
 import { useStandInInstance } from './useStandInInstance'
+import { effectiveProjectSource, updateProjectSource, type ProjectSource } from './standInProjects'
+import { parseStandInEntry } from './standInEntry'
+import { newStandInRole } from '@/api/personalStandIn'
+import { devices, account } from './standInConnectionFixtures'
 
-const devices: DeviceInfo[] = []
-const account = { userId: 1, backendUrl: 'https://current.example/api' }
+it('shows the selected connection when the connection directory fails', async () => {
+  const provider = {
+    id: 'test-provider',
+    displayName: 'Test provider',
+    availability: { status: 'ready' },
+    dependencies: [],
+  }
+  const connectionProviders = vi.fn(async (_deviceId: string, options: { providerId?: string }) => {
+    if (options.providerId !== provider.id) throw new Error('Directory unavailable')
+    return { items: [provider] }
+  })
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().error).toBeTruthy())
+    model.setView(provider.id)
+    await waitFor(() => expect(model.getSnapshot().provider).toEqual(provider))
+    expect(model.getSnapshot()).toMatchObject({ title: provider.displayName, error: null })
+  } finally {
+    unsubscribe()
+  }
+})
+
+it('keeps device discovery and installed state available while independent requests are pending', async () => {
+  const provider = {
+    id: 'device-provider',
+    displayName: 'Device provider',
+    availability: { status: 'unchecked' },
+    dependencies: [{ status: 'ready' }],
+  }
+  const accountDirectory = Promise.withResolvers<{ items: unknown[] }>()
+  const accountCheck = Promise.withResolvers<{ items: unknown[] }>()
+  const input = {
+    api: {
+      connectionProviders: async (
+        _deviceId: string,
+        options: { catalogSource: string; checkAccounts: boolean }
+      ) => {
+        if (options.catalogSource === 'account') return accountDirectory.promise
+        if (options.checkAccounts) return accountCheck.promise
+        return { items: [provider] }
+      },
+    } as unknown as StandInExecutorApi,
+    deviceId: 'mac',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    expect(model.getSnapshot().loading).toBe(true)
+    model.setView(provider.id)
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({
+        installed: true,
+        accountLoading: true,
+        loading: false,
+      })
+    )
+    const authorized = { ...provider, availability: { status: 'ready' } }
+    accountCheck.resolve({ items: [authorized] })
+    await waitFor(() =>
+      expect(model.getSnapshot()).toMatchObject({ accountLoading: false, provider: authorized })
+    )
+  } finally {
+    accountDirectory.resolve({ items: [] })
+    accountCheck.resolve({ items: [] })
+    unsubscribe()
+  }
+})
+
+it('resolves the selected provider again when the execution device changes', async () => {
+  const provider = {
+    id: 'shared-provider',
+    displayName: 'Shared provider',
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const connectionProviders = async (
+    deviceId: string,
+    { catalogSource }: { catalogSource: string }
+  ) => {
+    if (deviceId === 'offline-account' && catalogSource === 'account') {
+      throw new Error('Account catalog offline')
+    }
+    const source = deviceId === 'first' ? 'account' : 'device'
+    return { items: deviceId !== 'offline-account' && catalogSource === source ? [provider] : [] }
+  }
+  const input = {
+    api: { connectionProviders } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().providers).toEqual([provider]))
+    model.setView(provider.id)
+    const stopSecond = model.subscribe(() => {}, { ...input, deviceId: 'second' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({ provider, detailResolved: true })
+      )
+    } finally {
+      stopSecond()
+    }
+    const stopOffline = model.subscribe(() => {}, { ...input, deviceId: 'offline-account' })
+    try {
+      await waitFor(() =>
+        expect(model.getSnapshot()).toMatchObject({
+          detailResolved: false,
+          loading: false,
+          error: expect.any(String),
+        })
+      )
+    } finally {
+      stopOffline()
+    }
+  } finally {
+    stop()
+  }
+})
+
+it('keeps an install in flight when returning to the same device and provider', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const provider = {
+    id: 'install-provider',
+    displayName: 'Install provider',
+    availability: { status: 'dependency_missing' },
+    dependencies: [{ alias: 'package', status: 'missing' }],
+  } as Parameters<ReturnType<typeof createConnectionSettingsModel>['install']>[0]
+  const installConnectionDependencies = vi.fn(() => pending.promise)
+  const input = {
+    api: {
+      connectionProviders: async () => ({ items: [provider] }),
+      installConnectionDependencies,
+    } as unknown as StandInExecutorApi,
+    deviceId: 'first',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  const selectDevice = (deviceId: string) => model.subscribe(() => {}, { ...input, deviceId })
+  try {
+    model.setView(provider.id)
+    const attempt = model.install(provider)
+    selectDevice('second')()
+    const stopReturning = selectDevice('first')
+    try {
+      await waitFor(() => expect(model.getSnapshot().detailResolved).toBe(true))
+      expect(model.getSnapshot().loading).toBe(true)
+      await model.install(provider)
+      expect(installConnectionDependencies).toHaveBeenCalledTimes(1)
+      pending.resolve(undefined)
+      await attempt
+      await waitFor(() => expect(model.getSnapshot().loading).toBe(false))
+    } finally {
+      stopReturning()
+    }
+  } finally {
+    pending.resolve(undefined)
+    stop()
+  }
+})
+
+it('restores the saved project draft after undoing scope edits on legacy roles', () => {
+  const legacy: ProjectSource = {
+    enabled: false,
+    allProjects: true,
+    projects: [],
+    excludedProjects: [],
+    tags: [],
+  }
+  expect(effectiveProjectSource(legacy).allProjects).toBe(false)
+  const active = updateProjectSource(legacy, { includeIndependentIssues: true }, legacy)
+  expect(active).toMatchObject({ enabled: true, allProjects: false })
+  expect(updateProjectSource(active, { includeIndependentIssues: false }, legacy)).toBe(legacy)
+
+  const scoped: ProjectSource = {
+    ...legacy,
+    enabled: true,
+    excludedProjects: [
+      { id: 'same', store: 'local' },
+      { id: 'same', store: 'cloud' },
+    ],
+  }
+  const all = updateProjectSource(scoped, { excludedProjects: [] }, scoped)
+  expect(all.excludedProjects).toHaveLength(0)
+  expect(
+    updateProjectSource(all, { excludedProjects: [...scoped.excludedProjects].reverse() }, scoped)
+  ).toBe(scoped)
+})
+
+it('adopts a refreshed DingTalk boundary after saving a project while retaining edited email', () => {
+  const dingtalk = {
+    providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+    id: 'group',
+    profile: 'test-account',
+    name: 'Test group',
+    kind: 'group',
+    policy: { automatic: true, askBeforeAct: true },
+    enabledAfter: '2026-11-27T08:00:00Z',
+  }
+  const original = {
+    ...newStandInPrimaryRole('local'),
+    connections: [dingtalk],
+    enabledAfter: dingtalk.enabledAfter,
+  }
+  const mailbox = { ...dingtalk, providerId: 'email', id: 'inbox', kind: 'mailbox' }
+  const draft = {
+    ...original,
+    prompt: 'Unsaved instructions',
+    collaboration: { ...original.collaboration, allProjects: true, enabled: true },
+    connections: [dingtalk, mailbox],
+  }
+  const accepted = {
+    ...original,
+    collaboration: draft.collaboration,
+    enabledAfter: '2026-11-27T08:05:00Z',
+    connections: [{ ...dingtalk, enabledAfter: '2026-11-27T08:05:00Z' }],
+  }
+
+  const remaining = rebaseConnectionDraft(draft, original, accepted, 'projects')
+
+  expect(hasConnectionDraft(remaining, accepted, dingtalk.providerId)).toBe(false)
+  expect(remaining.connections).toEqual([...accepted.connections, mailbox])
+  expect(remaining.enabledAfter).toBe(accepted.enabledAfter)
+  expect(remaining.prompt).toBe(draft.prompt)
+
+  const unconnected = newStandInPrimaryRole('local')
+  const savedProject = { ...unconnected, collaboration: accepted.collaboration }
+  expect(rebaseConnectionDraft(savedProject, unconnected, savedProject, 'projects')).toStrictEqual(
+    savedProject
+  )
+})
+
+it('confirms before dropping an unsaved scope on Back and allows explicit discard', async () => {
+  const initial = newStandInPrimaryRole('local')
+  function Editor() {
+    const navigation = useRef<StandInConnectionNavigationHandle>(null)
+    const [draft, setDraft] = useState(initial)
+    const [saved, setSaved] = useState(initial)
+    return (
+      <>
+        <button type="button" onClick={() => navigation.current?.back()}>
+          Back
+        </button>
+        <button type="button" onClick={() => navigation.current?.discardScope()}>
+          Discard
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSaved(draft)
+            navigation.current?.returnToScopeList()
+          }}
+        >
+          Save
+        </button>
+        <StandInConnectionSettings
+          ref={navigation}
+          role={draft}
+          savedConfiguration={saved}
+          disabled={false}
+          deviceId="local"
+          localDeviceId="local"
+          projects={[]}
+          onChange={setDraft}
+        />
+      </>
+    )
+  }
+
+  const user = userEvent.setup()
+  render(<Editor />)
+  await user.click(screen.getByTestId('stand-in-add-projects-connection'))
+  const add = () => user.click(screen.getByTestId('stand-in-project-add-scope'))
+  const all = () => user.click(screen.getByTestId('stand-in-all-projects'))
+  const row = 'stand-in-project-open-scope-projects'
+
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Back' }))
+  expect(screen.getByTestId('stand-in-scope-discard')).toBeVisible()
+  await user.click(screen.getByTestId('stand-in-scope-keep-editing'))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
+  expect(screen.getByTestId('stand-in-processing-settings')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Back' }))
+  await user.click(screen.getByTestId('stand-in-scope-discard'))
+  expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(screen.queryByTestId('stand-in-scope-discard')).not.toBeInTheDocument()
+  expect(screen.queryByTestId(row)).not.toBeInTheDocument()
+  await add()
+  await all()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(screen.getByTestId(row)).toBeVisible()
+  await user.click(screen.getByTestId(`${row}-remove`))
+  expect(screen.getByTestId(`${row}-pending-removal`)).toBeVisible()
+  await user.click(screen.getByTestId(`${row}-undo-remove`))
+  expect(screen.getByTestId(row)).toBeVisible()
+  expect(screen.queryByTestId(`${row}-pending-removal`)).not.toBeInTheDocument()
+})
+
+it.each(['github', 'gitlab'])(
+  'binds %s repository drafts to the authenticated account',
+  async platform => {
+    const providerId = '@wegent/dsh-connection-git/' + platform
+    const account = {
+      providerId,
+      profile: JSON.stringify(['https://' + platform + '.com', '7']),
+      id: 'personal',
+      kind: 'personal',
+      name: 'Test account',
+    }
+    const repository = { ...account, kind: 'repository', id: '42', name: 'team/repository' }
+    const foreign = {
+      ...repository,
+      profile: JSON.stringify(['https://' + platform + '.com', '8']),
+    }
+    const search = vi
+      .fn<StandInExecutorApi['searchConnectionResources']>()
+      .mockResolvedValueOnce({ items: [account], hasMore: false })
+      .mockResolvedValueOnce({ items: [foreign, repository], hasMore: false })
+      .mockResolvedValueOnce({
+        items: [],
+        hasMore: false,
+        availability: { status: 'auth_required' },
+      })
+    const onChange = vi.fn()
+    const initial = { role: newStandInPrimaryRole('test-device'), disabled: false, onChange }
+    const model = createGitConnectionsModel(
+      { searchConnectionResources: search } as unknown as StandInExecutorApi,
+      'test-device',
+      providerId,
+      initial
+    )
+    const unsubscribe = model.subscribe(() => {}, initial)
+    try {
+      await waitFor(() => expect(model.getSnapshot().accountStatus).toBe('ready'))
+      model.set('kind', 'repository')
+      await model.search()
+      expect(model.getSnapshot().items).toEqual([repository])
+      model.changeScope([], [foreign, repository])
+      expect(onChange.mock.lastCall?.[0].connections).toEqual([expect.objectContaining(repository)])
+      await model.search()
+      expect(model.getSnapshot()).toMatchObject({
+        accountStatus: 'signed_out',
+        accounts: [],
+        items: [],
+      })
+      model.changeScope([], [account])
+      expect(onChange).toHaveBeenCalledTimes(1)
+    } finally {
+      unsubscribe()
+    }
+  }
+)
+
+it('restores a saved specific Git source instead of broadening it after reopening the draft', async () => {
+  const providerId = '@wegent/dsh-connection-git/gitlab'
+  const profile = JSON.stringify(['https://gitlab.com', '7'])
+  const resource = { providerId, profile, id: '42', kind: 'repository', name: 'team/repo' }
+  const saved = {
+    ...resource,
+    collectionKey: 'verified-issue-only',
+    configurationSummary: 'Issue #2',
+    policy: { automatic: false, askBeforeAct: true },
+  }
+  const search = vi
+    .fn<StandInExecutorApi['searchConnectionResources']>()
+    .mockResolvedValueOnce({ items: [{ ...resource, id: 'personal', kind: 'personal' }] })
+    .mockResolvedValueOnce({ items: [resource] })
+  const onChange = vi.fn()
+  const initial = {
+    role: newStandInPrimaryRole('test-device'),
+    savedConnections: [saved],
+    disabled: false,
+    onChange,
+  }
+  const model = createGitConnectionsModel(
+    { searchConnectionResources: search } as unknown as StandInExecutorApi,
+    'test-device',
+    providerId,
+    initial
+  )
+  const unsubscribe = model.subscribe(() => {}, initial)
+  try {
+    await waitFor(() => expect(model.getSnapshot().accountStatus).toBe('ready'))
+    model.set('kind', 'repository')
+    await model.search()
+    model.changeScope([], [resource])
+    expect(onChange.mock.lastCall?.[0].connections).toEqual([saved])
+    const previous = { ...saved, policy: { ...saved.policy, immediate: false } }
+    const draft = { ...initial, role: { ...initial.role, connections: [previous] } }
+    const leave = model.subscribe(() => {}, draft)
+    try {
+      model.changeScope([previous])
+      model.changeScope([], [resource])
+      expect(onChange.mock.lastCall?.[0].connections).toEqual([previous])
+    } finally {
+      leave()
+    }
+  } finally {
+    unsubscribe()
+  }
+})
 
 it('matches account IDs and preserves the installation-local owner', () => {
   expect(isStandInBindingOwner(1, 1)).toBe(true)
@@ -22,6 +461,130 @@ it('matches account IDs and preserves the installation-local owner', () => {
   expect(isStandInBindingOwner(0, 0)).toBe(true)
   expect(isStandInBindingOwner(0, 2)).toBe(true)
 })
+
+it.each([true, false])(
+  'preserves the binding behavior for requireSetupConfirmation=%s',
+  async requireSetupConfirmation => {
+    const settings: PersonalStandInSettings = {
+      version: 1,
+      executionDeviceId: 'local',
+      userId: account.userId,
+      roles: [],
+    }
+    const binding = vi
+      .fn<StandInExecutorApi['binding']>()
+      .mockResolvedValueOnce({ status: 'unbound', version: 2, target: null })
+      .mockResolvedValueOnce({
+        status: 'activating',
+        version: 3,
+        target: { ...account, deviceId: 'local' },
+      })
+      .mockResolvedValueOnce({
+        status: 'active',
+        version: 4,
+        target: { ...account, deviceId: 'local' },
+      })
+    const lifecycle = vi.fn<StandInExecutorApi['lifecycle']>().mockResolvedValue(settings)
+    const services = {
+      standInApi: { binding, lifecycle, personalGet: async () => settings },
+      getLocalRuntimeSidebarIdentity: async () =>
+        ({ deviceId: 'local', runtimeInstanceId: 'instance', provenance: 'local-ipc' }) as const,
+    } as unknown as WorkbenchServices
+    const { result } = renderHook(() =>
+      useStandInInstance(services, account.userId, devices, true, true, account.backendUrl, {
+        requireSetupConfirmation,
+      })
+    )
+
+    if (requireSetupConfirmation) {
+      await waitFor(() => expect(result.current.setupTarget?.deviceId).toBe('local'))
+      expect(result.current.binding?.status).toBe('unbound')
+      expect(binding.mock.calls).toEqual([['local']])
+      expect(lifecycle).not.toHaveBeenCalled()
+      await act(() => result.current.setup())
+    }
+
+    await waitFor(() => expect(result.current.binding?.status).toBe('active'))
+    expect(binding.mock.calls.slice(1)).toEqual([
+      ['local', 'prepareBind', 2, { ...account, deviceId: 'local' }],
+      ['local', 'completeActivation', 3],
+    ])
+    expect(lifecycle).toHaveBeenCalledExactlyOnceWith(account.userId, 'local', 'start')
+  }
+)
+
+it.each([
+  ['deviceId=local', 'local', undefined],
+  ['deviceId=cloud&profileId=%40primary&settingsRequest=1', 'cloud', undefined],
+  ['deviceId=other', undefined, 'forbidden'],
+  ['deviceId=cloud&userId=2&settingsRequest=1', undefined, 'forbidden'],
+  ['deviceId=cloud&profileId=missing&settingsRequest=1', undefined, 'not_found'],
+  ['deviceId=cloud&profileId=reviewer&settingsRequest=1', 'cloud', undefined],
+  ['deviceId=cloud', undefined, 'ambiguous'],
+])(
+  'resolves legacy link %s before binding an unbound assistant',
+  async (query, expected, error) => {
+    const settings: PersonalStandInSettings = {
+      version: 0,
+      executionDeviceId: 'local',
+      userId: account.userId,
+      roles: [],
+    }
+    const binding = vi
+      .fn<StandInExecutorApi['binding']>()
+      .mockResolvedValueOnce({ status: 'unbound', version: 0, target: null })
+      .mockImplementationOnce(async (_id, _action, _version, target) => ({
+        status: 'activating',
+        version: 1,
+        target: target ?? null,
+      }))
+      .mockResolvedValueOnce({
+        status: 'active',
+        version: 2,
+        target: expected ? { ...account, deviceId: expected } : null,
+      })
+    const lifecycle = vi.fn(async () => settings)
+    const personalGet = vi.fn(async (_userId: number, deviceId: string) => ({
+      ...settings,
+      executionDeviceId: deviceId,
+      roles: deviceId === 'cloud' ? [newStandInRole(deviceId, 'reviewer')] : [],
+    }))
+    const services = {
+      standInApi: { binding, lifecycle, personalGet },
+      getLocalRuntimeSidebarIdentity: async () => ({ deviceId: 'local' }),
+    } as unknown as WorkbenchServices
+    const cloudDevices: DeviceInfo[] = [
+      {
+        id: 2,
+        device_id: 'cloud',
+        name: 'Cloud',
+        device_type: 'cloud',
+        bind_shell: 'claudecode',
+        status: 'online',
+        is_default: true,
+      },
+    ]
+    const entry = parseStandInEntry(`/stand-in?${query}`)
+    const { result } = renderHook(() =>
+      useStandInInstance(services, account.userId, cloudDevices, true, true, account.backendUrl, {
+        requireSetupConfirmation: false,
+        entry,
+      })
+    )
+
+    if (error) {
+      await waitFor(() => expect(result.current.entryError).toBe(error))
+      expect(result.current.binding?.status).toBe('unbound')
+      expect(binding.mock.calls).toEqual([['local']])
+      expect(lifecycle).not.toHaveBeenCalled()
+      if (error === 'forbidden') expect(personalGet).not.toHaveBeenCalled()
+    } else {
+      await waitFor(() => expect(result.current.binding?.status).toBe('active'))
+      expect(result.current.binding?.target).toEqual({ ...account, deviceId: expected })
+      expect(lifecycle).toHaveBeenCalledExactlyOnceWith(account.userId, expected, 'start')
+    }
+  }
+)
 
 it('keeps old inbox items hidden while the same owner and device load on a new connection', async () => {
   const item: StandInInboxWork = {
@@ -61,74 +624,4 @@ it('keeps old inbox items hidden while the same owner and device load on a new c
   act(() => result.current.refresh())
   await waitFor(() => expect(result.current.scope).toBeDefined())
   expect(result.current.items).toEqual([])
-})
-
-it('reads legacy bindings without migration and only offers the stopped profile of the same user ID', async () => {
-  const first: PersonalStandInSettings = {
-    version: 1,
-    executionDeviceId: 'first',
-    userId: 1,
-    roles: [],
-    lifecycle: { status: 'stopped' },
-  }
-  const binding = vi.fn<StandInExecutorApi['binding']>()
-  const personalGet = vi
-    .fn<StandInExecutorApi['personalGet']>()
-    .mockResolvedValueOnce(first)
-    .mockResolvedValueOnce(first)
-  const legacyTarget = {
-    ...account,
-    deviceId: 'first',
-    username: 'previous-name',
-    backendUrl: 'https://previous.example/api',
-  }
-  const original: StandInInstanceBinding = {
-    status: 'stopped',
-    version: 3,
-    target: legacyTarget,
-  }
-  binding.mockResolvedValue(original)
-  const services = {
-    standInApi: { binding, personalGet } as unknown as StandInExecutorApi,
-    getLocalRuntimeSidebarIdentity: async () =>
-      ({ deviceId: 'local', runtimeInstanceId: 'instance', provenance: 'local-ipc' }) as const,
-  } satisfies Partial<WorkbenchServices>
-  const { result } = renderHook(() =>
-    useStandInInstance(
-      services as WorkbenchServices,
-      account.userId,
-      devices,
-      true,
-      true,
-      account.backendUrl
-    )
-  )
-  await waitFor(() => expect(result.current.stoppedProfile).toBe(first))
-  expect(result.current.binding).toEqual(original)
-  expect(binding.mock.calls).toEqual([['local']])
-
-  act(() => result.current.reload())
-  expect(result.current.stoppedProfile).toBe(first)
-  await waitFor(() => expect(personalGet).toHaveBeenCalledTimes(2))
-
-  binding.mockResolvedValueOnce({
-    status: 'stopped',
-    version: 6,
-    target: { ...account, deviceId: 'second' },
-  })
-  personalGet.mockRejectedValueOnce(new Error('Second device unavailable'))
-  act(() => result.current.reload())
-  await waitFor(() => expect(result.current.binding?.target?.deviceId).toBe('second'))
-  expect(result.current.stoppedProfile).toBeUndefined()
-  await waitFor(() => expect(result.current.error).toBeTruthy())
-
-  binding.mockResolvedValueOnce({
-    status: 'stopped',
-    version: 7,
-    target: { ...account, userId: 2, deviceId: 'first' },
-  })
-  act(() => result.current.reload())
-  await waitFor(() => expect(result.current.binding?.version).toBe(7))
-  expect(result.current.stoppedProfile).toBeUndefined()
-  expect(personalGet).toHaveBeenCalledTimes(3)
 })

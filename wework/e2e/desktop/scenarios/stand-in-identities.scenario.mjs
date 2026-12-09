@@ -6,12 +6,14 @@ import {
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
 import { createStandInProposalRegression } from '../modules/stand-in-proposal-regression.mjs'
 import { verifyStandInLocalDeviceRecovery } from '../modules/stand-in-local-device-recovery.mjs'
+import { openStoryPrimary } from '../modules/stand-in-source-story-evidence.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { CLOUD_MODEL_CASES } from '../modules/shared.mjs'
 import {
   assistantMessage,
   codexRequestKind,
@@ -29,6 +31,7 @@ const CHAT = `${ROOT} [data-testid="stand-in-conversation"]`
 const INPUT = `${CHAT} [data-testid="chat-message-input"]`
 const USER = 9001
 const ROLE = 'identity-reviewer'
+const EXISTING_ROLE = 'identity-cloud-assistant'
 const PROPOSE = 'IDENTITY_CREATE_REVIEW_ROLE'
 const FOLLOWUP = 'IDENTITY_FOLLOW_UP'
 
@@ -45,6 +48,7 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
     captureScreenshot,
+    resultDir,
   })
   let draft
   let sentProposal = false
@@ -76,7 +80,7 @@ export function createDesktopScenario({
           directToolName: 'mcp__wework_stand_in__propose_profile',
           argumentsValue: {
             summary: '创建负责评审的场景角色，默认由你手动交办。',
-            settings: draft,
+            ...draft,
           },
           searchCallId: 'identity-search',
           toolCallId: 'identity-proposal',
@@ -100,8 +104,43 @@ export function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('waitFor', CHAT)
+      const existingRole = {
+        id: EXISTING_ROLE,
+        name: '云端助理',
+        prompt: '处理现有项目事项。',
+        enabled: false,
+        version: 0,
+        collaboration: {
+          enabled: false,
+          allProjects: false,
+          projects: [],
+          excludedProjects: [],
+          tags: [],
+        },
+      }
+      const profile = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER },
+        uiTimeoutMs
+      )
+      await requestExecutor(
+        control,
+        'runtime.stand_in.personal.save',
+        {
+          userId: USER,
+          settings: {
+            ...profile,
+            roles: [
+              ...profile.roles,
+              { ...existingRole, executionDeviceId: profile.executionDeviceId },
+            ],
+          },
+        },
+        uiTimeoutMs
+      )
+      await openStoryPrimary(control)
+      await control.command('waitFor', `[data-testid="stand-in-overview-role-${EXISTING_ROLE}"]`)
       await verifyStandInLocalDeviceRecovery(control, CHAT)
       const initial = await requestExecutor(
         control,
@@ -139,25 +178,14 @@ export function createDesktopScenario({
       assert.equal(saved.primary.preferences, '回复简洁；需要决策时先问我。')
       assert.equal(saved.version, initial.version + 1)
       draft = {
-        ...saved,
-        roles: [
-          ...saved.roles,
-          {
-            id: ROLE,
-            name: '评审角色',
-            enabled: false,
-            prompt: '负责评审，遇到范围不清楚的事项先问我。',
-            executionDeviceId: saved.executionDeviceId,
-            version: 0,
-            collaboration: {
-              enabled: false,
-              allProjects: false,
-              projects: [],
-              excludedProjects: [],
-              tags: [],
-            },
-          },
-        ],
+        version: saved.version,
+        newRole: {
+          ...existingRole,
+          id: ROLE,
+          name: '评审角色',
+          prompt: '负责评审，遇到范围不清楚的事项先问我。',
+          executionDeviceId: saved.executionDeviceId,
+        },
       }
       await control.command('fill', INPUT, { value: PROPOSE })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
@@ -188,9 +216,26 @@ export function createDesktopScenario({
       assert.equal(sentProposal, true, 'The real managed MCP must create the draft')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-open"]')
       await control.command('waitFor', '[data-testid="stand-in-proposal"]')
+      const proposalText = await control.command(
+        'getText',
+        '[data-testid="stand-in-proposal-details"]'
+      )
+      assert.match(proposalText, /(?:添加助理：|Add assistant: ?)评审角色/)
+      assert.doesNotMatch(proposalText, /云端助理|调整默认助理|Update default assistant/)
       await captureScreenshot(control, '03-proposal-awaiting-confirmation.png', ROOT)
-      await control.command('click', '[data-testid="stand-in-proposal-accept"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-proposal-accept"]')
       await control.command('waitFor', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+      const applied = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER },
+        uiTimeoutMs
+      )
+      assert.deepEqual(applied.primary, saved.primary)
+      assert.equal(
+        applied.roles.find(role => role.id === EXISTING_ROLE)?.prompt,
+        existingRole.prompt
+      )
       await captureScreenshot(control, '04-confirmed-role.png', ROOT)
       await control.command('fill', INPUT, { value: FOLLOWUP })
       await control.command('press', INPUT, { key: 'Enter' })
@@ -215,10 +260,16 @@ export function createDesktopScenario({
         0
       )
         await control.command('click', '[data-testid="stand-in-dingtalk-add"]')
-      await control.command('click', '[data-testid="stand-in-dingtalk-scope-selected"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-dingtalk-add-scope"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-dingtalk-kind-group"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-dingtalk-choose-selected"]')
       await control.command('waitFor', '[data-testid="stand-in-dingtalk-query"]')
       await captureScreenshot(control, '08-explicit-source-selection.png', ROOT)
-      await control.command('click', '[data-testid="stand-in-cancel"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-cancel"]')
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]')
+      await control.command('waitFor', '[data-testid="stand-in-path-scope"]', { visible: false })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-cancel"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', { visible: false })
       await control.command('click', '[data-testid="stand-in-primary-open"]')
       await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
         text: '已记住这次补充',
@@ -231,9 +282,13 @@ export function createDesktopScenario({
         uiTimeoutMs
       )
       assert.equal(identity.task.taskId, `stand-in-chat-${USER}-primary`)
-      assert.equal(identity.task.runtimeHandle.modelSelection.options.codexProviderId, 'wework-e2e')
-      assert.ok(requests.includes('followup'))
       const selection = identity.task.runtimeHandle.modelSelection
+      const defaultCloudModel = CLOUD_MODEL_CASES.find(entry => entry.protocol === 'responses')
+      assert.equal(selection.modelName, defaultCloudModel.optionIds[0])
+      assert.equal(selection.modelType, 'public')
+      assert.equal(selection.options.weworkCloudModelNamespace, 'default')
+      assert.equal(selection.options.weworkCloudModelResourceUserId, '0')
+      assert.ok(requests.includes('followup'))
       const clientId = 'identity-create-race-message'
       const attachmentPath = join(workspacePath, 'README.md')
       await requestExecutor(
@@ -271,11 +326,18 @@ export function createDesktopScenario({
         },
         uiTimeoutMs
       )
+      const continuedSelection = continued.task.runtimeHandle.modelSelection
+      assert.equal(continuedSelection.modelName, selection.modelName)
+      assert.equal(continuedSelection.modelType, selection.modelType)
       assert.equal(
-        continued.task.runtimeHandle.modelSelection.options.codexProviderId,
-        'wework-e2e'
+        continuedSelection.options.weworkCloudModelNamespace,
+        selection.options.weworkCloudModelNamespace
       )
-      assert.equal(continued.task.runtimeHandle.modelSelection.options.reasoning_effort, 'low')
+      assert.equal(
+        continuedSelection.options.weworkCloudModelResourceUserId,
+        selection.options.weworkCloudModelResourceUserId
+      )
+      assert.equal(continuedSelection.options.reasoning_effort, 'low')
       await control.command('waitFor', `${CHAT} [data-testid="user-message-content"]`, {
         text: `${FOLLOWUP} creation race`,
       })

@@ -1,4 +1,5 @@
 {
+  "resourceBudget": "local",
   "order": 83030,
   "scenario": "./scenarios/consecutive-task-archive.scenario.mjs",
   "scenarioOnly": true,

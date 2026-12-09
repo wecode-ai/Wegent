@@ -22,6 +22,7 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     mergeable: t('workbench.event_condition_mergeable', '合并状态'),
     mergeStateStatus: t('workbench.event_condition_merge_state', '合并门禁'),
     conclusion: t('workbench.event_condition_result', '结果'),
+    ciSuccessTransition: t('workbench.event_condition_new_ci_success', '检查重新通过'),
   }
   const values: Record<string, string> = {
     CONFLICTING: t('workbench.event_condition_conflict', '存在冲突'),
@@ -46,6 +47,7 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     'tracked.status': t('workbench.event_condition_change', '资源状态变化'),
     'tracked.workflow_run': t('workbench.event_condition_workflow', '工作流状态变化'),
     'tracked.workflow_run_pr_conflict': t('workbench.event_condition_conflicts', '合并冲突'),
+    'tracked.review_feedback': t('workbench.event_condition_review_feedback', '审查意见更新'),
   }
   const describe = (fields: Record<string, unknown>): string =>
     Object.entries(fields)
@@ -83,7 +85,16 @@ export function connectionEventCondition(match: unknown, t: Translate): string {
     : []
   const any = alternatives
     .map(branch => {
-      const text = describe(branch)
+      const excluded =
+        branch.$not && typeof branch.$not === 'object'
+          ? describe(branch.$not as Record<string, unknown>)
+          : ''
+      const text = [
+        describe(branch),
+        excluded && `${t('workbench.event_condition_except', '排除')} ${excluded}`,
+      ]
+        .filter(Boolean)
+        .join(t('workbench.event_condition_and', ' 且 '))
       return Object.keys(branch).length > 1 ? `(${text})` : text
     })
     .filter(Boolean)

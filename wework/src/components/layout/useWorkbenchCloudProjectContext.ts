@@ -1,6 +1,6 @@
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import { useRuntimeTaskOwnerKey } from '@/features/workbench/useRuntimeTaskOwnerKey'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import {
@@ -35,21 +35,52 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
   const local = services?.projectSpaceApis?.local,
     cloud = services?.projectSpaceApis?.cloud,
     delivery = services?.deliveryApi
-  const apis = useMemo(() => {
-    const entries = [local, cloud, delivery]
-    return entries.filter(
-      (api, index): api is ProjectSpaceApi => Boolean(api) && entries.indexOf(api) === index
-    )
+  const catalogs = useMemo(() => {
+    const contributors = new Map<ProjectSpaceApi['listCloudProjects'], ProjectSpaceApi>()
+    for (const api of [local, cloud, delivery])
+      if (api && !contributors.has(api.listCloudProjects))
+        contributors.set(api.listCloudProjects, api)
+    const localCatalog = local && contributors.get(local.listCloudProjects)
+    const cloudCatalog = cloud && contributors.get(cloud.listCloudProjects)
+    const sharedCatalog = delivery && contributors.get(delivery.listCloudProjects)
+    const shared =
+      sharedCatalog && sharedCatalog !== localCatalog && sharedCatalog !== cloudCatalog
+        ? sharedCatalog
+        : undefined
+    return {
+      apis: [...contributors.values()],
+      local: [localCatalog, shared].filter(api => api !== undefined),
+      backend: [cloudCatalog, shared].filter(api => api !== undefined),
+    }
   }, [local, cloud, delivery])
-  const cloudProjects = useProjectSpaceProjects(active, apis, userId)
+  const projectCatalog = useProjectSpaceProjects(active, catalogs.apis, userId)
+  const cloudProjects = projectCatalog.projects
   const observation: CloudProjectContextObservation = {
     ...options,
     taskOwnerKey,
-    projects: cloudProjects,
+    projectCatalog,
+    catalogCompleteByStore: {
+      local: catalogs.local.every(api => projectCatalog.settled.has(api)),
+      backend: catalogs.backend.every(api => projectCatalog.settled.has(api)),
+    },
+    catalogFailuresByStore: {
+      local: catalogs.local.flatMap(api => projectCatalog.failed.get(api) ?? []),
+      backend: catalogs.backend.flatMap(api => projectCatalog.failed.get(api) ?? []),
+    },
     t,
     tabs,
   }
   const registry = workbenchCloudProjectPendingBindings(userId, services)
+  const bindingTaskKey = currentRuntimeTask ? runtimeTaskKey(currentRuntimeTask) : null
+  const subscribeBindingError = useCallback(
+    (listener: () => void) => registry.subscribeBindingError(bindingTaskKey, listener),
+    [bindingTaskKey, registry]
+  )
+  const primaryBindingError = useSyncExternalStore(
+    subscribeBindingError,
+    () => registry.getBindingError(bindingTaskKey),
+    () => null
+  )
   const [owner, setOwner] = useState(() => ({
     registry,
     ownerKey,
@@ -119,6 +150,33 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       ? snapshot.deliveryItem
       : null
   const mentionScope = workbenchCloudMentionScope(composerCloudProject, composerTodoItem)
+  const mutationError = (sameTask ? snapshot.todoBindingError : null) ?? primaryBindingError
+  const contextError = sameTask ? snapshot.contextAvailabilityError : null
+  const deferredBinding = currentRuntimeTask && registry.getDeferredAutoJoin(currentRuntimeTask)
+  const targetStore = deferredBinding && deferredBinding.projectSpace?.projectStore
+  const { retryFailed } = projectCatalog
+  const retryCatalog = useCallback(
+    () => retryFailed(targetStore ? catalogs[targetStore] : undefined),
+    [catalogs, retryFailed, targetStore]
+  )
+  const retryProjectSpaceContext =
+    primaryBindingError && deferredBinding
+      ? retryCatalog
+      : !mutationError && contextError
+        ? source.retryProjectSpaceContext
+        : undefined
+  const projectSpaceContextRetryAction = useMemo(
+    () =>
+      retryProjectSpaceContext
+        ? {
+            label: t('workbench.retry'),
+            testId: 'project-space-context-retry',
+            onClick: retryProjectSpaceContext,
+            pending: false,
+          }
+        : undefined,
+    [retryProjectSpaceContext, t]
+  )
   return {
     activeDeliveryItem,
     boundCloudItem,
@@ -139,7 +197,9 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
       : undefined,
     clearCloudActionNotice: source.clearCloudActionNotice,
     clearPendingProjectContext: source.clearPendingProjectContext,
-    clearTodoBindingError: source.clearTodoBindingError,
+    clearTodoBindingError: mutationError
+      ? source.clearTodoBindingError
+      : source.clearContextAvailabilityError,
     closeDeliveryDialog: source.closeDeliveryDialog,
     cloudActionNotice: snapshot.cloudActionNotice,
     cloudProjects,
@@ -152,15 +212,17 @@ export function useWorkbenchCloudProjectContext(options: UseWorkbenchCloudProjec
     handleTodoBound: source.handleTodoBound,
     openDelivery: source.openDelivery,
     openBoundProjectSpaceTask: source.openBoundProjectSpaceTask,
+    openIssueExecutionSource: source.openIssueExecutionSource,
     pendingCloudProject,
     pendingTodoItem,
     prepareSubmission: source.prepareSubmission,
     removeCloudProjectContext: source.removeCloudProjectContext,
+    projectSpaceContextRetryAction,
     taskBoardAssociation: snapshot.taskBoardAssociation,
     closeTaskBoardAssociation: source.closeTaskBoardAssociation,
     associateRuntimeTaskWithNewItem: source.associateRuntimeTaskWithNewItem,
     associateRuntimeTaskWithExistingItem: source.associateRuntimeTaskWithExistingItem,
-    todoBindingError: snapshot.todoBindingError ?? snapshot.contextAvailabilityError,
+    todoBindingError: mutationError ?? contextError,
     visibleCloudMentionCandidates:
       mentionScope && snapshot.mentions?.scope === mentionScope
         ? snapshot.mentions.candidates

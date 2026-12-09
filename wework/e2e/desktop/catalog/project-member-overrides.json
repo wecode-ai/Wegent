@@ -1,4 +1,20 @@
 {
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 2899,
+      "max": 4349
+    },
+    "mysqlRowsExamined": {
+      "expected": 2869,
+      "max": 4304
+    },
+    "redisCommands": {
+      "expected": 17518,
+      "max": 26277
+    },
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+  },
   "order": 93000,
   "scenario": "./scenarios/project-member-overrides.scenario.mjs",
   "scenarioOnly": true,

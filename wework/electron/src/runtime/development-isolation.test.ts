@@ -88,7 +88,29 @@ describe('development data isolation', () => {
     expect(second.WEGENT_EXECUTOR_LOG_DIR).not.toBe(first.WEGENT_EXECUTOR_LOG_DIR)
   })
 
-  test('shares native Codex authentication without migrating release data, including after restart', async () => {
+  test('isolates workbench and runtime directories per worktree when WEWORK_DEV_ISOLATE_WORKBENCH is enabled', () => {
+    const shared: NodeJS.ProcessEnv = {}
+    const first: NodeJS.ProcessEnv = { WEWORK_DEV_ISOLATE_WORKBENCH: '1' }
+    const repeated: NodeJS.ProcessEnv = { WEWORK_DEV_ISOLATE_WORKBENCH: '1' }
+    const second: NodeJS.ProcessEnv = { WEWORK_DEV_ISOLATE_WORKBENCH: 'true' }
+    isolateDevelopmentEnvironment(shared, options())
+    isolateDevelopmentEnvironment(first, options())
+    isolateDevelopmentEnvironment(repeated, options())
+    isolateDevelopmentEnvironment(second, options('second'))
+    expect(repeated).toEqual(first)
+    expect(first.WEGENT_WORKBENCH_HOME).not.toBe(shared.WEGENT_WORKBENCH_HOME)
+    expect(first.WEGENT_WORKBENCH_HOME).toContain(
+      join(fixture, 'home', '.wegent', 'development', 'worktrees')
+    )
+    expect(second.WEGENT_WORKBENCH_HOME).not.toBe(first.WEGENT_WORKBENCH_HOME)
+    expect(second.WEGENT_EXECUTOR_HOME).not.toBe(first.WEGENT_EXECUTOR_HOME)
+    expect(second.CODEX_HOME).not.toBe(first.CODEX_HOME)
+    expect(second.WEGENT_CLAUDE_HOME).not.toBe(first.WEGENT_CLAUDE_HOME)
+    expect(second.WEGENT_CAPABILITIES_HOME).not.toBe(first.WEGENT_CAPABILITIES_HOME)
+    expect(second.LOCAL_WORKSPACE_ROOT).not.toBe(first.LOCAL_WORKSPACE_ROOT)
+  })
+
+  test('keeps native Codex credentials separate from development data across restart', async () => {
     const home = join(fixture, 'home')
     const auth = join(home, '.codex', 'auth.json')
     await mkdir(dirname(auth), { recursive: true })
@@ -106,17 +128,13 @@ describe('development data isolation', () => {
       dataDirectory: environment.WEWORK_USER_DATA_DIR!,
     })
     const target = join(managed.CODEX_HOME!, 'auth.json')
-    expect(await readFile(target, 'utf8')).toBe('synthetic-auth')
-    if (process.platform !== 'win32') {
-      expect((await lstat(target)).isSymbolicLink()).toBe(true)
-      expect(await readlink(target)).toBe(auth)
-    }
+    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     isolateDevelopmentEnvironment(environment, options())
     prepareManagedExecutorEnvironment({
       environment,
       dataDirectory: environment.WEWORK_USER_DATA_DIR!,
     })
-    expect(await readFile(target, 'utf8')).toBe('synthetic-auth')
+    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(auth, 'utf8')).toBe('synthetic-auth')
     await expect(readFile(join(home, '.wework', 'codex', 'auth.json'))).rejects.toMatchObject({
       code: 'ENOENT',

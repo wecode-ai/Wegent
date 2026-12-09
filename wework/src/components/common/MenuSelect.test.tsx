@@ -1,6 +1,7 @@
-import { AutomationDetailWorkspace } from '@/features/automations/AutomationDetailWorkspace'
+import { AutomationDetailWorkspace } from '../../../dsh/ui-automations/src/AutomationDetailWorkspace'
 import { automationTaskSelectionFixture } from '@/stories/fixtures/automationTaskSelection'
-import type { AutomationDraft } from '@/features/automations/automationDraft'
+import type { AutomationDraft } from '../../../dsh/ui-automations/src/automationDraft'
+import type { UnifiedModel } from '@/types/api'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -70,9 +71,20 @@ it('exposes scheduling choices and keeps the last weekday selected while keyboar
   }
 })
 
-function ScheduledTaskChoices({ empty = false }: { empty?: boolean }) {
+function ScheduledTaskChoices({
+  empty = false,
+  models = [],
+  independent = false,
+}: {
+  empty?: boolean
+  models?: UnifiedModel[]
+  independent?: boolean
+}) {
   const [fixture] = useState(() => automationTaskSelectionFixture(empty))
-  const [draft, setDraft] = useState<AutomationDraft>(fixture.draft)
+  const [draft, setDraft] = useState<AutomationDraft>({
+    ...fixture.draft,
+    ...(independent ? { conversationMode: 'independent' as const } : {}),
+  })
   return (
     <>
       <AutomationDetailWorkspace
@@ -82,7 +94,7 @@ function ScheduledTaskChoices({ empty = false }: { empty?: boolean }) {
         runs={[]}
         locale="en"
         projects={[]}
-        models={[]}
+        models={models}
         currentRuntimeTask={null}
         localDeviceIds={['online']}
         cloudAvailable={false}
@@ -107,6 +119,49 @@ function ScheduledTaskChoices({ empty = false }: { empty?: boolean }) {
     </>
   )
 }
+
+it('shows the same network labels as the composer model picker in scheduled tasks', async () => {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const find = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]')
+  const models: UnifiedModel[] = [
+    {
+      name: 'kimi-k3-intranet',
+      displayName: 'Kimi-K3',
+      modelId: 'kimi-k3-intranet',
+      type: 'public',
+      config: { ui: { region: 'intranet' } },
+    },
+    {
+      name: 'kimi-k3-public',
+      displayName: 'Kimi-K3',
+      modelId: 'kimi-k3-public',
+      type: 'public',
+      config: { ui: { region: 'public' } },
+    },
+    {
+      name: 'kimi-k3-overseas',
+      displayName: 'Kimi-K3',
+      modelId: 'kimi-k3-overseas',
+      type: 'public',
+      config: { ui: { region: 'overseas' } },
+    },
+  ]
+  try {
+    await act(async () => root.render(<ScheduledTaskChoices models={models} independent />))
+    await act(async () => find('automation-model-select')!.click())
+    await vi.waitFor(() => {
+      const menu = find('automation-model-select-menu')
+      expect(menu?.textContent).toContain('内网:Kimi-K3')
+      expect(menu?.textContent).toContain('公网:Kimi-K3')
+      expect(menu?.textContent).toContain('海外:Kimi-K3')
+    })
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
 
 it('searches pinned task keys, rejects offline choices, updates the automation target and explains an empty list', async () => {
   const container = document.createElement('div')

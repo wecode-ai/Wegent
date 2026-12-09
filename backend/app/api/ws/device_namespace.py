@@ -207,6 +207,7 @@ DEVICE_TRACE_EXCLUDED_EVENTS = {
     "plugin.auth.transfer.prepare",
     "plugin.auth.transfer.finish",
     "plugin.auth.transfer.abort",
+    "plugin.auth.accounts",
     "plugin.auth.execute",
     "plugin.auth.oauth.begin",
     "plugin.auth.oauth.finish",
@@ -1137,6 +1138,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
             "plugin.auth.transfer.prepare": "on_plugin_auth_transfer_prepare",
             "plugin.auth.transfer.finish": "on_plugin_auth_transfer_finish",
             "plugin.auth.transfer.abort": "on_plugin_auth_transfer_abort",
+            "plugin.auth.accounts": "on_plugin_auth_accounts",
             "plugin.auth.execute": "on_plugin_auth_execute",
             "plugin.auth.oauth.begin": "on_plugin_auth_oauth_begin",
             "plugin.auth.oauth.finish": "on_plugin_auth_oauth_finish",
@@ -1613,8 +1615,9 @@ class DeviceNamespace(socketio.AsyncNamespace):
                         sid, session, last_observation["last_heartbeat"], force=True
                     )
 
-                # Remove from Redis online status
-                await device_service.set_device_offline(user_id, device_id)
+                # Registration can change while the last heartbeat is persisted.
+                if not await device_service.set_device_offline(user_id, device_id, sid):
+                    return
 
                 # Database operation: run in executor to avoid blocking event loop
                 # Returns list of failed subtasks for WebSocket emission
@@ -2337,6 +2340,16 @@ class DeviceNamespace(socketio.AsyncNamespace):
             sid=sid,
             session=await self.get_session(sid),
             operation="oauth_finish",
+            data=data,
+        )
+
+    async def on_plugin_auth_accounts(self, sid: str, data: dict) -> dict:
+        from app.api.ws.plugin_auth_broker import exchange
+
+        return await exchange(
+            sid=sid,
+            session=await self.get_session(sid),
+            operation="accounts",
             data=data,
         )
 
@@ -3330,7 +3343,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
 
         if personal_task_access_allowed:
             await publish_runtime_event(user_id, device_id, relay_payload)
-        await self._local_task_responses.forward_runtime_event_to_channels(
+        receipts = await self._local_task_responses.forward_runtime_event_to_channels(
             device_id=logical_device_id,
             payload=payload["payload"],
         )
@@ -3339,6 +3352,8 @@ class DeviceNamespace(socketio.AsyncNamespace):
             device_id=logical_device_id,
             payload=payload["payload"],
         )
+        if receipts:
+            return {"success": True, "userId": user_id, "standInMessagesSent": receipts}
         return {"success": True}
 
     async def _notify_runtime_event(

@@ -340,6 +340,21 @@ export const userApis = {
     return apiClient.get(`/users/me/mcps/providers/${encodeURIComponent(providerId)}/services`)
   },
 
+  async getMcpAuthorizationTarget(
+    providerId: string,
+    serviceId: string
+  ): Promise<{ type: 'connector'; slug: string } | { type: 'personal' | 'unavailable' }> {
+    return apiClient.get(
+      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/authorization`
+    )
+  },
+
+  async getConnectorAuthorizationTarget(
+    slug: string
+  ): Promise<{ type: 'connector'; slug: string } | { type: 'unavailable' }> {
+    return apiClient.get(`/connector-apps/${encodeURIComponent(slug)}/authorization-target`)
+  },
+
   async getMcpProviderService(
     providerId: string,
     serviceId: string

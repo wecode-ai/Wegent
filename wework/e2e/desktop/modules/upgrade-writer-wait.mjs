@@ -29,9 +29,29 @@ export function createUpgradeWriterWait(pair, checkpoint, options) {
           timeoutMs: options.workbenchReadyTimeoutMs,
         })
     },
-    async afterRestart(root, assertStopped) {
+    async afterRestart(root, assertStopped, captureStoppedQueue) {
+      if (!writer && !captureStoppedQueue) return
+      const activation = await waitForStoppedPreparation(
+        root,
+        pair.to,
+        options.workbenchReadyTimeoutMs
+      )
+      if (captureStoppedQueue) {
+        await captureStoppedQueue()
+        const receipt = JSON.parse((await optional(join(root, 'after-stop-ready.json'))) ?? 'null')
+        assert.notEqual(
+          receipt?.token,
+          activation.token,
+          'Queue baseline missed stopped preparation'
+        )
+        assert.equal(
+          JSON.parse((await optional(join(root, 'activation.json'))) ?? 'null')?.token,
+          activation.token
+        )
+        assert.notEqual(await optional(join(root, 'attempted')), activation.token)
+      }
       if (!writer) return
-      await writer.holdActivation(root, pair.to, seconds, assertStopped)
+      await writer.holdActivation(root, activation, seconds, assertStopped)
       await writer.stop()
       writer = undefined
     },
@@ -48,6 +68,26 @@ async function optional(path) {
     if (error.code === 'ENOENT') return undefined
     throw error
   }
+}
+
+async function waitForStoppedPreparation(root, target, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const activation = JSON.parse((await optional(join(root, 'activation.json'))) ?? 'null')
+    if (activation && (await optional(join(root, 'data-opened'))) === activation.token) {
+      const request = JSON.parse(
+        (await optional(join(root, 'slots', activation.to, 'after-stop-request.json'))) ?? 'null'
+      )
+      if (
+        request?.token === activation.token &&
+        request.release.version === target.version &&
+        request.release.packageSha256 === target.sha256
+      )
+        return activation
+    }
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error('The real bridge did not enter stopped preparation for the target package')
 }
 
 /** A real, independently owned native writer; only its model service is mocked. */
@@ -132,32 +172,7 @@ export async function startUpgradeWriter({ binary, home, workspace, timeoutMs })
     const originalHeader = (await readFile(rollout, 'utf8')).split('\n')[0]
     return {
       stop,
-      async holdActivation(root, target, seconds, assertStopped) {
-        const deadline = Date.now() + timeoutMs
-        let activation
-        while (Date.now() < deadline) {
-          activation = JSON.parse((await optional(join(root, 'activation.json'))) ?? 'null')
-          if (activation && (await optional(join(root, 'data-opened'))) === activation.token) {
-            const request = JSON.parse(
-              (await optional(join(root, 'slots', activation.to, 'after-stop-request.json'))) ??
-                'null'
-            )
-            if (
-              request?.token === activation.token &&
-              request.release.version === target.version &&
-              request.release.packageSha256 === target.sha256
-            )
-              break
-          }
-          await new Promise(resolve => setTimeout(resolve, 25))
-        }
-        assert.ok(activation, 'The real bridge did not enter stopped preparation')
-        const request = JSON.parse(
-          (await optional(join(root, 'slots', activation.to, 'after-stop-request.json'))) ?? 'null'
-        )
-        assert.equal(request?.release.version, target.version)
-        assert.equal(request?.release.packageSha256, target.sha256)
-        assert.equal(await optional(join(root, 'data-opened')), activation.token)
+      async holdActivation(root, activation, seconds, assertStopped) {
         const started = Date.now()
         while (Date.now() - started < seconds * 1000) {
           assertStopped?.()

@@ -60,6 +60,25 @@ export async function verifyBrowserHistoryResume(control, resultDir, workspacePa
   assert.equal(created.accepted, true)
   const address = { deviceId: created.deviceId, taskId, workspacePath }
   const threadId = await waitForCompletedRuntimeTaskThread(control, taskId, timeoutMs)
+  await resumeBrowserTaskHistory({
+    rpc,
+    address,
+    threadId,
+    executorLogPath: join(resultDir, 'executor.log'),
+    servers: ['wework_browser', 'wework_space'],
+    timeoutMs,
+  })
+}
+
+export async function resumeBrowserTaskHistory({
+  rpc,
+  address,
+  threadId,
+  executorLogPath,
+  servers,
+  timeoutMs,
+}) {
+  const previousLog = await readFile(executorLogPath, 'utf8')
   // A completed task can still have UI history reads in flight. A declined
   // idle restart has no side effects; wait for the owner to admit the restart.
   await waitForValue(
@@ -69,16 +88,15 @@ export async function verifyBrowserHistoryResume(control, resultDir, workspacePa
     timeoutMs
   )
 
-  // No new user turn runs between restart and history refresh. Native startup
-  // must connect the task's MCP servers here, before any Goal can continue.
-  await rpc('runtime.tasks.transcript', { address, refresh: true })
+  // History refresh must restore MCP services before another user turn is sent.
+  const transcript = await rpc('runtime.tasks.transcript', { address, refresh: true })
   await waitForValue(
     async () => {
-      const log = await readFile(join(resultDir, 'executor.log'), 'utf8')
+      const log = (await readFile(executorLogPath, 'utf8')).slice(previousLog.length)
       const startup = log.lastIndexOf('codex shared app-server process initialized')
-      assert.ok(startup >= 0, 'The restarted real Codex app-server must initialize')
+      if (startup < 0) return []
       const current = log.slice(startup).split('\n')
-      return ['wework_browser', 'wework_space'].filter(server =>
+      return servers.filter(server =>
         current.some(
           line =>
             line.includes('codex MCP startup status') &&
@@ -87,8 +105,9 @@ export async function verifyBrowserHistoryResume(control, resultDir, workspacePa
         )
       )
     },
-    ready => ready.length === 2,
-    'Cold history resume must connect browser and project tools without another model turn',
+    ready => ready.length === servers.length,
+    `Cold history resume did not connect ${servers.join(', ')} on thread ${threadId}`,
     timeoutMs
   )
+  return transcript
 }

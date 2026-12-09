@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
+import { openStoryPrimary, STORY_CHAT as CHAT } from '../modules/stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
   createSse,
@@ -17,7 +18,6 @@ const USER = 9001
 const OFFLINE_USER = 9101
 const MARKER = 'STAND_IN_TELEMETRY_PRIVATE_INPUT'
 const COMPLETE = 'STAND_IN_TELEMETRY_COMPLETE'
-const CHAT = '[data-testid="stand-in-conversation"]'
 
 export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
   return {
@@ -124,6 +124,10 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
 
       // Standalone checkpoints decline initial consent; opt in through the real preference.
       const toggle = '[data-testid="general-telemetry-toggle"]'
+      await control.command('waitFor', '[data-testid="settings-button"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('click', '[data-testid="settings-button"]')
       await control.command('click', '[data-testid="settings-menu-button"]')
       await control.command('waitFor', toggle)
@@ -142,8 +146,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await rpc('runtime.stand_in.telemetry.configure', { userId: USER, enabled: true })
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
-      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('waitFor', CHAT)
+      await openStoryPrimary(control)
       await control.awaitTelemetryEvent('stand_in_opened')
       await control.command('fill', `${CHAT} [data-testid="chat-message-input"]`, { value: MARKER })
       await control.command('waitFor', `${CHAT} [data-testid="send-message-button"]:enabled`)
@@ -153,6 +156,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('waitFor', CHAT, { text: COMPLETE })
       for (const name of [
         'stand_in_conversation_succeeded',
+        'stand_in_message_received',
+        'stand_in_message_sent',
         'stand_in_execution_started',
         'stand_in_execution_completed',
       ]) {
@@ -161,6 +166,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const events = control.telemetryRequests
         .flatMap(request => telemetryEvents(request.payload))
         .filter(event => event.event.startsWith('stand_in_'))
+      for (const direction of ['received', 'sent']) {
+        const messages = events.filter(event => event.event === `stand_in_message_${direction}`)
+        assert.equal(messages.length, 1, direction)
+        assert.equal(messages[0].properties.channel, 'conversation')
+        assert.ok(messages[0].uuid)
+        assert.ok(Number.isFinite(Date.parse(messages[0].timestamp)))
+      }
+      const started = events.find(event => event.event === 'stand_in_execution_started')
+      assert.match(started.properties.assistant_key, /^[0-9a-f]{64}$/)
       const completed = events.filter(event => event.event === 'stand_in_execution_completed')
       assert.equal(completed.length, 1)
       assert.equal(completed[0].properties.result, 'success')

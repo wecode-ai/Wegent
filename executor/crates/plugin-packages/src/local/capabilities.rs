@@ -43,18 +43,23 @@ pub use restore::{
     restore_enabled_claude_plugin_cache, restore_enabled_claude_plugin_cache_with_manifest,
 };
 mod activation_revision;
+mod author_source;
+pub use author_source::{personal_manifest_name_matches_slug, read_personal_author_source};
 mod manifest_migration;
 mod plugin_preparation;
 mod plugin_skills;
 mod plugin_sync_protocol;
+mod python_mcp;
 mod runtime_recovery;
 mod runtime_skill_config;
 mod shared_packages;
 mod support;
 
-use plugin_skills::scan_plugin_skills;
+pub(super) use plugin_skills::{scan_local_plugin_skills, scan_plugin_skills};
 pub use runtime_recovery::PluginRuntimeRecoveryReport;
 use support::*;
+
+pub(super) const PLUGIN_MANIFEST_PATHS: [&str; 2] = support::PLUGIN_MANIFEST_PATHS;
 
 const MANIFEST_VERSION: i64 = 1;
 const DEFAULT_NAMESPACE: &str = "default";
@@ -297,12 +302,14 @@ pub struct PluginSyncSpec {
     key: String,
     installed_plugin_id: Option<i64>,
     cloud_plugin_id: Option<i64>,
+    personal_source_owner: bool,
     pub marketplace: String,
     pub enabled: bool,
     version: String,
     checksum: Option<String>,
     download_path: Option<String>,
     component_states: Value,
+    connection_bundle: bool,
     sync_generation: Option<u64>,
 }
 
@@ -333,12 +340,32 @@ impl PluginSyncSpec {
                 .or_else(|| value.get("cloudPluginId"))
                 .or_else(|| source.and_then(|source| source.get("catalogItemId"))),
         );
+        let connection_bundle = value["connection_bundle"] == true;
+        if connection_bundle {
+            let confirmation = &value["confirmed_release"];
+            let digest = confirmation["sha256"].as_str().filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            });
+            if confirmation["version"].as_str() != Some(version.as_str())
+                || digest.is_none_or(|digest| {
+                    value["checksum"].as_str() != Some(&format!("sha256:{digest}"))
+                })
+            {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "DSH connection package requires its confirmed version and SHA-256",
+                ));
+            }
+        }
         let key = format!("{name}@{marketplace}");
         Ok(Self {
             name,
             key,
             installed_plugin_id,
             cloud_plugin_id,
+            personal_source_owner: value["personal_source_owner"] == true,
             marketplace,
             enabled: value
                 .get("enabled")
@@ -352,6 +379,7 @@ impl PluginSyncSpec {
                 .or_else(|| value.get("componentStates"))
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new())),
+            connection_bundle,
             sync_generation: None,
         })
     }
@@ -373,6 +401,7 @@ impl PluginSyncSpec {
             key: key.to_owned(),
             installed_plugin_id: value_i64(plugin.get("installed_plugin_id")),
             cloud_plugin_id: value_i64(plugin.get("cloud_plugin_id")),
+            personal_source_owner: plugin["personal_source_owner"] == true,
             marketplace: value_string(plugin.get("marketplace"))
                 .or_else(|| {
                     key.split_once('@')
@@ -390,6 +419,7 @@ impl PluginSyncSpec {
                 .get("component_states")
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new())),
+            connection_bundle: plugin["connection_bundle"] == true,
             sync_generation: plugin.get("plugin_sync_generation").and_then(Value::as_u64),
         }
     }
@@ -411,7 +441,9 @@ pub struct GlobalCapabilityStore {
     plugin_store_dir_override: Option<PathBuf>,
     shared_packages: bool,
     codex_only_plugins: bool,
+    managed_mcp_python: Option<PathBuf>,
     workbench_root_override: Option<PathBuf>,
+    account_scope: Arc<std::sync::Mutex<Option<super::plugin_import::PluginAccountScope>>>,
 }
 
 pub struct CapabilitySyncHandler<P = NoopPackageProvider>

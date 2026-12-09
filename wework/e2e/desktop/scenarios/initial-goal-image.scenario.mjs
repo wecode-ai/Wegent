@@ -25,7 +25,11 @@ const GOAL = 'WEWORK_INITIAL_GOAL_IMAGE'
 const DONE = 'WEWORK_INITIAL_GOAL_IMAGE_DONE'
 const COMPLETE_CALL = 'initial-goal-image-complete'
 
-export function createDesktopScenario({ workspacePath }) {
+export function createDesktopScenario({
+  workspacePath,
+  openProject = control =>
+    createSingleRootLocalProject(control, workspacePath, 'initial-goal-image'),
+}) {
   let firstTurnId
   let finished = false
   return {
@@ -73,7 +77,7 @@ export function createDesktopScenario({ workspacePath }) {
       return true
     },
     async verify(control) {
-      await createSingleRootLocalProject(control, workspacePath, 'initial-goal-image')
+      await openProject(control)
       await selectE2EModel(control)
       await control.command(
         'clickWhenEnabled',

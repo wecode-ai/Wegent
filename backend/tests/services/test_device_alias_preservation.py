@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from app.models.kind import Kind
 from app.schemas.device import DeviceType
 from app.services.device_service import (
-    RuntimeInstanceMismatchError,
     device_service,
 )
 
@@ -83,13 +82,13 @@ def test_upsert_device_crd_stores_runtime_instance_id(test_db: Session, test_use
     "replacement_runtime_instance_id",
     ["runtime-replacement", None, ""],
 )
-def test_upsert_persistent_device_rejects_runtime_instance_change(
+def test_upsert_persistent_device_allocates_record_for_changed_runtime(
     test_db: Session,
     test_user,
     device_type: DeviceType,
     replacement_runtime_instance_id: str | None,
 ):
-    """Persistent devices reject changed or missing Runtime identities."""
+    """A changed Runtime receives its own derived record."""
     device_id = f"{device_type.value}-persistent-device"
     device = Kind(
         user_id=test_user.id,
@@ -112,18 +111,14 @@ def test_upsert_persistent_device_rejects_runtime_instance_change(
     test_db.add(device)
     test_db.commit()
 
-    with pytest.raises(
-        RuntimeInstanceMismatchError,
-        match="Runtime instance ID mismatch",
-    ):
-        device_service.upsert_device_crd(
-            test_db,
-            test_user.id,
-            device_id,
-            "Replacement Runtime",
-            device_type=device_type.value,
-            runtime_instance_id=replacement_runtime_instance_id,
-        )
+    replacement = device_service.upsert_device_crd(
+        test_db,
+        test_user.id,
+        device_id,
+        "Replacement Runtime",
+        device_type=device_type.value,
+        runtime_instance_id=replacement_runtime_instance_id,
+    )
 
     test_db.expire_all()
     persisted_devices = (
@@ -132,12 +127,19 @@ def test_upsert_persistent_device_rejects_runtime_instance_change(
             Kind.user_id == test_user.id,
             Kind.kind == "Device",
             Kind.namespace == "default",
-            Kind.name == device_id,
         )
+        .order_by(Kind.id)
         .all()
     )
-    assert len(persisted_devices) == 1
+    assert len(persisted_devices) == 2
+    assert persisted_devices[0].name == device_id
     assert persisted_devices[0].json["spec"]["runtimeInstanceId"] == "runtime-original"
+    assert replacement.id != persisted_devices[0].id
+    assert replacement.name.startswith(f"{device_id}-")
+    assert replacement.json["spec"]["deviceId"] == device_id
+    assert (
+        replacement.json["spec"]["runtimeInstanceId"] == replacement_runtime_instance_id
+    )
 
 
 @pytest.mark.parametrize("device_type", [DeviceType.CLOUD, DeviceType.REMOTE])
@@ -181,11 +183,11 @@ def test_upsert_persistent_device_pins_first_runtime_instance(
     assert updated.json["spec"]["runtimeInstanceId"] == "runtime-first"
 
 
-def test_upsert_local_device_rejects_runtime_replacement(
+def test_upsert_local_device_allocates_record_for_runtime_replacement(
     test_db: Session,
     test_user,
 ):
-    """Local registrations cannot take over another Runtime's device ID."""
+    """A local Runtime replacement receives its own derived record."""
     device_id = "local-replaceable-runtime"
     device = Kind(
         user_id=test_user.id,
@@ -208,18 +210,21 @@ def test_upsert_local_device_rejects_runtime_replacement(
     test_db.add(device)
     test_db.commit()
 
-    with pytest.raises(RuntimeInstanceMismatchError):
-        device_service.upsert_device_crd(
-            test_db,
-            test_user.id,
-            device_id,
-            "Updated Runtime",
-            device_type=DeviceType.LOCAL.value,
-            runtime_instance_id="runtime-after",
-        )
+    replacement = device_service.upsert_device_crd(
+        test_db,
+        test_user.id,
+        device_id,
+        "Updated Runtime",
+        device_type=DeviceType.LOCAL.value,
+        runtime_instance_id="runtime-after",
+    )
 
     test_db.refresh(device)
     assert device.json["spec"]["runtimeInstanceId"] == "runtime-before"
+    assert replacement.id != device.id
+    assert replacement.name.startswith(f"{device_id}-")
+    assert replacement.json["spec"]["deviceId"] == device_id
+    assert replacement.json["spec"]["runtimeInstanceId"] == "runtime-after"
 
 
 def test_upsert_new_app_identity_preserves_existing_record(

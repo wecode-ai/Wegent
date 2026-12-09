@@ -114,7 +114,7 @@ impl RuntimeWorkRpcHandler {
         Ok(payload)
     }
 
-    fn apply_creation_project(
+    pub(super) fn apply_creation_project(
         &self,
         payload: &mut Value,
         request: &mut ExecutionRequest,
@@ -145,6 +145,7 @@ impl RuntimeWorkRpcHandler {
         payload["runtimeProjectName"] = json!(project.name);
         payload["runtimeWorkspaceRoots"] = json!(project.roots);
         request.project_workspace_path = Some(path);
+        request.runtime_project_key = Some(key);
         request.runtime_project_name = Some(project.name.clone());
         request.runtime_workspace_roots = project.roots.clone();
         if let Some(settings) = &project.ai_settings {
