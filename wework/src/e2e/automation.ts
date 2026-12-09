@@ -796,8 +796,19 @@ export async function seedDesktopE2ERuntime(
 ): Promise<void> {
   const runtimeConfig = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
   desktopE2ELocalModelSeed = runtimeConfig.then(seedDesktopE2ELocalModelRuntime)
-  await desktopE2ELocalModelSeed
-  await seedDesktopE2ECloudConnection(await runtimeConfig, true)
+  // Each fixture has its own readiness. Let both settle before mounting the app.
+  const [localModels, cloud] = await Promise.allSettled([
+    desktopE2ELocalModelSeed,
+    runtimeConfig.then(config => seedDesktopE2ECloudConnection(config, true)),
+  ])
+  if (localModels.status === 'rejected' && cloud.status === 'rejected') {
+    throw new AggregateError(
+      [localModels.reason, cloud.reason],
+      'E2E model setup and cloud connection both failed'
+    )
+  }
+  if (localModels.status === 'rejected') throw localModels.reason
+  if (cloud.status === 'rejected') throw cloud.reason
 }
 
 export async function installWeworkAutomationBridge(
