@@ -414,6 +414,13 @@ export async function createDesktopScenario(
     ])
   )
 
+  async function verifyRemoteIssues(control) {
+    if (!includeCodexComparison) {
+      await claudeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+    }
+    await openCodeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+  }
+
   async function verifyCancellation(control, prompt, runtimeTimeoutMs) {
     const state = cancellations.get(prompt)
     await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
@@ -577,9 +584,25 @@ export async function createDesktopScenario(
       assert.ok(cloudEnvironment, 'Claude runtime E2E did not receive its cloud environment')
       const runtimeTimeoutMs = 60_000
 
-      await control.command('ensureLocalModelCatalogReady', 'body', {
-        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-      })
+      try {
+        await control.command('ensureLocalModelCatalogReady', 'body', {
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      } catch (localError) {
+        if (!includeCodexComparison) {
+          // Remote Issue dispatch has its own model and Executor. Cover it even when
+          // desktop model preparation fails, then report the local checkpoint failure.
+          try {
+            await verifyRemoteIssues(control)
+          } catch (remoteError) {
+            throw new AggregateError(
+              [localError, remoteError],
+              `Local model setup and remote Issue verification failed: ${localError}; ${remoteError}`
+            )
+          }
+        }
+        throw localError
+      }
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureClaude(control, localClaudeAlias, claudeVersion, uiTimeoutMs)
       await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs)
@@ -707,10 +730,7 @@ export async function createDesktopScenario(
       await sharedSkills.verify(cloudEnvironment)
       await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
-      if (!includeCodexComparison) {
-        await claudeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
-      }
-      await openCodeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+      await verifyRemoteIssues(control)
     },
 
     async cleanup() {
