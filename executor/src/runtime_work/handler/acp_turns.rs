@@ -1151,9 +1151,8 @@ mod policy_tests {
             super::super::turns::read_runtime_turn_state(handler.turn_queue_path.as_ref())
                 .unwrap()
                 .commands
-                .into_values()
-                .next()
-                .unwrap()
+                .remove(&super::super::command_journal::key("task", "task:create"))
+                .expect("the queued role command must survive persistence")
                 .turn;
         let error = handler
             .prepare_acp_shell(restored, None, false, false)
