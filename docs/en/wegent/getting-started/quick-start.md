@@ -12,7 +12,8 @@ This guide will help you get started with the Wegent platform quickly.
 
 Before you begin, ensure your system has:
 
-- **Docker** and **Docker Compose**
+- **Docker** with its daemon running. Use `docker info` to confirm that you can connect.
+- **Docker Compose** if you select Standard mode.
 
 ---
 
@@ -24,7 +25,17 @@ curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/install.sh | 
 
 Then open http://localhost:3000 in your browser.
 
+If you already have a Wegent checkout, you can also run `bash install.sh` from the repository root.
+
 > In standard mode, `docker compose up -d` starts the knowledge retrieval service (Knowledge Runtime) together with the Backend. Optional: run `docker compose --profile rag up -d` when you need the bundled Elasticsearch storage.
+
+---
+
+## Run your first chat task
+
+1. On your first visit, set a password for the initial administrator account, `admin`, and sign in.
+2. Open **Settings → Models** and create a custom model. Enter the provider, model ID, API key, and Base URL if required. Click **Test Connection**, then save the model once the test passes. For the official DeepSeek API, select **OpenAI** and **Chat Completions**, use `https://api.deepseek.com` as the Base URL, and enter a model ID available to your account, such as `deepseek-flash`. [Model configuration](../user-guide/settings/configuring-models.md)
+3. Start a conversation on the **Chat** page, select **Wegent Chat**, and pick the model you just saved in the composer. Send “Reply with exactly Hello, world!” and check the reply. [Task management](../user-guide/chat/managing-tasks.md)
 
 ---
 
@@ -32,7 +43,7 @@ Then open http://localhost:3000 in your browser.
 
 | Team | Purpose |
 |------|---------|
-| chat-team | General AI assistant + Mermaid diagrams |
+| Wegent Chat (`wegent-chat`) | General AI assistant + Mermaid diagrams |
 | translator | Multi-language translation |
 | dev-team | Git workflow: branch → code → commit → PR |
 | code-wiki-team | Codebase wiki documentation (frontend `RUNTIME_ENABLE_CODE_WIKI`) |

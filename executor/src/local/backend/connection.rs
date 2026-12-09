@@ -184,6 +184,9 @@ where
                     let _ = self.client.disconnect().await;
                     return Err(error);
                 }
+                if let Some(handler) = &self.runtime_work_handler {
+                    handler.backend_device_registered();
+                }
                 self.trigger_runtime_work_poll();
                 if cloud_target {
                     self.trigger_plugin_reconcile(PluginReconcileTrigger::Registration);

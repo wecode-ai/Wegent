@@ -52,6 +52,8 @@ pub enum AppIpcRuntimeResult {
 pub trait RuntimeWorkHandler: Send + Sync {
     fn backend_connection_changed(&self) {}
 
+    fn backend_device_registered(&self) {}
+
     fn bind_device_role_relay(&self, _backend: String, _relay: std::sync::Weak<DeviceRoleRelay>) {}
 
     fn handle_socket_role_result_ready(
