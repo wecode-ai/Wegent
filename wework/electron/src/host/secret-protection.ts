@@ -73,7 +73,14 @@ async function observeNativeStorage<T>(operation: string, action: () => Promise<
 export const systemSecretProtection: SecretProtection = {
   async encrypt(value) {
     const storage = await nativeStorage()
-    const encrypted = await observeNativeStorage('encrypt', () => storage.encryptStringAsync(value))
+    const encrypted = await observeNativeStorage('encrypt', () =>
+      storage.encryptStringAsync(value)
+    ).catch(() => {
+      throw new HostCapabilityError(
+        'secure_storage_unavailable',
+        'OS credential storage could not encrypt the value'
+      )
+    })
     return requireProtectedCiphertext(encrypted).toString('base64')
   },
   async decrypt(value) {

@@ -124,7 +124,7 @@ test('rejects a stalled availability check and never encrypts after its late suc
   )
 })
 
-test('identifies slow encryption and preserves the original native error without logging it', async () => {
+test('identifies slow encryption and omits the original native error', async () => {
   vi.useFakeTimers()
   const log = vi.spyOn(console, 'info').mockImplementation(() => {})
   let reject!: (error: Error) => void
@@ -135,7 +135,9 @@ test('identifies slow encryption and preserves the original native error without
   )
   const failure = new Error('private-value')
   const encryption = systemSecretProtection.encrypt('private-value')
-  const expectedFailure = expect(encryption).rejects.toBe(failure)
+  const expectedFailure = expect(encryption).rejects.toMatchObject({
+    code: 'secure_storage_unavailable',
+  })
 
   await vi.advanceTimersByTimeAsync(1_000)
   expect(log).toHaveBeenCalledWith('[secret-protection]', {
@@ -153,11 +155,14 @@ test('identifies slow encryption and preserves the original native error without
   expect(JSON.stringify(log.mock.calls)).not.toContain('private-value')
 })
 
-test('propagates native protection failures without substituting a weaker format', async () => {
+test('reports native encryption unavailability without substituting a weaker format', async () => {
   const log = vi.spyOn(console, 'info').mockImplementation(() => {})
   const error = new Error('Native credential service unavailable')
   storage.encryptStringAsync.mockRejectedValueOnce(error)
-  await expect(systemSecretProtection.encrypt('private-value')).rejects.toBe(error)
+  await expect(systemSecretProtection.encrypt('private-value')).rejects.toMatchObject({
+    code: 'secure_storage_unavailable',
+    message: 'OS credential storage could not encrypt the value',
+  })
   storage.decryptStringAsync.mockRejectedValueOnce(error)
   await expect(systemSecretProtection.decrypt('ciphertext')).rejects.toBe(error)
   expect(log.mock.calls).toEqual([

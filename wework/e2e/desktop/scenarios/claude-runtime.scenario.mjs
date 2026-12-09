@@ -573,6 +573,7 @@ export async function createDesktopScenario(
       assert.ok(cloudEnvironment, 'Claude runtime E2E did not receive its cloud environment')
       const runtimeTimeoutMs = 60_000
 
+      await control.command('ensureLocalModelCatalogReady', 'body', { timeoutMs: uiTimeoutMs })
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureClaude(control, localClaudeAlias, claudeVersion, uiTimeoutMs)
       await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs)
