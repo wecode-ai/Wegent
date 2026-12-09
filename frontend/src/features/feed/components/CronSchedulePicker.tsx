@@ -55,6 +55,9 @@ const HOURLY_INTERVALS = [1, 2, 3, 4, 6, 8, 12]
 // Common month day options
 const COMMON_MONTH_DAYS = [1, 5, 10, 15, 20, 25]
 
+// A cron field made only of plain numbers, e.g. "9" or "9,12,18"
+const CRON_NUMBER_LIST = /^\d+(?:,\d+)*$/
+
 // Weekday definitions (0 = Sunday, 1 = Monday, etc.)
 const WEEKDAYS = [
   { value: 1, key: 'mon' },
@@ -96,14 +99,20 @@ function parseCronExpression(expression: string): ScheduleState {
     return { ...defaultState, frequency: 'custom' }
   }
 
-  const [minute, hour, dayOfMonth, , dayOfWeek] = parts
+  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts
+
+  // Presets only hold minute lists and run every month; steps, ranges or a
+  // month restriction must stay custom so they are not rewritten on edit.
+  if (!CRON_NUMBER_LIST.test(minute) || month !== '*') {
+    return { ...defaultState, frequency: 'custom' }
+  }
 
   // Parse minutes (support multi-value like "0,15,30")
   const minuteValues = parseMultiValues(minute)
   const parsedMinutes = minuteValues.length > 0 ? minuteValues : [0]
 
   // Hourly pattern: "M */N * * *" or "M * * * *"
-  if (hour === '*' || hour.startsWith('*/')) {
+  if (/^\*(?:\/\d+)?$/.test(hour)) {
     const interval = hour === '*' ? 1 : parseInt(hour.slice(2))
     if (!isNaN(interval) && dayOfMonth === '*' && dayOfWeek === '*') {
       return {
@@ -115,12 +124,16 @@ function parseCronExpression(expression: string): ScheduleState {
     }
   }
 
+  if (!CRON_NUMBER_LIST.test(hour)) {
+    return { ...defaultState, frequency: 'custom' }
+  }
+
   // Parse hours (support multi-value like "9,12,18")
   const hourValues = parseMultiValues(hour)
   const parsedHours = hourValues.length > 0 ? hourValues : [9]
 
   // Weekly pattern: "M H * * D" or "M H * * D,D,D"
-  if (dayOfMonth === '*' && dayOfWeek !== '*' && !dayOfWeek.includes('-')) {
+  if (dayOfMonth === '*' && CRON_NUMBER_LIST.test(dayOfWeek)) {
     const weekdayValues = dayOfWeek
       .split(',')
       .map(d => parseInt(d))
@@ -137,7 +150,7 @@ function parseCronExpression(expression: string): ScheduleState {
   }
 
   // Weekly pattern with range: "M H * * 1-5"
-  if (dayOfMonth === '*' && dayOfWeek.includes('-')) {
+  if (dayOfMonth === '*' && /^\d+-\d+$/.test(dayOfWeek)) {
     const [start, end] = dayOfWeek.split('-').map(d => parseInt(d))
     if (!isNaN(start) && !isNaN(end)) {
       const weekdayValues: number[] = []
@@ -166,20 +179,19 @@ function parseCronExpression(expression: string): ScheduleState {
         monthDay: -1, // -1 represents last day
       }
     }
-    const parsedDay = parseInt(dayOfMonth)
-    if (!isNaN(parsedDay)) {
+    if (/^\d+$/.test(dayOfMonth)) {
       return {
         ...defaultState,
         frequency: 'monthly',
         hours: parsedHours,
         minutes: parsedMinutes,
-        monthDay: parsedDay,
+        monthDay: parseInt(dayOfMonth),
       }
     }
   }
 
   // Daily pattern: "M H * * *"
-  if (dayOfMonth === '*' && dayOfWeek === '*' && !hour.includes('*') && !hour.includes('/')) {
+  if (dayOfMonth === '*' && dayOfWeek === '*') {
     return {
       ...defaultState,
       frequency: 'daily',
