@@ -48,6 +48,8 @@ export function useScopedImageEditor(scope?: string): ImageEditActions | null {
 export interface ImageEditActions {
   scope?: string
   hasDraftAttachment?(attachmentId: number): boolean
+  saveDrawing?(attachmentId: number, file: File, signal: AbortSignal): Promise<boolean>
+  insertDrawing?(file: File, signal: AbortSignal): Promise<void>
   saveMarkup?(
     attachmentId: number,
     loadFile: () => Promise<File>,

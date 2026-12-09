@@ -956,6 +956,8 @@ export function TemporaryChatPanel({
     attachmentScope: instanceId,
     upload: services.attachmentApi?.uploadAttachment,
     submit: send,
+    addDraftAttachment: attachmentSelection.addExistingAttachmentForScope,
+    deleteAttachment: services.attachmentApi?.deleteAttachment,
     replaceImageAttachment: attachmentSelection.replaceImageAttachmentForScope,
     releaseDraftAttachment: attachmentSelection.releaseAttachmentForScope,
     getDraftAttachment: attachmentSelection.getAttachment,

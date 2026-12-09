@@ -86,6 +86,8 @@ export function DesktopWorkbenchPaneView({
     scope: model.paneSession.scopeKey,
     upload: model.services.attachmentApi?.uploadAttachment,
     submit: model.submitPaneInput,
+    addDraftAttachment: model.projectChat.addExistingAttachmentForScope,
+    deleteAttachment: model.services.attachmentApi?.deleteAttachment,
     replaceImageAttachment: model.projectChat.replaceImageAttachmentForScope,
     releaseDraftAttachment: model.projectChat.releaseAttachmentForScope,
     getDraftAttachment: model.getDraftAttachment,
