@@ -1302,6 +1302,11 @@ impl RuntimeWorkStore {
         &self.index_path
     }
 
+    #[cfg(test)]
+    pub(super) fn legacy_index_write_attempts(&self) -> u64 {
+        self.write_attempts.load(Ordering::Relaxed)
+    }
+
     pub fn new(index_path: PathBuf) -> Self {
         let index_signature = index_file_signature(&index_path);
         let persisted_index = read_persisted_index_from_path(&index_path);

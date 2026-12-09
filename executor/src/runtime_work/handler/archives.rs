@@ -507,20 +507,15 @@ impl RuntimeWorkRpcHandler {
                     .cloned()
                     .map(normalize_runtime_goal_timestamps)
                     .unwrap_or(Value::Null);
-                self.sync_runtime_task_goal_status(
-                    &link.local_task_id,
-                    string_field(&goal, "status"),
-                    Some(&goal),
-                );
-                if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.ensure_active_goal_turn(
-                        &link.local_task_id,
-                        self.active_codex_turn(&link.local_task_id).as_ref(),
-                    );
+                let status = string_field(&goal, "status");
+                if status.as_deref() == Some("active") {
+                    self.activate_confirmed_runtime_task_goal(&link.local_task_id, &goal);
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
                     self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
+                } else {
+                    self.sync_runtime_task_goal_status(&link.local_task_id, status, Some(&goal));
                 }
                 let mut response = task_action_success(&link);
                 response["goal"] = goal;

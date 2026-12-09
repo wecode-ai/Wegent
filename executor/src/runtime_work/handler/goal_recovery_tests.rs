@@ -381,6 +381,43 @@ fn reactivated_native_goal_recovers_without_a_live_local_execution() {
 }
 
 #[test]
+fn confirmed_goal_activation_persists_both_statuses_once() {
+    run_goal_test(async {
+        let (handler, root, request) = setup("goal-activation-single-index-write");
+        handler.store.update_task("task-1", |link| {
+            link.goal_status = Some("paused".into());
+            store_runtime_execution_request(&mut link.runtime_handle, &request);
+        });
+        assert!(handler.store.uses_legacy_storage());
+        let writes_before = handler.store.legacy_index_write_attempts();
+        let goal = json!({"status": "active"});
+        handler.activate_confirmed_runtime_task_goal("task-1", &goal);
+        handler.persist_goal("task-1").await.unwrap();
+
+        assert_eq!(
+            handler.store.legacy_index_write_attempts(),
+            writes_before + 1
+        );
+        let reopened = RuntimeWorkStore::new(handler.store.index_path().to_owned());
+        let link = reopened.get_task("task-1").unwrap();
+        assert_eq!(link.goal_status.as_deref(), Some("active"));
+        assert_eq!(link.goal_execution_status.as_deref(), Some("running"));
+        assert!(turns::read_runtime_turn_state(&handler.turn_queue_path)
+            .unwrap()
+            .active_goal_turns
+            .contains_key("task-1"));
+
+        handler.set_goal_execution_status("task-1", Some("recovering"));
+        let writes_before = handler.store.legacy_index_write_attempts();
+        handler.activate_confirmed_runtime_task_goal("task-1", &goal);
+        assert_eq!(handler.store.legacy_index_write_attempts(), writes_before);
+        let link = handler.local_task_link("task-1").unwrap();
+        assert_eq!(link.goal_execution_status.as_deref(), Some("recovering"));
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
 fn goal_activation_binds_and_retains_the_route_until_the_goal_stops() {
     run_goal_test(async {
         for status in [Some("paused"), Some("blocked"), Some("complete"), None] {

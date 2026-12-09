@@ -479,7 +479,13 @@ impl RuntimeWorkRpcHandler {
         self.with_goal_status_change(local_task_id, |mutating| {
             // A notification cannot settle the route being activated by an
             // in-flight mutation. Its response or a later read is authoritative.
-            self.update_runtime_task_goal_status(local_task_id, goal_status, true, !mutating);
+            self.update_runtime_task_goal_status(
+                local_task_id,
+                goal_status,
+                true,
+                !mutating,
+                false,
+            );
         });
         self.schedule_connection_goal_reconciliation(local_task_id);
     }
@@ -492,7 +498,22 @@ impl RuntimeWorkRpcHandler {
     ) {
         self.cancel_connection_goal_waits(local_task_id, goal_status.as_deref(), goal);
         self.with_goal_status_change(local_task_id, |_| {
-            self.update_runtime_task_goal_status(local_task_id, goal_status, true, true);
+            self.update_runtime_task_goal_status(local_task_id, goal_status, true, true, false);
+        });
+    }
+
+    pub(super) fn activate_confirmed_runtime_task_goal(&self, local_task_id: &str, goal: &Value) {
+        self.cancel_connection_goal_waits(local_task_id, Some("active"), Some(goal));
+        self.with_goal_status_change(local_task_id, |_| {
+            let active_turn = self.active_codex_turn(local_task_id);
+            let registered = self.register_active_goal_turn(local_task_id, active_turn.as_ref());
+            self.update_runtime_task_goal_status(
+                local_task_id,
+                Some("active".into()),
+                true,
+                true,
+                registered,
+            );
         });
     }
 
@@ -501,7 +522,7 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         goal_status: Option<String>,
     ) {
-        self.update_runtime_task_goal_status(local_task_id, goal_status, false, true);
+        self.update_runtime_task_goal_status(local_task_id, goal_status, false, true, false);
     }
 
     fn update_runtime_task_goal_status(
@@ -510,18 +531,21 @@ impl RuntimeWorkRpcHandler {
         goal_status: Option<String>,
         update_activity_time: bool,
         settle_inactive: bool,
+        mark_running: bool,
     ) {
         let goal_is_active = goal_status.as_deref() == Some("active");
         let goal_completed = goal_status.as_deref() == Some("complete");
         let mut changed = false;
         self.store
             .update_task_without_snapshot(local_task_id, |link| {
-                if link.goal_status == goal_status {
-                    return;
+                changed = link.goal_status != goal_status;
+                if changed {
+                    link.goal_status = goal_status;
                 }
-                link.goal_status = goal_status;
-                changed = true;
-                if update_activity_time {
+                if mark_running && link.goal_execution_status.as_deref() != Some("running") {
+                    link.goal_execution_status = Some("running".into());
+                    link.updated_at = now_ms().max(link.updated_at);
+                } else if changed && update_activity_time {
                     link.updated_at = now_ms();
                 }
             });

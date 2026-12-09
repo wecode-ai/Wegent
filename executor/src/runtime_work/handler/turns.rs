@@ -1222,6 +1222,18 @@ impl RuntimeWorkRpcHandler {
         local_task_id: &str,
         active_turn: Option<&ActiveCodexTurn>,
     ) -> bool {
+        if !self.register_active_goal_turn(local_task_id, active_turn) {
+            return false;
+        }
+        self.set_goal_execution_status(local_task_id, Some("running"));
+        true
+    }
+
+    pub(super) fn register_active_goal_turn(
+        &self,
+        local_task_id: &str,
+        active_turn: Option<&ActiveCodexTurn>,
+    ) -> bool {
         if self
             .active_goal_turns
             .lock()
@@ -1291,8 +1303,6 @@ impl RuntimeWorkRpcHandler {
             return false;
         };
         entry.insert(persisted_turn);
-        drop(goals);
-        self.set_goal_execution_status(local_task_id, Some("running"));
         true
     }
 
