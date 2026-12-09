@@ -5,6 +5,8 @@ import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import { modelRequestTexts } from './model-tool-output.mjs'
 import {
   assistantMessage,
+  codexRequestKind,
+  isReplyPredictionRequest,
   mcpToolRequestEvents,
   requestContainsToolOutput,
 } from './response-protocol.mjs'
@@ -19,6 +21,8 @@ import {
 const CREATE = 'REMOTE_CONTROL_AUTH_LIST_DEVICES'
 const CONTINUE = 'REMOTE_CONTROL_AUTH_LIST_CONVERSATIONS'
 const CHILD = 'REMOTE_CONTROL_AUTH_CHILD'
+const EXECUTION_OPTIONS = 'REMOTE_CONTROL_AUTH_LIST_EXECUTION_OPTIONS'
+const EXECUTION_OPTION_KINDS = ['projects', 'models']
 const modelSelection = {
   modelName: CLOUD_PUBLIC_MODEL_NAME,
   modelType: 'public',
@@ -97,8 +101,59 @@ function assertToolResult(body, operation, projectId, transcriptMarker) {
   }
 }
 
+function requestExecutionOption(body, kind, projectName) {
+  const toolCallId = `remote-stand-in-options-${kind}`
+  return mcpToolRequestEvents(body, {
+    toolName: 'list_task_execution_options',
+    directToolName: 'mcp__wework_stand_in__list_task_execution_options',
+    argumentsValue:
+      kind === 'projects'
+        ? { kind: 'projects', deviceId: REMOTE_DOCKER_DEVICE_ID, query: projectName }
+        : { kind: 'models', deviceId: REMOTE_DOCKER_DEVICE_ID },
+    searchCallId: `${toolCallId}-search`,
+    toolCallId,
+  }).events
+}
+
+function assertExecutionOptionResult(body, kind, expected) {
+  const output = readMcpToolOutput(body, `remote-stand-in-options-${kind}`)
+  assert.match(output, /^\s*\{/, `Remote execution ${kind} option failed: ${output}`)
+  const result = JSON.parse(output)
+  if (kind === 'projects') {
+    assert.ok(
+      Array.isArray(result.items) &&
+        result.items.some(
+          item => item.key === expected.projectKey && item.name === expected.projectName
+        ),
+      `Remote execution projects option did not return seeded project: ${output}`
+    )
+    return
+  }
+  assert.equal(
+    result.cloud_models_error,
+    undefined,
+    `Remote execution cloud models failed: ${output}`
+  )
+  assert.ok(
+    Array.isArray(result.models) &&
+      result.models.some(
+        model =>
+          model.runtime === 'codex' && model.is_default && model.model_id === expected.remoteModelId
+      ),
+    `Remote execution native models did not include remote default model: ${output}`
+  )
+  assert.ok(
+    Array.isArray(result.cloud_models) &&
+      result.cloud_models.some(
+        model => model.source === 'cloud' && model.model_id === CLOUD_PUBLIC_MODEL_NAME
+      ),
+    `Remote execution cloud models did not include public cloud model: ${output}`
+  )
+}
+
 export function createRemoteControlAuthProbe() {
   const progress = new EventEmitter()
+  const optionsProgress = new EventEmitter()
   const operations = [
     'list_devices',
     'list_conversations',
@@ -111,10 +166,41 @@ export function createRemoteControlAuthProbe() {
   let expectedProject
   let targetConversation
   let transcriptMarker
+  let optionsStep = 0
+  let optionsError
+  let expectedOptions
 
   return {
     respond(body) {
+      if (
+        isReplyPredictionRequest(body) ||
+        ['compaction', 'prewarm'].includes(codexRequestKind(body))
+      ) {
+        return null
+      }
       const message = modelRequestTexts(body, 'user')
+      if (message.includes(EXECUTION_OPTIONS)) {
+        const kind = EXECUTION_OPTION_KINDS[optionsStep]
+        if (!kind || !expectedOptions) return null
+        if (!requestContainsToolOutput(body, `remote-stand-in-options-${kind}`)) {
+          return requestExecutionOption(body, kind, expectedOptions.projectName)
+        }
+        try {
+          assertExecutionOptionResult(body, kind, expectedOptions)
+          optionsStep += 1
+          if (optionsStep < EXECUTION_OPTION_KINDS.length) {
+            return requestExecutionOption(
+              body,
+              EXECUTION_OPTION_KINDS[optionsStep],
+              expectedOptions.projectName
+            )
+          }
+        } catch (failure) {
+          optionsError = failure
+        }
+        optionsProgress.emit('change')
+        return [assistantMessage('Remote execution options probe completed.')]
+      }
       const continued = message.includes(CONTINUE)
       if (!continued && !message.includes(CREATE)) return null
       const operation = operations[continued ? step : 0]
@@ -136,7 +222,19 @@ export function createRemoteControlAuthProbe() {
       return [assistantMessage('Remote control probe completed.')]
     },
 
-    async verify({ request, rpc, until, timeoutMs, projectId, transcriptTask, expectedReply }) {
+    async verify({
+      request,
+      rpc,
+      cloudRpc,
+      until,
+      timeoutMs,
+      userId,
+      projectId,
+      workspacePath,
+      expectedRemoteModelId,
+      transcriptTask,
+      expectedReply,
+    }) {
       expectedProject = projectId
       targetConversation = `conv_${Buffer.from(JSON.stringify([transcriptTask.deviceId, transcriptTask.taskId])).toString('base64url')}`
       transcriptMarker = expectedReply
@@ -171,6 +269,37 @@ export function createRemoteControlAuthProbe() {
       })
       assert.equal(continuation.accepted, true, 'The remote personal conversation must continue')
       await waitForScenarioProgress(progress, read, operations.length, timeoutMs)
+
+      const projectKey = `remote-exec-options-${process.pid}`
+      const projectName = `Remote Exec Options ${process.pid}`
+      const seeded = await rpc('runtime.projects.upsert_local', {
+        projectKey,
+        name: projectName,
+        roots: [workspacePath],
+        runtime: 'codex',
+      })
+      assert.equal(seeded.success, true, `Failed to seed remote project: ${JSON.stringify(seeded)}`)
+      expectedOptions = { projectKey, projectName, remoteModelId: expectedRemoteModelId }
+      const optionsTurn = await cloudRpc('runtime.stand_in.conversation', {
+        userId,
+        message: EXECUTION_OPTIONS,
+      })
+      assert.ok(
+        optionsTurn.taskId,
+        `Cloud primary stand-in conversation did not start: ${JSON.stringify(optionsTurn)}`
+      )
+      await waitForScenarioProgress(
+        optionsProgress,
+        () => ({ step: optionsStep, error: optionsError }),
+        EXECUTION_OPTION_KINDS.length,
+        timeoutMs
+      )
+      await until(
+        () => cloudRpc('runtime.tasks.get', { taskId: optionsTurn.taskId }),
+        result => result.task?.status === 'done',
+        timeoutMs,
+        'The cloud assistant did not finish listing remote execution options'
+      )
     },
   }
 }

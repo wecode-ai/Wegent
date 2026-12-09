@@ -485,7 +485,7 @@ done
             let client = CodexAppServerClient {
                 binary: binary.to_string_lossy().to_string(),
                 home: Some(directory.path().join("home")),
-                state: Arc::new(Mutex::new(CodexAppServerSharedState::default())),
+                state: SharedCodexState::new(CodexAppServerSharedState::default()),
             };
             Self {
                 _directory: directory,

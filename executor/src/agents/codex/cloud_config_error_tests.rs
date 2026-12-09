@@ -71,10 +71,10 @@ async fn cloud_config_errors_cannot_change_explicit_subscription_or_named_home_a
         let client = CodexAppServerClient {
             binary: "must-not-start".to_owned(),
             home,
-            state: Arc::new(Mutex::new(CodexAppServerSharedState {
+            state: SharedCodexState::new(CodexAppServerSharedState {
                 auth_mode: CodexAuthMode::LocalSubscription,
                 ..CodexAppServerSharedState::default()
-            })),
+            }),
         };
         let error = response_result(json!({"error": {
             "message": AUTH_ERROR,
