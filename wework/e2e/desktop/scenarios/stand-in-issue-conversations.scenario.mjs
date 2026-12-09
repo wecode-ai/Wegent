@@ -1068,6 +1068,12 @@ export function createDesktopScenario({
         0,
         'Obsolete routine issue delegation whitelist UI must not render'
       )
+      await until(
+        () => rpc('runtime.tasks.running_count', {}),
+        value => value.runningCount === 0,
+        'All issue-conversation tasks must settle before deleting temporary roles'
+      )
+      settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {

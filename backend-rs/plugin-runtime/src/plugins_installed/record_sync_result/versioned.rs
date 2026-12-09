@@ -10,14 +10,15 @@ use brz_mysql::MysqlResult;
 use chrono::Local;
 use serde_json::{Map, Value};
 
-use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_ids;
+use crate::device_identity::DeviceIdentitySnapshot;
+use crate::plugins_installed::desired_capabilities::load_installed_plugins_for_ids_with_devices;
 use crate::plugins_installed::plugin_sync_protocol;
 use crate::plugins_marketplace::db::{InstalledKindRow, KIND_COLUMNS};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
 use super::{
-    DEVICE_ROWS_FOR_DEVICE_QUERY, PendingFlush, SyncItem, SyncResult, build_failure,
+    PendingFlush, SyncItem, SyncResult, build_failure, fetch_device_rows_for_device,
     record_desired_install, removed_failed_assignments,
 };
 
@@ -29,6 +30,7 @@ use super::{
 /// plugin that changed after dispatch never rewrites rows. Removed plugins
 /// follow the acknowledgement's `remove` outcome, and the per-device watermark
 /// advances to the snapshot's generation.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn record_versioned_result<Q>(
     session: &mut Q,
     user_id: i64,
@@ -37,6 +39,7 @@ pub(super) async fn record_versioned_result<Q>(
     payload: &Value,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<()>
 where
     Q: MysqlQuery,
@@ -56,9 +59,8 @@ where
     let sync_state = plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
     let expected = expected_plugins(payload);
     let mut removed_ids = removed_plugin_ids(payload);
-    let rows: Vec<PluginDeviceInstallationRow> = session
-        .fetch_all(DEVICE_ROWS_FOR_DEVICE_QUERY, (user_id, device_id))
-        .await?;
+    let rows: Vec<PluginDeviceInstallationRow> =
+        fetch_device_rows_for_device(session, user_id, device_id, installed_ids).await?;
     if complete {
         for row in &rows {
             if !expected.iter().any(|(id, _)| *id == row.installed_kind_id) {
@@ -79,9 +81,10 @@ where
     let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
     arguments.extend(id_arguments);
     let installs: Vec<InstalledKindRow> = session.fetch_all(&statement, arguments).await?;
-    let current = load_installed_plugins_for_ids(session, user_id, device_id, &ids)
-        .await
-        .map_err(build_failure)?;
+    let current =
+        load_installed_plugins_for_ids_with_devices(session, user_id, device_id, &ids, devices)
+            .await
+            .map_err(build_failure)?;
     let current: HashMap<i64, Value> = current
         .into_iter()
         .filter_map(|item| {
