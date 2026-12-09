@@ -223,7 +223,7 @@ async fn recovery_reader(
     let client = CodexAppServerClient {
         binary: "test-codex".into(),
         home: None,
-        state: Arc::new(Mutex::new(state)),
+        state: SharedCodexState::new(state),
     };
     client.mark_thread_active("root-thread").await;
     (client, rx)
@@ -569,9 +569,9 @@ async fn overload_recovery_serializes_user_mutations_between_goal_read_and_resum
         let client = CodexAppServerClient {
             binary: format!("goal-recovery-gate-{method}"),
             home: Some(directory.path().to_path_buf()),
-            state: Arc::new(Mutex::new(
+            state: super::super::SharedCodexState::new(
                 super::super::CodexAppServerSharedState::default(),
-            )),
+            ),
         };
         client.mark_thread_active("root-thread").await;
         let mut command = tokio::process::Command::new("sh");
@@ -696,9 +696,9 @@ async fn overload_recovery_drains_user_resumed_turns_before_settling_changed_goa
         let client = CodexAppServerClient {
             binary: format!("overload-drain-{mode}"),
             home: Some(directory.path().to_path_buf()),
-            state: Arc::new(Mutex::new(
+            state: super::super::SharedCodexState::new(
                 super::super::CodexAppServerSharedState::default(),
-            )),
+            ),
         };
         client.mark_thread_active("root-thread").await;
         let mut command = tokio::process::Command::new("sh");
