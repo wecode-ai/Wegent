@@ -597,6 +597,8 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+    assignment_receipt_observation: Arc<AsyncMutex<()>>,
+    assignment_receipt_sync: Arc<AsyncMutex<()>>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
@@ -1210,6 +1212,8 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: Arc::new(Mutex::new(HashMap::new())),
+            assignment_receipt_observation: Arc::default(),
+            assignment_receipt_sync: Arc::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),

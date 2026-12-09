@@ -55,6 +55,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
+    "assignmentReceiptState",
     "standInRoleConsumedResults",
     "standInIssueWakeups",
     PENDING_ISSUE_START,

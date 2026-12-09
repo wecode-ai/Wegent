@@ -76,6 +76,11 @@ impl RuntimeWorkRpcHandler {
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
+        let Ok(device_id) = self.cloud_device_id() else {
+            // A device without a current registration cannot produce a new
+            // observation. Previously queued receipts carry their own device.
+            return Ok(());
+        };
         let store = self
             .issue_store_pool
             .open(&self.task_store_path)
@@ -101,14 +106,23 @@ impl RuntimeWorkRpcHandler {
                 task.interaction_status.is_some(),
                 &task.runtime_handle,
             );
-            let signature = json!([origin["humanAssignmentId"], state, result]);
+            let signature = json!([
+                origin["backendUrl"],
+                origin["userId"],
+                device_id,
+                origin["loopItemId"],
+                origin["assignmentId"],
+                origin["humanAssignmentId"],
+                state,
+                result
+            ]);
             if task.runtime_handle["assignmentReceiptState"] == signature {
                 continue;
             }
             store.queue_assignment_receipt(&json!({
                 "projectId":origin["cloudProjectId"], "issueId":origin["loopItemId"],
                 "assignmentId":origin["assignmentId"], "userId":origin["userId"],
-                "backendUrl":origin["backendUrl"],"deviceId":self.cloud_device_id()?,
+                "backendUrl":origin["backendUrl"],"deviceId":device_id,
                 "taskId":task.local_task_id,
                 "dispatch":{"state":state,"reasonCode":reason,"publicMessageId":result,"observedAt":chrono::Utc::now()},
             })).map_err(settings_error)?;
