@@ -1,4 +1,5 @@
 import * as fsPromises from 'node:fs/promises'
+import type { Dirent, Stats } from 'node:fs'
 import {
   lstat,
   mkdtemp,
@@ -11,7 +12,8 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, sep } from 'node:path'
+import * as pathModule from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { Header, create } from 'tar'
 import { afterAll, afterEach, expect, test } from 'vitest'
 import {
@@ -86,20 +88,124 @@ test('rejects extraction through an archive symlink pointing outside the destina
   await expect(readFile(join(outside, 'escaped'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-test('copies Windows release trees with junctions and internal relative links surviving staging rename without symlink privileges', async () => {
+interface VirtualLinkSpec {
+  target: string
+  kind: 'junction' | 'dir' | 'file'
+  /** Real file/dir path to stat/copy when live; omit for dangling links. */
+  backingPath?: string
+}
+
+/**
+ * Overlays synthetic symlink entries onto a real directory tree so link assertions
+ * always execute even on unprivileged Windows hosts where creating file/dir symlink
+ * fixtures on disk throws EPERM.
+ */
+function withVirtualSymlinks(
+  baseFs: typeof fsPromises,
+  links: ReadonlyMap<string, VirtualLinkSpec>
+) {
+  const byParent = new Map<string, Array<{ name: string; fullPath: string }>>()
+  for (const fullPath of links.keys()) {
+    const parent = dirname(fullPath)
+    const name = pathModule.basename(fullPath)
+    const list = byParent.get(parent) ?? []
+    list.push({ name, fullPath })
+    byParent.set(parent, list)
+  }
+  const makeLinkDirent = (name: string): Dirent =>
+    ({
+      name,
+      isSymbolicLink: () => true,
+      isDirectory: () => false,
+      isFile: () => false,
+      isBlockDevice: () => false,
+      isCharacterDevice: () => false,
+      isFIFO: () => false,
+      isSocket: () => false,
+    }) as Dirent
+  const wrappedFs: typeof fsPromises = {
+    ...baseFs,
+    opendir: async (dirPath, options) => {
+      const dir = await baseFs.opendir(dirPath, options)
+      const extras = [...(byParent.get(String(dirPath)) ?? [])]
+      return new Proxy(dir, {
+        get(target, prop, receiver) {
+          if (prop === 'read') {
+            return async () => {
+              const entry = await target.read()
+              if (entry) return entry
+              const extra = extras.shift()
+              return extra ? makeLinkDirent(extra.name) : null
+            }
+          }
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === 'function' ? value.bind(target) : value
+        },
+      })
+    },
+    readlink: (async (path: fsPromises.FileHandle | Parameters<typeof fsPromises.readlink>[0]) => {
+      const spec = links.get(String(path))
+      if (spec) return spec.target
+      return baseFs.readlink(path as Parameters<typeof fsPromises.readlink>[0])
+    }) as typeof fsPromises.readlink,
+    stat: (async (path: Parameters<typeof fsPromises.stat>[0]) => {
+      const spec = links.get(String(path))
+      if (spec) {
+        if (!spec.backingPath) {
+          throw Object.assign(
+            new Error(`ENOENT: no such file or directory, stat '${String(path)}'`),
+            {
+              code: 'ENOENT',
+            }
+          )
+        }
+        return baseFs.stat(spec.backingPath)
+      }
+      return baseFs.stat(path)
+    }) as typeof fsPromises.stat,
+    lstat: (async (path: Parameters<typeof fsPromises.lstat>[0]) => {
+      const spec = links.get(String(path))
+      if (spec) {
+        return {
+          isSymbolicLink: () => true,
+          isDirectory: () => false,
+          isFile: () => false,
+        } as Stats
+      }
+      return baseFs.lstat(path)
+    }) as typeof fsPromises.lstat,
+    copyFile: async (src, dst) => {
+      const spec = links.get(String(src))
+      if (spec?.backingPath) {
+        await baseFs.copyFile(spec.backingPath, dst)
+        return
+      }
+      await baseFs.copyFile(src, dst)
+    },
+  }
+  const inspectLinkType = async (linkPath: string): Promise<'junction' | 'dir' | 'file'> => {
+    const spec = links.get(linkPath)
+    if (spec) return spec.kind
+    return 'junction'
+  }
+  return { wrappedFs, inspectLinkType }
+}
+
+test('copies Windows release trees with live/dangling junctions (without trailing separator) and internal relative links surviving staging rename without symlink privileges', async () => {
   const { root } = await fixture()
   const source = join(root, 'source-profile')
   const staging = join(root, 'profile.staging')
   const finalProfile = join(root, 'profile')
   const runtimeAjv = join(root, 'managed-runtimes', 'dsh', '.content-test', 'node_modules', 'ajv')
-  const missingJunctionTarget = `${join(
+  // Explicitly omit any trailing path separator to mirror Windows junctions stripped by OS/tools.
+  const missingJunctionTarget = join(
     root,
     'managed-runtimes',
     'dsh',
     '.content-pruned',
     'node_modules',
     'old'
-  )}${sep}`
+  )
   const externalFile = join(root, 'external.txt')
   await mkdir(runtimeAjv, { recursive: true })
   await writeFile(join(runtimeAjv, 'package.json'), '{"name":"ajv"}')
@@ -127,27 +233,33 @@ test('copies Windows release trees with junctions and internal relative links su
     join(pluginModules, 'stale'),
     process.platform === 'win32' ? 'junction' : 'dir'
   )
-  let createdFixtureSymlinks = false
-  try {
-    await symlink(
-      join('..', '.store', 'local-pkg'),
+
+  const virtualLinks = new Map<string, VirtualLinkSpec>([
+    [join(pluginModules, 'stale'), { target: missingJunctionTarget, kind: 'junction' }],
+    [
       join(source, 'node_modules', 'local-pkg'),
-      'dir'
-    )
-    await symlink(
-      relative(join(source, 'node_modules'), runtimeAjv),
+      { target: join('..', '.store', 'local-pkg'), kind: 'dir', backingPath: internalStorePkg },
+    ],
+    [
       join(source, 'node_modules', 'external-rel'),
-      'dir'
-    )
-    await symlink(externalFile, join(source, 'linked-file.txt'), 'file')
-    await symlink(externalFile, join(source, 'linked-file-2.txt'), 'file')
-    createdFixtureSymlinks = true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
-  }
+      {
+        target: relative(join(source, 'node_modules'), runtimeAjv),
+        kind: 'dir',
+        backingPath: runtimeAjv,
+      },
+    ],
+    [
+      join(source, 'linked-file.txt'),
+      { target: externalFile, kind: 'file', backingPath: externalFile },
+    ],
+    [
+      join(source, 'linked-file-2.txt'),
+      { target: externalFile, kind: 'file', backingPath: externalFile },
+    ],
+  ])
 
   const symlinkCalls: Array<{ target: string; path: string; type: string | null | undefined }> = []
-  const unprivilegedWindowsFs: typeof fsPromises = {
+  const unprivilegedBaseFs: typeof fsPromises = {
     ...fsPromises,
     symlink: async (target, path, type) => {
       symlinkCalls.push({ target: String(target), path: String(path), type })
@@ -159,8 +271,15 @@ test('copies Windows release trees with junctions and internal relative links su
       await fsPromises.symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
     },
   }
+  // Remove the on-disk stale entry from virtual overlay duplication by keeping only non-existing virtuals in opendir.
+  const overlayLinks = new Map(virtualLinks)
+  overlayLinks.delete(join(pluginModules, 'stale'))
+  const { wrappedFs, inspectLinkType } = withVirtualSymlinks(unprivilegedBaseFs, overlayLinks)
 
-  await copyWindowsReleaseTree(source, staging, unprivilegedWindowsFs)
+  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, async linkPath => {
+    if (linkPath === join(pluginModules, 'stale')) return 'junction'
+    return inspectLinkType(linkPath)
+  })
   // Mirror windows-release-installation.ts: rename profile.staging -> profile after copy.
   await rename(staging, finalProfile)
 
@@ -186,91 +305,185 @@ test('copies Windows release trees with junctions and internal relative links su
   expect((await lstat(copiedStale)).isSymbolicLink()).toBe(true)
   expect(await readlink(copiedStale)).toBe(await readlink(join(pluginModules, 'stale')))
 
-  if (createdFixtureSymlinks) {
-    const copiedLocalPkg = join(finalProfile, 'node_modules', 'local-pkg')
-    expect((await lstat(copiedLocalPkg)).isDirectory()).toBe(true)
-    expect(await readFile(join(copiedLocalPkg, 'index.js'), 'utf8')).toBe('export const ok = true')
+  const copiedLocalPkg = join(finalProfile, 'node_modules', 'local-pkg')
+  expect((await lstat(copiedLocalPkg)).isDirectory()).toBe(true)
+  expect(await readFile(join(copiedLocalPkg, 'index.js'), 'utf8')).toBe('export const ok = true')
 
-    const copiedExternalRel = join(finalProfile, 'node_modules', 'external-rel')
-    expect((await lstat(copiedExternalRel)).isSymbolicLink()).toBe(true)
-    expect(await readFile(join(copiedExternalRel, 'package.json'), 'utf8')).toBe('{"name":"ajv"}')
+  const copiedExternalRel = join(finalProfile, 'node_modules', 'external-rel')
+  expect((await lstat(copiedExternalRel)).isSymbolicLink()).toBe(true)
+  expect(await readFile(join(copiedExternalRel, 'package.json'), 'utf8')).toBe('{"name":"ajv"}')
 
-    expect(symlinkCalls.some(call => call.type === 'file')).toBe(true)
-    expect((await lstat(join(finalProfile, 'linked-file.txt'))).isFile()).toBe(true)
-    expect((await lstat(join(finalProfile, 'linked-file-2.txt'))).isFile()).toBe(true)
-    expect(await readFile(join(finalProfile, 'linked-file.txt'), 'utf8')).toBe(
-      'external file contents'
-    )
-    expect(await readFile(join(finalProfile, 'linked-file-2.txt'), 'utf8')).toBe(
-      'external file contents'
-    )
-  }
+  expect(symlinkCalls.some(call => call.type === 'file')).toBe(true)
+  expect((await lstat(join(finalProfile, 'linked-file.txt'))).isFile()).toBe(true)
+  expect((await lstat(join(finalProfile, 'linked-file-2.txt'))).isFile()).toBe(true)
+  expect(await readFile(join(finalProfile, 'linked-file.txt'), 'utf8')).toBe(
+    'external file contents'
+  )
+  expect(await readFile(join(finalProfile, 'linked-file-2.txt'), 'utf8')).toBe(
+    'external file contents'
+  )
 
   await writeFile(join(finalProfile, 'package.json'), '{"name":"mutated"}')
   expect(await readFile(join(source, 'package.json'), 'utf8')).toBe('{"name":"profile"}')
 })
 
-test('preserves relative directory links across staging rename and never turns dangling file links into junctions', async () => {
+test('preserves relative, UNC, and dangling file symlinks without converting them into junctions', async () => {
   const { root } = await fixture()
   const source = join(root, 'source-profile')
   const staging = join(root, 'profile.staging')
   const finalProfile = join(root, 'profile')
+  const backingUncDir = join(root, 'mock-unc-target')
   await mkdir(join(source, '.store', 'local-pkg'), { recursive: true })
   await mkdir(join(source, 'node_modules'), { recursive: true })
+  await mkdir(backingUncDir, { recursive: true })
   await writeFile(join(source, '.store', 'local-pkg', 'index.js'), 'export const rel = 1')
 
   const relativeDirTarget = join('..', '.store', 'local-pkg')
   const danglingFileTarget = 'missing-config.json'
-  try {
-    await symlink(relativeDirTarget, join(source, 'node_modules', 'local-pkg'), 'dir')
-    await symlink(danglingFileTarget, join(source, 'dangling-file.json'), 'file')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EPERM') return
-    throw error
-  }
+  const uncTarget = '\\\\fileserver\\share\\runtime'
+  const namespacedUncTarget = '\\\\?\\UNC\\fileserver\\share\\offline'
 
-  const symlinkCalls: Array<{ target: string; type: string | null | undefined }> = []
-  const privilegedWindowsFs: typeof fsPromises = {
+  const virtualLinks = new Map<string, VirtualLinkSpec>([
+    [
+      join(source, 'node_modules', 'local-pkg'),
+      {
+        target: relativeDirTarget,
+        kind: 'dir',
+        backingPath: join(source, '.store', 'local-pkg'),
+      },
+    ],
+    [join(source, 'dangling-file.json'), { target: danglingFileTarget, kind: 'file' }],
+    [join(source, 'unc-live'), { target: uncTarget, kind: 'dir', backingPath: backingUncDir }],
+    [join(source, 'unc-offline'), { target: namespacedUncTarget, kind: 'dir' }],
+  ])
+
+  const symlinkCalls: Array<{ target: string; path: string; type: string | null | undefined }> = []
+  const privilegedBaseFs: typeof fsPromises = {
     ...fsPromises,
     symlink: async (target, path, type) => {
-      symlinkCalls.push({ target: String(target), type })
-      await fsPromises.symlink(target, path, type === 'junction' ? 'dir' : type)
-    },
-  }
-
-  await copyWindowsReleaseTree(source, staging, privilegedWindowsFs)
-  await rename(staging, finalProfile)
-
-  const copiedRelDir = join(finalProfile, 'node_modules', 'local-pkg')
-  expect((await lstat(copiedRelDir)).isSymbolicLink()).toBe(true)
-  expect(await readlink(copiedRelDir)).toBe(relativeDirTarget)
-  expect(await readFile(join(copiedRelDir, 'index.js'), 'utf8')).toBe('export const rel = 1')
-
-  const copiedDanglingFile = join(finalProfile, 'dangling-file.json')
-  expect((await lstat(copiedDanglingFile)).isSymbolicLink()).toBe(true)
-  expect(await readlink(copiedDanglingFile)).toBe(danglingFileTarget)
-  expect(symlinkCalls).toContainEqual({ target: relativeDirTarget, type: 'dir' })
-  expect(symlinkCalls).toContainEqual({ target: danglingFileTarget, type: 'file' })
-  expect(symlinkCalls.some(call => call.type === 'junction')).toBe(false)
-
-  // Under unprivileged Windows, a dangling file link must reject with EPERM rather than creating a junction.
-  const unprivilegedTarget = join(root, 'unprivileged-staging')
-  const attemptedTypes: Array<string | null | undefined> = []
-  const unprivilegedFs: typeof fsPromises = {
-    ...fsPromises,
-    symlink: async (_target, _path, type) => {
-      attemptedTypes.push(type)
-      if (type !== 'junction') {
-        throw Object.assign(new Error('EPERM: operation not permitted, symlink'), { code: 'EPERM' })
+      symlinkCalls.push({ target: String(target), path: String(path), type })
+      if (String(target) === relativeDirTarget) {
+        try {
+          await fsPromises.symlink(target, path, type === 'junction' ? 'dir' : type)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+        }
       }
     },
   }
-  await expect(
-    copyWindowsReleaseTree(source, unprivilegedTarget, unprivilegedFs)
-  ).rejects.toMatchObject({
-    code: 'EPERM',
+  const { wrappedFs: privilegedFs, inspectLinkType } = withVirtualSymlinks(
+    privilegedBaseFs,
+    virtualLinks
+  )
+
+  await copyWindowsReleaseTree(source, staging, privilegedFs, pathModule, inspectLinkType)
+  await rename(staging, finalProfile)
+
+  expect(symlinkCalls).toContainEqual({
+    target: relativeDirTarget,
+    path: join(staging, 'node_modules', 'local-pkg'),
+    type: 'dir',
   })
-  expect(attemptedTypes).not.toContain('junction')
+  expect(symlinkCalls).toContainEqual({
+    target: danglingFileTarget,
+    path: join(staging, 'dangling-file.json'),
+    type: 'file',
+  })
+  expect(symlinkCalls).toContainEqual({
+    target: uncTarget,
+    path: join(staging, 'unc-live'),
+    type: 'dir',
+  })
+  expect(symlinkCalls).toContainEqual({
+    target: namespacedUncTarget,
+    path: join(staging, 'unc-offline'),
+    type: 'dir',
+  })
+  expect(symlinkCalls.some(call => call.type === 'junction')).toBe(false)
+
+  // Verify the copied relative symlink actually resolves inside finalProfile after staging rename.
+  const copiedRelDir = join(finalProfile, 'node_modules', 'local-pkg')
+  const relStat = await lstat(copiedRelDir).catch(() => null)
+  if (relStat?.isSymbolicLink()) {
+    expect(await readlink(copiedRelDir)).toBe(relativeDirTarget)
+    expect(await readFile(join(copiedRelDir, 'index.js'), 'utf8')).toBe('export const rel = 1')
+  }
+
+  // Under unprivileged Windows, neither dangling file links nor UNC directory links may fall back to junctions.
+  for (const [entryName, spec] of [
+    ['dangling-file.json', { target: danglingFileTarget, kind: 'file' as const }],
+    ['unc-live', { target: uncTarget, kind: 'dir' as const, backingPath: backingUncDir }],
+    ['unc-offline', { target: namespacedUncTarget, kind: 'dir' as const }],
+  ] as const) {
+    const singleSource = join(root, `single-${entryName}`)
+    const singleTarget = join(root, `single-out-${entryName}`)
+    await mkdir(singleSource, { recursive: true })
+    const singleLinks = new Map<string, VirtualLinkSpec>([[join(singleSource, entryName), spec]])
+    const attemptedTypes: Array<string | null | undefined> = []
+    const { wrappedFs: unprivFs, inspectLinkType: singleInspect } = withVirtualSymlinks(
+      {
+        ...fsPromises,
+        symlink: async (_target, _path, type) => {
+          attemptedTypes.push(type)
+          if (type !== 'junction') {
+            throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
+              code: 'EPERM',
+            })
+          }
+        },
+      },
+      singleLinks
+    )
+    await expect(
+      copyWindowsReleaseTree(singleSource, singleTarget, unprivFs, pathModule, singleInspect)
+    ).rejects.toMatchObject({ code: 'EPERM' })
+    expect(attemptedTypes).not.toContain('junction')
+  }
+})
+
+test('prevents duplicate and exponential subtree materialization for repeated internal relative links', async () => {
+  const { root } = await fixture()
+  const source = join(root, 'dag-source')
+  const destination = join(root, 'dag-dest')
+  const sharedDir = join(source, '.store', 'shared')
+  await mkdir(sharedDir, { recursive: true })
+  await mkdir(join(source, 'node_modules'), { recursive: true })
+  await writeFile(join(sharedDir, 'payload.txt'), 'shared data')
+
+  const links = new Map<string, VirtualLinkSpec>([
+    [
+      join(source, 'node_modules', 'alias-a'),
+      { target: join('..', '.store', 'shared'), kind: 'dir', backingPath: sharedDir },
+    ],
+    [
+      join(source, 'node_modules', 'alias-b'),
+      { target: join('..', '.store', 'shared'), kind: 'dir', backingPath: sharedDir },
+    ],
+  ])
+  let payloadCopies = 0
+  const { wrappedFs, inspectLinkType } = withVirtualSymlinks(
+    {
+      ...fsPromises,
+      symlink: async (_target, _path, type) => {
+        if (type !== 'junction') {
+          throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
+            code: 'EPERM',
+          })
+        }
+      },
+      copyFile: async (src, dst) => {
+        if (String(src).endsWith('payload.txt')) payloadCopies++
+        await fsPromises.copyFile(src, dst)
+      },
+    },
+    links
+  )
+
+  await expect(
+    copyWindowsReleaseTree(source, destination, wrappedFs, pathModule, inspectLinkType)
+  ).rejects.toMatchObject({ code: 'EPERM' })
+  // Original .store/shared copy + at most one materialized copy; never duplicated for alias-b.
+  expect(payloadCopies).toBeLessThanOrEqual(2)
 })
 
 test('bounds queued entries for wide directories and waits for in-flight mkdir when opendir fails', async () => {
@@ -322,7 +535,7 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
   expect(maxPending).toBeLessThanOrEqual(97)
   expect(await readFile(join(wideDestination, 'entry-149.txt'), 'utf8')).toBe('v-149')
 
-  // Verify opendir failure waits for sibling mkdir in the same batch before rejecting.
+  // Verify opendir failure waits for sibling mkdir to actually finish before rejecting.
   const failSource = join(root, 'fail-source')
   const failDestination = join(root, 'fail-destination')
   await mkdir(failSource, { recursive: true })
@@ -344,8 +557,9 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
     mkdir: async (path, options) => {
       mkdirStartedResolve()
       await mkdirGate
+      const result = await fsPromises.mkdir(path, options)
       mkdirFinished = true
-      return fsPromises.mkdir(path, options)
+      return result
     },
   }
   let settled = false
@@ -361,6 +575,7 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
   releaseMkdir()
   await expect(failPromise).rejects.toMatchObject({ code: 'EACCES' })
   expect(mkdirFinished).toBe(true)
+  expect((await lstat(failDestination)).isDirectory()).toBe(true)
 })
 
 test('drains in-flight Windows file copies before rejecting when a worker fails', async () => {

@@ -10,127 +10,34 @@ const require = createRequire(import.meta.url)
 
 // Node's fs.cp recreates Windows junctions via bare fs.symlink(), which requires
 // elevated symlink privileges (EPERM on standard user accounts). Stream directories
-// through a bounded queue with fixed workers, preserving relative/file link semantics
-// and using unprivileged NTFS junctions for external/absolute directory links.
-const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, fs, path) {
+// through a single bounded queue with fixed workers, preserve symlink semantics
+// (including UNC shares and dangling links by actual OS link type), and use
+// unprivileged NTFS junctions only for local directory targets.
+const WINDOWS_COPY_TREE = `async function copyWindowsTree(
+  source,
+  destination,
+  fs,
+  path,
+  inspectLinkType
+) {
   const CONCURRENCY = 32
   const MAX_QUEUE = 64
   const rootSource = path.resolve(source)
   let fileSymlinksUnsupported = false
   let dirSymlinksUnsupported = false
+  const materializedTargets = new Set()
+  const activeMaterializeChain = new Set()
   const isInside = (parent, child) => {
     const rel = path.relative(parent, child)
     return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
   }
-  const deferredDirs = []
-  let producerWaiter = null
-  const wakeProducer = () => {
-    if (!producerWaiter) return
-    const wake = producerWaiter
-    producerWaiter = null
-    wake()
-  }
-  const copyLink = async (linkSource, linkDestination, ancestors) => {
-    const [readlinkResult, statResult] = await Promise.allSettled([
-      fs.readlink(linkSource),
-      fs.stat(linkSource),
-    ])
-    if (readlinkResult.status === 'rejected') throw readlinkResult.reason
-    const linkTarget = readlinkResult.value
-    const target = statResult.status === 'fulfilled' ? statResult.value : null
-    if (target && !target.isDirectory()) {
-      if (fileSymlinksUnsupported) {
-        await fs.copyFile(linkSource, linkDestination)
-        return
-      }
-      try {
-        await fs.symlink(linkTarget, linkDestination, 'file')
-      } catch (error) {
-        if (error && error.code === 'EPERM') {
-          fileSymlinksUnsupported = true
-          await fs.copyFile(linkSource, linkDestination)
-        } else {
-          throw error
-        }
-      }
-      return
-    }
-    if (target && target.isDirectory()) {
-      if (path.isAbsolute(linkTarget)) {
-        await fs.symlink(linkTarget, linkDestination, 'junction')
-        return
-      }
-      if (!dirSymlinksUnsupported) {
-        try {
-          await fs.symlink(linkTarget, linkDestination, 'dir')
-          return
-        } catch (error) {
-          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
-          else throw error
-        }
-      }
-      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
-      if (isInside(rootSource, resolvedTarget)) {
-        if (
-          isInside(resolvedTarget, linkSource) ||
-          (ancestors !== null && ancestors.has(resolvedTarget))
-        ) {
-          throw new Error('Cannot materialize cyclic relative directory symlink')
-        }
-        const nextAncestors = new Set(ancestors || undefined)
-        nextAncestors.add(path.dirname(linkSource))
-        nextAncestors.add(resolvedTarget)
-        deferredDirs.push({ src: resolvedTarget, dst: linkDestination, ancestors: nextAncestors })
-        wakeProducer()
-        return
-      }
-      await fs.symlink(resolvedTarget, linkDestination, 'junction')
-      return
-    }
-    // Dangling link: only treat paths with a trailing separator as directory links/junctions
-    // so dangling file symlinks are never miscreated as directory junctions.
-    if (/[\\\\/]$/.test(linkTarget)) {
-      if (path.isAbsolute(linkTarget)) {
-        await fs.symlink(linkTarget, linkDestination, 'junction')
-        return
-      }
-      if (!dirSymlinksUnsupported) {
-        try {
-          await fs.symlink(linkTarget, linkDestination, 'dir')
-          return
-        } catch (error) {
-          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
-          else throw error
-        }
-      }
-      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
-      if (!isInside(rootSource, resolvedTarget)) {
-        await fs.symlink(resolvedTarget, linkDestination, 'junction')
-        return
-      }
-      const error = new Error('EPERM: operation not permitted, symlink')
-      error.code = 'EPERM'
-      throw error
-    }
-    await fs.symlink(linkTarget, linkDestination, 'file')
-  }
-  const metadata = await fs.lstat(rootSource)
-  if (metadata.isSymbolicLink()) {
-    await fs.mkdir(path.dirname(destination), { recursive: true })
-    await copyLink(rootSource, destination, null)
-    return
-  }
-  if (!metadata.isDirectory()) {
-    await fs.mkdir(path.dirname(destination), { recursive: true })
-    await fs.copyFile(rootSource, destination)
-    return
-  }
+  const isUncPath = targetPath =>
+    /^(?:\\\\\\\\\\?\\\\UNC[\\\\/]|(?:\\\\\\\\|\\/\\/)(?!\\?[\\\\/]))/i.test(targetPath)
   const queue = new Array(MAX_QUEUE)
   let queueHead = 0
   let queueSize = 0
   const idleWorkers = []
   let spaceWaiter = null
-  let activeWorkers = 0
   let producerDone = false
   let firstError = null
   const wakeSpace = () => {
@@ -146,23 +53,134 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, f
       queueHead = (queueHead + 1) % MAX_QUEUE
       queueSize--
     }
-    deferredDirs.length = 0
     wakeSpace()
-    wakeProducer()
     while (idleWorkers.length > 0) idleWorkers.pop()()
   }
-  const enqueue = async task => {
+  const enqueueFileCopy = async (fileSource, fileDestination) => {
     while (queueSize >= MAX_QUEUE && firstError === null) {
       await new Promise(resolve => {
         spaceWaiter = resolve
       })
     }
     if (firstError !== null) return
-    queue[(queueHead + queueSize) % MAX_QUEUE] = task
+    queue[(queueHead + queueSize) % MAX_QUEUE] = { src: fileSource, dst: fileDestination }
     queueSize++
     if (idleWorkers.length > 0) idleWorkers.pop()()
   }
-  const walkDirectory = async (dirSource, dirDestination, ancestors) => {
+  const createUnprivilegedError = message => {
+    const error = new Error(message)
+    error.code = 'EPERM'
+    return error
+  }
+  const copyLink = async (linkSource, linkDestination) => {
+    const [readlinkResult, statResult] = await Promise.allSettled([
+      fs.readlink(linkSource),
+      fs.stat(linkSource),
+    ])
+    if (readlinkResult.status === 'rejected') throw readlinkResult.reason
+    const linkTarget = readlinkResult.value
+    const target = statResult.status === 'fulfilled' ? statResult.value : null
+    if (target && !target.isDirectory()) {
+      if (fileSymlinksUnsupported) {
+        await enqueueFileCopy(linkSource, linkDestination)
+        return
+      }
+      try {
+        await fs.symlink(linkTarget, linkDestination, 'file')
+      } catch (error) {
+        if (error && error.code === 'EPERM') {
+          fileSymlinksUnsupported = true
+          await enqueueFileCopy(linkSource, linkDestination)
+        } else {
+          throw error
+        }
+      }
+      return
+    }
+    if (target && target.isDirectory()) {
+      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
+      // Windows NTFS junctions cannot target UNC network shares; preserve symlink semantics.
+      if (isUncPath(linkTarget) || isUncPath(resolvedTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'dir')
+        return
+      }
+      if (path.isAbsolute(linkTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'junction')
+        return
+      }
+      if (!dirSymlinksUnsupported) {
+        try {
+          await fs.symlink(linkTarget, linkDestination, 'dir')
+          return
+        } catch (error) {
+          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
+          else throw error
+        }
+      }
+      if (isInside(rootSource, resolvedTarget)) {
+        if (isInside(resolvedTarget, linkSource) || activeMaterializeChain.has(resolvedTarget)) {
+          throw new Error('Cannot materialize cyclic relative directory symlink')
+        }
+        if (materializedTargets.has(resolvedTarget)) {
+          throw createUnprivilegedError(
+            'Cannot duplicate an already-materialized internal directory symlink without symlink privileges'
+          )
+        }
+        const parentDir = path.dirname(linkSource)
+        const addedParent = !activeMaterializeChain.has(parentDir)
+        if (addedParent) activeMaterializeChain.add(parentDir)
+        try {
+          await walkDirectory(resolvedTarget, linkDestination, true)
+        } finally {
+          if (addedParent) activeMaterializeChain.delete(parentDir)
+        }
+        return
+      }
+      await fs.symlink(resolvedTarget, linkDestination, 'junction')
+      return
+    }
+    // Dangling link: inspect actual OS reparse point type instead of guessing from linkTarget text.
+    const linkKind = inspectLinkType ? await inspectLinkType(linkSource) : 'file'
+    if (linkKind === 'junction') {
+      if (isUncPath(linkTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'dir')
+        return
+      }
+      await fs.symlink(linkTarget, linkDestination, 'junction')
+      return
+    }
+    if (linkKind === 'dir') {
+      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
+      if (isUncPath(linkTarget) || isUncPath(resolvedTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'dir')
+        return
+      }
+      if (!dirSymlinksUnsupported) {
+        try {
+          await fs.symlink(linkTarget, linkDestination, 'dir')
+          return
+        } catch (error) {
+          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
+          else throw error
+        }
+      }
+      if (!isInside(rootSource, resolvedTarget)) {
+        await fs.symlink(resolvedTarget, linkDestination, 'junction')
+        return
+      }
+      throw createUnprivilegedError('EPERM: operation not permitted, symlink')
+    }
+    await fs.symlink(linkTarget, linkDestination, 'file')
+  }
+  const walkDirectory = async (dirSource, dirDestination, materializing) => {
+    if (materializing) {
+      if (materializedTargets.has(dirSource)) {
+        throw createUnprivilegedError(
+          'Cannot duplicate an already-materialized internal directory subtree without symlink privileges'
+        )
+      }
+      materializedTargets.add(dirSource)
+    }
     const [dirResult, mkdirResult] = await Promise.allSettled([
       fs.opendir(dirSource, { bufferSize: 128 }),
       fs.mkdir(dirDestination, { recursive: true }),
@@ -176,30 +194,45 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, f
         if (!entry || firstError !== null) break
         const childSrc = path.join(dirSource, entry.name)
         const childDst = path.join(dirDestination, entry.name)
-        if (entry.isDirectory()) {
-          await walkDirectory(childSrc, childDst, ancestors)
+        if (entry.isSymbolicLink()) {
+          await copyLink(childSrc, childDst)
           continue
         }
-        const kind = entry.isSymbolicLink() ? 'link' : entry.isFile() ? 'file' : 'unknown'
-        await enqueue({ kind, src: childSrc, dst: childDst, ancestors })
+        if (entry.isDirectory()) {
+          await walkDirectory(childSrc, childDst, materializing)
+          continue
+        }
+        if (entry.isFile()) {
+          await enqueueFileCopy(childSrc, childDst)
+          continue
+        }
+        const entryStat = await fs.lstat(childSrc)
+        if (firstError !== null) break
+        if (entryStat.isSymbolicLink()) {
+          await copyLink(childSrc, childDst)
+        } else if (entryStat.isDirectory()) {
+          await walkDirectory(childSrc, childDst, materializing)
+        } else {
+          await enqueueFileCopy(childSrc, childDst)
+        }
       }
     } finally {
       if (dir) await dir.close().catch(() => {})
     }
   }
+  const metadata = await fs.lstat(rootSource)
+  if (!metadata.isDirectory() && !metadata.isSymbolicLink()) {
+    await fs.mkdir(path.dirname(destination), { recursive: true })
+    await fs.copyFile(rootSource, destination)
+    return
+  }
   const producer = async () => {
     try {
-      await walkDirectory(rootSource, destination, null)
-      while (firstError === null) {
-        if (deferredDirs.length > 0) {
-          const nextDir = deferredDirs.pop()
-          await walkDirectory(nextDir.src, nextDir.dst, nextDir.ancestors)
-          continue
-        }
-        if (queueSize === 0 && activeWorkers === 0) break
-        await new Promise(resolve => {
-          producerWaiter = resolve
-        })
+      if (metadata.isSymbolicLink()) {
+        await fs.mkdir(path.dirname(destination), { recursive: true })
+        await copyLink(rootSource, destination)
+      } else {
+        await walkDirectory(rootSource, destination, false)
       }
     } catch (error) {
       fail(error)
@@ -221,29 +254,10 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, f
       queueHead = (queueHead + 1) % MAX_QUEUE
       queueSize--
       wakeSpace()
-      activeWorkers++
       try {
-        if (task.kind === 'link') {
-          await copyLink(task.src, task.dst, task.ancestors)
-        } else if (task.kind === 'file') {
-          await fs.copyFile(task.src, task.dst)
-        } else {
-          const entryStat = await fs.lstat(task.src)
-          if (firstError === null) {
-            if (entryStat.isSymbolicLink()) await copyLink(task.src, task.dst, task.ancestors)
-            else if (entryStat.isDirectory()) {
-              deferredDirs.push({ src: task.src, dst: task.dst, ancestors: task.ancestors })
-              wakeProducer()
-            } else {
-              await fs.copyFile(task.src, task.dst)
-            }
-          }
-        }
+        await fs.copyFile(task.src, task.dst)
       } catch (error) {
         fail(error)
-      } finally {
-        activeWorkers--
-        if (deferredDirs.length > 0 || (queueSize === 0 && activeWorkers === 0)) wakeProducer()
       }
     }
   }
@@ -251,11 +265,60 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, f
   if (firstError !== null) throw firstError
 }`
 
+const WINDOWS_INSPECT_LINK_TYPE = `function createWindowsLinkTypeInspector() {
+  const path = require('node:path')
+  const execFile = require('node:util').promisify(require('node:child_process').execFile)
+  const dirCache = new Map()
+  return async linkPath => {
+    const dir = path.dirname(linkPath)
+    const leaf = path.basename(linkPath).toLowerCase()
+    let entries = dirCache.get(dir)
+    if (!entries) {
+      const systemRoot = process.env.SystemRoot
+      if (!systemRoot || !path.isAbsolute(systemRoot)) {
+        throw new Error('Windows SystemRoot is unavailable for link inspection')
+      }
+      const powershell = path.join(
+        systemRoot,
+        'System32',
+        'WindowsPowerShell',
+        'v1.0',
+        'powershell.exe'
+      )
+      const command =
+        "Get-ChildItem -LiteralPath $env:WEWORK_LINK_DIR -Attributes ReparsePoint -Force -ErrorAction SilentlyContinue | ForEach-Object { $k = if ($_.LinkType -eq 'Junction') { 'junction' } elseif (($_.Attributes -band [System.IO.FileAttributes]::Directory) -ne 0) { 'dir' } else { 'file' }; $k + ':' + $_.Name }"
+      const { stdout } = await execFile(
+        powershell,
+        ['-NoProfile', '-NonInteractive', '-Command', command],
+        {
+          env: { ...process.env, WEWORK_LINK_DIR: dir },
+          timeout: 30_000,
+          maxBuffer: 1024 * 1024,
+          windowsHide: true,
+        }
+      )
+      entries = new Map()
+      for (const line of stdout.split(/\\r?\\n/)) {
+        const colon = line.indexOf(':')
+        if (colon <= 0) continue
+        const kind = line.slice(0, colon)
+        const name = line.slice(colon + 1).toLowerCase()
+        if (kind === 'junction' || kind === 'dir' || kind === 'file') entries.set(name, kind)
+      }
+      dirCache.set(dir, entries)
+    }
+    const cached = entries.get(leaf)
+    if (cached) return cached
+    throw new Error('Unable to determine Windows link type for ' + linkPath)
+  }
+}`
+
 // Electron's patched fs sees app.asar as a virtual directory. Do not disable ASAR
 // in the running host: concurrent imports and renderer requests must keep working.
 // The isolated child operates on physical archives without loading release code.
 const SCRIPT = `
 ${WINDOWS_COPY_TREE}
+${WINDOWS_INSPECT_LINK_TYPE}
 (async () => {
   const [operation, source, destination, tarModule] = process.argv.slice(1)
   const tar = operation === 'extract' && process.platform !== 'win32' ? require(tarModule) : null
@@ -271,7 +334,13 @@ ${WINDOWS_COPY_TREE}
     )
   }
   else if (operation === 'copy' && process.platform === 'win32') {
-    await copyWindowsTree(source, destination, fs, require('node:path'))
+    await copyWindowsTree(
+      source,
+      destination,
+      fs,
+      require('node:path'),
+      createWindowsLinkTypeInspector()
+    )
   }
   else if (operation === 'copy') await fs.cp(source, destination, {
     recursive:true,
@@ -293,6 +362,8 @@ ${WINDOWS_COPY_TREE}
 })().catch(error => { console.error(error); process.exitCode = 1 })
 `
 
+type WindowsLinkKind = 'junction' | 'dir' | 'file'
+type WindowsLinkInspector = (linkPath: string) => Promise<WindowsLinkKind>
 type WindowsCopyFs = Pick<
   typeof fsPromises,
   'copyFile' | 'lstat' | 'mkdir' | 'opendir' | 'readlink' | 'stat' | 'symlink'
@@ -305,7 +376,8 @@ type WindowsCopyTree = (
   source: string,
   destination: string,
   fs: WindowsCopyFs,
-  path: WindowsCopyPath
+  path: WindowsCopyPath,
+  inspectLinkType?: WindowsLinkInspector
 ) => Promise<void>
 
 let compiledWindowsCopyTree: WindowsCopyTree | null = null
@@ -314,10 +386,11 @@ export const copyWindowsReleaseTree = (
   source: string,
   destination: string,
   fs: WindowsCopyFs = fsPromises,
-  path: WindowsCopyPath = pathModule
+  path: WindowsCopyPath = pathModule,
+  inspectLinkType?: WindowsLinkInspector
 ): Promise<void> => {
   compiledWindowsCopyTree ??= runInThisContext(`(${WINDOWS_COPY_TREE})`) as WindowsCopyTree
-  return compiledWindowsCopyTree(source, destination, fs, path)
+  return compiledWindowsCopyTree(source, destination, fs, path, inspectLinkType)
 }
 
 async function physicalOperation(
