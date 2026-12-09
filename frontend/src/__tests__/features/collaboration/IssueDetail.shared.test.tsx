@@ -1354,6 +1354,55 @@ describe('shared IssueDetail', () => {
     }
   })
 
+  it.each(['participants', 'assignee'] as const)(
+    'prioritizes project members and matches roster-only email in the %s search',
+    async picker => {
+      const outsider = { id: 7, user_name: '王五', email: 'directory-outsider@example.com' }
+      const searchUsers = jest.fn().mockResolvedValue([
+        outsider,
+        {
+          id: member.user_id,
+          user_name: member.user_name,
+          email: 'directory-member@example.com',
+        },
+      ])
+      const rosterMember = { ...member, email: 'roster-only@example.com' }
+      const api = createApi({
+        members: { list: jest.fn().mockResolvedValue([rosterMember]), searchUsers },
+      })
+      renderDetail(api, { members: [rosterMember] })
+      const participants = picker === 'participants'
+      if (participants) await openIssueProperties()
+      await userEvent.click(
+        screen.getByTestId(
+          participants ? 'cloud-todo-add-collaborator' : 'cloud-todo-detail-assignee'
+        )
+      )
+      const input = screen.getByTestId(
+        participants ? 'cloud-todo-collaborator-select' : 'cloud-todo-detail-assignee-search'
+      )
+      await userEvent.type(input, 'directory')
+
+      const prefix = participants
+        ? 'cloud-todo-collaborator-option-'
+        : 'cloud-todo-detail-assignee-option-user:'
+      const outsideOption = await screen.findByTestId(prefix + outsider.id)
+      const memberOption = screen.getByTestId(prefix + member.user_id)
+      expect(outsideOption).toHaveTextContent('非项目成员')
+      expect(memberOption.compareDocumentPosition(outsideOption)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+      expect(searchUsers).toHaveBeenCalledWith('directory')
+
+      searchUsers.mockResolvedValue([])
+      await userEvent.clear(input)
+      await userEvent.type(input, 'ROSTER-ONLY')
+      await waitFor(() => expect(searchUsers).toHaveBeenCalledWith('ROSTER-ONLY'))
+      expect(screen.getByTestId(prefix + member.user_id)).toBeVisible()
+      expect(screen.queryByTestId(prefix + outsider.id)).not.toBeInTheDocument()
+    }
+  )
+
   it.each(['add', 'remove'] as const)(
     'ignores a collaborator %s completion after switching Issues',
     async operation => {
