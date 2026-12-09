@@ -11,7 +11,11 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
-import { CLOUD_DEVICE_ID, CLOUD_PUBLIC_MODEL_NAME } from '../modules/shared.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  CLOUD_PUBLIC_MODEL_NAME,
+  WORKBENCH_READY_TIMEOUT_MS,
+} from '../modules/shared.mjs'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
 import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
@@ -573,7 +577,9 @@ export async function createDesktopScenario(
       assert.ok(cloudEnvironment, 'Claude runtime E2E did not receive its cloud environment')
       const runtimeTimeoutMs = 60_000
 
-      await control.command('ensureLocalModelCatalogReady', 'body', { timeoutMs: uiTimeoutMs })
+      await control.command('ensureLocalModelCatalogReady', 'body', {
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureClaude(control, localClaudeAlias, claudeVersion, uiTimeoutMs)
       await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs)
