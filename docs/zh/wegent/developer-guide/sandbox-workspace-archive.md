@@ -12,7 +12,7 @@ sidebar_position: 19
 
 - Sandbox 空闲超过清理阈值后，Executor Manager 在删除前请求 Backend 归档。
 - 用户后续继续同一个 Task 的沙箱对话时，Executor Manager 新建 Sandbox，并请求 Backend 恢复归档。
-- 如果归档或恢复失败，Sandbox 删除和创建不会被阻断；失败只记录日志。
+- 自动清理中的归档失败会在宽限期内重试，超过宽限期后可继续清理。已有待恢复标记的 Sandbox 若重试恢复失败，创建会返回 `failed`，并清除运行时 URL。
 
 普通 executor Pod 仍使用 code task 恢复链路。调用不传 `runtime_type` 时默认按 executor 行为处理。
 
@@ -78,9 +78,9 @@ Sandbox 清理和恢复采用 best-effort 策略：
 - 删除前归档失败：记录 warning，继续删除 Sandbox，避免空闲资源堆积。
 - 首次激活且没有待恢复标记时，如果仅归档恢复失败，服务会记录 warning，Sandbox 仍可用于后续对话。
 - Skill 同步和归档恢复同时失败时，创建结果为 `failed`，并留下待恢复标记。只要恢复仍失败，后续创建就会继续返回失败，即使 Skill 同步已成功。清理会保留原归档。
-- 清理会删除运行时和执行记录。待恢复标记的保留时间取 Sandbox 常规会话有效期和 `WORKSPACE_ARCHIVE_RETENTION_DAYS`（默认 30 天）中的较大值。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。
+- 清理会删除运行时和执行记录。保存待恢复标记时，TTL 至少为 Sandbox 常规会话有效期和 `WORKSPACE_ARCHIVE_RETENTION_DAYS`（默认 30 天）中的较大值。再次保存待恢复状态会重新计算 TTL。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。
 - 没有 `task_id` 的 Sandbox：跳过归档和恢复。
-- 归档已过期或确认对象不存在：Backend 返回跳过恢复的回执。对象存储请求失败时，后续创建仍可重试恢复。
+- 归档已过期或确认对象不存在：Backend 返回跳过恢复的回执。对象存储请求失败且已有待恢复标记时，后续创建会重试恢复。
 
 ## 管理清理接口
 

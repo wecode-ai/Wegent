@@ -207,15 +207,8 @@ class SandboxManager(metaclass=SingletonMeta):
             sandbox_metadata["task_id"] = task_id
             task_key = str(task_id)
             task_lock = self._create_locks.setdefault(task_key, asyncio.Lock())
-            while True:
-                if task_key in self._restoring_tasks:
-                    return None, self._restore_in_progress_error(task_key)
-                try:
-                    async with asyncio.timeout(1):
-                        await task_lock.acquire()
-                except TimeoutError:
-                    continue
-                break
+            if not await self._acquire_local_activation(task_key, task_lock):
+                return None, self._restore_in_progress_error(task_key)
             try:
                 lease, lock_error = await self._acquire_task_lifecycle_lease(
                     task_key, activation=True
@@ -267,6 +260,28 @@ class SandboxManager(metaclass=SingletonMeta):
             bot_config=bot_config,
             metadata=sandbox_metadata,
         )
+
+    async def _acquire_local_activation(
+        self, task_key: str, task_lock: asyncio.Lock
+    ) -> bool:
+        """Wait in order unless an earlier activation is restoring the workspace."""
+        if task_key in self._restoring_tasks:
+            return False
+
+        waiter = asyncio.create_task(task_lock.acquire())
+        acquired = False
+        try:
+            while not waiter.done():
+                if task_key in self._restoring_tasks:
+                    return False
+                await asyncio.wait((waiter,), timeout=1)
+            acquired = waiter.result()
+            return acquired
+        finally:
+            if not acquired and not waiter.cancel() and not waiter.cancelled():
+                # Cancellation can arrive after the waiter acquired the lock.
+                if waiter.result():
+                    task_lock.release()
 
     async def _sandbox_restore_in_progress(self, task_key: str) -> Sandbox | None:
         sandbox = await self._repository.load_sandbox_async(task_key)

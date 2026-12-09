@@ -990,6 +990,42 @@ class TestSandboxManager:
             await asyncio.wait_for(first, timeout=2)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancel_after_acquire", [False, True])
+    async def test_cancelled_activation_leaves_local_lock_available(
+        self, sandbox_manager_with_mock_redis, cancel_after_acquire
+    ):
+        entered = asyncio.Event()
+
+        class ActivationLock(asyncio.Lock):
+            async def acquire(self) -> bool:
+                entered.set()
+                acquired = await super().acquire()
+                if cancel_after_acquire:
+                    activation.cancel()
+                return acquired
+
+        lock = ActivationLock()
+        if not cancel_after_acquire:
+            await asyncio.Lock.acquire(lock)
+
+        manager = sandbox_manager_with_mock_redis
+        activation = asyncio.create_task(
+            manager._acquire_local_activation("12345", lock)
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        if not cancel_after_acquire:
+            activation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(activation, timeout=2)
+
+        if not cancel_after_acquire:
+            assert lock.locked()
+            lock.release()
+        assert not lock.locked()
+        assert await asyncio.wait_for(asyncio.Lock.acquire(lock), timeout=2)
+        lock.release()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("receipt", "accepted"),
         [

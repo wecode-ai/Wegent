@@ -12,7 +12,7 @@ This feature covers Sandbox runtime lifecycle recovery:
 
 - When a Sandbox is idle past the cleanup threshold, Executor Manager asks Backend to archive it before deletion.
 - When the user continues the same Task later, Executor Manager creates a new Sandbox and asks Backend to restore the archive.
-- Archive or restore failures do not block Sandbox deletion or creation; they are logged as warnings.
+- Automatic cleanup retries archive failures during the grace period and can remove the runtime afterward. If a Sandbox already has a pending restore marker and the restore retry fails, creation returns `failed` and clears the runtime URL.
 
 Regular executor Pods continue to use the code task recovery flow. Calls that omit `runtime_type` use the default executor behavior.
 
@@ -78,9 +78,9 @@ Sandbox archive and restore are best effort:
 - Archive fails before deletion: log a warning and continue deleting the Sandbox to avoid idle resource buildup.
 - On a fresh activation with no pending restore, an archive-only failure is logged and the Sandbox remains available.
 - If skill synchronization and archive restoration both fail, creation records a pending restore and returns `failed`. A subsequent create attempt stays failed if restoration still fails, even when skill synchronization succeeds. Cleanup preserves the prior archive.
-- Cleanup removes the runtime and executions. It retains the pending restore marker for the greater of the normal sandbox session lifetime and `WORKSPACE_ARCHIVE_RETENTION_DAYS` (30 days by default). When changing archive retention, set the same value in Backend and Executor Manager.
+- Cleanup removes the runtime and executions. A saved pending restore marker has a TTL of at least the greater of the normal sandbox session lifetime and `WORKSPACE_ARCHIVE_RETENTION_DAYS` (30 days by default). Saving a pending state again resets the TTL. When changing archive retention, set the same value in Backend and Executor Manager.
 - Sandbox has no `task_id`: skip archive and restore.
-- The archive has expired or storage confirms the object is missing: Backend acknowledges the skipped restore. Storage request failures remain retryable.
+- The archive has expired or storage confirms the object is missing: Backend acknowledges the skipped restore. After a storage request fails, a later create retries restoration when the pending restore marker exists.
 
 ## Admin Cleanup API
 
