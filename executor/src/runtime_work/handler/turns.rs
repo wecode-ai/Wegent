@@ -5372,16 +5372,11 @@ mod tests {
         write_runtime_turn_queue(&path, &VecDeque::from([scheduled_turn("waiting")])).unwrap();
 
         let mut db = Connection::open(&path).unwrap();
-        db.execute_batch(
-            "PRAGMA cache_size=2;
-             CREATE TABLE spill_fixture(data BLOB);
-             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20)
-             INSERT INTO spill_fixture SELECT zeroblob(8192) FROM n;",
-        )
-        .unwrap();
-        let tx = db.transaction().unwrap();
-        tx.execute_batch("DELETE FROM records; UPDATE spill_fixture SET data=randomblob(8192);")
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")
             .unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute("DELETE FROM records", []).unwrap();
+        tx.cache_flush().unwrap();
 
         // Copy the interrupted state without carrying over the writer's locks.
         let journal_name = format!("{}-journal", turn_queue_store::FILE_NAME);
