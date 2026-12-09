@@ -10,6 +10,7 @@ import {
   selectTool,
 } from './response-protocol.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { CLOUD_PUBLIC_MODEL_NAME } from './shared.mjs'
 import { shellCommandPollResponse } from './shell-command-response.mjs'
 import { waitForValue } from './wait.mjs'
 
@@ -191,9 +192,16 @@ export function standInTaskFollowup({
         selectedModel,
         'The cross-device model catalog must expose the cloud Executor default Codex model'
       )
+      assert.equal(
+        modelCatalog.cloud_models_error,
+        undefined,
+        `The cross-device cloud model catalog failed: ${JSON.stringify(modelCatalog.cloud_models_error)}`
+      )
       assert.ok(
-        Array.isArray(modelCatalog.cloud_models),
-        'The cross-device model catalog must include the account cloud model list'
+        modelCatalog.cloud_models?.some(
+          model => model.source === 'cloud' && model.model_id === CLOUD_PUBLIC_MODEL_NAME
+        ),
+        'The cross-device model catalog must include the seeded account cloud model'
       )
       discoveredModelId = selectedModel.model_id
       if (!requestContainsToolOutput(body, projectCatalogCall)) {
