@@ -237,7 +237,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     "write_install_lock_metadata",
     "read_install_lock_pid",
     "release_owned_lock_dir",
-    "try_reclaim_stale_install_lock",
+    "try_acquire_kernel_install_flock",
+    "clear_stale_install_lock_dir",
     "acquire_install_lock",
     "release_install_lock",
     "restore_install_entry",
@@ -812,6 +813,10 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
           fi
           release_owned_lock_dir "$INSTALL_DIR/.install.lock" "\${INSTALL_LOCK_OWNER:-}"
           INSTALL_LOCK_OWNER=""
+          if [[ "\${INSTALL_LOCK_FD_OPEN:-false}" == true ]]; then
+            exec 9>&-
+            INSTALL_LOCK_FD_OPEN=false
+          fi
         }
         tar() {
           printf '%s_enter\\n' "$TEST_LABEL" >> "$EVENTS_LOG"
@@ -914,6 +919,10 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
           fi
           release_owned_lock_dir "$INSTALL_DIR/.install.lock" "\${INSTALL_LOCK_OWNER:-}"
           INSTALL_LOCK_OWNER=""
+          if [[ "\${INSTALL_LOCK_FD_OPEN:-false}" == true ]]; then
+            exec 9>&-
+            INSTALL_LOCK_FD_OPEN=false
+          fi
         }
         true &
         dead_pid=$!
@@ -1239,26 +1248,168 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       assert.equal(existsSync(join(initDir, ".install.lock.reclaim")), false, label);
     }
 
-    // Metadata write failures must fail fast (zero retries/sleeps) and clean up lock directories
-    // across fresh acquire, reclaim-lock initialization, and post-reclaim lock initialization.
-    for (const [label, setupCmd, failTarget, expectedErr] of [
+    // Deterministic "dual stale locks + dual reclaimers" interleaving test:
+    // Both .install.lock and .install.lock.reclaim are stale (tested with both dead PIDs and
+    // missing/corrupt PIDs). Winner pauses mid-reclaim right after clearing .install.lock.reclaim
+    // AND again inside the critical section while the loser actively polls; atomic kernel flock
+    // must prevent the loser from stealing the reclaim or removing the winner's new live lock.
+    for (const [label, setupCmd] of [
+      [
+        "dual-stale-dead-pids",
+        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock.reclaim/pid"',
+      ],
+      [
+        "dual-stale-missing-pids",
+        'mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"; printf "corrupt\\n" > "$INSTALL_DIR/.install.lock.reclaim/pid"',
+      ],
+    ]) {
+      const dualDir = join(workDir, `dual-reclaim-${label}`);
+      const dualSync = join(workDir, `dual-reclaim-sync-${label}`);
+      mkdirSync(dualDir, { recursive: true });
+      mkdirSync(dualSync, { recursive: true });
+      const dualResult = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          SYNC_DIR="$TEST_SYNC_DIR"
+          EVENTS_LOG="$SYNC_DIR/events.log"
+          CONTENDER_SLEEPS="$SYNC_DIR/contender.sleeps"
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { :; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          sleep() {
+            if [[ "$1" == "0.2" ]]; then
+              printf 'poll\\n' >> "$CONTENDER_SLEEPS"
+              command sleep 0.02 9>&-
+              return 0
+            fi
+            command sleep 0.01 9>&-
+          }
+          mv() {
+            command mv "$@"
+            if [[ "$1" == "$INSTALL_DIR/.install.lock.reclaim" && "$2" == "$INSTALL_DIR/.install.lock.reclaim.stale."* ]]; then
+              if mkdir "$SYNC_DIR/mid_reclaim_claimed" 2>/dev/null; then
+                : > "$SYNC_DIR/mid_reclaim_holding"
+                while [[ ! -f "$SYNC_DIR/release_mid_reclaim" ]]; do
+                  command sleep 0.02 9>&-
+                done
+              fi
+            fi
+          }
+          ${installFunctions}
+          release_install_lock() {
+            if [[ -n "\${INSTALL_LOCK_OWNER:-}" ]]; then
+              printf 'exit\\n' >> "$EVENTS_LOG"
+            fi
+            release_owned_lock_dir "$INSTALL_DIR/.install.lock" "\${INSTALL_LOCK_OWNER:-}"
+            INSTALL_LOCK_OWNER=""
+            if [[ "\${INSTALL_LOCK_FD_OPEN:-false}" == true ]]; then
+              exec 9>&-
+              INSTALL_LOCK_FD_OPEN=false
+            fi
+          }
+          tar() {
+            printf 'enter\\n' >> "$EVENTS_LOG"
+            if mkdir "$SYNC_DIR/critical_claimed" 2>/dev/null; then
+              printf '%s\\n' "$INSTALL_OWNER_PID" > "$SYNC_DIR/winner_pid"
+              : > "$SYNC_DIR/critical_holding"
+              while [[ ! -f "$SYNC_DIR/release_critical" ]]; do
+                command sleep 0.02 9>&-
+              done
+            fi
+            command tar "$@"
+          }
+          ${setupCmd}
+          (install_runtime_archive "$TEST_ARCHIVE_A") &
+          pid_1=$!
+          (install_runtime_archive "$TEST_ARCHIVE_B") &
+          pid_2=$!
+
+          while [[ ! -f "$SYNC_DIR/mid_reclaim_holding" ]]; do
+            command sleep 0.02
+          done
+          polls_before="$(wc -l < "$CONTENDER_SLEEPS" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+          while [[ "$(wc -l < "$CONTENDER_SLEEPS" 2>/dev/null | tr -d '[:space:]' || echo 0)" -lt $((polls_before + 5)) ]]; do
+            command sleep 0.02
+          done
+          if [[ -s "$EVENTS_LOG" ]]; then
+            echo "${label}: loser entered critical section while winner was paused mid-reclaim" >&2
+            : > "$SYNC_DIR/release_mid_reclaim"
+            : > "$SYNC_DIR/release_critical"
+            wait "$pid_1" "$pid_2" || true
+            exit 1
+          fi
+
+          : > "$SYNC_DIR/release_mid_reclaim"
+          while [[ ! -f "$SYNC_DIR/critical_holding" ]]; do
+            command sleep 0.02
+          done
+          polls_mid="$(wc -l < "$CONTENDER_SLEEPS" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+          while [[ "$(wc -l < "$CONTENDER_SLEEPS" 2>/dev/null | tr -d '[:space:]' || echo 0)" -lt $((polls_mid + 5)) ]]; do
+            command sleep 0.02
+          done
+          winner_pid="$(tr -d '[:space:]' < "$SYNC_DIR/winner_pid")"
+          recorded_pid="$(tr -d '[:space:]' < "$INSTALL_DIR/.install.lock/pid" 2>/dev/null || true)"
+          enter_count="$(grep -c '^enter$' "$EVENTS_LOG" || true)"
+          if [[ "$recorded_pid" != "$winner_pid" ]] || ! kill -0 "$winner_pid" 2>/dev/null || [[ "$enter_count" -ne 1 ]]; then
+            echo "${label}: loser disturbed winner live lock (winner=$winner_pid recorded=$recorded_pid enters=$enter_count)" >&2
+            : > "$SYNC_DIR/release_critical"
+            wait "$pid_1" "$pid_2" || true
+            exit 1
+          fi
+
+          : > "$SYNC_DIR/release_critical"
+          wait "$pid_1"
+          wait "$pid_2"
+        `,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 15000,
+          env: {
+            ...process.env,
+            TEST_INSTALL_DIR: dualDir,
+            TEST_SYNC_DIR: dualSync,
+            TEST_ARCHIVE_A: archivePath,
+            TEST_ARCHIVE_B: rollbackArchive,
+          },
+        },
+      );
+      assert.equal(dualResult.status, 0, `${label}: ${dualResult.stderr}`);
+      assert.deepEqual(
+        readFileSync(join(dualSync, "events.log"), "utf8").trim().split("\n"),
+        ["enter", "exit", "enter", "exit"],
+        label,
+      );
+      assert.equal(existsSync(join(dualDir, ".install.lock")), false, label);
+      assert.equal(existsSync(join(dualDir, ".install.lock.reclaim")), false, label);
+    }
+
+    // Metadata write failures and atomic lock primitive failures must fail fast (zero retries/sleeps)
+    // and clean up both lock directory and kernel FD so subsequent installs succeed immediately.
+    for (const [label, setupCmd, overrideCmd, expectedErr] of [
       [
         "fresh-lock-metadata",
         ":",
-        "$INSTALL_DIR/.install.lock/pid",
+        'mv() { if [[ "$1" == "-f" && "$3" == "$INSTALL_DIR/.install.lock/pid" ]]; then return 1; fi; command mv "$@"; }',
         /Failed to record installation lock owner/,
-      ],
-      [
-        "reclaim-lock-metadata",
-        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"',
-        "$INSTALL_DIR/.install.lock.reclaim/pid",
-        /Failed to record installation reclaim lock owner/,
       ],
       [
         "reclaimed-lock-metadata",
-        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"',
-        "$INSTALL_DIR/.install.lock/pid",
+        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock.reclaim/pid"',
+        'mv() { if [[ "$1" == "-f" && "$3" == "$INSTALL_DIR/.install.lock/pid" ]]; then return 1; fi; command mv "$@"; }',
         /Failed to record installation lock owner/,
+      ],
+      [
+        "atomic-flock-unavailable",
+        ":",
+        "try_acquire_kernel_install_flock() { return 2; }",
+        /Failed to acquire atomic installation lock/,
       ],
     ]) {
       const metaDir = join(workDir, `meta-${label}`);
@@ -1281,13 +1432,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
             printf '%s\\n' "$1" >> "$TEST_SLEEP_LOG"
             command sleep 0.01
           }
-          mv() {
-            if [[ "$1" == "-f" && "$3" == "${failTarget}" ]]; then
-              return 1
-            fi
-            command mv "$@"
-          }
           ${installFunctions}
+          ${overrideCmd}
           ${setupCmd}
           acquire_install_lock
         `,
@@ -1304,11 +1450,9 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       );
       assert.notEqual(metaResult.status, 0, label);
       assert.match(metaResult.stderr, expectedErr, label);
-      assert.equal(existsSync(metaSleepLog), false, `${label}: metadata write failure must not retry`);
+      assert.equal(existsSync(metaSleepLog), false, `${label}: fatal lock error must not retry`);
+      assert.equal(existsSync(join(metaDir, ".install.lock")), false, label);
       assert.equal(existsSync(join(metaDir, ".install.lock.reclaim")), false, label);
-      if (label !== "reclaim-lock-metadata") {
-        assert.equal(existsSync(join(metaDir, ".install.lock")), false, label);
-      }
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
