@@ -3,7 +3,54 @@
 
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexConfigAccess {
+    Read,
+    Write,
+    None,
+}
+
+#[allow(dead_code)]
+pub(super) enum CodexConfigMutationGuard {
+    Read(tokio::sync::OwnedRwLockReadGuard<()>),
+    Write(tokio::sync::OwnedRwLockWriteGuard<()>),
+    None,
+}
+
+fn codex_config_access(method: &str) -> CodexConfigAccess {
+    match method {
+        "config/value/write"
+        | "config/batchWrite"
+        | "skills/config/write"
+        | "marketplace/add"
+        | "marketplace/remove"
+        | "marketplace/upgrade"
+        | "plugin/install"
+        | "plugin/uninstall" => CodexConfigAccess::Write,
+        "thread/start" | "thread/resume" | "thread/fork" | "config/read" | "model/list"
+        | "plugin/list" | "plugin/installed" | "plugin/read" => CodexConfigAccess::Read,
+        _ => CodexConfigAccess::None,
+    }
+}
+
 impl CodexAppServerClient {
+    pub(super) async fn acquire_config_mutation_guard(
+        &self,
+        method: &str,
+    ) -> CodexConfigMutationGuard {
+        match codex_config_access(method) {
+            CodexConfigAccess::None => CodexConfigMutationGuard::None,
+            CodexConfigAccess::Read => {
+                let gate = Arc::clone(&self.state.lock().await.config_mutation_gate);
+                CodexConfigMutationGuard::Read(gate.read_owned().await)
+            }
+            CodexConfigAccess::Write => {
+                let gate = Arc::clone(&self.state.lock().await.config_mutation_gate);
+                CodexConfigMutationGuard::Write(gate.write_owned().await)
+            }
+        }
+    }
+
     // Nested transcript reads must not inline the complete admission state machine.
     pub(super) fn request_with_thread_admission<'a>(
         &'a self,
@@ -15,6 +62,7 @@ impl CodexAppServerClient {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
             with_thread_resume_barrier(method, &params, timeout_seconds, || async {
+                let _config_guard = self.acquire_config_mutation_guard(method).await;
                 let (request_id, handle, response_rx) = self
                     .prepare_request_with_process(true, launch_config, method, &params)
                     .await?;
@@ -188,5 +236,43 @@ mod tests {
             assert_eq!(result, Err(error.to_owned()));
             assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn config_mutation_gate_serializes_config_writes_against_thread_start_reads() {
+        let client = CodexAppServerClient::new("config-gate-test-binary");
+        let write_guard = client
+            .acquire_config_mutation_guard("marketplace/add")
+            .await;
+
+        let read_client = client.clone();
+        let read_task = tokio::spawn(async move {
+            let _read_guard = read_client
+                .acquire_config_mutation_guard("thread/start")
+                .await;
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !read_task.is_finished(),
+            "thread/start must wait while marketplace/add is rewriting config.toml"
+        );
+
+        drop(write_guard);
+        tokio::time::timeout(Duration::from_secs(1), read_task)
+            .await
+            .expect("thread/start should proceed after config write finishes")
+            .expect("read task should not panic");
+
+        // Concurrent config readers (such as parallel thread/start and model/list) must not block each other.
+        let read_one = client.acquire_config_mutation_guard("thread/start").await;
+        let read_two = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.acquire_config_mutation_guard("model/list"),
+        )
+        .await
+        .expect("concurrent config readers must not block each other");
+        drop(read_two);
+        drop(read_one);
     }
 }

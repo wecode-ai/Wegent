@@ -1770,6 +1770,9 @@ struct CodexAppServerSharedState {
     idle_thread_generations: HashMap<String, u64>,
     next_thread_generation: u64,
     thread_lifecycle_gates: HashMap<String, Weak<Mutex<()>>>,
+    // Serialize Codex app-server RPCs that rewrite config.toml on disk against
+    // concurrent RPCs (such as thread/start) that parse config.toml from disk.
+    config_mutation_gate: Arc<tokio::sync::RwLock<()>>,
     runtime_proxy_env: BTreeMap<String, String>,
     process_environment: BTreeMap<String, String>,
 }
@@ -1839,6 +1842,7 @@ impl Default for CodexAppServerSharedState {
             idle_thread_generations: HashMap::new(),
             next_thread_generation: 1,
             thread_lifecycle_gates: HashMap::new(),
+            config_mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             runtime_proxy_env: BTreeMap::new(),
             process_environment: BTreeMap::new(),
         }
@@ -3414,6 +3418,7 @@ fn private_codex_turn_client(
             pending_process_exits: Arc::clone(&state.pending_process_exits),
             private_states: Arc::clone(&state.private_states),
             thread_activity_changed: Arc::clone(&state.thread_activity_changed),
+            config_mutation_gate: Arc::clone(&state.config_mutation_gate),
             runtime_proxy_env: runtime_proxy_env(&request.model_config),
             ..Default::default()
         }),

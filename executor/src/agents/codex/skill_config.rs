@@ -36,6 +36,9 @@ impl CodexAppServerClient {
     }
 
     pub(crate) async fn reload_user_skills(&self) -> Result<(), String> {
+        let _config_guard = self
+            .acquire_config_mutation_guard("config/batchWrite")
+            .await;
         let params = json!({"edits": [], "reloadUserConfig": true});
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, "config/batchWrite", &params)
