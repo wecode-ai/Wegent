@@ -1,6 +1,6 @@
 import * as automationModule from '../../../dsh/ui-automations/src/route'
 import { installDshUiTestContributions } from '@/test/setup.dom'
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { expect, test, vi } from 'vitest'
@@ -609,6 +609,33 @@ test('saves a background review model independently from the assistant model', a
   expect(primary?.reviewModel?.model?.model_id).toBe(model.model_id)
   expect(primary?.model).toBeUndefined()
 })
+
+test.each(['review', 'learning'] as const)(
+  'the %s picker excludes native models the Executor cannot save for background work',
+  async kind => {
+    const nativeModels = (['claude_code', 'acp', 'codex'] as const).map(runtime => ({
+      runtime,
+      provider: 'fixture',
+      model_id: `fixture-${runtime}`,
+      local_model_id: `fixture-${runtime}`,
+      label: `Fixture ${runtime}`,
+      account_label: 'Fixture',
+      is_default: false,
+    }))
+    openPrimaryProfile(undefined, undefined, undefined, false, nativeModels)
+    if (kind === 'review') fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+    fireEvent.click(screen.getByTestId(`stand-in-${kind}-model-select`))
+    if (!screen.queryByTestId(`model-option-${runnerModelKey(nativeModels[2])}`)) {
+      fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+    }
+    expect(
+      await screen.findByTestId(`model-option-${runnerModelKey(nativeModels[2])}`)
+    ).toBeVisible()
+    const menu = within(screen.getByTestId('model-selector-menu'))
+    expect(menu.queryByText('Fixture claude_code')).not.toBeInTheDocument()
+    expect(menu.queryByText('Fixture acp')).not.toBeInTheDocument()
+  }
+)
 
 test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
   const { model, save } = openPrimaryProfile()

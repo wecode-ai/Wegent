@@ -215,7 +215,8 @@ function createStandInModelCatalog(
 export function useStandInModels(
   services: WorkbenchServices | undefined,
   draft: WorkspaceStandInSettings,
-  active = true
+  active = true,
+  backgroundPurpose?: 'review' | 'learning'
 ) {
   const deviceId = draft.executionDeviceId
   const loadCodexInitially = !draft.model || draft.model.runtime === 'codex'
@@ -235,7 +236,7 @@ export function useStandInModels(
     if (active) store.refresh()
   }
   const readyCatalog = services?.standInApi && deviceId ? catalog : null
-  const preferredRuntime = draft.model?.runtime
+  const preferredRuntime = backgroundPurpose === 'review' ? 'codex' : draft.model?.runtime
   const runtimes = readyCatalog?.native.runtimes
   const cloudRuntime =
     (preferredRuntime === 'codex' || preferredRuntime === 'claude_code') &&
@@ -243,17 +244,21 @@ export function useStandInModels(
       ? preferredRuntime
       : runtimes?.has('codex')
         ? 'codex'
-        : runtimes?.has('claude_code')
+        : backgroundPurpose !== 'review' && runtimes?.has('claude_code')
           ? 'claude_code'
           : undefined
   const reportedModels = readyCatalog?.native.nativeModels
-  const nativeCatalog = useMemo(
-    () => ({
-      entries: reportedModels ? runnerModelCatalog(reportedModels, []) : [],
-      models: reportedModels ? conversationRunnerModels(reportedModels) : [],
-    }),
-    [reportedModels]
-  )
+  const nativeCatalog = useMemo(() => {
+    const entries = runnerModelCatalog(
+      reportedModels ?? [],
+      [],
+      backgroundPurpose ? 'codex' : undefined
+    )
+    const models = backgroundPurpose
+      ? entries.map(entry => entry.model)
+      : conversationRunnerModels(reportedModels ?? [])
+    return { entries, models }
+  }, [backgroundPurpose, reportedModels])
   const nativeValid = Boolean(readyCatalog?.native.valid)
   const cloudValid = Boolean(readyCatalog?.cloud.valid)
   const cloudModels = readyCatalog?.cloud.cloudModels

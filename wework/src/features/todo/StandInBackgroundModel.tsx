@@ -23,7 +23,7 @@ export function StandInBackgroundModel({
 }) {
   const { t } = useTranslation('common')
   const draft = { ...role, model: value?.model, modelOptions: value?.modelOptions }
-  const models = useStandInModels(services, draft)
+  const models = useStandInModels(services, draft, true, kind)
   const prefix = `stand-in-${kind}-model`
   const labelId = `${prefix}-label`
   const label = t(`standIn.workspace.${kind}_model`)
