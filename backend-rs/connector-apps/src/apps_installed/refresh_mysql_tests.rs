@@ -573,6 +573,7 @@ async fn a_stale_renewal_keeps_a_newer_grant() {
                 &stale_document,
                 "old-refresh",
                 "",
+                None,
             )
             .await
             .unwrap();
@@ -664,9 +665,16 @@ async fn a_disconnect_during_refresh_is_not_revived() {
                 }
             });
             assert_eq!(
-                refresh::write_json_if_grant(&mysql, stale.kinds_id, &renewed, "old-refresh", "",)
-                    .await
-                    .unwrap(),
+                refresh::write_json_if_grant(
+                    &mysql,
+                    stale.kinds_id,
+                    &renewed,
+                    "old-refresh",
+                    "",
+                    None
+                )
+                .await
+                .unwrap(),
                 0
             );
             assert_eq!(
@@ -742,6 +750,7 @@ async fn a_rejection_committed_first_still_keeps_the_rotation() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -799,6 +808,7 @@ async fn a_delayed_rotation_does_not_replace_a_reauthorized_grant() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),

@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
 from app.services import connector_oauth_registrations as registrations
 from app.services import connector_refresh_lease
 from app.services.connector_apps import connector_app_service
@@ -150,15 +150,46 @@ async def test_dynamic_refresh_shares_one_exchange_between_sessions(
                 db, _current(db, test_user)
             )
 
-    async with asyncio.timeout(3):
-        first, second = await asyncio.gather(
+    first, second = await asyncio.wait_for(
+        asyncio.gather(
             ConnectorOAuthService.refresh_connection(test_db, original),
             refresh_in_another_session(),
-        )
+        ),
+        timeout=3,
+    )
 
     assert len(sent) == 1
     assert first.refresh_token() == second.refresh_token() == "R1"
     assert first.oauth_registration_id == second.oauth_registration_id
+
+
+@pytest.mark.asyncio
+async def test_lease_wait_reuses_an_access_only_reauthorization(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="R0")
+
+    def pending(db, _id, _grant):
+        connector_connection_service.save_oauth_connection(
+            db,
+            slug=SLUG,
+            user_id=test_user.id,
+            access_token="A1",
+            refresh_token=None,
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=None,
+            oauth_registration_id=stale.oauth_registration_id,
+        )
+        return "pending", None
+
+    monkeypatch.setattr(connector_refresh_lease, "claim", pending)
+    current = await ConnectorOAuthService.refresh_connection(test_db, stale)
+    assert current is not None
+    assert current.access_token() == "A1"
+    assert current.refresh_token() is None
 
 
 @pytest.mark.asyncio
@@ -170,6 +201,8 @@ async def test_dynamic_refresh_shares_one_exchange_between_sessions(
         {"refresh_token": {"value": "R1"}},
         {"refresh_token": ""},
         {"access_token": 1},
+        {"error": "temporarily_unavailable"},
+        {"error": "invalid_grant"},
     ],
 )
 async def test_malformed_rotation_does_not_allow_old_token_replay(
@@ -195,6 +228,28 @@ async def test_malformed_rotation_does_not_allow_old_token_replay(
         await ConnectorOAuthService.refresh_connection(test_db, after_failure) is None
     )
     assert len(sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_bind_a_client_cleared_during_exchange(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="R0")
+
+    def clear_client(_form):
+        with _competing_writer(test_db) as writer:
+            app = connector_app_service.get_app_by_slug(writer, SLUG)
+            connector_app_service.update_app(
+                writer, app, ConnectorAppUpdate(clear_oauth_client=True)
+            )
+        return {"access_token": "A1", "refresh_token": "R1"}
+
+    _install_token_endpoint(monkeypatch, clear_client)
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+    current = _current(test_db, test_user)
+    assert current.access_token() == "A0"
+    assert current.row.json["spec"]["oauthRefreshOwner"]
 
 
 @pytest.mark.asyncio

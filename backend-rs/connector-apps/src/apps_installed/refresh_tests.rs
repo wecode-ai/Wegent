@@ -98,11 +98,15 @@ async fn token_endpoint_transient_status_returns_before_the_body() {
         .await;
         drop(release);
         server.await.unwrap();
-        assert!(matches!(
-            result.expect("refresh must return without waiting for the error body"),
-            Err(RefreshError::Provider(message) | RefreshError::ProviderUncertain(message))
-                if message == format!("token endpoint answered {status}")
-        ));
+        let result = result.expect("refresh must return without waiting for the error body");
+        let message = format!("token endpoint answered {status}");
+        if status.is_server_error() {
+            assert!(
+                matches!(result, Err(RefreshError::ProviderUncertain(value)) if value == message)
+            );
+        } else {
+            assert!(matches!(result, Err(RefreshError::Provider(value)) if value == message));
+        }
     }
     assert_eq!(
         redirect_target.accept().unwrap_err().kind(),
@@ -238,6 +242,7 @@ async fn renewal_is_conditional_on_the_replaced_grant() {
         &document,
         "refresh-ciphertext",
         "access-ciphertext",
+        Some((7, 8)),
     )
     .await
     .unwrap();
@@ -247,14 +252,16 @@ async fn renewal_is_conditional_on_the_replaced_grant() {
     let sql = &writes[0].sql;
     assert!(sql.contains("CAST(? AS JSON)"), "{sql}");
     assert!(
-        sql.contains("JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')) = ?"),
+        sql.contains(
+            "JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.refreshTokenEncrypted')) = ?"
+        ),
         "{sql}"
     );
     // The delayed rotation still applies after a competing `invalid_grant`
     // cleared this attempt's grant.
     assert!(sql.contains("'$.spec.status')) = 'expired'"), "{sql}");
     assert!(
-        sql.contains("JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.accessTokenEncrypted'))"),
+        sql.contains("JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.accessTokenEncrypted'))"),
         "{sql}"
     );
 }
@@ -714,10 +721,11 @@ async fn unusable_success_responses_log_safe_diagnostics() {
                 ),
             ))
             .await;
-        assert!(matches!(
-            result,
-            Err(RefreshError::Provider(_) | RefreshError::ProviderUncertain(_))
-        ));
+        if stage == "decode_response" {
+            assert!(matches!(result, Err(RefreshError::ProviderUncertain(_))));
+        } else {
+            assert!(matches!(result, Err(RefreshError::Provider(_))));
+        }
         let events = capture.0.lock().unwrap();
         let event = events
             .iter()
@@ -755,7 +763,6 @@ async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
             "error": code,
             "error_description": "private-provider-response",
             "access_token": "private-response-token",
-            "refresh_token": "private-response-refresh",
             "nested": {"client_secret": "private-nested-secret"}
         })
         .to_string();
@@ -812,7 +819,7 @@ async fn token_endpoint_rejects_grants_and_logs_safe_diagnostics() {
             "grant_type=\"refresh_token\"".to_owned(),
             "request_refresh_token_present=true".to_owned(),
             "response_access_token_present=true".to_owned(),
-            "response_refresh_token_present=true".to_owned(),
+            "response_refresh_token_present=false".to_owned(),
             "error_description_present=true".to_owned(),
         ] {
             assert!(log.split_whitespace().any(|entry| entry == field), "{log}");
@@ -902,6 +909,8 @@ async fn malformed_rotation_does_not_allow_reusing_the_sent_grant() {
         r#"{"access_token":"A1","refresh_token":"R1","expires_in":"invalid"}"#,
         r#"{"access_token":"A1","refresh_token":"R1","expires_in":315576000000}"#,
         r#"{"access_token":1,"refresh_token":"R1"}"#,
+        r#"{"error":"temporarily_unavailable","refresh_token":"R1"}"#,
+        r#"{"error":"invalid_grant","refresh_token":"R1"}"#,
     ] {
         let endpoint = serve_owned_response(format!(
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

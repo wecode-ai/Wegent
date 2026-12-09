@@ -3,6 +3,7 @@
 import json
 import os
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -121,7 +122,6 @@ def verify_rejection_expires_only_the_used_grant(engine) -> None:
 async def verify_rate_limited_refresh_recovers(engine) -> None:
     """A 429 leaves R0 available for a later successful refresh."""
     from app.services.connector_oauth import ConnectorOAuthService
-    from app.services.connector_oauth_registrations import freeze_legacy_client
     from shared.utils.crypto import encrypt_sensitive_data
 
     with Session(engine) as writer:
@@ -142,10 +142,25 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
         )
         connector.row.json = {**connector.row.json, "spec": spec}
         writer.commit()
-        frozen = freeze_legacy_client(
-            writer, connector, "https://prod.example.test/oauth/callback"
+        migration_path = (
+            Path(__file__).resolve().parents[3]
+            / "backend-rs/migrations/revisions/e1b04f26c8d3.json"
         )
-        assert frozen is not None
+        migration = json.loads(migration_path.read_text())
+        for _ in range(2):
+            with engine.begin() as connection:
+                for statement in migration["upgrade"][0]["sql"]:
+                    connection.exec_driver_sql(statement)
+        writer.refresh(connector.row)
+        registration_id = connector.legacy_dcr_registration_id
+        assert registration_id is not None
+        assert (
+            connector.row.json["spec"]["oauthClientEncrypted"]
+            == spec["oauthClientEncrypted"]
+        )
+        assert (
+            writer.query(Kind).filter_by(kind="ConnectorOAuthRegistration").count() == 1
+        )
         response = httpx.Response(
             429, request=httpx.Request("POST", "https://connector.example.test/token")
         )
@@ -192,7 +207,7 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
         assert renewed.status == "connected"
         assert renewed.access_token() == "A1"
         assert renewed.refresh_token() == "R1"
-        assert renewed.oauth_registration_id == frozen["registration_id"]
+        assert renewed.oauth_registration_id == registration_id
 
 
 @pytest.fixture(scope="module")

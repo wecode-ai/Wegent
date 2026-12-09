@@ -346,14 +346,11 @@ where
         &document,
         expected,
         &previous.access_token_encrypted,
+        registration_id.map(|id| (app.id, id)),
     )
     .await?;
-    if let Some(owner) = owner.filter(|_| rows_affected == 0) {
-        lease::release(mysql, row.kinds_id, &owner)
-            .await
-            .map_err(RefreshError::Database)?;
-    }
     // If another attempt rotated or revoked this grant, its state is authoritative.
+    // A failed app guard can also leave the consumed token and its lease in place.
     Ok(RefreshOutcome {
         connection: reload(mysql, &app.slug, user_id).await?,
         disposition: if rows_affected > 0 {
@@ -557,6 +554,17 @@ async fn parse_token_response(
             });
         }
     };
+    let has_replacement = body
+        .get("refresh_token")
+        .is_some_and(|value| !value.is_null());
+    if has_replacement
+        && (!status.is_success() || body.get("error").is_some_and(|value| !value.is_null()))
+    {
+        exchange.failure(Some(&metadata), Some(&body), "invalid_grant_payload", None);
+        return Err(RefreshError::ProviderUncertain(
+            "OAuth response contains an error and a refresh token".into(),
+        ));
+    }
     if let Some(code) = rejected_grant(&body) {
         exchange.failure(Some(&metadata), Some(&body), "rejected_grant", Some(code));
         return Err(RefreshError::Rejected);
@@ -781,29 +789,42 @@ pub(crate) async fn write_json_if_grant<M>(
     document: &Value,
     expected: &str,
     expected_access: &str,
+    registration: Option<(i64, i64)>,
 ) -> Result<u64, RefreshError>
 where
     M: Mysql,
 {
     let payload = crate::json_compat::python_json_value(document);
+    let (app_id, registration_id) = registration.unzip();
     let outcome = mysql
         .execute(
-            "UPDATE kinds SET json = JSON_SET(CAST(? AS JSON), \
-                '$.spec.oauthDisconnectId', JSON_EXTRACT(json, '$.spec.oauthDisconnectId'), \
-                '$.spec.toolSummaries', JSON_EXTRACT(json, '$.spec.toolSummaries'), \
-                '$.spec.toolsDiscoveredAt', JSON_EXTRACT(json, '$.spec.toolsDiscoveredAt')), \
-                updated_at = NOW() \
-             WHERE id = ? AND is_active = 1 \
+            "UPDATE kinds AS grant_row
+             LEFT JOIN kinds AS app ON app.id = ?
+             LEFT JOIN kinds AS registration ON registration.id = ?
+             SET grant_row.json = JSON_SET(CAST(? AS JSON),
+                '$.spec.oauthDisconnectId', JSON_EXTRACT(grant_row.json, '$.spec.oauthDisconnectId'),
+                '$.spec.toolSummaries', JSON_EXTRACT(grant_row.json, '$.spec.toolSummaries'),
+                '$.spec.toolsDiscoveredAt', JSON_EXTRACT(grant_row.json, '$.spec.toolsDiscoveredAt')),
+                grant_row.updated_at = NOW()
+             WHERE grant_row.id = ? AND grant_row.is_active = 1
+             AND (? IS NULL OR (
+                 app.is_active = 1 AND registration.is_active = 1
+                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true'
+                 AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2'
+                 AND CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.appId')) AS UNSIGNED) = app.id
+                 AND JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) =
+                     COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')
+             )) \
              AND ( \
-               JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')) = ? \
+               JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.refreshTokenEncrypted')) = ? \
                OR ( \
-                 COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')), '') \
+                 COALESCE(JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.refreshTokenEncrypted')), '') \
                    IN ('', 'null') \
-                 AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.status')) = 'expired' \
-                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.accessTokenEncrypted')), '') = ? \
+                 AND JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.status')) = 'expired' \
+                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.accessTokenEncrypted')), '') = ? \
                ) \
              )",
-            (payload.as_str(), id, expected, expected_access),
+            (app_id, registration_id, payload.as_str(), id, app_id, expected, expected_access),
         )
         .await
         .map_err(RefreshError::Database)?;

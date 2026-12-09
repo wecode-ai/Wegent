@@ -625,7 +625,7 @@ class ConnectorOAuthService:
             if app
             else None
         )
-        if client is None:
+        if app is None or client is None:
             return None
         connection_id = connection.row.id
         outcome, owner = refresh_lease.claim(
@@ -643,17 +643,19 @@ class ConnectorOAuthService:
                     refresh_snapshot=True,
                 )
                 db.rollback()
-                if current is None or not current.refresh_token_encrypted:
+                if current is None:
                     return None
                 if connector_connection_service.response(current).status == "connected":
                     return current
+                if not current.refresh_token_encrypted:
+                    return None
             return None
         try:
-            async with asyncio.timeout(30):
-                result = await ConnectorOAuthService._exchange_refresh(
-                    db, connection, client
-                )
-        except (TimeoutError, _UncertainRefresh):
+            result = await asyncio.wait_for(
+                ConnectorOAuthService._exchange_refresh(db, connection, client, app),
+                timeout=30,
+            )
+        except (asyncio.TimeoutError, _UncertainRefresh):
             db.rollback()
             logger.warning(
                 "connector refresh outcome unknown connector=%s connection_id=%s",
@@ -674,6 +676,7 @@ class ConnectorOAuthService:
         db: Session,
         connection: ConnectorConnection,
         dynamic_client: dict | None = None,
+        dynamic_app: ConnectorApp | None = None,
     ) -> ConnectorConnection | None:
         refresh_token = connection.refresh_token()
         if not refresh_token:
@@ -722,6 +725,14 @@ class ConnectorOAuthService:
                     if registration_id:
                         raise _UncertainRefresh() from None
                     raise
+            if (
+                registration_id
+                and isinstance(payload, dict)
+                and payload.get("refresh_token") is not None
+                and payload.get("error") is not None
+            ):
+                _report_refresh_response_failure(connection.slug, response, None)
+                raise _UncertainRefresh()
             if code := _refresh_rejection_code(payload):
                 _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
@@ -775,6 +786,22 @@ class ConnectorOAuthService:
                 if registration_id:
                     raise _UncertainRefresh() from None
                 raise ValueError("Connector returned an invalid expiry") from None
+            if dynamic_app is not None:
+                try:
+                    current = ConnectorAppService._row_to_app(
+                        ConnectorAppService._lock_app_row(db, dynamic_app)
+                    )
+                except HTTPException as error:
+                    if error.status_code != status.HTTP_404_NOT_FOUND:
+                        raise
+                    raise _UncertainRefresh() from None
+                if (
+                    registrations.epoch(current) != dynamic_client["registration_epoch"]
+                    or not current.row.is_active
+                    or not current.enabled
+                    or current.auth_type != "oauth2"
+                ):
+                    raise _UncertainRefresh()
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=connection.slug,
@@ -800,7 +827,17 @@ class ConnectorOAuthService:
             code = None
             if error.response.status_code < 500 and error.response.status_code != 429:
                 try:
-                    code = _refresh_rejection_code(error.response.json())
+                    failure = error.response.json()
+                    if (
+                        registration_id
+                        and isinstance(failure, dict)
+                        and failure.get("refresh_token") is not None
+                    ):
+                        _report_refresh_response_failure(
+                            connection.slug, error.response, None
+                        )
+                        raise _UncertainRefresh()
+                    code = _refresh_rejection_code(failure)
                 except ValueError:
                     pass
             _report_refresh_response_failure(connection.slug, error.response, code)

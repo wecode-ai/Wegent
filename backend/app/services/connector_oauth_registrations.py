@@ -96,7 +96,7 @@ def _read(row: Kind | None, app: ConnectorApp) -> dict | None:
         or client.get("resource") != app.mcp_url
     ):
         return None
-    return {**client, "registration_id": row.id}
+    return {**client, "registration_id": row.id, "registration_epoch": spec["epoch"]}
 
 
 def bound_client(db: Session, app: ConnectorApp, registration_id: int) -> dict | None:
@@ -138,7 +138,7 @@ def save_registration(
     )
     db.add(row)
     db.flush()
-    return {**client, "registration_id": row.id}
+    return {**client, "registration_id": row.id, "registration_epoch": epoch(app)}
 
 
 def mark_registered(app: ConnectorApp, *, legacy_id: int | None = None) -> None:
