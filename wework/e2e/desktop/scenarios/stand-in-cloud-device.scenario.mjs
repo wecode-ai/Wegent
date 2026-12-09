@@ -19,11 +19,11 @@ import {
 } from '../modules/stand-in-profile-navigation.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   assertStandInAccountDevice,
+  bindStandInDevice,
   bindStoppedStandIn,
   finishStandInOnboarding,
   readStandInBinding,
@@ -82,7 +82,11 @@ const REOPEN_COMPLETE = 'CLOUD_STAND_IN_REOPENED_RELAY_CONFIRMED'
 const PREVIOUS_ADDRESS = 'https://previous-stand-in.example.invalid/api'
 const CLOUD_HOLD = 'CLOUD_STAND_IN_STOP_RUNNING_CONVERSATION'
 const LOCAL_HOLD = 'LOCAL_STAND_IN_STOP_RUNNING_CONVERSATION'
-const HELD_PROMPTS = [CLOUD_HOLD, LOCAL_HOLD]
+const ROLE_HOLD = 'SCOPED_STAND_IN_STOP_RUNNING_CONVERSATION'
+const ROLE_SIBLING = 'SCOPED_STAND_IN_OTHER_ASSISTANT_WORK'
+const ROLE_SIBLING_DONE = 'SCOPED_STAND_IN_OTHER_ASSISTANT_DONE'
+const ROLE_QUEUED = 'SCOPED_STAND_IN_STOP_QUEUED_CONVERSATION'
+const HELD_PROMPTS = [CLOUD_HOLD, LOCAL_HOLD, ROLE_HOLD]
 const LOCAL_NAME = 'Signed-out local stand-in'
 const LOCAL_PROMPT = 'LOCAL_STAND_IN_DEVICE_HISTORY'
 const LOCAL_COMPLETE = 'LOCAL_STAND_IN_HISTORY_PRESERVED'
@@ -115,6 +119,7 @@ export function createDesktopScenario({
     USER
   )
   let modelRequests = 0
+  let roleQueueReachedModel = false
   let activeModelStory
   const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
@@ -130,9 +135,18 @@ export function createDesktopScenario({
     userId: USER,
   })
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
-  const stop = control => stopBoundStandIn(control, uiTimeoutMs)
-  const bind = (control, user, device) =>
-    bindStoppedStandIn(control, user, device, uiTimeoutMs, cloud)
+  let captureDeviceStop = true
+  const stop = async control => {
+    const capture = captureDeviceStop ? name => captureScreenshot(control, name) : undefined
+    await stopBoundStandIn(control, uiTimeoutMs, capture)
+    captureDeviceStop = false
+  }
+  let captureDeviceResume = true
+  const bind = async (control, user, device) => {
+    const capture = captureDeviceResume ? name => captureScreenshot(control, name) : undefined
+    await bindStoppedStandIn(control, user, device, uiTimeoutMs, cloud, capture)
+    captureDeviceResume = false
+  }
   const readCloudAssistant = (token = cloud.authToken) =>
     fetchJson(`${cloud.backendUrl}/api/v1/personal-assistant`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -239,7 +253,7 @@ export function createDesktopScenario({
     assert.equal(
       await control.command('getElementCount', `${deviceSelect}:enabled`),
       '0',
-      'The stopped primary assistant must use the confirmed recovery flow to change devices'
+      'The stopped primary assistant must use device management to change devices'
     )
     await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
     // Reopen the role whose completed history is under test.
@@ -261,16 +275,15 @@ export function createDesktopScenario({
       '0',
       'The stopped conversation must remain readable with its composer unavailable'
     )
-    const picker = testId('stand-in-instance-recovery-device')
-    assert.equal(await control.command('getElementCount', picker), '0')
-    await control.command('clickWhenEnabled', testId('stand-in-instance-resume'), {
+    await captureScreenshot(control, 'device-flow-06-read-only-conversation.png')
+    assert.equal(
+      await control.command('getElementCount', testId('stand-in-instance-recovery-device')),
+      '0',
+      'Device selection must stay out of assistant conversations'
+    )
+    await control.command('waitFor', testId('stand-in-open-device-management'), {
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('waitFor', picker, { timeoutMs: uiTimeoutMs })
-    await control.command('clickWhenEnabled', testId('stand-in-instance-recovery-cancel'), {
-      timeoutMs: uiTimeoutMs,
-    })
-    await control.command('waitFor', picker, { visible: false, timeoutMs: uiTimeoutMs })
     await until(
       () => heldTurns.get(holdPrompt)?.closed,
       Boolean,
@@ -287,6 +300,114 @@ export function createDesktopScenario({
       },
       `The real task must project its native cancelled outcome: ${holdPrompt}`,
       uiTimeoutMs
+    )
+  }
+
+  async function verifyRoleScopedStop(control, request, roleId, taskId) {
+    const { maxConcurrentStandInTasks } = await request('runtime.settings.get', {})
+    await request('runtime.settings.update', { maxConcurrentStandInTasks: 1 })
+    await chat(control, roleId, ROLE_HOLD)
+    await until(
+      () => heldTurns.has(ROLE_HOLD),
+      Boolean,
+      'The selected assistant must have a running conversation',
+      modelResponseTimeoutMs
+    )
+    // A second conversation for the same assistant waits for the occupied slot.
+    const queued = await request('runtime.stand_in.conversation', {
+      userId: USER,
+      roleId,
+      message: ROLE_QUEUED,
+      options: { conversationScope: 'collaboration' },
+    })
+    assert.equal(queued.taskId, taskId + '-collaboration')
+    await until(
+      () => request('runtime.tasks.get', { taskId: queued.taskId }),
+      result => result.task?.status === 'queued',
+      'The second conversation must wait for the occupied assistant slot',
+      uiTimeoutMs
+    )
+    const placed = (await readCloudAssistant()).assistant.definitions.find(
+      definition => definition.roleId === roleId
+    )
+    assert.equal(
+      placed.executionDeviceHistory?.length,
+      1,
+      'Account should record the executor that accepted work for this assistant'
+    )
+    await openStandInSettings(control)
+    await control.command('waitFor', testId('stand-in-role-stop'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-01-settings.png')
+    await control.command('clickWhenEnabled', testId('stand-in-role-stop'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await captureScreenshot(control, 'assistant-flow-02-stop-confirmation.png')
+    await control.command('clickWhenEnabled', testId('stand-in-role-stop-confirm'))
+    await control.command('waitFor', testId('stand-in-role-start'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-03-stopped-settings.png')
+    await until(
+      () => heldTurns.get(ROLE_HOLD)?.closed,
+      Boolean,
+      'Stopping the selected assistant must cancel its model stream',
+      uiTimeoutMs
+    )
+    await until(
+      () => request('runtime.tasks.get', { taskId }),
+      result => result.task?.status === 'cancelled' && result.task.running === false,
+      'Only the selected assistant task must reach cancelled',
+      uiTimeoutMs
+    )
+    await until(
+      () => request('runtime.tasks.get', { taskId: queued.taskId }),
+      result => result.task?.status === 'cancelled' && result.task.running === false,
+      'Stopping the selected assistant must cancel its queued conversation',
+      uiTimeoutMs
+    )
+    await request('runtime.settings.update', { maxConcurrentStandInTasks })
+    const stopped = (await readCloudAssistant()).assistant.definitions
+    assert.equal(stopped.find(row => row.roleId === roleId).stopped, true)
+    assert.equal(stopped.find(row => row.roleId === '@primary').stopped, undefined)
+    await assert.rejects(
+      request('runtime.stand_in.conversation', {
+        userId: USER,
+        roleId,
+        message: ROLE_QUEUED,
+      }),
+      { rpcCode: 'stand_in_role_stopped' },
+      'A stopped assistant must reject new work'
+    )
+    assert.equal(
+      (await request('runtime.stand_in.personal.get', { userId: USER })).lifecycle,
+      undefined,
+      'Stopping one assistant must leave the device active'
+    )
+    await control.command('clickWhenEnabled', testId('stand-in-close'))
+    await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+    await sendChat(control, testId('stand-in-conversation'), ROLE_SIBLING)
+    await control.command('waitFor', testId('stand-in-conversation'), {
+      text: ROLE_SIBLING_DONE,
+      timeoutMs: modelResponseTimeoutMs,
+    })
+    await captureScreenshot(control, 'assistant-flow-04-sibling-stays-active.png')
+    await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${roleId}`))
+    await openStandInSettings(control)
+    await control.command('clickWhenEnabled', testId('stand-in-role-start'), {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', testId('stand-in-role-stop'), { timeoutMs: uiTimeoutMs })
+    await captureScreenshot(control, 'assistant-flow-05-restarted-settings.png')
+    assert.equal(
+      (await readCloudAssistant()).assistant.definitions.find(row => row.roleId === roleId).stopped,
+      undefined
+    )
+    await control.command('clickWhenEnabled', testId('stand-in-close'))
+    await control.command('waitFor', testId('stand-in-profile-panel'), { visible: false })
+    const resumedQueue = await request('runtime.tasks.get', { taskId: queued.taskId })
+    assert.equal(resumedQueue.task?.status, 'cancelled')
+    assert.equal(
+      roleQueueReachedModel,
+      false,
+      'Queued work must not restart after the assistant resumes'
     )
   }
 
@@ -320,26 +441,11 @@ export function createDesktopScenario({
     await control.command('waitFor', testId('personal-stand-in-workspace'), {
       timeoutMs: workbenchReadyTimeoutMs,
     })
-    const migration = testId('stand-in-migration')
-    await control.command('waitFor', migration, { timeoutMs: uiTimeoutMs })
+    assert.equal(await control.command('getElementCount', testId('stand-in-migration')), '0')
     assert.equal(await control.command('getElementCount', testId('stand-in-conversation')), '0')
-    assert.equal(
-      await readPrimaryDevice(),
-      missingDevice,
-      'An unavailable source stays selected until recovery'
-    )
+    assert.equal(await readPrimaryDevice(), missingDevice)
     const existing = (await readAssistant()).assistant
-    await control.command('select', testId('stand-in-migration-device'), { value: CLOUD_DEVICE_ID })
-    await control.command('clickWhenEnabled', testId('stand-in-migrate-open'))
-    await control.command('clickWhenEnabled', testId('stand-in-migrate-confirm'))
-    await until(
-      () => readPrimaryDevice(),
-      deviceId => deviceId === CLOUD_DEVICE_ID,
-      'An unreachable source must allow the destination to use the cloud assistant',
-      uiTimeoutMs
-    )
-    await control.command('waitFor', migration, { visible: false, timeoutMs: uiTimeoutMs })
-    await control.command('waitFor', testId('stand-in-overview'), { timeoutMs: uiTimeoutMs })
+    await bindStandInDevice(control, USER, CLOUD_DEVICE_ID, uiTimeoutMs, cloud)
     await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
     await control.command('waitFor', testId('stand-in-conversation'), { timeoutMs: uiTimeoutMs })
     const saved = (await readAssistant()).assistant
@@ -366,11 +472,7 @@ export function createDesktopScenario({
     await control.command('waitFor', testId('collaboration-exp-assistant-input'), {
       timeoutMs: uiTimeoutMs,
     })
-    await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), {
-      timeoutMs: uiTimeoutMs,
-    })
-    await control.command('clickWhenEnabled', testId('stand-in-instance-stop-confirm'))
-    await control.command('waitFor', testId('stand-in-instance-stopped'))
+    await stop(control)
     assert.equal(
       (await remoteRpc('runtime.stand_in.personal.get', { userId: USER })).lifecycle.status,
       'stopped'
@@ -557,6 +659,7 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       const input = modelMessageText(body.input?.findLast(item => item.role === 'user'))
+      if (input.includes(ROLE_QUEUED)) roleQueueReachedModel = true
       if (input.includes('MEMORY_VERIFY_'))
         return respondToProfileMemoryTurn(body, res, row =>
           row.content.startsWith('PROFILE_MEMORY_')
@@ -567,6 +670,7 @@ export function createDesktopScenario({
       const peerFallback = input.includes(PEER_FALLBACK_PROMPT)
       const peerCloud = input.includes(PEER_CLOUD_PROMPT)
       const offlineSwitch = input.includes(OFFLINE_SWITCH_PROMPT)
+      const sibling = input.includes(ROLE_SIBLING)
       const holdPrompt = HELD_PROMPTS.find(prompt => input.includes(prompt))
       const chatMoveFollowup = input.includes(CHAT_MOVE_FOLLOWUP)
       const chatMove = !chatMoveFollowup && input.includes(CHAT_MOVE_PROMPT)
@@ -581,6 +685,7 @@ export function createDesktopScenario({
         !chatMoveFollowup &&
         !chatRecover &&
         !chatPartialDismiss &&
+        !sibling &&
         !input.includes(PROMPT) &&
         !input.includes(LOCAL_PROMPT) &&
         !holdPrompt
@@ -720,19 +825,21 @@ export function createDesktopScenario({
             assistantMessage(
               chatMoveFollowup
                 ? CHAT_MOVE_FOLLOWUP_COMPLETE
-                : peerFallback
-                  ? PEER_FALLBACK_COMPLETE
-                  : peerCloud
-                    ? PEER_CLOUD_COMPLETE
-                    : offlineSwitch
-                      ? OFFLINE_SWITCH_COMPLETE
-                      : reopened
-                        ? localReopened
-                          ? LOCAL_REOPEN_COMPLETE
-                          : REOPEN_COMPLETE
-                        : input.includes(LOCAL_PROMPT)
-                          ? LOCAL_COMPLETE
-                          : COMPLETE
+                : sibling
+                  ? ROLE_SIBLING_DONE
+                  : peerFallback
+                    ? PEER_FALLBACK_COMPLETE
+                    : peerCloud
+                      ? PEER_CLOUD_COMPLETE
+                      : offlineSwitch
+                        ? OFFLINE_SWITCH_COMPLETE
+                        : reopened
+                          ? localReopened
+                            ? LOCAL_REOPEN_COMPLETE
+                            : REOPEN_COMPLETE
+                          : input.includes(LOCAL_PROMPT)
+                            ? LOCAL_COMPLETE
+                            : COMPLETE
             ),
             responseCompleted(id),
           ])
@@ -921,6 +1028,7 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       const localFirstTurn = await verifyLocalTurn(LOCAL_PROMPT, LOCAL_COMPLETE)
+      await verifyRoleScopedStop(control, localRpc, historyRole.id, localTaskId)
       const localTeam = {
         id: randomUUID(),
         name: 'Local operators',
@@ -970,80 +1078,18 @@ export function createDesktopScenario({
       const stoppedAccount = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       assert.equal(stoppedAccount.lifecycle.status, 'stopped')
       assert.ok(stoppedAccount.roles.every(row => !row.enabled))
-      const beforeMigration = readProfile(remoteHome, USER)
-      assert.equal(beforeMigration.lifecycle?.status, 'stopped', 'Migration target starts stopped')
-      await control.command('waitFor', testId('stand-in-migration'))
-      await control.command('select', testId('stand-in-migration-role'), { value: localRole.id })
-      await control.command('select', testId('stand-in-migration-device'), {
-        value: CLOUD_DEVICE_ID,
-      })
-      await control.command('clickWhenEnabled', testId('stand-in-migrate-open'))
-      await control.command('clickWhenEnabled', testId('stand-in-migrate-cancel'))
-      await control.command('waitFor', testId('stand-in-migrate-confirm'), {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
       assert.equal(
-        await readPrimaryDevice(),
-        localDevice,
-        'Cancelling migration must preserve the account primary device'
-      )
-      assert.deepEqual(
-        readProfile(remoteHome, USER),
-        beforeMigration,
-        'Cancelling migration must never write target settings'
-      )
-      await control.command('clickWhenEnabled', testId('stand-in-migrate-open'))
-      await control.command('clickWhenEnabled', testId('stand-in-migrate-confirm'))
-      await control.command('waitFor', testId('stand-in-migration'), {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(readProfile(remoteHome, USER).lifecycle?.status, 'stopped')
-      assert.equal(
-        await readPrimaryDevice(),
-        localDevice,
-        'Copying a secondary role must preserve the account primary device'
-      )
-      const migrated = readProfile(remoteHome, USER).roles.find(row => row.name === LOCAL_NAME)
-      assert.ok(
-        migrated,
-        'Successful migration must retain portable responsibilities on the target'
-      )
-      // The stopped source can show its device picker instead of a role list.
-      const activeCopy = `${testId(`stand-in-overview-role-${migrated.id}`)}[aria-current="page"]`
-      assert.equal(
-        await control.command('getElementCount', activeCopy),
+        await control.command('getElementCount', testId('stand-in-migration')),
         '0',
-        'Copying a paused role must not switch the conversation to that role'
+        'An existing cloud definition must not offer legacy migration'
       )
-      const migratedDefinition = (await readInitialAssistant()).assistant.definitions.find(
-        definition => definition.roleId === migrated.id
-      )
-      assert.equal(migratedDefinition?.bot.metadata.displayName, LOCAL_NAME)
-      assert.equal(migratedDefinition?.bot.spec.execution_policy.environment_id, CLOUD_DEVICE_ID)
-      assert.equal(migrated.enabled, false, 'Migration must not enable unconfigured device grants')
-      assert.equal(migrated.workspace, undefined)
-      assert.equal(migrated.connections, undefined)
-      const database = new DatabaseSync(join(remoteHome, 'data/tasks.sqlite'), { readOnly: true })
-      try {
-        const memories = database
-          .prepare(
-            "SELECT metadata FROM loop_items WHERE resource_type='stand_in_memory' AND json_extract(metadata,'$.userId')=?"
-          )
-          .all(USER)
-          .map(row => JSON.parse(row.metadata))
-        assert.ok(
-          memories.some(row => row.content === memory.content && row.scope.roleId === migrated.id),
-          'Role memory must migrate to the same imported identity'
-        )
-      } finally {
-        database.close()
-      }
-      assert.equal(
-        (await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })).lifecycle.status,
-        'stopped',
-        'The old stopped profile on the source device must remain stopped after migration'
+      assert.equal(readProfile(remoteHome, USER).lifecycle?.status, 'stopped')
+      assert.equal(await readPrimaryDevice(), localDevice)
+      assert.ok(
+        (await rpc(control, 'runtime.stand_in.memory.list', { userId: USER })).items.some(
+          row => row.id === memory.id
+        ),
+        'Stopping work with a cloud definition must preserve the source memory'
       )
       await bind(control, USER, CLOUD_DEVICE_ID)
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
@@ -1232,10 +1278,11 @@ export function createDesktopScenario({
       await stop(control)
       await reloadMainWindow(control)
       await control.command('waitFor', testId('stand-in-instance-stopped'))
-      const migrationRole = testId('stand-in-migration-role')
-      await control.command('waitFor', migrationRole)
-      await control.command('select', migrationRole, { value: role.id })
-      assert.equal(await control.command('getValue', migrationRole), role.id)
+      assert.equal(
+        await control.command('getElementCount', testId('stand-in-migration')),
+        '0',
+        'An existing cloud definition must not offer legacy migration'
+      )
 
       assert.deepEqual(
         (await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })).roles,

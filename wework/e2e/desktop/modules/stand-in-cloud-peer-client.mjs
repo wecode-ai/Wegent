@@ -255,7 +255,6 @@ export function createStandInCloudPeerClient({
         assert.equal(await readPrimaryDevice(), CLOUD_DEVICE_ID)
         // The reloaded renderer discovers the offline account device after its control bridge is ready.
         await control.command('waitFor', testId('stand-in-instance-recovery'), {
-          text: '已有对话和连接范围留在原设备',
           timeoutMs: CLOUD_ASSISTANT_READY_TIMEOUT_MS,
         })
         await bindStandInDevice(control, userId, localDevice, uiTimeoutMs, cloud)
@@ -280,11 +279,13 @@ export function createStandInCloudPeerClient({
         // Return to the offline device before exercising the shared pending stop.
         await setPrimaryDevice(CLOUD_DEVICE_ID)
         await reloadMainWindow(control)
+        await control.command('navigate', 'body', { value: '/cloud-work' })
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop'), {
           timeoutMs: uiTimeoutMs,
         })
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop-confirm'))
-        await control.command('waitFor', testId('stand-in-instance-stop') + ':not(:disabled)')
+        await control.command('waitFor', testId('stand-in-device-stopping'))
+        await control.command('navigate', 'body', { value: '/stand-in' })
         await reloadMainWindow(control)
         await control.command('waitFor', testId('stand-in-instance-stopping'))
         const pending = (await readCloudAssistant()).assistant?.stopIntents?.find(
@@ -386,7 +387,7 @@ export function createStandInCloudPeerClient({
         })
         assert.equal(cloudProfileBefore.lifecycle, undefined)
         assert.equal(localProfileBefore.lifecycle, undefined)
-        await openStandInSettings(control)
+        await control.command('navigate', 'body', { value: '/cloud-work' })
         await control.command('clickWhenEnabled', testId('stand-in-instance-stop'))
         await control.command('waitFor', testId('stand-in-instance-stop-confirm'))
         await setPrimaryDevice(localDevice)
@@ -394,22 +395,19 @@ export function createStandInCloudPeerClient({
         await control.command('waitFor', testId('stand-in-instance-stop-confirm'), {
           visible: false,
         })
-        // The rejected stale confirmation refreshes the account onto another device.
-        // Wait for the old settings panel to unmount before opening the new profile.
-        await control.command('waitFor', testId('stand-in-profile-panel'), {
-          visible: false,
-          timeoutMs: uiTimeoutMs,
-        })
+        // Wait for the device controls to report the stale confirmation before changing surfaces.
+        await control.command(
+          'waitFor',
+          '[data-testid="stand-in-device-controls"] [role="alert"]',
+          { timeoutMs: uiTimeoutMs }
+        )
+        await control.command('navigate', 'body', { value: '/stand-in' })
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', testId('stand-in-primary-execution-toggle'))
         await control.command('waitFor', testId('personal-assistant-execution-device'), {
           text: '当前设备',
           timeoutMs: uiTimeoutMs,
-        })
-        await control.command('waitFor', testId('stand-in-instance-stop'), {
-          enabled: true,
-          text: '停止助理',
         })
         assert.deepEqual(
           (await remoteRpc('runtime.stand_in.personal.get', { userId: userId })).lifecycle,

@@ -73,6 +73,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   stickyFooterClassName?: string
   scrollButtonClassName?: string
   scrollTestId?: string
+  overlayScrollbar?: boolean
   externalScrollRef?: RefObject<HTMLDivElement | null>
   externalScrollInteractionRef?: RefObject<HTMLElement | null>
   turnNavigationPortalTarget?: Element | null
