@@ -483,10 +483,39 @@ test('retains failed scenario model requests without recording authorization hea
   request.method = 'POST'
   request.url = '/v1/responses'
   request.headers = { authorization: 'Bearer synthetic-sensitive-header' }
+  server.beginDesktopShutdown()
   await assert.rejects(
     server.handle(request, new ServerResponse(request)),
     error => error === failure
   )
   assert.deepEqual(server.modelRequests, [{ body, scenario: server.scenario, failed: true }])
   assert.equal(JSON.stringify(server.modelRequests).includes('synthetic-sensitive-header'), false)
+})
+
+test('only accepts incomplete model upload resets during desktop shutdown', async t => {
+  const reset = Object.assign(new Error('aborted'), { code: 'ECONNRESET' })
+  for (const shuttingDown of [false, true]) {
+    const server = new DesktopE2EServer('/workspace', '/workspace', { handleHttp: t.mock.fn() })
+    server.url = 'http://localhost'
+    if (shuttingDown) server.beginDesktopShutdown()
+    const request = new Readable({
+      read() {
+        this.destroy(reset)
+      },
+    })
+    Object.assign(request, {
+      method: 'POST',
+      url: '/v1/responses',
+      headers: {},
+      complete: false,
+    })
+    const handled = server.handle(request, new ServerResponse(request))
+    if (shuttingDown) {
+      await handled
+      assert.ok(server.httpRequests[0].abortedAtUnixMs)
+    } else {
+      await assert.rejects(handled, error => error === reset)
+    }
+    assert.equal(server.desktopScenario.handleHttp.mock.callCount(), 0)
+  }
 })

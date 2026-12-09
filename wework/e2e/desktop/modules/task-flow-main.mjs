@@ -5091,6 +5091,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     }
     let applicationStopped = false
     await runTeardownStep('desktop application', async () => {
+      control.beginDesktopShutdown()
       const shutdownErrors = []
       try {
         if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
