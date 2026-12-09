@@ -12,7 +12,10 @@ import pytest
 from openai import RateLimitError
 from pytest_mock import MockerFixture
 
-from knowledge_engine.embedding.contract import ensure_vector_contract
+from knowledge_engine.embedding.contract import (
+    ensure_vector_contract,
+    resolve_declared_dimension,
+)
 from knowledge_engine.embedding.custom import CustomEmbedding
 from knowledge_engine.embedding.errors import (
     EmbeddingDimensionMismatchError,
@@ -84,6 +87,7 @@ def test_create_embedding_model_uses_runtime_model_name_when_model_id_missing(
         headers={"X-Test": "1"},
         api_key=None,
         dimensions=None,
+        send_dimensions=True,
         encoding_format="float",
         supports_batch_input=True,
     )
@@ -112,6 +116,91 @@ def test_create_embedding_model_exposes_additional_input_modalities(
     custom_embedding_cls.assert_called_once()
     assert result is embedding_instance
     assert result._additional_input_modalities == ["image"]
+
+
+def test_create_embedding_model_passes_send_dimensions_to_custom_embedding(
+    mocker: MockerFixture,
+) -> None:
+    custom_embedding_cls = mocker.patch(
+        "knowledge_engine.embedding.custom.CustomEmbedding",
+        return_value=SimpleNamespace(),
+    )
+
+    create_embedding_model_from_runtime_config(
+        RuntimeEmbeddingModelConfig(
+            model_name="qwen-embedding",
+            resolved_config={
+                "protocol": "openai",
+                "base_url": "https://gateway.example.com/v1",
+                "custom_headers": {"X-Test": "1"},
+                "dimensions": 4096,
+                "send_dimensions": False,
+                "encoding_format": "float",
+            },
+        )
+    )
+
+    custom_embedding_cls.assert_called_once_with(
+        api_url="https://gateway.example.com/v1/embeddings",
+        model="qwen-embedding",
+        headers={"X-Test": "1"},
+        api_key=None,
+        dimensions=4096,
+        send_dimensions=False,
+        encoding_format="float",
+        supports_batch_input=True,
+    )
+
+
+def test_create_embedding_model_passes_send_dimensions_to_openai_embedding(
+    mocker: MockerFixture,
+) -> None:
+    openai_embedding_cls = mocker.patch(
+        "knowledge_engine.embedding.openai_embedding.DimensionCheckedOpenAIEmbedding",
+        return_value=SimpleNamespace(),
+    )
+
+    create_embedding_model_from_runtime_config(
+        RuntimeEmbeddingModelConfig(
+            model_name="qwen-embedding",
+            resolved_config={
+                "protocol": "openai",
+                "base_url": "https://gateway.example.com/v1",
+                "dimensions": 4096,
+                "send_dimensions": False,
+            },
+        )
+    )
+
+    openai_embedding_cls.assert_called_once_with(
+        model="qwen-embedding",
+        api_key=None,
+        api_base="https://gateway.example.com/v1",
+        dimensions=4096,
+        send_dimensions=False,
+    )
+
+
+def test_create_embedding_model_sends_dimensions_by_default(
+    mocker: MockerFixture,
+) -> None:
+    custom_embedding_cls = mocker.patch(
+        "knowledge_engine.embedding.custom.CustomEmbedding",
+        return_value=SimpleNamespace(),
+    )
+
+    create_embedding_model_from_runtime_config(
+        RuntimeEmbeddingModelConfig(
+            model_name="custom-embedding-model",
+            resolved_config={
+                "protocol": "custom",
+                "base_url": "https://example.com/embeddings",
+                "dimensions": 1024,
+            },
+        )
+    )
+
+    assert custom_embedding_cls.call_args.kwargs["send_dimensions"] is True
 
 
 @pytest.mark.asyncio
@@ -175,6 +264,49 @@ def test_custom_embedding_omits_unconfigured_output_format(
             "input": "incident review",
         },
     ]
+
+
+def test_custom_embedding_omits_dimensions_when_sending_is_disabled(
+    mocker: MockerFixture,
+) -> None:
+    post = mocker.patch("knowledge_engine.embedding.custom.requests.post")
+    post.return_value.json.return_value = {"data": [{"embedding": [0.1] * 1024}]}
+    embedding = CustomEmbedding(
+        api_url="https://api.example.com/v1/embeddings",
+        model="custom-embedding-model",
+        dimensions=1024,
+        send_dimensions=False,
+    )
+
+    result = embedding.get_text_embedding("release plan")
+
+    assert len(result) == 1024
+    assert post.call_args.kwargs["json"] == {
+        "model": "custom-embedding-model",
+        "input": "release plan",
+    }
+    assert resolve_declared_dimension(embedding) == 1024
+
+
+def test_custom_embedding_keeps_the_vector_contract_when_sending_is_disabled(
+    mocker: MockerFixture,
+) -> None:
+    post = mocker.patch("knowledge_engine.embedding.custom.requests.post")
+    post.return_value.json.return_value = {"data": [{"embedding": [0.1] * 512}]}
+    embedding = CustomEmbedding(
+        api_url="https://api.example.com/v1/embeddings",
+        model="custom-embedding-model",
+        dimensions=1024,
+        send_dimensions=False,
+    )
+
+    with pytest.raises(EmbeddingDimensionMismatchError) as exc_info:
+        embedding.get_text_embedding("release plan")
+
+    assert exc_info.value.expected == 1024
+    assert exc_info.value.actual == 512
+    assert "dimensions" not in post.call_args.kwargs["json"]
+    assert post.call_count == 1
 
 
 @pytest.mark.parametrize("protocol", ["openai", "cohere", "jina", "custom"])
@@ -530,6 +662,35 @@ def test_openai_embedding_rejects_undeclared_query_dimensions(
 
     assert exc_info.value.expected == 3
     assert exc_info.value.actual == 4
+
+
+def test_openai_embedding_keeps_the_declaration_without_sending_dimensions(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "llama_index.embeddings.openai.base.get_embeddings",
+        return_value=[[0.1, 0.2, 0.3]],
+    )
+    embedding = create_embedding_model_from_runtime_config(
+        RuntimeEmbeddingModelConfig(
+            model_name="text-embedding-3-small",
+            resolved_config={
+                "protocol": "openai",
+                "api_key": "sk-test",
+                "dimensions": 4,
+                "send_dimensions": False,
+            },
+        )
+    )
+
+    assert embedding.dimensions is None
+    assert resolve_declared_dimension(embedding) == 4
+
+    with pytest.raises(EmbeddingDimensionMismatchError) as exc_info:
+        embedding.get_text_embedding_batch(["release plan"])
+
+    assert exc_info.value.expected == 4
+    assert exc_info.value.actual == 3
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

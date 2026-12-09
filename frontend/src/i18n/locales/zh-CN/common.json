@@ -1522,6 +1522,8 @@
     "stt_transcription_format": "转录格式",
     "embedding_dimensions": "向量维度",
     "embedding_dimensions_hint": "输出维度（例如 1536）",
+    "embedding_send_dimensions": "向API发送维度参数",
+    "embedding_send_dimensions_hint": "对输出维度固定且拒绝 dimensions 参数的服务商请关闭；关闭后声明的维度仍然用于校验向量。",
     "embedding_encoding_format": "编码格式",
     "embedding_supports_image_input": "支持图像输入",
     "embedding_supports_image_input_hint": "声明该 embedding 模型除文本外还支持图像输入。当前知识库索引仍然使用纯文本管线。",

@@ -35,6 +35,7 @@ class CustomEmbedding(BaseEmbedding):
     api_key: Optional[str] = None
     supports_batch_input: bool = False
     _configured_dimension: Optional[int] = None
+    _send_dimensions: bool = True
     _encoding_format: Optional[str] = None
 
     def __init__(
@@ -46,6 +47,7 @@ class CustomEmbedding(BaseEmbedding):
         api_key: str | None = None,
         embed_batch_size: int = 10,
         dimensions: int | None = None,
+        send_dimensions: bool = True,
         encoding_format: str | None = None,
         supports_batch_input: bool = False,
         **kwargs: Any,
@@ -67,6 +69,7 @@ class CustomEmbedding(BaseEmbedding):
 
         if dimensions is not None:
             self._configured_dimension = dimensions
+        self._send_dimensions = send_dimensions
         if encoding_format is not None:
             self._encoding_format = encoding_format
 
@@ -106,7 +109,7 @@ class CustomEmbedding(BaseEmbedding):
     )
     def _request_embeddings(self, inputs: str | list[str]) -> list[list[float]]:
         payload: dict[str, Any] = {"model": self.model, "input": inputs}
-        if self._configured_dimension is not None:
+        if self._configured_dimension is not None and self._send_dimensions:
             payload["dimensions"] = self._configured_dimension
         if self._encoding_format is not None:
             payload["encoding_format"] = self._encoding_format
