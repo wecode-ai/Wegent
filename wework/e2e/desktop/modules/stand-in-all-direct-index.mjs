@@ -36,7 +36,14 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
     enabled: true,
     version: 0,
     executionDeviceId: original.executionDeviceId,
-    collaboration: { ...original.primary.collaboration, enabled: false },
+    collaboration: {
+      enabled: false,
+      allProjects: false,
+      projects: [],
+      excludedProjects: [],
+      tags: [],
+      policy: { automatic: true, askBeforeAct: true, immediate: true },
+    },
     connections: [
       {
         providerId,
