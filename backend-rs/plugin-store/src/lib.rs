@@ -247,8 +247,30 @@ where
     Q: MysqlQuery,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
-    let mut rows: Vec<R> = query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?;
-    rows.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.installed_kind_id())));
+    let rows: Vec<R> = match installed_ids {
+        None => query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?,
+        Some([]) => return Ok(Vec::new()),
+        Some(ids) => {
+            let mut ids = ids.to_vec();
+            ids.sort_unstable();
+            ids.dedup();
+            let mut fetched = Vec::new();
+            for chunk in ids.chunks(1024) {
+                let markers = std::iter::repeat_n("?", chunk.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let statement = format!(
+                    "{RECONCILE_SELECT_QUERY} AND plugin_device_installations.installed_kind_id IN ({markers})"
+                );
+                let args: Vec<i64> = std::iter::once(user_id)
+                    .chain(chunk.iter().copied())
+                    .collect();
+                fetched.extend(query.fetch_all::<_, _, R>(statement, args).await?);
+            }
+            fetched.sort_by_key(|row| row.id());
+            fetched
+        }
+    };
     let selected = coalesce_plugin_device_rows_on(query, rows.clone()).await?;
     converge_plugin_device_rows(query, rows, &selected, guard).await
 }

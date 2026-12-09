@@ -357,3 +357,70 @@ fn expired_deadline_reports_the_acknowledgement_timeout_message() {
         "Plugin reconciliation failed: Device capability sync acknowledgement timed out"
     );
 }
+
+#[test]
+fn preparation_groups_isolate_independent_plugins_and_merge_catalog_duplicates() {
+    let groups = group_preparation_installations(vec![
+        DesiredInstalledKind {
+            id: 78,
+            json: json!({
+                "spec": {
+                    "pluginId": 1,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "desktop-account-auth"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 82,
+            json: json!({
+                "spec": {
+                    "pluginId": 2,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "auth-e2e-independent"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 90,
+            json: json!({
+                "spec": {
+                    "pluginId": 99,
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "WeGent",
+                        "pluginKey": "DESKTOP-ACCOUNT-AUTH"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 95,
+            json: json!({
+                "spec": {
+                    "pluginId": "2",
+                    "source": {
+                        "type": "marketplace",
+                        "marketplace": "wegent",
+                        "pluginKey": "renamed-independent"
+                    }
+                }
+            }),
+        },
+        DesiredInstalledKind {
+            id: 99,
+            json: json!({
+                "spec": {
+                    "source": { "type": "local" }
+                }
+            }),
+        },
+    ]);
+    assert_eq!(groups, vec![vec![78, 90], vec![82, 95], vec![99]]);
+}
