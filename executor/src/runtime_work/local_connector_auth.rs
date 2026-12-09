@@ -797,6 +797,8 @@ async fn complete_registration(
     fallback: Value,
     session_id: &str,
 ) -> Value {
+    // QR responses complete synchronously; browser sessions report progress separately.
+    let timeout = Duration::from_secs(if session_id.is_empty() { 10 } else { 90 });
     let result = async {
         if is_local_auth(target) || !spec.account_auth {
             return Ok(fallback);
@@ -810,9 +812,13 @@ async fn complete_registration(
             )
             .await
             .map_err(|error| AppIpcError::new(error.0, error.0))?;
-            crate::plugin_account_auth::broker::wait_for_registration(root, &spec.connector_slug)
-                .await
-                .map_err(|error| AppIpcError::new(error.0, error.0))?;
+            crate::plugin_account_auth::broker::wait_for_registration(
+                root,
+                &spec.connector_slug,
+                timeout,
+            )
+            .await
+            .map_err(|error| AppIpcError::new(error.0, error.0))?;
             return account_lifecycle_target(root, spec, "status", target)
                 .await?
                 .map(completed_managed_result)
@@ -831,9 +837,13 @@ async fn complete_registration(
                     "plugin_auth_package_sync_required",
                 )
             })?;
-        crate::plugin_account_auth::broker::wait_for_registration(root, &spec.connector_slug)
-            .await
-            .map_err(|error| AppIpcError::new(error.0, error.0))?;
+        crate::plugin_account_auth::broker::wait_for_registration(
+            root,
+            &spec.connector_slug,
+            timeout,
+        )
+        .await
+        .map_err(|error| AppIpcError::new(error.0, error.0))?;
         account_lifecycle_target(root, spec, "status", target)
             .await?
             .map(completed_managed_result)
@@ -846,7 +856,10 @@ async fn complete_registration(
     }
     .await;
     result.unwrap_or_else(|error: AppIpcError| {
-        browser_session_state("error", &error.code, session_id)
+        let mut response = browser_session_state("error", &error.code, session_id);
+        response["managedState"] = json!("unavailable");
+        response["reasonCode"] = json!(error.code);
+        completed_managed_result(response)
     })
 }
 

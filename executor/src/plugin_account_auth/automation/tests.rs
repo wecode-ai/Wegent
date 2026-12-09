@@ -659,7 +659,7 @@ async fn cloud_cold_start_requests_missing_grants_for_empty_inventory_while_loca
 }
 
 #[tokio::test]
-async fn abandoned_login_batch_wakes_registration_waiters() {
+async fn abandoned_or_deferred_login_wakes_registration_waiters_without_losing_retry() {
     let logins = Arc::new(PendingLogins::default());
     let target = (42, "mail".to_owned());
     logins.submit(target.0, target.1.clone());
@@ -685,5 +685,26 @@ async fn abandoned_login_batch_wakes_registration_waiters() {
             .unwrap()
             .unwrap(),
         Err(AuthError("plugin_auth_reconnect_required"))
+    );
+    let target = (42, "mail".to_owned());
+    logins.submit(target.0, target.1.clone());
+    let mut deferred = logins.take();
+    deferred.finish(&target, LoginOutcome::RetryRegistration);
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            logins.wait_registered(
+                0,
+                &target,
+                tokio::time::Instant::now() + Duration::from_secs(90)
+            )
+        )
+        .await
+        .unwrap(),
+        Err(AuthError("plugin_auth_source_unavailable"))
+    );
+    assert!(
+        logins.next_ready().is_some(),
+        "background registration retry must remain queued"
     );
 }

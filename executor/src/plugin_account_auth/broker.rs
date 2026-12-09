@@ -189,6 +189,7 @@ pub(crate) fn request_source_recovery(payload: Value) {
 pub(crate) async fn wait_for_registration(
     root: &std::path::Path,
     slug: &str,
+    timeout: std::time::Duration,
 ) -> Result<(), AuthError> {
     let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)?
         .ok_or(AuthError("plugin_auth_package_sync_required"))?;
@@ -203,7 +204,7 @@ pub(crate) async fn wait_for_registration(
         .wait_registered(
             revision,
             &(id, slug.to_owned()),
-            tokio::time::Instant::now() + std::time::Duration::from_secs(90),
+            tokio::time::Instant::now() + timeout,
         )
         .await
 }

@@ -38,7 +38,7 @@ export async function createAccountAuthFixture({
   await mkdir(join(fixtureRoot, '.codex-plugin'), { recursive: true })
   await mkdir(join(fixtureRoot, 'scripts'), { recursive: true })
   if (recordPythonRuntime) await createNativeAccountFixture(resultDir, fixtureRoot)
-  if (recordQrScopes) await createQrScopeFixture(fixtureRoot, homePath)
+  if (recordQrScopes) await createQrScopeFixture(fixtureRoot, homePath, secret)
   await writeFile(
     join(fixtureRoot, 'scripts/legacy-auth.py'),
     `import json, os, sys
@@ -431,7 +431,7 @@ raise SystemExit(result)
   return { sourceAuth, oauthSource, transferSource, transferReceipt, transferFence }
 }
 
-async function createQrScopeFixture(root, home) {
+async function createQrScopeFixture(root, home, secret) {
   await writeFile(
     join(root, 'scripts/scoped-qr.mjs'),
     `import { existsSync, writeFileSync, rmSync } from 'node:fs'
@@ -455,7 +455,7 @@ def export():
     if not (Path.home() / "scoped-qr-approved").exists():
         raise AuthError("plugin_auth_source_missing", stage="export", credential_effect="none")
     (Path.home() / "scoped-qr-exported").write_text("exported")
-    return provider.export()
+    return {"username":"qr@example.test","password":${JSON.stringify(secret)}}
 adapter = AccountAuthAdapter(connector_slug="scoped-qr", credential_type="password", export=export,
     account_id=lambda value:value["username"], execute=provider.execute, allowed_commands=("read",))
 raise SystemExit(adapter.main(sys.argv[1:]))

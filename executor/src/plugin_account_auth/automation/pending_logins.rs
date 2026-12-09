@@ -280,6 +280,14 @@ impl PendingLogins {
                 if !state.entries.contains_key(key) && !state.processing.contains(key) {
                     return Err(super::super::AuthError("plugin_auth_reconnect_required"));
                 }
+                if !state.processing.contains(key)
+                    && state
+                        .entries
+                        .get(key)
+                        .is_some_and(|entry| entry.failures > 0)
+                {
+                    return Err(super::super::AuthError("plugin_auth_source_unavailable"));
+                }
             }
             tokio::time::timeout_at(deadline, changed)
                 .await
