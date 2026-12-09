@@ -950,9 +950,10 @@ export function TemporaryChatPanel({
     [sourceMessageId, focusRequestKey]
   )
 
+  const imageEditScope = JSON.stringify([instanceId, address?.deviceId, address?.taskId])
   const imageEditSubmission = useImageEditSubmission({
     enabled: active && !readOnly && scopedHistory.available,
-    scope: JSON.stringify([instanceId, address?.deviceId, address?.taskId]),
+    scope: imageEditScope,
     attachmentScope: instanceId,
     upload: services.attachmentApi?.uploadAttachment,
     submit: send,
@@ -1338,5 +1339,9 @@ export function TemporaryChatPanel({
       />
     </TemporaryConversationLayout>
   )
-  return <ImageEditProvider actions={imageEditSubmission}>{layout}</ImageEditProvider>
+  return (
+    <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
+      {layout}
+    </ImageEditProvider>
+  )
 }

@@ -326,6 +326,25 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   const thumbnail = '[data-testid="attachment-image-preview-button"]'
   const draw = () => clickWithNativeMouse(control, canvas, DEFAULT_STEP_TIMEOUT_MS)
 
+  const reopenDrawing = async selector => {
+    await control.command('clickWhenEnabled', selector)
+    await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-drawing"]')
+    await control.command('waitFor', readyToSave, { visible: true })
+  }
+
+  await control.command('pasteFile', composerSelector, {
+    filename: 'plain-image.excalidraw.png',
+    mimeType: 'image/png',
+    value: IMAGE_ARTIFACT_BASE64,
+  })
+  await control.command('clickWhenEnabled', thumbnail)
+  await control.command('waitFor', '[data-testid="attachment-image-lightbox-image"]', {
+    visible: true,
+  })
+  await control.command('click', '[data-testid="attachment-image-lightbox-close"]')
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await control.command('waitFor', thumbnail, { visible: false })
+
   await control.command('click', '[data-testid="add-context-button"]')
   await control.command('click', '[data-testid="draw-attachment-button"]')
   await control.command('waitFor', canvas, { visible: true })
@@ -333,8 +352,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('clickWhenEnabled', confirm)
   await control.command('waitFor', dialog, { visible: false })
   await control.command('waitFor', thumbnail, { visible: true })
-  await control.command('click', thumbnail)
-  await control.command('waitFor', readyToSave, { visible: true })
+  await reopenDrawing(thumbnail)
 
   // The restored stroke must be selectable as a drawing element.
   await control.command('press', canvas, {
@@ -349,8 +367,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', thumbnail, { visible: true })
   assert.equal(await control.command('getElementCount', thumbnail), '1')
 
-  await control.command('click', thumbnail)
-  await control.command('waitFor', readyToSave, { visible: true })
+  await reopenDrawing(thumbnail)
   await control.command('click', '[data-testid="drawing-cancel-button"]')
   await control.command('waitFor', dialog, { visible: false })
   control.setScenario('checkpoint_task')
@@ -368,9 +385,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   const userMessages = '[data-testid="user-message-content"]'
   const beforeInsertion = await control.command('getElementCount', userMessages)
   await control.command('fill', composerSelector, { value: 'Keep this unsent text' })
-  await control.command('clickWhenEnabled', sentDrawing)
-  await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-drawing"]')
-  await control.command('waitFor', readyToSave, { visible: true })
+  await reopenDrawing(sentDrawing)
   await control.command('press', canvas, { key: 'p' })
   await draw()
   await control.command('clickWhenEnabled', confirm)
@@ -379,8 +394,7 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   assert.equal(await control.command('getElementCount', sentDrawing), '1')
   assert.equal(await control.command('getElementCount', userMessages), beforeInsertion)
   assert.equal(await control.command('getValue', composerSelector), 'Keep this unsent text')
-  await control.command('click', thumbnail)
-  await control.command('waitFor', readyToSave, { visible: true })
+  await reopenDrawing(thumbnail)
   await control.command('click', '[data-testid="drawing-cancel-button"]')
   await control.command('waitFor', dialog, { visible: false })
   await control.command('click', '[data-testid="remove-attachment-button"]')

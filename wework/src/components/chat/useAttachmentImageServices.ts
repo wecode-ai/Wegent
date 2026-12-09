@@ -8,7 +8,7 @@ import { useAttachmentDownload } from './AttachmentDownloadContext'
 import { acquireCachedImagePreview } from './imagePreviewCache'
 import { useWorkspaceFileReader } from './WorkspaceFileReaderContext'
 import { DesktopImagePreview } from './image-preview/DesktopImagePreview'
-import { ImageEditContext } from './image-preview/ImageEditContext'
+import { ImageEditContext, ImageEditScopeContext } from './image-preview/ImageEditContext'
 import { DrawingAttachmentDialog } from './composer/DrawingAttachmentDialog'
 import {
   localPathFromMarkdownImageSrc,
@@ -169,9 +169,11 @@ async function downloadAttachmentImage(attachment: Attachment, imageUrl: string,
 }
 
 function AttachmentImageLightbox(props: AttachmentImageLightboxProps<Attachment>) {
-  const { id, filename, mime_type } = props.attachment
+  const { id, mime_type } = props.attachment
+  const { filename, fromComposer } = props
   const imageEditor = useContext(ImageEditContext)
-  const [editingSentDrawing, setEditingSentDrawing] = useState(false)
+  const scope = useContext(ImageEditScopeContext) ?? imageEditor?.scope
+  const [drawingEditor, setDrawingEditor] = useState<{ scope?: string } | null>(null)
   const loadFile = async (signal?: AbortSignal) => {
     let blob = props.blob
     if (!blob) {
@@ -182,38 +184,31 @@ function AttachmentImageLightbox(props: AttachmentImageLightboxProps<Attachment>
     }
     return new File([blob], props.filename, { type: blob.type || mime_type })
   }
-  const saveDrawing = imageEditor?.saveDrawing
   const isDrawing = mime_type === 'image/png' && filename.endsWith('.excalidraw.png')
-  const insertDrawing = !props.fromComposer && isDrawing ? imageEditor?.insertDrawing : undefined
-  if (
-    props.fromComposer &&
-    isDrawing &&
-    saveDrawing &&
-    imageEditor?.hasDraftAttachment?.(id) !== false
-  ) {
-    return createElement(DrawingAttachmentDialog, {
-      key: imageEditor?.scope,
-      source: { replaceFilename: filename, loadFile },
-      onClose: props.onClose,
-      onAttach: async (file, signal) => {
-        if (!(await saveDrawing(id, file, signal))) {
-          throw new Error('The draft drawing was not replaced')
+  const saveDrawing = imageEditor?.saveDrawing
+  const save = fromComposer
+    ? isDrawing && saveDrawing && imageEditor?.hasDraftAttachment?.(id) !== false
+      ? async (file: File, signal: AbortSignal) => {
+          if (!(await saveDrawing(id, file, signal))) {
+            throw new Error('The draft drawing was not replaced')
+          }
         }
-      },
-    })
-  }
-  if (editingSentDrawing && insertDrawing) {
-    return createElement(DrawingAttachmentDialog, {
-      key: imageEditor?.scope,
-      source: { loadFile },
-      onClose: props.onClose,
-      onAttach: insertDrawing,
-    })
+      : undefined
+    : imageEditor?.insertDrawing
+  if (drawingEditor) {
+    if (drawingEditor.scope === scope) {
+      return createElement(DrawingAttachmentDialog, {
+        source: { replaceFilename: fromComposer ? filename : undefined, loadFile },
+        onClose: props.onClose,
+        onAttach: save,
+      })
+    }
+    setDrawingEditor(null)
   }
   return createElement(DesktopImagePreview, {
     ...props,
     loadFile,
-    onEditDrawing: insertDrawing ? () => setEditingSentDrawing(true) : undefined,
+    onEditDrawing: isDrawing && save ? () => setDrawingEditor({ scope }) : undefined,
   })
 }
 

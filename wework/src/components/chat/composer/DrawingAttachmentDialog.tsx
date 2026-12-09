@@ -12,7 +12,7 @@ interface DrawingAttachmentDialogProps {
   disabled?: boolean
   onClose: () => void
   source?: { loadFile: (signal: AbortSignal) => Promise<File>; replaceFilename?: string }
-  onAttach: (file: File, signal: AbortSignal) => void | Promise<void>
+  onAttach?: (file: File, signal: AbortSignal) => void | Promise<void>
 }
 
 export function DrawingAttachmentDialog({
@@ -49,6 +49,13 @@ export function DrawingAttachmentDialog({
   const busyRef = useRef(false)
   const canvasRef = useRef<DrawingCanvasHandle>(null)
   const dialogLifetime = useRef<AbortController | null>(null)
+  const currentAttach = useRef<DrawingAttachmentDialogProps['onAttach']>(undefined)
+  const bindConfirm = useCallback(
+    (element: HTMLButtonElement | null) => {
+      currentAttach.current = element && !disabled ? onAttach : undefined
+    },
+    [disabled, onAttach]
+  )
   const bindDialog = useCallback((element: HTMLDivElement | null) => {
     if (element) {
       dialogLifetime.current = new AbortController()
@@ -60,14 +67,16 @@ export function DrawingAttachmentDialog({
 
   const attachDrawing = async () => {
     const signal = dialogLifetime.current?.signal
-    if (!canvasRef.current || !signal || !hasContent || disabled || busyRef.current) return
+    if (!canvasRef.current || !signal || !onAttach || !hasContent || disabled || busyRef.current)
+      return
     busyRef.current = true
     setExporting(true)
     setError(null)
     try {
       const file = await canvasRef.current.exportImage()
-      if (signal.aborted) return
-      await onAttach(file, signal)
+      const attach = currentAttach.current
+      if (signal.aborted || !attach) return
+      await attach(file, signal)
       if (!signal.aborted) onClose()
     } catch {
       setError(
@@ -150,9 +159,10 @@ export function DrawingAttachmentDialog({
             </p>
           ) : null}
           <Button
+            ref={bindConfirm}
             data-testid="drawing-confirm-button"
             onClick={() => void attachDrawing()}
-            disabled={!hasContent || disabled || exporting}
+            disabled={!hasContent || !onAttach || disabled || exporting}
             className="max-md:min-h-11"
           >
             {exporting ? (
