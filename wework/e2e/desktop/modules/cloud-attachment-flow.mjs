@@ -315,7 +315,7 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
       'The last mention candidate must start outside the popup viewport'
     )
     const target = `[data-testid="${last.testId}"]`
-    await control.command('scrollToRatioAsUser', popupSelector, { value: '1' })
+    await control.command('scrollIntoViewAsUser', target)
     const { scroller } = await waitForElementInsideScroller(
       control,
       target,
