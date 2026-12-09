@@ -21,7 +21,6 @@ class Subtask(Base):
     """Subtask model representing a message in a task conversation."""
 
     __tablename__ = "subtasks"
-    __table_args__ = (Index("ix_subtasks_task_cleanup_task_id", "task_id"),)
 
     id = Column(big_integer_id_type(), primary_key=True, autoincrement=True, index=True)
     user_id = Column(Integer, nullable=False)
@@ -70,6 +69,7 @@ class Subtask(Base):
     )
 
     __table_args__ = (
+        Index("ix_subtasks_task_cleanup_task_id", "task_id"),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",
