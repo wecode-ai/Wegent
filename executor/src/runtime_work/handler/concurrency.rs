@@ -240,6 +240,8 @@ pub(super) struct RuntimeTurnScheduler {
     queued_task_counts: HashMap<String, usize>,
     waiting_automatic_task_ids: HashSet<String>,
     backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
+    backend_device_route: Option<Arc<Mutex<Option<String>>>>,
+    waiting_for_device_registration: Arc<AtomicBool>,
     connection_owner_cache: Option<super::runtime_owner::ConnectionOwnerCache>,
     bound_sessions: HashMap<String, String>,
     occupied_sessions: HashSet<String>,
@@ -270,6 +272,8 @@ impl RuntimeTurnScheduler {
             queued_turns,
             waiting_automatic_task_ids: HashSet::new(),
             backend_connection: None,
+            backend_device_route: None,
+            waiting_for_device_registration: Arc::default(),
             connection_owner_cache: None,
             platform_turns: Default::default(),
             bound_sessions: Default::default(),
@@ -289,6 +293,15 @@ impl RuntimeTurnScheduler {
         cache: super::runtime_owner::ConnectionOwnerCache,
     ) {
         self.connection_owner_cache = Some(cache);
+    }
+
+    pub(super) fn bind_backend_device_route(&mut self, route: Option<Arc<Mutex<Option<String>>>>) {
+        self.backend_device_route = route;
+    }
+
+    pub(super) fn take_device_registration_wait(&self) -> bool {
+        self.waiting_for_device_registration
+            .swap(false, Ordering::Relaxed)
     }
 
     pub(super) fn owner_verification_readiness(&self) -> Option<ControlConnectionReadiness> {
@@ -394,20 +407,36 @@ impl RuntimeTurnScheduler {
         if !super::turns::StandInPermissionSource::has_account_scope(&turn.request) {
             return false;
         }
-        control
-            .get_or_init(|| {
-                self.backend_connection
-                    .as_ref()
-                    .and_then(|connection| connection.lock().ok())
-                    .map(|connection| {
-                        ControlConnectionReadiness::from_connection(
-                            connection.as_ref(),
-                            self.connection_owner_cache.as_ref(),
-                        )
+        let readiness = control.get_or_init(|| {
+            let readiness = self
+                .backend_connection
+                .as_ref()
+                .and_then(|connection| connection.lock().ok())
+                .map(|connection| {
+                    ControlConnectionReadiness::from_connection(
+                        connection.as_ref(),
+                        self.connection_owner_cache.as_ref(),
+                    )
+                })
+                .unwrap_or(ControlConnectionReadiness::Resolved);
+            if matches!(readiness, ControlConnectionReadiness::Resolved)
+                && self.backend_device_route.as_ref().is_some_and(|slot| {
+                    !slot.lock().is_ok_and(|route| {
+                        route.as_ref().is_some_and(|value| !value.trim().is_empty())
                     })
-                    .unwrap_or(ControlConnectionReadiness::Resolved)
-            })
-            .waits_for(&turn.request)
+                })
+            {
+                ControlConnectionReadiness::AwaitingRegistration
+            } else {
+                readiness
+            }
+        });
+        let waits = readiness.waits_for(&turn.request);
+        if waits && matches!(readiness, ControlConnectionReadiness::AwaitingRegistration) {
+            self.waiting_for_device_registration
+                .store(true, Ordering::Relaxed);
+        }
+        waits
     }
 
     pub(super) fn waiting_for_control_account(&self, turn: &SpawnTurnRequest) -> bool {
