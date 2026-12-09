@@ -13,10 +13,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import case, select
 from sqlalchemy.orm import Query, Session
 
+from app.models.kind import Kind
+from app.models.namespace import Namespace
 from app.schemas.knowledge import ResourceScope
+from app.schemas.namespace import GroupLevel
 from app.services.knowledge.namespace_utils import (
+    PERSONAL_NAMESPACE,
     classify_namespace_level,
     load_active_namespace_map,
 )
@@ -56,7 +61,9 @@ def resolve_direct_access(
         build_knowledge_base_visibility_query,
     )
 
-    context = build_direct_access_query_context(db, user_id)
+    context = build_direct_access_query_context(
+        db, user_id, candidate_ids=list(candidate_ids) or None
+    )
     query = build_knowledge_base_visibility_query(
         db,
         user_id=user_id,
@@ -135,3 +142,25 @@ def classify_catalog_levels(
     db: Session, rows: list[tuple[int, str]]
 ) -> dict[int, tuple[CatalogLevel, str | None]]:
     return _level_classifier(db, rows)
+
+
+def catalog_sql_level():
+    """Return the SQL form of the built-in level classifier, when active."""
+    if _level_classifier is not classify_namespace_levels:
+        return None
+    organization = (
+        select(Namespace.id)
+        .where(
+            Namespace.name == Kind.namespace,
+            Namespace.name != "",
+            Namespace.is_active.is_(True),
+            Namespace.level == GroupLevel.organization.value,
+        )
+        .correlate(Kind)
+        .exists()
+    )
+    return case(
+        (Kind.namespace == PERSONAL_NAMESPACE, "personal"),
+        (organization, "organization"),
+        else_="group",
+    ).label("knowledge_level")

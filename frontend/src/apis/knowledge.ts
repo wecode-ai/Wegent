@@ -83,12 +83,14 @@ export interface KnowledgeCatalogPage {
   space_counts: Record<string, number>
   organization_count: number
   level_counts?: Record<string, number>
+  has_code_knowledge_bases?: boolean | null
 }
 
 export interface KnowledgeCatalogFilters {
   query: string
   category: 'all' | 'document' | 'code'
   include_code: boolean
+  include_code_availability?: boolean
   space_level?: KnowledgeCatalogSpace
   space_namespace?: string
   level?: string

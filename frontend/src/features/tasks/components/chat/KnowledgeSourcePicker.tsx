@@ -38,10 +38,7 @@ import {
   getLevelAllLabelKey,
 } from '@/features/knowledge/knowledgeLevelSources'
 import type { LucideIcon } from 'lucide-react'
-import {
-  hasAdvancedKnowledgeBases,
-  useAdvancedKnowledgeMode,
-} from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
+import { useAdvancedKnowledgeMode } from '@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'
 import { toKnowledgeBase } from '@/features/knowledge/document/navigation'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
 import { DocumentFormatIcon } from '@/components/icons/DocumentFormatIcon'
@@ -646,8 +643,18 @@ export function KnowledgeSourcePicker({
   const spaceLevel = (['personal', 'group', 'organization'] as const).find(
     key => key === activeSource
   )
-  const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
-  const [accountWithCodeLibraries, setAccountWithCodeLibraries] = useState<number>()
+  const [categorySelection, setCategorySelection] = useState<{
+    accountId: number | undefined
+    category: KnowledgeBaseCategory
+  }>()
+  const category =
+    categorySelection && categorySelection.accountId === catalogAccountId
+      ? categorySelection.category
+      : 'all'
+  const [codeAvailability, setCodeAvailability] = useState<{
+    accountId: number
+    hasCode: boolean
+  }>()
   const [documentQuery, setDocumentQuery] = useState('')
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false)
   const pickerRef = useRef<HTMLDivElement>(null)
@@ -670,28 +677,34 @@ export function KnowledgeSourcePicker({
     (activeSource === 'group' && Boolean(activeGroup)) ||
     Boolean(levelSource)
   const catalogEnabled = catalogAccountId !== undefined && nativeSource
+  const codeWikiEnabled = getRuntimeConfigSync().enableCodeWiki
   const catalog = useKnowledgeCatalog(
     {
       query: searchValue,
       category: showAdvancedKnowledge ? category : 'all',
       include_code: showAdvancedKnowledge,
+      include_code_availability: showAdvancedKnowledge && !codeWikiEnabled ? true : undefined,
       level: levelSource?.key,
       space_level: !levelSources ? spaceLevel : undefined,
       space_namespace: activeGroup ?? undefined,
     },
     catalogEnabled ? catalogAccountId : undefined
   )
-  // Remember existing code libraries when the current filter excludes them.
-  const codeLibrariesInPage = hasAdvancedKnowledgeBases(catalog.page?.items ?? [])
+  const hasCode = catalog.page?.has_code_knowledge_bases
   useEffect(() => {
-    if (catalogAccountId !== undefined && codeLibrariesInPage) {
-      setAccountWithCodeLibraries(catalogAccountId)
+    if (catalogAccountId !== undefined && hasCode != null) {
+      setCodeAvailability({ accountId: catalogAccountId, hasCode })
     }
-  }, [catalogAccountId, codeLibrariesInPage])
+  }, [catalogAccountId, hasCode])
   const showCodeCategory =
     catalogEnabled &&
     showAdvancedKnowledge &&
-    (getRuntimeConfigSync().enableCodeWiki || accountWithCodeLibraries === catalogAccountId)
+    (codeWikiEnabled ||
+      (hasCode ??
+        (codeAvailability !== undefined &&
+          codeAvailability.accountId === catalogAccountId &&
+          codeAvailability.hasCode)) ||
+      category !== 'all')
   const boundIds = useMemo(
     () => new Set(boundKnowledgeBases.map(kb => kb.id)),
     [boundKnowledgeBases]
@@ -1327,8 +1340,13 @@ export function KnowledgeSourcePicker({
     }
   }
 
-  const selectExternalKb = (source: ExternalKnowledgeSource, kb: ExternalKnowledgeBase) => {
+  const selectExternalKb = (
+    source: ExternalKnowledgeSource,
+    kb: ExternalKnowledgeBase,
+    trigger: HTMLButtonElement
+  ) => {
     setDocumentQuery('')
+    returnFocus.current = trigger
     openExternalKnowledgeBase(source, kb)
     const cacheKey = `${source.providerId}:${kb.knowledge_base_id}`
     if (!externalNodesByKb.has(cacheKey)) {
@@ -1699,7 +1717,7 @@ export function KnowledgeSourcePicker({
                   ? activeKnowledgeBase.knowledgeBase.knowledge_base_id
                   : undefined
               }
-              onOpen={kb => selectExternalKb(activeExternalSource, kb)}
+              onOpen={(kb, trigger) => selectExternalKb(activeExternalSource, kb, trigger)}
               onToggle={kb => toggleExternalKnowledgeBase(activeExternalSource, kb)}
             />
           )}
@@ -2125,7 +2143,9 @@ export function KnowledgeSourcePicker({
         />
         <KnowledgeBaseCategoryFilter
           value={category}
-          onValueChange={setCategory}
+          onValueChange={category =>
+            setCategorySelection({ accountId: catalogAccountId, category })
+          }
           showCode={showCodeCategory}
           allLabel={t('document.knowledgeBase.categoryFilter.allTypes')}
         />
@@ -2258,7 +2278,7 @@ function ExternalKnowledgeBaseRows({
   items: ExternalKnowledgeBase[]
   selectedContexts: ContextItem[]
   activeId?: string
-  onOpen: (kb: ExternalKnowledgeBase) => void
+  onOpen: (kb: ExternalKnowledgeBase, trigger: HTMLButtonElement) => void
   onToggle: (kb: ExternalKnowledgeBase) => void
 }) {
   const { t } = useTranslation('knowledge')
@@ -2287,7 +2307,7 @@ function ExternalKnowledgeBaseRows({
             <button
               type="button"
               className="group flex min-w-0 flex-1 items-center gap-2 text-left"
-              onClick={() => onOpen(item)}
+              onClick={event => onOpen(item, event.currentTarget)}
               data-testid={`knowledge-picker-external-kb-${item.knowledge_base_id}`}
             >
               <Database className="h-4 w-4 shrink-0 text-text-muted" />

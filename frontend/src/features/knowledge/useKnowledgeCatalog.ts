@@ -4,7 +4,7 @@
 
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   getKnowledgeCatalogPage,
   type KnowledgeCatalogFilters,
@@ -24,8 +24,13 @@ export function useKnowledgeCatalog(
   accountId: number | undefined,
   revision = 0
 ) {
-  const params = JSON.stringify({ ...filters, query: filters.query.trim() })
-  const key = JSON.stringify([accountId, params])
+  const { query: rawQuery, ...scopeFilters } = filters
+  const query = rawQuery.trim()
+  const params = JSON.stringify(scopeFilters)
+  const key = JSON.stringify([accountId, params, query])
+  const previousRequest = useRef<
+    { accountId: number; params: string; query: string; revision: number } | undefined
+  >(undefined)
   const [state, setState] = useState<CatalogState | null>(null)
   const [request, setRequest] = useState({ key, revision, offset: 0, attempt: 0 })
   const requestMatches = request.key === key && request.revision === revision
@@ -34,7 +39,19 @@ export function useKnowledgeCatalog(
   const attempt = requestMatches ? request.attempt : 0
 
   useEffect(() => {
-    if (accountId === undefined) return
+    const previous = previousRequest.current
+    if (accountId === undefined) {
+      previousRequest.current = undefined
+      return
+    }
+    const debounceSearch =
+      offset === 0 &&
+      attempt === 0 &&
+      previous?.accountId === accountId &&
+      previous.params === params &&
+      previous.revision === revision &&
+      previous.query !== query
+    previousRequest.current = { accountId, params, query, revision }
     const controller = new AbortController()
     setState(previous => ({
       key,
@@ -43,41 +60,40 @@ export function useKnowledgeCatalog(
       pending: true,
       failed: false,
     }))
-    const timer = setTimeout(
-      () => {
-        getKnowledgeCatalogPage(JSON.parse(params), offset, controller.signal)
-          .then(page => {
-            if (controller.signal.aborted) return
-            setState(previous => {
-              if (previous?.key !== key) return previous
-              const items =
-                offset > 0 ? [...(previous.page?.items ?? []), ...page.items] : page.items
-              return {
-                key,
-                revision,
-                page: {
-                  ...page,
-                  items: Array.from(new Map(items.map(row => [row.id, row])).values()),
-                },
-                pending: false,
-                failed: false,
-              }
-            })
+    const fetchPage = () => {
+      const requestFilters: KnowledgeCatalogFilters = { ...JSON.parse(params), query }
+      getKnowledgeCatalogPage(requestFilters, offset, controller.signal)
+        .then(page => {
+          if (controller.signal.aborted) return
+          setState(previous => {
+            if (previous?.key !== key) return previous
+            const items = offset > 0 ? [...(previous.page?.items ?? []), ...page.items] : page.items
+            return {
+              key,
+              revision,
+              page: {
+                ...page,
+                items: Array.from(new Map(items.map(row => [row.id, row])).values()),
+              },
+              pending: false,
+              failed: false,
+            }
           })
-          .catch(() => {
-            if (controller.signal.aborted) return
-            setState(previous =>
-              previous?.key === key ? { ...previous, pending: false, failed: true } : previous
-            )
-          })
-      },
-      offset === 0 ? 180 : 0
-    )
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return
+          setState(previous =>
+            previous?.key === key ? { ...previous, pending: false, failed: true } : previous
+          )
+        })
+    }
+    const timer = debounceSearch ? setTimeout(fetchPage, 180) : undefined
+    if (timer === undefined) fetchPage()
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [accountId, attempt, key, offset, params, revision])
+  }, [accountId, attempt, key, offset, params, query, revision])
 
   const current = state?.key === key ? state : null
   const page = current?.page ?? null

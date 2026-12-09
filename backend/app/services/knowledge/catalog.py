@@ -20,7 +20,7 @@ from app.schemas.knowledge import (
     ResourceScope,
 )
 from app.services.knowledge.catalog_providers import (
-    CatalogAccess,
+    catalog_sql_level,
     classify_catalog_levels,
     filter_catalog_binding_group,
     resolve_catalog_access,
@@ -56,6 +56,7 @@ class KnowledgeCatalogFilters:
     ascending: bool = False
     offset: int = 0
     limit: int = 50
+    include_code_availability: bool = False
 
 
 @dataclass
@@ -65,22 +66,33 @@ class KnowledgeCatalogPage:
     space_counts: dict[str, int]
     organization_count: int = 0
     level_counts: dict[str, int] = field(default_factory=dict)
+    levels: dict[int, tuple[str, str | None]] = field(default_factory=dict)
+    has_code_knowledge_bases: bool | None = None
 
 
-def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters):
+def _apply_candidate_filters(query, filters: KnowledgeCatalogFilters):
+
     if filters.candidate_ids:
         query = query.filter(Kind.id.in_(filters.candidate_ids))
     if filters.owner_user_ids:
         query = query.filter(Kind.user_id.in_(filters.owner_user_ids))
+    return query
+
+
+def _code_condition(db: Session):
+    return knowledge_base_json_text(db, "$.spec.kbType") == (
+        KnowledgeBaseType.CODE_WIKI.value
+    )
+
+
+def _apply_catalog_filters(db: Session, query, filters: KnowledgeCatalogFilters):
     keyword = (filters.keyword or "").strip().lower()
     if keyword:
         # Use a portable escape character and match SQL wildcards literally.
         pattern = keyword.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         name = knowledge_base_json_text(db, "$.spec.name")
         query = query.filter(func.lower(name).like(f"%{pattern}%", escape="!"))
-    code = knowledge_base_json_text(db, "$.spec.kbType") == (
-        KnowledgeBaseType.CODE_WIKI.value
-    )
+    code = _code_condition(db)
     if filters.category == "code":
         query = query.filter(code) if filters.include_code else query.filter(False)
     elif filters.category == "document" or not filters.include_code:
@@ -146,28 +158,52 @@ def list_knowledge_catalog(
         db, user_id, filters.candidate_ids, filters.scope, filters.group_name
     )
     query = access.query
+    has_code = False if filters.include_code_availability else None
     if query is None:
-        return KnowledgeCatalogPage([], 0, {})
+        return KnowledgeCatalogPage([], 0, {}, has_code_knowledge_bases=has_code)
 
     if filters.binding_group:
         query = filter_catalog_binding_group(db, query, access, filters.binding_group)
+    query = _apply_candidate_filters(query, filters)
+    if filters.include_code_availability and filters.include_code:
+        # Availability is for the discovery/binding scope, before UI filters.
+        has_code = (
+            query.filter(_code_condition(db)).with_entities(Kind.id).first() is not None
+        )
     query = _apply_catalog_filters(db, query, filters)
     level_counts: dict[str, int] = {}
+    levels: dict[int, tuple[str, str | None]] = {}
     if filters.level or include_level_counts:
-        # Levels are resolved once for the authorized keyword matches, so the
-        # filter, its counts and the page total describe the same candidate set.
-        level_rows = query.with_entities(Kind.id, Kind.namespace).tuples().all()
-        levels = classify_catalog_levels(db, level_rows)
-        level_counts = _count_levels(level_rows, levels)
-        if filters.level:
-            matching_ids = [
-                knowledge_base_id
-                for knowledge_base_id, (level, _) in levels.items()
-                if level == filters.level
-            ]
-            if not matching_ids:
-                return KnowledgeCatalogPage([], 0, {}, 0, level_counts)
-            query = query.filter(Kind.id.in_(matching_ids))
+        sql_level = catalog_sql_level()
+        if sql_level is not None:
+            level_counts = dict(
+                query.with_entities(sql_level, func.count())
+                .group_by("knowledge_level")
+                .tuples()
+                .all()
+            )
+            if filters.level:
+                query = query.filter(sql_level == filters.level)
+        else:
+            # Custom levels can depend on ACLs beyond the namespace.
+            level_rows = query.with_entities(Kind.id, Kind.namespace).tuples().all()
+            levels = classify_catalog_levels(db, level_rows)
+            level_counts = _count_levels(level_rows, levels)
+            if filters.level:
+                matching_ids = [
+                    knowledge_base_id
+                    for knowledge_base_id, (level, _) in levels.items()
+                    if level == filters.level
+                ]
+                if not matching_ids:
+                    return KnowledgeCatalogPage(
+                        [],
+                        0,
+                        {},
+                        level_counts=level_counts,
+                        has_code_knowledge_bases=has_code,
+                    )
+                query = query.filter(Kind.id.in_(matching_ids))
     space_counts = (
         dict(
             query.with_entities(Kind.namespace, func.count())
@@ -194,7 +230,13 @@ def list_knowledge_catalog(
         if namespace in access.organization_names
     )
     return KnowledgeCatalogPage(
-        items, total, space_counts, organization_count, level_counts
+        items,
+        total,
+        space_counts,
+        organization_count,
+        level_counts,
+        {kb.id: levels[kb.id] for kb in items} if levels else {},
+        has_code,
     )
 
 
@@ -220,12 +262,11 @@ def get_knowledge_catalog_response(
     )
     namespaces = load_active_namespace_map(db, (kb.namespace for kb in page.items))
     counts = get_document_counts(db, [kb.id for kb in page.items])
-    levels = classify_catalog_levels(db, [(kb.id, kb.namespace) for kb in page.items])
     items = []
     for kb in page.items:
         namespace = namespaces.get(kb.namespace)
         level = classify_namespace_level(kb.namespace, namespace)
-        knowledge_level, organization_name = levels[kb.id]
+        knowledge_level, organization_name = page.levels.get(kb.id, (level, None))
         spec = kb.json.get("spec") or {}
         items.append(
             KnowledgeCatalogItem(
@@ -258,4 +299,5 @@ def get_knowledge_catalog_response(
         space_counts=page.space_counts,
         organization_count=page.organization_count,
         level_counts=page.level_counts,
+        has_code_knowledge_bases=page.has_code_knowledge_bases,
     )

@@ -365,6 +365,64 @@ def test_catalog_level_filter_precedes_counts_and_pagination(
 
 
 @pytest.mark.unit
+def test_catalog_code_availability_excludes_unauthorized_libraries_and_ignores_ui_filters(
+    test_db: Session,
+) -> None:
+    owner = _create_user(test_db, "catalog-code-owner")
+    other = _create_user(test_db, "catalog-code-viewer")
+    for user, name, kb_type in (
+        (owner, "A code wiki", "code_wiki"),
+        (owner, "Newer document", "classic"),
+        (other, "Another document", "classic"),
+    ):
+        test_db.add(
+            Kind(
+                kind="KnowledgeBase",
+                name=name,
+                namespace="default",
+                user_id=user.id,
+                is_active=True,
+                json={"spec": {"name": name, "kbType": kb_type}},
+            )
+        )
+    test_db.flush()
+
+    first_page = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(
+            limit=1, sort_by="name", include_code_availability=True
+        ),
+    )
+    assert [item.name for item in first_page.items] == ["Newer document"]
+    assert first_page.has_more is True
+    assert first_page.has_code_knowledge_bases is True
+
+    documents = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(
+            keyword="document", category="document", include_code_availability=True
+        ),
+    )
+    assert [item.name for item in documents.items] == ["Newer document"]
+    assert documents.has_code_knowledge_bases is True
+
+    inaccessible = get_knowledge_catalog_response(
+        test_db,
+        other.id,
+        KnowledgeCatalogFilters(include_code_availability=True),
+    )
+    assert inaccessible.has_code_knowledge_bases is False
+    disabled = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(include_code=False, include_code_availability=True),
+    )
+    assert disabled.has_code_knowledge_bases is False
+
+
+@pytest.mark.unit
 def test_catalog_providers_replace_access_binding_and_levels(
     test_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -380,9 +438,12 @@ def test_catalog_providers_replace_access_binding_and_levels(
             test_db, owner.id, KnowledgeBaseCreate(name=name, namespace=namespace)
         )
 
+    classified_batches = []
+
     def classify_company(
         db: Session, rows: list[tuple[int, str]]
     ) -> dict[int, tuple[str, str | None]]:
+        classified_batches.append(len(rows))
         return {
             knowledge_base_id: ("company", "Weibo") for knowledge_base_id, _ in rows
         }
@@ -393,6 +454,7 @@ def test_catalog_providers_replace_access_binding_and_levels(
     )
     assert response.total == 2
     assert response.level_counts == {"company": 2}
+    assert classified_batches == [2]
     assert response.items[0].knowledge_level == "company"
     assert response.items[0].organization_name == "Weibo"
     # The namespace level stays available for callers that group by space.

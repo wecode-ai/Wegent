@@ -1174,6 +1174,7 @@ class KnowledgeCatalogResponse(BaseModel):
     space_counts: dict[str, int]
     organization_count: int
     level_counts: dict[str, int] = Field(default_factory=dict)
+    has_code_knowledge_bases: bool | None = None
 
 
 # ============== Knowledge Document Schemas ==============

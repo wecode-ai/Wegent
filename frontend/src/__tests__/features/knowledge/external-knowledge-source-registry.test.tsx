@@ -313,7 +313,7 @@ describe('external knowledge source registry — ContextSelector (conversation)'
     )
   })
 
-  it('renders external nodes when opening a knowledge base', async () => {
+  it('renders external nodes and returns focus to the opened library', async () => {
     mockListFakeNodes.mockResolvedValue({
       items: [makeFakeDocument(1)],
       has_more: false,
@@ -342,7 +342,8 @@ describe('external knowledge source registry — ContextSelector (conversation)'
     await waitFor(() =>
       expect(screen.getByTestId('knowledge-picker-external-kb-lib-1')).toBeInTheDocument()
     )
-    fireEvent.click(screen.getByTestId('knowledge-picker-external-kb-lib-1'))
+    const library = screen.getByTestId('knowledge-picker-external-kb-lib-1')
+    fireEvent.click(library)
 
     await waitFor(() =>
       expect(
@@ -353,6 +354,10 @@ describe('external knowledge source registry — ContextSelector (conversation)'
       'lib-1',
       expect.objectContaining({ recursive: true, limit: 500, offset: 0 })
     )
+    const back = screen.getByTestId('knowledge-picker-mobile-back')
+    back.focus()
+    fireEvent.click(back)
+    expect(library).toHaveFocus()
   })
 
   it('writes a full ExternalKnowledgeRef (incl. mode/scope) onto the selectedContexts channel', async () => {

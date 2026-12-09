@@ -19,6 +19,10 @@ from app.schemas.admin import (
     PublicGhostResponse,
     PublicGhostUpdate,
 )
+from app.services.knowledge.public_bindings import (
+    get_public_ghost_knowledge_refs,
+    validate_public_knowledge_bindings,
+)
 
 router = APIRouter()
 
@@ -115,6 +119,9 @@ async def create_public_ghost(
             detail=f"Public ghost '{ghost_data.name}' already exists in namespace '{ghost_data.namespace}'",
         )
 
+    validate_public_knowledge_bindings(
+        db, get_public_ghost_knowledge_refs(ghost_data.ghost_json)
+    )
     new_ghost = Kind(
         user_id=0,
         kind="Ghost",
@@ -169,6 +176,14 @@ async def update_public_ghost(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Public ghost '{ghost_data.name}' already exists in namespace '{namespace}'",
             )
+
+    if ghost_data.ghost_json is not None or ghost_data.is_active is True:
+        effective_json = (
+            ghost_data.ghost_json if ghost_data.ghost_json is not None else ghost.json
+        )
+        validate_public_knowledge_bindings(
+            db, get_public_ghost_knowledge_refs(effective_json)
+        )
 
     # Update fields
     if ghost_data.name is not None:

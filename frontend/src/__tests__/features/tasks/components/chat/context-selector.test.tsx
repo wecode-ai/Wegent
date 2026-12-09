@@ -450,14 +450,14 @@ describe('ContextSelector organization grouping', () => {
       mockEnableCodeWiki = enabled
       mockCatalogUserId = 1
       mockGetKnowledgeCatalogPage.mockImplementation(
-        async ({ category, include_code }: KnowledgeCatalogFilters) => {
+        async ({ category, include_code, include_code_availability }: KnowledgeCatalogFilters) => {
           const document = createGroupedKnowledgeBase({
             id: 21,
             name: 'Document library',
             namespace: 'default',
           })
-          const items = [document]
-          if (hasCode && include_code && category !== 'document') {
+          const items = category === 'code' ? [] : [document]
+          if (hasCode && include_code && category === 'code') {
             items.push({ ...document, id: 22, name: 'Code library', kb_type: 'code_wiki' })
           }
           return {
@@ -466,7 +466,8 @@ describe('ContextSelector organization grouping', () => {
             returned_count: items.length,
             limit: 50,
             offset: 0,
-            has_more: false,
+            has_more: hasCode && category === 'all',
+            has_code_knowledge_bases: include_code_availability ? hasCode : undefined,
             space_counts: {},
             organization_count: 0,
           }
@@ -507,10 +508,65 @@ describe('ContextSelector organization grouping', () => {
         'aria-pressed',
         'true'
       )
+      if (hasCode) {
+        fireEvent.click(screen.getByTestId('knowledge-category-code-filter'))
+        expect(await screen.findByText('Code library')).toBeInTheDocument()
+      }
       await act(async () => fireEvent.click(screen.getByTestId('knowledge-picker-dingtalk-parent')))
       expect(screen.queryByTestId('knowledge-category-filter')).not.toBeInTheDocument()
     }
   )
+
+  it('debounces typing but sends a changed type filter immediately', async () => {
+    saveShowAdvancedKnowledge(true)
+    mockEnableCodeWiki = true
+    mockCatalogUserId = 1
+    mockGetKnowledgeCatalogPage.mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      returned_count: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    jest.useFakeTimers()
+    try {
+      render(
+        <ContextSelector
+          open
+          onOpenChange={jest.fn()}
+          selectedContexts={[]}
+          onSelect={jest.fn()}
+          onDeselect={jest.fn()}
+        >
+          <button>trigger</button>
+        </ContextSelector>
+      )
+      expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledWith(
+        expect.objectContaining({ query: '', category: 'all' }),
+        0,
+        expect.anything()
+      )
+      mockGetKnowledgeCatalogPage.mockClear()
+      const search = screen.getByTestId('context-selector-knowledge-search-input')
+      fireEvent.change(search, { target: { value: 'Library' } })
+      act(() => jest.advanceTimersByTime(179))
+      expect(mockGetKnowledgeCatalogPage).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByTestId('knowledge-category-document-filter'))
+      expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledTimes(1)
+      expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledWith(
+        expect.objectContaining({ query: 'Library', category: 'document' }),
+        0,
+        expect.anything()
+      )
+      await act(async () => jest.advanceTimersByTime(180))
+      expect(mockGetKnowledgeCatalogPage).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
   it('keeps the library query separate from the document query', async () => {
     mockListDocuments.mockResolvedValue({
