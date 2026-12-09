@@ -541,6 +541,12 @@ async def execute_configured_device_command(
     uses_native_git_command = is_builtin_native_git_command(
         command_key, configured_commands
     )
+    uses_native_home_query = (
+        command_key == "home_dir"
+        and command_key not in configured_commands
+        and not args
+        and not env
+    )
     dispatch_device_id = await _resolve_dispatch_device_id(
         user_id=user_id,
         submitted_device_id=device_id,
@@ -560,7 +566,7 @@ async def execute_configured_device_command(
         "timeout_seconds": timeout_seconds,
         "max_output_bytes": max_output_bytes,
     }
-    if uses_native_git_command or command_key in {
+    if uses_native_git_command or uses_native_home_query or command_key in {
         "environment_prepare",
         "git_apply_patch",
         "workspace_tree",
