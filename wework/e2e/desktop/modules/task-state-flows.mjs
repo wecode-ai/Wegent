@@ -541,15 +541,16 @@ async function verifySidebarShortcutNumbering({
     await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
     try {
       if (dismiss === 'release') {
-        const earlyRevealDeadline = Date.now() + 250
-        while (Date.now() < earlyRevealDeadline) {
-          assert.equal(
-            Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
-            0,
-            'Task numbers must not appear before the hold delay elapses'
-          )
-          await new Promise(resolve => setTimeout(resolve, 25))
-        }
+        const earlyReveal = JSON.parse(
+          await control.command('sampleElementPresence', `${viewport}[data-show-task-numbers]`, {
+            value: '250',
+          })
+        )
+        assert.equal(
+          earlyReveal.observed,
+          false,
+          'Task numbers must not appear before the hold delay elapses'
+        )
       }
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
