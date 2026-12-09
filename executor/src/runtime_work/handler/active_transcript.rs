@@ -177,6 +177,7 @@ impl RuntimeWorkRpcHandler {
                 turn_id: turn_id.to_owned(),
                 private_discussion,
                 items: Vec::new(),
+                unfinished_response_index: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
             },
@@ -395,6 +396,23 @@ impl RuntimeWorkRpcHandler {
             if super::super::codex_user_input::request_item(message).is_none() {
                 return;
             }
+        }
+        if notification.method == "error"
+            && super::super::events::codex_retry_discarded_response(notification.params)
+        {
+            if let Ok(mut items) = self.active_codex_transcript_items.lock() {
+                if let Some(active) = items
+                    .get_mut(local_task_id)
+                    .filter(|active| active.turn_id == turn_id)
+                {
+                    if let Some(index) = active.unfinished_response_index.take() {
+                        if active.items[index]["lifecycleCompleted"] != true {
+                            active.items.remove(index);
+                        }
+                    }
+                }
+            }
+            return;
         }
         let text_item_type = match notification.method.as_str() {
             "item/plan/delta" => Some("plan"),

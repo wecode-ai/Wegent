@@ -31,14 +31,22 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        if let Some(existing) = transcript
+        let index = transcript
             .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
+            .iter()
+            .position(|existing| existing["id"].as_str() == Some(item_id.as_str()))
+            .unwrap_or(transcript.items.len());
+        let existing = transcript.items.get_mut(index);
+        if existing
+            .as_ref()
+            .is_some_and(|item| item["type"] != text_item_type)
         {
-            if string_field(existing, "type").as_deref() != Some(text_item_type) {
-                return;
-            }
+            return;
+        }
+        if text_item_type == "agentMessage" {
+            transcript.unfinished_response_index = Some(index);
+        }
+        if let Some(existing) = existing {
             if let Some(object) = existing.as_object_mut() {
                 match object.entry("text").or_insert_with(|| json!("")) {
                     Value::String(text) => text.push_str(&delta),

@@ -46,6 +46,7 @@ static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[path = "retry_status.rs"]
 mod retry_status;
+pub(super) use retry_status::codex_retry_discarded_response;
 use retry_status::{codex_error_will_retry, codex_notification_resumes_turn};
 
 pub(super) fn next_runtime_event_sequence() -> u64 {
@@ -770,6 +771,11 @@ impl CodexNotificationEventMapper {
                 );
             }
             "error" if codex_error_will_retry(notification.params) => {
+                if codex_retry_discarded_response(notification.params)
+                    && !self.is_subagent_delta(notification.params)
+                {
+                    self.discard_unfinished_response(&emit_context);
+                }
                 let thread_id = stream_thread_id(notification.params).unwrap_or_default();
                 self.native_retry_waits
                     .insert(thread_id, notification.params.clone());
@@ -1635,6 +1641,29 @@ impl CodexNotificationEventMapper {
                 json!({"block": block}),
             );
         }
+    }
+
+    fn discard_unfinished_response(&mut self, context: &EventEmitContext<'_>) {
+        let output_id = self.active_output_item_id.take();
+        let process_id = self
+            .process_text
+            .take_if(|text| text.process_kind == "assistant_message")
+            .map(|text| text.id);
+        if output_id.is_none() && process_id.is_none() {
+            return;
+        }
+        let item_ids = [output_id, process_id]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        emit_response_event(
+            context.event_tx,
+            context.device_id,
+            "response.output_text.discarded",
+            context.local_task_id,
+            context.request,
+            json!({ "item_ids": item_ids }),
+        );
     }
 
     fn reset_process_text(&mut self) {

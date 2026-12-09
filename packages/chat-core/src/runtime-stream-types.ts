@@ -49,6 +49,7 @@ export interface ChatChunkPayload {
   itemId?: string;
   content: string;
   contentMode?: "delta" | "snapshot";
+  discardedItemIds?: string[];
   offset?: number;
   result?: ChatResultPayload;
   deviceId?: string;

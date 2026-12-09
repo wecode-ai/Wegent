@@ -13,6 +13,15 @@ pub(super) fn codex_error_will_retry(params: &Value) -> bool {
         .unwrap_or(false)
 }
 
+pub(in crate::runtime_work) fn codex_retry_discarded_response(params: &Value) -> bool {
+    let info = params.pointer("/error/codexErrorInfo");
+    codex_error_will_retry(params)
+        && info.is_some_and(|info| {
+            info.as_str() == Some("responseStreamDisconnected")
+                || info.get("responseStreamDisconnected").is_some()
+        })
+}
+
 pub(super) fn codex_notification_resumes_turn(method: &str) -> bool {
     method.starts_with("item/") || method.starts_with("turn/")
 }
@@ -218,6 +227,57 @@ mod tests {
         assert_eq!(
             retry_reason(&json!({"error":{"codexErrorInfo":"serverOverloaded"}})),
             "overload"
+        );
+    }
+
+    #[test]
+    fn disconnect_retry_discards_the_incomplete_output_before_reconnecting() {
+        let (event_tx, mut event_rx) = broadcast::channel(8);
+        let event_tx = Some(event_tx);
+        let request = ExecutionRequest::default();
+        let mut mapper = CodexNotificationEventMapper::default();
+        mapper.map(
+            &event_tx,
+            "device",
+            "task",
+            &request,
+            json!({
+                "method": "item/started",
+                "params": {"item": {"type": "agentMessage", "phase": "final_answer", "id": "draft"}}
+            }),
+        );
+        mapper.map(
+            &event_tx,
+            "device",
+            "task",
+            &request,
+            json!({
+                "method": "item/agentMessage/delta",
+                "params": {"itemId": "draft", "delta": "Unfinished"}
+            }),
+        );
+        assert_eq!(
+            event_rx.try_recv().unwrap()["event"],
+            "response.output_text.delta"
+        );
+        mapper.map(
+            &event_tx,
+            "device",
+            "task",
+            &request,
+            json!({
+                "method": "error",
+                "params": {"willRetry": true, "error": {"codexErrorInfo": {
+                    "responseStreamDisconnected": {"httpStatusCode": null}
+                }}}
+            }),
+        );
+        let discarded = event_rx.try_recv().unwrap();
+        assert_eq!(discarded["event"], "response.output_text.discarded");
+        assert_eq!(discarded["payload"]["data"]["item_ids"], json!(["draft"]));
+        assert_eq!(
+            event_rx.try_recv().unwrap()["event"],
+            "response.block.created"
         );
     }
 

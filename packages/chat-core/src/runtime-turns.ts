@@ -54,6 +54,23 @@ export function hydrateRuntimeConversationTurns(
 ): RuntimeConversationTurn[] {
   const superseded = new Set(supersededTurnIds);
   local = local.filter((turn) => !turn.id || !superseded.has(turn.id));
+  const discardedItemsByTurn = new Map<string, Set<string>>();
+  for (const action of actions) {
+    if (action.type !== "assistant_items_discarded") continue;
+    const discarded =
+      discardedItemsByTurn.get(action.subtaskId) ?? new Set<string>();
+    for (const id of action.itemIds) discarded.add(id);
+    discardedItemsByTurn.set(action.subtaskId, discarded);
+  }
+  if (discardedItemsByTurn.size > 0) {
+    // This read may have started before the retry discarded its provisional text.
+    snapshot = snapshot.map((turn) => {
+      const discarded = turn.id && discardedItemsByTurn.get(turn.id);
+      if (!discarded) return turn;
+      const items = turn.items.filter((item) => !discarded.has(item.id));
+      return items.length === turn.items.length ? turn : { ...turn, items };
+    });
+  }
   const localIds = new Set(local.map((turn) => turn.id));
   const localUserIds = new Set<string>();
   const boundUserIds = new Set<string>();
@@ -109,12 +126,14 @@ export function hydrateRuntimeConversationTurns(
   const updatedTextIds = new Set<string>();
   const recoveringTurnIds = new Set<string>();
   for (const action of actions) {
-    // A block delivered before a missing start is restored could not attach
-    // to the local turn. Reapply it only to an active turn supplied by history.
+    // Events delivered before a missing start is restored could not attach
+    // to the local turn. Replay them in order on the active turn from history.
     if (!actionsAlreadyApplied) {
       observed = reduceRuntimeConversationTurns(observed, action);
     } else if (
-      (action.type === "block_created" || action.type === "block_updated") &&
+      (action.type === "block_created" ||
+        action.type === "block_updated" ||
+        action.type === "assistant_items_discarded") &&
       action.subtaskId
     ) {
       const recovered = recoveredById.get(action.subtaskId);
@@ -523,6 +542,12 @@ export function reduceRuntimeConversationTurns(
           retainProjectionForTailItem(turn, next);
         }
         return next;
+      });
+    case "assistant_items_discarded":
+      return updateTurn(turns, action.subtaskId, (turn) => {
+        const discarded = new Set(action.itemIds);
+        const items = turn.items.filter((item) => !discarded.has(item.id));
+        return items.length === turn.items.length ? turn : { ...turn, items };
       });
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn) => {

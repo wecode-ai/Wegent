@@ -93,3 +93,37 @@ fn cached_transcript_does_not_rebuild_empty_native_items_from_aggregate_content(
     );
     assert_eq!(turns[0]["items"], json!([]));
 }
+
+#[test]
+fn retry_discards_provisional_agent_text_from_the_active_transcript() {
+    let (handler, root) = isolated_runtime_work_handler("streaming-transcript-retry");
+    handler.begin_active_codex_transcript("task-1", "thread-1", "turn-1");
+    handler.record_active_codex_transcript_item("task-1", "turn-1", &json!({
+        "method": "item/completed",
+        "params": {"item": {"id": "progress", "type": "agentMessage", "phase": "commentary", "text": "Checking."}}
+    }));
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/agentMessage/delta",
+            "params": {"itemId": "abandoned", "delta": "Unfinished"}
+        }),
+    );
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "error",
+            "params": {"willRetry": true, "error": {"codexErrorInfo": {
+                "responseStreamDisconnected": {"httpStatusCode": null}
+            }}}
+        }),
+    );
+
+    let messages = handler.active_codex_transcript_messages("task-1");
+    let items = messages[0]["runtimeItems"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], "progress");
+    let _ = fs::remove_dir_all(root);
+}

@@ -532,6 +532,7 @@ async fn native_timeline_keeps_inflight_items_separate_from_historical_page_orde
     let (mut handler, root) = native_handler("native-runtime-inflight");
     handler.active_codex_transcript_items.lock().unwrap().insert("task-1".into(), ActiveCodexTranscriptItems {
         private_discussion: false,
+        unfinished_response_index: Some(2),
         user_input_requests: HashMap::new(),
                 guidance_references: HashMap::new(),
         thread_id: "thread-1".into(), turn_id: "current".into(), items: vec![
