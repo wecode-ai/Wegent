@@ -14,8 +14,7 @@ const markFilePreviewOpen = createBodyFlagRef('data-wework-file-preview-open')
 
 interface FilePreviewErrorBoundaryProps {
   resetKey: object
-  onRetry?: () => void
-  fallback: (error: unknown, retry: () => void) => ReactNode
+  fallback: (error: unknown) => ReactNode
   children: ReactNode
 }
 
@@ -52,15 +51,8 @@ class FilePreviewErrorBoundary extends Component<
     captureError(error)
   }
 
-  private readonly retry = () => {
-    this.setState({ failure: null })
-    this.props.onRetry?.()
-  }
-
   render() {
-    return this.state.failure
-      ? this.props.fallback(this.state.failure.error, this.retry)
-      : this.props.children
+    return this.state.failure ? this.props.fallback(this.state.failure.error) : this.props.children
   }
 }
 
@@ -83,7 +75,6 @@ export interface FilePreviewDialogProps {
   downloadKey: object
   onDownload: () => Promise<void>
   formatDownloadError?: (cause: unknown) => string
-  onRetryPreview?: () => void
   onClose: () => void
   finalFocus?: ComponentProps<typeof DialogSurface>['finalFocus']
   testIds: FilePreviewDialogTestIds
@@ -99,7 +90,6 @@ export function FilePreviewDialog({
   downloadKey,
   onDownload,
   formatDownloadError,
-  onRetryPreview,
   onClose,
   finalFocus,
   testIds,
@@ -223,23 +213,13 @@ export function FilePreviewDialog({
         <div className={bodyClassName}>
           <FilePreviewErrorBoundary
             resetKey={downloadKey}
-            onRetry={onRetryPreview}
-            fallback={(error, retry) => (
+            fallback={error => (
               <div
                 role="alert"
                 data-testid={`${testIds.dialog}-error`}
-                className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-sm text-destructive"
+                className="flex h-full min-h-0 flex-1 flex-col items-center justify-center px-6 text-center text-sm text-destructive"
               >
                 <p>{formatOperationError(error, t('todo.file_preview_failed', '预览失败'))}</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  type="button"
-                  data-testid={`${testIds.dialog}-retry`}
-                  onClick={retry}
-                >
-                  {t('workbench.workspace_file_retry', '重试')}
-                </Button>
               </div>
             )}
           >

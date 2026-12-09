@@ -338,7 +338,7 @@ test('previews and downloads a UTF-8 text attachment in the modal fallback, incl
   )
 })
 
-test('isolates lazy preview chunk load failures inside the dialog while keeping download, retry, and close working', async () => {
+test('isolates lazy preview chunk load failures inside the dialog without an ineffective retry button while keeping download and close working', async () => {
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
   const payload = 'Chunk fallback UTF-8 内容'
   vi.mocked(readElectronLocalFile).mockReset()
@@ -348,8 +348,7 @@ test('isolates lazy preview chunk load failures inside the dialog while keeping 
   const onWorkbenchError = vi.fn()
   const loadPreview = vi
     .fn<AttachmentPreviewLoader>()
-    .mockRejectedValueOnce(new Error('Failed to fetch dynamically imported module'))
-    .mockResolvedValueOnce({ default: WorkspaceAttachmentPreview })
+    .mockRejectedValue(new Error('Failed to fetch dynamically imported module'))
 
   const item: Attachment = {
     id: -10,
@@ -381,6 +380,7 @@ test('isolates lazy preview chunk load failures inside the dialog while keeping 
     expect(await screen.findByTestId('attachment-preview-dialog-error')).toHaveTextContent(
       '预览失败'
     )
+    expect(screen.queryByTestId('attachment-preview-dialog-retry')).toBeNull()
     expect(screen.getByTestId('workbench-surface')).toBeInTheDocument()
     expect(onWorkbenchError).not.toHaveBeenCalled()
 
@@ -389,13 +389,21 @@ test('isolates lazy preview chunk load failures inside the dialog while keeping 
       expect(saveBlobToDownloads).toHaveBeenCalledWith(expect.any(Blob), 'chunk-fail.txt')
     )
 
-    fireEvent.click(screen.getByTestId('attachment-preview-dialog-retry'))
-    await waitFor(() => expect(screen.getByTestId('preview-state')).toHaveTextContent(payload))
-    expect(loadPreview).toHaveBeenCalledTimes(2)
-
     fireEvent.click(screen.getByTestId('attachment-preview-dialog-close'))
     expect(screen.queryByTestId('attachment-preview-dialog')).toBeNull()
     expect(document.body.hasAttribute('data-wework-file-preview-open')).toBe(false)
+
+    // Reopening after a cached module failure stays isolated inside the dialog.
+    fireEvent.click(screen.getByTestId('attachment-document-preview-button'))
+    expect(await screen.findByTestId('attachment-preview-dialog-error')).toHaveTextContent(
+      '预览失败'
+    )
+    expect(screen.queryByTestId('attachment-preview-dialog-retry')).toBeNull()
+    expect(loadPreview).toHaveBeenCalledTimes(1)
+    expect(onWorkbenchError).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('attachment-preview-dialog-close'))
+    expect(screen.queryByTestId('attachment-preview-dialog')).toBeNull()
   } finally {
     consoleError.mockRestore()
   }
@@ -446,6 +454,7 @@ test('isolates preview render crashes inside the dialog while keeping workbench,
     expect(await screen.findByTestId('attachment-preview-dialog-error')).toHaveTextContent(
       '预览失败'
     )
+    expect(screen.queryByTestId('attachment-preview-dialog-retry')).toBeNull()
     expect(screen.getByTestId('workbench-surface')).toBeInTheDocument()
     expect(onWorkbenchError).not.toHaveBeenCalled()
 

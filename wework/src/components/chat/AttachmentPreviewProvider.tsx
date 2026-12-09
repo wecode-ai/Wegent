@@ -39,25 +39,7 @@ const loadWorkspaceAttachmentPreview: AttachmentPreviewLoader = () =>
     default: module.WorkspaceAttachmentPreview,
   }))
 
-function createRecoverableLazyPreview(loadPreview: AttachmentPreviewLoader) {
-  let cached: LazyExoticComponent<PreviewComponent> | null = null
-  return () => {
-    if (!cached) {
-      const next = lazy(() =>
-        loadPreview().catch(error => {
-          if (cached === next) cached = null
-          throw error
-        })
-      )
-      cached = next
-    }
-    return cached
-  }
-}
-
-const getDefaultWorkspaceAttachmentPreview = createRecoverableLazyPreview(
-  loadWorkspaceAttachmentPreview
-)
+const DefaultWorkspaceAttachmentPreview = lazy(loadWorkspaceAttachmentPreview)
 
 function createCachedAttachmentPreviewSource(source: WorkspaceAttachmentPreviewSource) {
   let pending: Promise<Blob> | null = null
@@ -78,25 +60,15 @@ function createCachedAttachmentPreviewSource(source: WorkspaceAttachmentPreviewS
 
 const AttachmentPreviewDialog = memo(function AttachmentPreviewDialog({
   source,
-  getPreviewComponent,
+  PreviewComponent,
   onClose,
 }: {
   source: WorkspaceAttachmentPreviewSource
-  getPreviewComponent: () => LazyExoticComponent<PreviewComponent>
+  PreviewComponent: LazyExoticComponent<PreviewComponent>
   onClose: () => void
 }) {
   const { t } = useTranslation('common')
   const [cached] = useState(() => createCachedAttachmentPreviewSource(source))
-  const [previewAttempt, setPreviewAttempt] = useState(() => ({
-    revision: 0,
-    Component: getPreviewComponent(),
-  }))
-  const retryPreview = useCallback(() => {
-    setPreviewAttempt(current => ({
-      revision: current.revision + 1,
-      Component: getPreviewComponent(),
-    }))
-  }, [getPreviewComponent])
 
   return (
     <FilePreviewDialog
@@ -108,19 +80,17 @@ const AttachmentPreviewDialog = memo(function AttachmentPreviewDialog({
       formatDownloadError={cause =>
         formatOperationError(cause, t('workbench.workspace_file_preview_failed'))
       }
-      onRetryPreview={retryPreview}
       onClose={onClose}
       testIds={ATTACHMENT_PREVIEW_TEST_IDS}
     >
       <Suspense
-        key={previewAttempt.revision}
         fallback={
           <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-text-secondary">
             {t('todo.file_preview_loading')}
           </div>
         }
       >
-        {createElement(previewAttempt.Component, {
+        {createElement(PreviewComponent, {
           source: cached.source,
           showHeader: false,
         })}
@@ -141,11 +111,8 @@ export function AttachmentPreviewProvider({
     id: number
     source: WorkspaceAttachmentPreviewSource
   } | null>(null)
-  const getPreviewComponent = useMemo(
-    () =>
-      loadPreview
-        ? createRecoverableLazyPreview(loadPreview)
-        : getDefaultWorkspaceAttachmentPreview,
+  const PreviewComponent = useMemo(
+    () => (loadPreview ? lazy(loadPreview) : DefaultWorkspaceAttachmentPreview),
     [loadPreview]
   )
   const openPreview = useMemo(
@@ -164,7 +131,7 @@ export function AttachmentPreviewProvider({
         <AttachmentPreviewDialog
           key={preview.id}
           source={preview.source}
-          getPreviewComponent={getPreviewComponent}
+          PreviewComponent={PreviewComponent}
           onClose={closePreview}
         />
       ) : null}
