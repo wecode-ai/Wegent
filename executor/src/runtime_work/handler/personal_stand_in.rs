@@ -75,14 +75,16 @@ pub(super) fn role_has_automatic_collaboration(role: &Value) -> bool {
             .is_some_and(|rows| rows.iter().any(|row| row["policy"]["automatic"] != false))
 }
 
-fn cloud_account_primary_device(account: &Value) -> Option<&str> {
+pub(super) fn cloud_account_role<'a>(account: &'a Value, id: &str) -> Option<&'a Value> {
     account["definitions"]
         .as_array()?
         .iter()
-        .find(|definition| definition["roleId"] == "@primary")
-        .and_then(|definition| {
-            definition["bot"]["spec"]["execution_policy"]["environment_id"].as_str()
-        })
+        .find(|definition| definition["roleId"] == id)
+}
+
+pub(super) fn cloud_account_primary_device(account: &Value) -> Option<&str> {
+    cloud_account_role(account, "@primary")?["bot"]["spec"]["execution_policy"]["environment_id"]
+        .as_str()
         .map(str::trim)
         .filter(|device| !device.is_empty())
 }
@@ -159,10 +161,25 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn cloud_account_authorizes_role(&self, account: &Value, role: &Value) -> bool {
+        let role_id = role["id"].as_str().unwrap_or_default();
+        self.cloud_account_authorizes_definition(
+            account,
+            role_id,
+            cloud_account_role(account, role_id),
+            cloud_account_primary_device(account),
+        )
+    }
+
+    fn cloud_account_authorizes_definition(
+        &self,
+        account: &Value,
+        role_id: &str,
+        definition: Option<&Value>,
+        primary_device: Option<&str>,
+    ) -> bool {
         if self.cloud_account_has_stop_intent_here(account) {
             return false;
         }
-        let role_id = role["id"].as_str().unwrap_or_default();
         if role_id != "@primary"
             && account["retiredRoleIds"]
                 .as_array()
@@ -170,14 +187,13 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        let primary_device = cloud_account_primary_device(account);
+        if definition.is_some_and(|definition| definition["stopped"] == true) {
+            return false;
+        }
         if role_id == "@primary" {
             return primary_device.is_none_or(|device| self.stand_in_device_runs_here(device));
         }
-        let Some(definition) = account["definitions"]
-            .as_array()
-            .and_then(|definitions| definitions.iter().find(|entry| entry["roleId"] == role_id))
-        else {
+        let Some(definition) = definition else {
             // Non-retired secondary roles absent from cloud definitions are device-owned;
             // their local executionDeviceId governs placement.
             return true;
@@ -217,11 +233,31 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         issue: Option<(&str, &str)>,
     ) -> bool {
+        let role_id = role["id"].as_str().unwrap_or_default();
+        self.cloud_account_allows_existing_definition_continuation(
+            account,
+            user,
+            role_id,
+            cloud_account_role(account, role_id),
+            issue,
+        )
+    }
+
+    fn cloud_account_allows_existing_definition_continuation(
+        &self,
+        account: &Value,
+        user: i64,
+        role_id: &str,
+        definition: Option<&Value>,
+        issue: Option<(&str, &str)>,
+    ) -> bool {
         if self.cloud_account_has_stop_intent_here(account) {
             return false;
         }
-        let role_id = role["id"].as_str().unwrap_or_default();
-        if role_id.is_empty() || role_id == "@primary" {
+        if role_id.is_empty()
+            || role_id == "@primary"
+            || definition.is_some_and(|role| role["stopped"] == true)
+        {
             return false;
         }
         let retired = account["retiredRoleIds"]
@@ -240,6 +276,9 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .is_some_and(|definitions| {
                 definitions.iter().any(|definition| {
+                    if definition["stopped"] == true {
+                        return false;
+                    }
                     let role_id = definition["roleId"].as_str().unwrap_or_default();
                     if role_id != "@primary"
                         && retired.is_some_and(|rows| rows.iter().any(|id| id == role_id))
@@ -339,6 +378,7 @@ impl RuntimeWorkRpcHandler {
             .flatten()
             .filter_map(|definition| Some((definition["roleId"].as_str()?, definition)))
             .collect::<std::collections::BTreeMap<_, _>>();
+        let primary_device = account.and_then(cloud_account_primary_device);
         let roles = settings
             .iter()
             .filter(|settings| {
@@ -349,13 +389,20 @@ impl RuntimeWorkRpcHandler {
             .flat_map(stand_in_identities)
             .filter(|role| {
                 account.is_none_or(|account| {
-                    self.cloud_account_authorizes_role(account, role)
-                        || self.cloud_account_allows_existing_issue_continuation(
-                            account,
-                            user,
-                            role,
-                            Some((project, issue_id)),
-                        )
+                    let id = role["id"].as_str().unwrap_or_default();
+                    let definition = definitions.get(id).copied();
+                    self.cloud_account_authorizes_definition(
+                        account,
+                        id,
+                        definition,
+                        primary_device,
+                    ) || self.cloud_account_allows_existing_definition_continuation(
+                        account,
+                        user,
+                        id,
+                        definition,
+                        Some((project, issue_id)),
+                    )
                 })
             })
             .map(|mut role| {

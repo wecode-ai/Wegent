@@ -30,6 +30,10 @@ In **Cloud work → Devices**, select the pencil beside the device name, enter a
 
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
+## Stop or resume assistants on a device
+
+After signing in, open **Left sidebar → Cloud work → Devices → Assistants on this device** and check the default assistant’s current execution device. Confirm **Stop all assistants on this device** to stop assistant intake and work there. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
+
 ## Access this computer's tasks from a phone or another computer
 
 On the computer that should execute tasks, open **Settings → Personal → Cloud connection** and enable **Allow remote access to tasks on this computer**. The switch defaults to off and is stored only on that computer. Other devices signed in to the same account cannot change it.

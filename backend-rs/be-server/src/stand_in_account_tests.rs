@@ -36,6 +36,11 @@ pub(crate) async fn verify_concurrent_initialization(
                 prompt: prompt.into(),
                 task_permissions: Some(full_access),
                 settings: Some(serde_json::from_value(settings.clone()).unwrap()),
+                stopped: None,
+                stop_pending: None,
+                start_pending: None,
+                stopped_device_ids: None,
+                activation_pending_device_ids: None,
             },
             Definition {
                 execution_device_id: None,
@@ -44,6 +49,11 @@ pub(crate) async fn verify_concurrent_initialization(
                 prompt: "Help".into(),
                 task_permissions: Some(full_access),
                 settings: None,
+                stopped: None,
+                stop_pending: None,
+                start_pending: None,
+                stopped_device_ids: None,
+                activation_pending_device_ids: None,
             },
         ],
     };
@@ -126,9 +136,9 @@ pub(crate) async fn verify_concurrent_initialization(
         .with_transaction(async |tx| update_document(tx, user, &advanced).await)
         .await?;
     let snapshot = view(&mysql.fetch_all(SELECT, (user, NAMESPACE)).await?)?;
-    let revision = snapshot["assistant"]["revision"].as_str().unwrap();
+    let original_revision = snapshot["assistant"]["revision"].as_str().unwrap();
     assert_eq!(
-        revision,
+        original_revision,
         crate::hex_sha256(
             json!([
                 snapshot["assistant"]["definitions"],
@@ -147,6 +157,27 @@ pub(crate) async fn verify_concurrent_initialization(
         "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'Device','device-2','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','cloud','deviceId','cloud-runtime')),true,NOW(),NOW()),(?,'Device','device-3','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','local','deviceId','device-3')),true,NOW(),NOW()),(?,'Device','foreign-device','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','local','deviceId','foreign-device')),true,NOW(),NOW())",
         (user,user,foreign),
     ).await?;
+    mysql.execute(
+        "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'Device','unused-owned','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','local','deviceId','unused-owned')),true,NOW(),NOW())",
+        (user,),
+    ).await?;
+    use execution_placement::{Outcome, record};
+    assert_eq!(
+        record(mysql, user, "@primary", "foreign-device").await?,
+        Outcome::MissingDevice
+    );
+    assert_eq!(
+        record(mysql, user, "@primary", "device-3").await?,
+        Outcome::Recorded
+    );
+    let placed = read_account(mysql, user).await?;
+    let revision = placed["assistant"]["revision"].as_str().unwrap();
+    assert_eq!(revision, original_revision);
+    assert_eq!(
+        record(mysql, user, "@primary", "device-3").await?,
+        Outcome::Recorded
+    );
+    assert_eq!(read_account(mysql, user).await?, placed);
     let mark = |device: &str, request: &str, expected: Option<&str>| {
         set_stop_intent(
             mysql,
@@ -229,6 +260,11 @@ pub(crate) async fn verify_concurrent_initialization(
         }
     };
     let updated = replace_definitions(mysql, user, changes()).await?.unwrap();
+    assert_eq!(
+        updated["assistant"]["definitions"][0]["executionDeviceHistory"],
+        json!(["device-3"]),
+        "First binding must preserve the actual placement without including unused devices"
+    );
     assert_eq!(
         updated["assistant"]["definitions"][0]["bot"]["spec"]["execution_policy"],
         json!({"mode":"fixed","environment_id":"device-2"})
@@ -439,6 +475,83 @@ pub(crate) async fn verify_concurrent_initialization(
         cleared["assistant"]["definitions"][0]["taskPermissions"],
         json!({"permissionMode":"read-only"})
     );
+    let lifecycle_change = |account| {
+        let mut change = change_permissions(account, read_only);
+        change.desired.definitions[0].settings = None;
+        change
+    };
+    let mut stop_role = lifecycle_change(&cleared);
+    stop_role.desired.definitions[1].stopped = Some(true);
+    stop_role.desired.definitions[1].stop_pending = Some(true);
+    stop_role.desired.definitions[1].stopped_device_ids = Some(vec!["device-2".into()]);
+    let stopped_role = replace_definitions(mysql, user, stop_role).await?.unwrap();
+    assert_eq!(
+        stopped_role["assistant"]["definitions"][0],
+        cleared["assistant"]["definitions"][0]
+    );
+    assert_eq!(stopped_role["assistant"]["definitions"][1]["stopped"], true);
+    assert_eq!(
+        record(mysql, user, "operations", "unused-owned").await?,
+        Outcome::Stopped,
+        "Stopping first must prevent later execution admission"
+    );
+    let mut switch_device = lifecycle_change(&stopped_role);
+    switch_device.desired.definitions[1].execution_device_id = Some("device-3".into());
+    let switched = replace_definitions(mysql, user, switch_device)
+        .await?
+        .unwrap();
+    assert_eq!(switched["assistant"]["definitions"][1]["stopped"], true);
+    assert_eq!(switched["assistant"]["definitions"][1]["stopPending"], true);
+    assert_eq!(
+        switched["assistant"]["definitions"][1]["stoppedDeviceIds"],
+        json!(["device-2"])
+    );
+    assert_eq!(
+        switched["assistant"]["definitions"][1]["executionDeviceHistory"],
+        json!(["device-2"])
+    );
+    let mut start_role = lifecycle_change(&switched);
+    start_role.desired.definitions[1].stopped = Some(false);
+    start_role.desired.definitions[1].start_pending = Some(true);
+    start_role.desired.definitions[1].activation_pending_device_ids = Some(vec!["device-3".into()]);
+    let starting_role = replace_definitions(mysql, user, start_role).await?.unwrap();
+    assert_eq!(
+        starting_role["assistant"]["definitions"][1]["startPending"],
+        true
+    );
+    let mut finish_start = lifecycle_change(&starting_role);
+    finish_start.desired.definitions[1].start_pending = Some(false);
+    let started_role = replace_definitions(mysql, user, finish_start)
+        .await?
+        .unwrap();
+    assert_eq!(
+        started_role["assistant"]["definitions"][1]["stoppedDeviceIds"],
+        json!(["device-2"])
+    );
+    assert!(
+        started_role["assistant"]["definitions"][1]
+            .get("stopped")
+            .is_none()
+    );
+    let mut return_to_old_device = lifecycle_change(&started_role);
+    return_to_old_device.desired.definitions[1].execution_device_id = Some("device-2".into());
+    let returned = replace_definitions(mysql, user, return_to_old_device)
+        .await?
+        .unwrap();
+    assert_eq!(
+        returned["assistant"]["definitions"][1]["startPending"],
+        true
+    );
+    let mut return_to_uncertain_device = lifecycle_change(&returned);
+    return_to_uncertain_device.desired.definitions[1].execution_device_id = Some("device-3".into());
+    return_to_uncertain_device.desired.definitions[1].start_pending = Some(false);
+    let uncertain = replace_definitions(mysql, user, return_to_uncertain_device)
+        .await?
+        .unwrap();
+    assert_eq!(
+        uncertain["assistant"]["definitions"][1]["startPending"],
+        true
+    );
     verify_legacy_stop_intent_migrates_account(mysql, user + 2).await?;
     Ok(())
 }
@@ -463,6 +576,11 @@ async fn verify_legacy_stop_intent_migrates_account(
             prompt: "Keep my original prompt".into(),
             task_permissions: None,
             settings: None,
+            stopped: None,
+            stop_pending: None,
+            start_pending: None,
+            stopped_device_ids: None,
+            activation_pending_device_ids: None,
         }],
     };
     let (_, [ghost, bot, _]) = definition_documents(request().definitions.remove(0));
