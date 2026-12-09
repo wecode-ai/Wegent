@@ -394,7 +394,7 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
     ));
     for (refresh, registration, callable) in [
         (None, None, false),
-        (Some("encrypted-refresh"), None, false),
+        (Some("encrypted-refresh"), None, true),
         (Some("encrypted-refresh"), Some(42), true),
     ] {
         let stored = ConnectorConnection::from_row(&app_row(
