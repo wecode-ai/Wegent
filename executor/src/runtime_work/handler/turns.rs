@@ -5342,6 +5342,57 @@ mod tests {
     }
 
     #[test]
+    fn queue_restore_rolls_back_interrupted_write() {
+        use rusqlite::{Connection, ErrorCode, OpenFlags};
+
+        let source = tempfile::tempdir().unwrap();
+        let restart = tempfile::tempdir().unwrap();
+        let path = source.path().join(turn_queue_store::FILE_NAME);
+        let restored_path = restart.path().join(turn_queue_store::FILE_NAME);
+        write_runtime_turn_queue(&path, &VecDeque::from([scheduled_turn("waiting")])).unwrap();
+
+        let mut db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA cache_size=2;
+             CREATE TABLE spill_fixture(data BLOB);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<20)
+             INSERT INTO spill_fixture SELECT zeroblob(8192) FROM n;",
+        )
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        tx.execute_batch("DELETE FROM records; UPDATE spill_fixture SET data=randomblob(8192);")
+            .unwrap();
+
+        // Copy the interrupted state without carrying over the writer's locks.
+        let journal_name = format!("{}-journal", turn_queue_store::FILE_NAME);
+        fs::copy(&path, &restored_path).unwrap();
+        fs::copy(
+            turn_queue_store::key_path(&path),
+            turn_queue_store::key_path(&restored_path),
+        )
+        .unwrap();
+        fs::copy(
+            source.path().join(&journal_name),
+            restart.path().join(&journal_name),
+        )
+        .unwrap();
+        tx.rollback().unwrap();
+
+        let read_only =
+            Connection::open_with_flags(&restored_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let error = read_only
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap_err();
+        assert_eq!(error.sqlite_error_code(), Some(ErrorCode::ReadOnly));
+        drop(read_only);
+
+        let restored = read_runtime_turn_state(&restored_path).unwrap();
+        assert_eq!(restored.queued_turns.len(), 1);
+        assert_eq!(restored.queued_turns[0].local_task_id, "waiting");
+        assert!(!restart.path().join(journal_name).exists());
+    }
+
+    #[test]
     fn damaged_payload_isolates_its_task_and_survives_reconciliation() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join(turn_queue_store::FILE_NAME);
