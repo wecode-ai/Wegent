@@ -690,6 +690,24 @@ describe('delegated task completion model routing', () => {
     }
   })
 
+  test('reports raw tool error text clearly when read_task returns non-JSON output', () => {
+    const body = callback('denied')
+    const call = toolCall(delegatedTaskResultEvents(body))
+    body.input.push({
+      type: 'function_call_output',
+      call_id: call.call_id,
+      output: [
+        {
+          type: 'input_text',
+          text: 'permission_denied: Conversation access is no longer authorized',
+        },
+      ],
+    })
+    expect(() => delegatedTaskResultEvents(body)).toThrow(
+      /read_task\(child-1\) for denied returned non-JSON output.*permission_denied/
+    )
+  })
+
   test('quoted callback text in tool evidence does not become a new callback', () => {
     const body = {
       input: [

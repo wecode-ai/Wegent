@@ -104,8 +104,11 @@ function delegatedTaskResultEvents(
   try {
     history = JSON.parse(output)
   } catch (cause) {
-    const failure = output.startsWith('permission denied') ? 'was denied' : 'did not return JSON'
-    throw new Error(`The real read_task call for ${taskId} (${status}) ${failure}`, { cause })
+    const failure = /^permission[ _]denied\b/.test(output) ? ' (permission denied)' : ''
+    throw new Error(
+      `Completion reporting read_task(${taskId}) for ${resultId} returned non-JSON output${failure}: ${JSON.stringify(output)}`,
+      { cause }
+    )
   }
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
   assert.ok(Array.isArray(history.messages), 'Completion reporting requires a real transcript')

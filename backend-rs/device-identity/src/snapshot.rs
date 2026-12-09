@@ -4,8 +4,8 @@
 
 //! Request-local owned-device resolution with one database read.
 use super::{
-    DeviceKindRow, canonical_device_id, device_connection_route_id, device_identity_ids,
-    is_app_device, record_id_from_route, resolve_device_alias,
+    DeviceKindRow, KINDS_DEVICE_QUERY, canonical_device_id, device_connection_route_id,
+    device_identity_ids, is_app_device, record_id_from_route, resolve_device_alias,
 };
 use brz_mysql::{FromMysqlRow, MysqlResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -27,19 +27,124 @@ struct SnapshotDeviceRow {
     json: serde_json::Value,
 }
 
+#[derive(Default)]
+struct UserAliasIndex {
+    app_records: HashMap<i64, String>,
+    aliases: HashMap<String, String>,
+}
+
+struct AliasMatchCounts {
+    total: usize,
+    first_canonical: String,
+    app_total: usize,
+    first_app_canonical: Option<String>,
+}
+
+impl UserAliasIndex {
+    fn from_devices(devices: &[DeviceKindRow]) -> Self {
+        let mut app_records = HashMap::new();
+        let mut candidates: HashMap<String, AliasMatchCounts> = HashMap::new();
+        for device in devices {
+            let is_app = is_app_device(device);
+            let canonical = canonical_device_id(device);
+            if is_app {
+                app_records
+                    .entry(device.id)
+                    .or_insert_with(|| canonical.clone());
+            }
+            let mut ids = device_identity_ids(device);
+            ids.sort_unstable();
+            ids.dedup();
+            for alias in ids {
+                let entry = candidates.entry(alias).or_insert_with(|| AliasMatchCounts {
+                    total: 0,
+                    first_canonical: canonical.clone(),
+                    app_total: 0,
+                    first_app_canonical: None,
+                });
+                entry.total += 1;
+                if is_app {
+                    entry.app_total += 1;
+                    if entry.first_app_canonical.is_none() {
+                        entry.first_app_canonical = Some(canonical.clone());
+                    }
+                }
+            }
+        }
+        let mut aliases = HashMap::with_capacity(candidates.len());
+        for (alias, counts) in candidates {
+            if counts.total == 1 {
+                aliases.insert(alias, counts.first_canonical);
+            } else if counts.app_total == 1
+                && let Some(canonical) = counts.first_app_canonical
+            {
+                aliases.insert(alias, canonical);
+            }
+        }
+        Self {
+            app_records,
+            aliases,
+        }
+    }
+
+    fn resolve(&self, device_id: &str) -> String {
+        let submitted = device_id.trim();
+        if submitted.is_empty() {
+            return String::new();
+        }
+        if let Some(record_id) = record_id_from_route(submitted) {
+            return self
+                .app_records
+                .get(&record_id)
+                .cloned()
+                .unwrap_or_else(|| submitted.to_string());
+        }
+        self.aliases
+            .get(submitted)
+            .cloned()
+            .unwrap_or_else(|| submitted.to_string())
+    }
+}
+
 /// A snapshot is scoped to this request and partitioned by device owner.
 #[derive(Default)]
 pub struct DeviceIdentitySnapshot {
     devices_by_user: HashMap<i64, Vec<DeviceKindRow>>,
+    index_by_user: HashMap<i64, UserAliasIndex>,
     identities: HashMap<(i64, String), String>,
 }
 
 impl DeviceIdentitySnapshot {
+    pub fn from_devices_by_user(devices_by_user: HashMap<i64, Vec<DeviceKindRow>>) -> Self {
+        let mut snapshot = Self {
+            devices_by_user,
+            ..Self::default()
+        };
+        snapshot.rebuild_indices();
+        snapshot
+    }
+
     pub async fn load<M: brz_mysql::Mysql>(
         mysql: &M,
         identities: Vec<(i64, String)>,
     ) -> MysqlResult<Self> {
         Self::load_on(&mut &*mysql, identities).await
+    }
+
+    pub async fn load_for_user<M: brz_mysql::Mysql>(mysql: &M, user_id: i64) -> MysqlResult<Self> {
+        Self::load_for_user_on(&mut &*mysql, user_id).await
+    }
+
+    pub async fn load_for_user_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+        mysql: &mut Q,
+        user_id: i64,
+    ) -> MysqlResult<Self> {
+        let rows: Vec<DeviceKindRow> = mysql.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+        let mut devices_by_user = HashMap::new();
+        if !rows.is_empty() {
+            devices_by_user.insert(user_id, rows);
+        }
+        Ok(Self::from_devices_by_user(devices_by_user))
     }
 
     pub async fn load_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
@@ -97,25 +202,42 @@ impl DeviceIdentitySnapshot {
                     json: row.json,
                 });
         }
+        snapshot.rebuild_indices();
         Ok(snapshot)
+    }
+
+    fn rebuild_indices(&mut self) {
+        self.index_by_user = self
+            .devices_by_user
+            .iter()
+            .map(|(&user_id, devices)| (user_id, UserAliasIndex::from_devices(devices)))
+            .collect();
+    }
+
+    /// Resolve an alias using an immutable shared snapshot without database I/O.
+    pub fn resolve_shared(&self, user_id: i64, device_id: &str) -> String {
+        if let Some(index) = self.index_by_user.get(&user_id) {
+            return index.resolve(device_id);
+        }
+        let devices = self
+            .devices_by_user
+            .get(&user_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        resolve_device_alias(devices, device_id)
+            .map(canonical_device_id)
+            .unwrap_or_else(|| device_id.trim().to_string())
     }
 
     /// Cache misses as well as resolved aliases; a repeated unknown ID is cheap.
     pub fn resolve(&mut self, user_id: i64, device_id: &str) -> String {
         let key = (user_id, device_id.to_string());
-        self.identities
-            .entry(key)
-            .or_insert_with(|| {
-                let devices = self
-                    .devices_by_user
-                    .get(&user_id)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                resolve_device_alias(devices, device_id)
-                    .map(canonical_device_id)
-                    .unwrap_or_else(|| device_id.trim().to_string())
-            })
-            .clone()
+        if let Some(resolved) = self.identities.get(&key) {
+            return resolved.clone();
+        }
+        let resolved = self.resolve_shared(user_id, device_id);
+        self.identities.insert(key, resolved.clone());
+        resolved
     }
 
     /// Check active device ownership for a batch of role binding destinations.

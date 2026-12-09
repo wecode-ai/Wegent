@@ -6,6 +6,7 @@ import { verifyCloudRoleArchive } from '../modules/stand-in-cloud-archive.mjs'
 import { createNativeChatStory } from './stand-in-native-chat.scenario.mjs'
 import { createRecallStory } from './stand-in-context.scenario.mjs'
 import { readProfile, readConversationIssueState } from '../modules/stand-in-cloud-storage.mjs'
+import { verifyProposalDeviceSwitchRecovery } from '../modules/stand-in-proposal-device-recovery.mjs'
 import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
 import assert from 'node:assert/strict'
@@ -50,11 +51,14 @@ import {
 import {
   assistantMessage,
   createSse,
+  mcpToolRequestEvents,
   modelMessageText,
   readRequestBody,
+  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
 } from '../modules/response-protocol.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   prepareCloudConnectionExecutor,
   verifyCloudDingTalkConnection,
@@ -64,6 +68,13 @@ import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 const USER = 1
 const CLOUD_NAME = 'Cloud stand-in bound device'
+const CHAT_MOVE_NAME = 'Chat device switch assistant'
+const CHAT_MOVE_PROMPT = 'CHAT_MOVE_ROLE_TO_CLOUD_DEVICE'
+const CHAT_MOVE_FOLLOWUP = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP'
+const CHAT_MOVE_FOLLOWUP_COMPLETE = 'CHAT_MOVE_ROLE_CLOUD_FOLLOWUP_COMPLETE'
+const CHAT_RECOVER_NAME = 'Chat compensation retry assistant'
+const CHAT_RECOVER_PROMPT = 'CHAT_RECOVER_COMPENSATED_ROLE_TO_CLOUD_DEVICE'
+const CHAT_PARTIAL_DISMISS_PROMPT = 'CHAT_PARTIAL_COMMIT_EXPLICIT_DISMISS'
 const PROMPT = 'CLOUD_STAND_IN_DEVICE_EXECUTION'
 const COMPLETE = 'CLOUD_STAND_IN_DEVICE_EXECUTION_COMPLETE'
 const REOPEN_PROMPT = 'CLOUD_STAND_IN_VERIFY_REOPENED_RELAY'
@@ -112,6 +123,9 @@ export function createDesktopScenario({
   let activeModelStory
   const coldStartModel = createCloudColdStartModelHandler()
   const heldTurns = new Map()
+  let chatMoveRoleId = ''
+  let chatRecoverRoleId = ''
+  let chatMoveDevices = null
   const peerClient = createStandInCloudPeerClient({
     resultDir,
     workspacePath,
@@ -676,11 +690,19 @@ export function createDesktopScenario({
       const offlineSwitch = input.includes(OFFLINE_SWITCH_PROMPT)
       const sibling = input.includes(ROLE_SIBLING)
       const holdPrompt = HELD_PROMPTS.find(prompt => input.includes(prompt))
+      const chatMoveFollowup = input.includes(CHAT_MOVE_FOLLOWUP)
+      const chatMove = !chatMoveFollowup && input.includes(CHAT_MOVE_PROMPT)
+      const chatRecover = input.includes(CHAT_RECOVER_PROMPT)
+      const chatPartialDismiss = input.includes(CHAT_PARTIAL_DISMISS_PROMPT)
       if (
         !reopened &&
         !peerFallback &&
         !peerCloud &&
         !offlineSwitch &&
+        !chatMove &&
+        !chatMoveFollowup &&
+        !chatRecover &&
+        !chatPartialDismiss &&
         !sibling &&
         !input.includes(PROMPT) &&
         !input.includes(LOCAL_PROMPT) &&
@@ -690,6 +712,123 @@ export function createDesktopScenario({
       modelRequests++
       const id = `cloud-stand-in-${modelRequests}`
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      if (chatMove) {
+        const listDevicesCallId = 'chat-move-list-devices'
+        const getProfileCallId = 'chat-move-get-profile'
+        const proposeCallId = 'chat-move-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, listDevicesCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'list_devices',
+            directToolName: 'mcp__wework_stand_in__list_devices',
+            argumentsValue: {},
+            searchCallId: 'chat-move-list-devices-search',
+            toolCallId: listDevicesCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, getProfileCallId)) {
+          chatMoveDevices = JSON.parse(readMcpToolOutput(body, listDevicesCallId))
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-move-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          const nextSettings = {
+            ...profile,
+            roles: profile.roles.map(row =>
+              row.id === chatMoveRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
+            ),
+          }
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '切换助理到云设备并启用',
+              settings: nextSettings,
+            },
+            searchCallId: 'chat-move-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交切换云设备草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatRecover) {
+        const getProfileCallId = 'chat-recover-get-profile'
+        const proposeCallId = 'chat-recover-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-recover-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          const nextSettings = {
+            ...profile,
+            roles: profile.roles.map(row =>
+              row.id === chatRecoverRoleId
+                ? { ...row, enabled: true, executionDeviceId: CLOUD_DEVICE_ID }
+                : row
+            ),
+          }
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '补偿重试迁移助理到云设备',
+              settings: nextSettings,
+            },
+            searchCallId: 'chat-recover-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交补偿重试草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
+      if (chatPartialDismiss) {
+        const getProfileCallId = 'chat-partial-get-profile'
+        const proposeCallId = 'chat-partial-propose-profile'
+        let events
+        if (!requestContainsToolOutput(body, getProfileCallId)) {
+          events = mcpToolRequestEvents(body, {
+            toolName: 'get_profile',
+            directToolName: 'mcp__wework_stand_in__get_profile',
+            argumentsValue: {},
+            searchCallId: 'chat-partial-get-profile-search',
+            toolCallId: getProfileCallId,
+          }).events
+        } else if (!requestContainsToolOutput(body, proposeCallId)) {
+          const profile = JSON.parse(readMcpToolOutput(body, getProfileCallId))
+          events = mcpToolRequestEvents(body, {
+            toolName: 'propose_profile',
+            directToolName: 'mcp__wework_stand_in__propose_profile',
+            argumentsValue: {
+              summary: '切换默认助理到云设备',
+              settings: profile,
+              primaryExecutionDeviceId: CLOUD_DEVICE_ID,
+            },
+            searchCallId: 'chat-partial-propose-search',
+            toolCallId: proposeCallId,
+          }).events
+        } else {
+          events = [assistantMessage('已提交主设备切换草稿，请确认。')]
+        }
+        res.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        return true
+      }
       if (!reopened && !peerFallback && !peerCloud && !offlineSwitch && holdPrompt) {
         const turn = { response: res, closed: false }
         heldTurns.set(holdPrompt, turn)
@@ -702,21 +841,23 @@ export function createDesktopScenario({
           createSse([
             responseCreated(id),
             assistantMessage(
-              sibling
-                ? ROLE_SIBLING_DONE
-                : peerFallback
-                  ? PEER_FALLBACK_COMPLETE
-                  : peerCloud
-                    ? PEER_CLOUD_COMPLETE
-                    : offlineSwitch
-                      ? OFFLINE_SWITCH_COMPLETE
-                      : reopened
-                        ? localReopened
-                          ? LOCAL_REOPEN_COMPLETE
-                          : REOPEN_COMPLETE
-                        : input.includes(LOCAL_PROMPT)
-                          ? LOCAL_COMPLETE
-                          : COMPLETE
+              chatMoveFollowup
+                ? CHAT_MOVE_FOLLOWUP_COMPLETE
+                : sibling
+                  ? ROLE_SIBLING_DONE
+                  : peerFallback
+                    ? PEER_FALLBACK_COMPLETE
+                    : peerCloud
+                      ? PEER_CLOUD_COMPLETE
+                      : offlineSwitch
+                        ? OFFLINE_SWITCH_COMPLETE
+                        : reopened
+                          ? localReopened
+                            ? LOCAL_REOPEN_COMPLETE
+                            : REOPEN_COMPLETE
+                          : input.includes(LOCAL_PROMPT)
+                            ? LOCAL_COMPLETE
+                            : COMPLETE
             ),
             responseCompleted(id),
           ])
@@ -833,6 +974,44 @@ export function createDesktopScenario({
         localDevice,
         'Execution selection updates the cloud primary device directly without stopping'
       )
+
+      // Conversational execution device switch with real durable recovery:
+      // 1) Source-commit interrupted + target bumped -> reload -> resume -> cloud follow-up
+      // 2) Real Rust writer compensation (version + role.version bump) -> UI retry succeeds
+      // 3) Partial commit rejects plain dismiss and completes via explicit keep-changes dismiss
+      await verifyProposalDeviceSwitchRecovery({
+        control,
+        rpc,
+        remoteRpc,
+        readCloudAssistant,
+        readPrimaryDevice,
+        createRole,
+        chat,
+        sendChat,
+        captureScreenshot,
+        remoteHome,
+        userId: USER,
+        localDevice,
+        cloudDeviceId: CLOUD_DEVICE_ID,
+        uiTimeoutMs,
+        workbenchReadyTimeoutMs,
+        modelResponseTimeoutMs,
+        chatMoveName: CHAT_MOVE_NAME,
+        chatMovePrompt: CHAT_MOVE_PROMPT,
+        chatMoveFollowup: CHAT_MOVE_FOLLOWUP,
+        chatMoveFollowupComplete: CHAT_MOVE_FOLLOWUP_COMPLETE,
+        chatRecoverName: CHAT_RECOVER_NAME,
+        chatRecoverPrompt: CHAT_RECOVER_PROMPT,
+        chatPartialDismissPrompt: CHAT_PARTIAL_DISMISS_PROMPT,
+        setChatMoveRoleId: id => {
+          chatMoveRoleId = id
+        },
+        setChatRecoverRoleId: id => {
+          chatRecoverRoleId = id
+        },
+        getChatMoveDevices: () => chatMoveDevices,
+      })
+
       await openExecutionSettings()
       await control.command('clickWhenEnabled', executionDevice)
       await control.command(
@@ -1329,6 +1508,7 @@ export function createDesktopScenario({
           foreignDesktopFallbackVerified: true,
           renamedOwnerRetained: true,
           notificationUserMismatchGuarded: true,
+          conversationalDeviceSwitchVerified: true,
           retirementRecoveryEvidence,
         })
       )

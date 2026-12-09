@@ -1151,9 +1151,13 @@ export function createDesktopScenario({
         await remoteControlAuth.verify({
           request,
           rpc,
+          cloudRpc,
           until,
           timeoutMs: modelResponseTimeoutMs,
+          userId: user.id,
           projectId: project.id,
+          workspacePath,
+          expectedRemoteModelId: model.model_id,
           transcriptTask: cloud,
           expectedReply: NOTIFICATION_REPLY,
         })

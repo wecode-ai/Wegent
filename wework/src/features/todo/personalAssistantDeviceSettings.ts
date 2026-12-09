@@ -257,21 +257,56 @@ function applyDefinitions(
   )
 }
 
-function projectProposalDefinitions(
+function projectPortableSettings(
+  existing: PersonalAssistantDefinitionSettings | undefined,
+  before: StandInIdentity | StandInRole | undefined,
+  next: StandInIdentity | StandInRole | undefined,
+  pick: 'before' | 'next'
+): PersonalAssistantDefinitionSettings | undefined {
+  if (!existing || !before || !next) return existing
+  const beforePortable = assistantPortableSettings(before)
+  const nextPortable = assistantPortableSettings(next)
+  if (!beforePortable || !nextPortable) return existing
+  const chosen = pick === 'before' ? beforePortable : nextPortable
+  const merged: Record<string, unknown> = { ...existing }
+  for (const key of [
+    'enabled',
+    'preferences',
+    'goalMode',
+    'channelTaskPolicy',
+    'collaborationPolicy',
+    'calendarPolicy',
+  ] as const) {
+    if (!dequal(beforePortable[key], nextPortable[key])) {
+      if (chosen[key] === undefined) delete merged[key]
+      else merged[key] = chosen[key]
+    }
+  }
+  return merged as PersonalAssistantDefinitionSettings
+}
+
+function projectProposalDefinitionMap(
   account: PersonalAssistantAccount,
   before: PersonalStandInSettings,
-  next: PersonalStandInSettings
+  next: PersonalStandInSettings,
+  pick: 'before' | 'next'
 ) {
   const definitions = definitionInputs(account)
   const primary = definitions.get('@primary')
   const accountDefinitions = new Map(account.definitions.map(row => [row.roleId, row]))
   if (primary && next.primary) {
-    if (before.primary?.prompt !== next.primary.prompt) primary.prompt = next.primary.prompt
+    const selected = pick === 'before' ? before : next
+    const identity = selected.primary
+    if (before.primary?.prompt !== next.primary.prompt) {
+      primary.prompt = identity?.prompt ?? ''
+    }
+    primary.settings = projectPortableSettings(primary.settings, before.primary, next.primary, pick)
     if (
-      primary.executionDeviceId === next.executionDeviceId &&
+      identity &&
+      primary.executionDeviceId === selected.executionDeviceId &&
       !dequal(before.primary?.model, next.primary.model)
     ) {
-      updateNativeModel(primary, next.primary, accountDefinitions.get('@primary'))
+      updateNativeModel(primary, identity, accountDefinitions.get('@primary'))
     }
   }
   const previous = new Map(before.roles.map(role => [role.id, role]))
@@ -280,28 +315,69 @@ function projectProposalDefinitions(
     const old = previous.get(role.id)
     previous.delete(role.id)
     const existing = definitions.get(role.id)
-    if ((old && !existing) || (!old && existing)) continue
-    const modelChanged = !dequal(old?.model, role.model)
-    if (
-      retired.has(role.id) ||
-      (old?.name === role.name && old.prompt === role.prompt && !modelChanged)
-    )
+    if (!old) {
+      if (pick === 'before') {
+        definitions.delete(role.id)
+        continue
+      }
+      if (existing || retired.has(role.id)) continue
+      const input: PersonalAssistantDefinitionInput = {
+        roleId: role.id,
+        name: role.name,
+        prompt: role.prompt,
+        executionDeviceId: role.executionDeviceId,
+        taskPermissions: undefined,
+        settings: undefined,
+      }
+      updateNativeModel(input, role, accountDefinitions.get(role.id))
+      definitions.set(role.id, input)
+      continue
+    }
+    if (!existing || retired.has(role.id)) continue
+    const selected = pick === 'before' ? old : role
+    const nameChanged = old.name !== role.name
+    const promptChanged = old.prompt !== role.prompt
+    const deviceChanged = old.executionDeviceId !== role.executionDeviceId
+    const modelChanged = !dequal(old.model, role.model)
+    const nextSettings = projectPortableSettings(existing.settings, old, role, pick)
+    const settingsChanged = !dequal(nextSettings, existing.settings)
+    if (!nameChanged && !promptChanged && !deviceChanged && !modelChanged && !settingsChanged)
       continue
     const input: PersonalAssistantDefinitionInput = {
       roleId: role.id,
-      name: existing && old?.name === role.name ? existing.name : role.name,
-      prompt: existing && old?.prompt === role.prompt ? existing.prompt : role.prompt,
-      executionDeviceId: existing?.executionDeviceId ?? role.executionDeviceId,
-      taskPermissions: existing?.taskPermissions,
-      settings: existing?.settings,
+      name: nameChanged ? selected.name : existing.name,
+      prompt: promptChanged ? selected.prompt : existing.prompt,
+      executionDeviceId: deviceChanged
+        ? selected.executionDeviceId
+        : (existing.executionDeviceId ?? selected.executionDeviceId),
+      taskPermissions: existing.taskPermissions,
+      settings: nextSettings,
     }
-    if (modelChanged && input.executionDeviceId === role.executionDeviceId) {
-      updateNativeModel(input, role, accountDefinitions.get(role.id))
+    if (modelChanged && input.executionDeviceId === selected.executionDeviceId) {
+      updateNativeModel(input, selected, accountDefinitions.get(role.id))
     }
     definitions.set(role.id, input)
   }
-  for (const id of previous.keys()) definitions.delete(id)
+  if (pick === 'next') {
+    for (const id of previous.keys()) definitions.delete(id)
+  }
   return definitions
+}
+
+function projectProposalDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'next')
+}
+
+function projectProposalBaseDefinitions(
+  account: PersonalAssistantAccount,
+  before: PersonalStandInSettings,
+  next: PersonalStandInSettings
+) {
+  return projectProposalDefinitionMap(account, before, next, 'before')
 }
 
 function definitionInputs(account: PersonalAssistantAccount) {
@@ -400,7 +476,7 @@ function matchesDefinitions(
 function updateDefinitionInputs(
   account: PersonalAssistantAccount,
   settings: PersonalStandInSettings,
-  saved: PersonalStandInSettings,
+  saved: PersonalStandInSettings | undefined,
   change: Parameters<StandInExecutorApi['personalSave']>[4]
 ) {
   const definitions = definitionInputs(account)
@@ -408,8 +484,9 @@ function updateDefinitionInputs(
     const primary = definitions.get('@primary')
     if (primary && settings.primary) {
       primary.prompt = settings.primary.prompt
-      const identity = saved.primary
+      const identity = saved?.primary
       if (
+        saved &&
         identity &&
         (primary.executionDeviceId === saved.executionDeviceId ||
           (!primary.executionDeviceId && !identity.teamRef && assistantNativeModel(identity.model)))
@@ -428,7 +505,7 @@ function updateDefinitionInputs(
       }
       if (change?.settingsChanged)
         primary.settings = assistantPortableSettings(
-          identity && primary.executionDeviceId === saved.executionDeviceId
+          saved && identity && primary.executionDeviceId === saved.executionDeviceId
             ? { ...settings.primary, model: identity.model }
             : settings.primary
         )
@@ -463,8 +540,9 @@ function updateDefinitionInputs(
             ? assistantPortableSettings(role)
             : definition?.settings,
       }
-      const identity = saved.roles.find(row => row.id === role.id)
+      const identity = saved?.roles.find(row => row.id === role.id)
       if (
+        saved &&
         !change.permissionEdit?.only &&
         identity?.executionDeviceId === saved.executionDeviceId &&
         input.executionDeviceId === saved.executionDeviceId
@@ -647,10 +725,26 @@ export function personalAssistantDeviceSettings(
         const proposal = await executor.proposal(userId, deviceId, roleId)
         const account = readAccount()
         if (!proposal || !account) return proposal
-        const before = await executor.personalGet(userId, deviceId)
-        const definitions = projectProposalDefinitions(account, before, proposal.settings)
+        const rawBefore =
+          proposal.baseSettings ??
+          proposal.transferRecovery?.originalBefore ??
+          (await executor.personalGet(userId, deviceId))
+        const definitions = projectProposalDefinitions(account, rawBefore, proposal.settings)
+        const baseDefinitions = projectProposalBaseDefinitions(
+          account,
+          rawBefore,
+          proposal.settings
+        )
         return {
           ...proposal,
+          baseSettings: applyDefinitionInputs(
+            rawBefore,
+            account,
+            baseDefinitions,
+            isKnownDevice,
+            false,
+            bindingDevice
+          ),
           settings: applyDefinitionInputs(
             proposal.settings,
             account,
@@ -661,17 +755,42 @@ export function personalAssistantDeviceSettings(
           ),
         }
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         const account = readAccount()
         if (!accept || !account)
-          return executor.resolveProposal(userId, deviceId, proposalId, accept, undoVersion)
+          return executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+        if (options?.skipSettingsSave) {
+          const saved = await executor.resolveProposal(
+            userId,
+            deviceId,
+            proposalId,
+            accept,
+            undoVersion,
+            options
+          )
+          return applyDefinitions(
+            saved,
+            readAccount() ?? account,
+            isKnownDevice,
+            false,
+            bindingDevice
+          )
+        }
         const before = await executor.personalGet(userId, deviceId)
         const saved = await executor.resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
         )
         return syncDefinitions(account, saved, projectProposalDefinitions(account, before, saved))
       },
@@ -729,7 +848,18 @@ export function personalAssistantDeviceSettings(
       ) {
         const { cloudDefinitionRevision, ...deviceSettings } = settings
         const account = readAccount()
-        if (!account || (transferRoleId && !definitionChange)) {
+        if (!account) {
+          if (definitionChange?.cloudOnly) return settings
+          return executor.personalSave(
+            userId,
+            deviceSettings,
+            deviceId,
+            transferRoleId,
+            definitionChange,
+            portableTeam
+          )
+        }
+        if (transferRoleId && !definitionChange) {
           return executor.personalSave(
             userId,
             deviceSettings,
@@ -748,6 +878,63 @@ export function personalAssistantDeviceSettings(
             {
               code: 'cloud_definition_version_conflict',
             }
+          )
+        }
+        if (definitionChange?.cloudOnly) {
+          const nextDefinitions = updateDefinitionInputs(
+            account,
+            settings,
+            undefined,
+            definitionChange
+          )
+          const model = definitionChange.recoveredModel
+          if (model) {
+            const definition = nextDefinitions.get(definitionChange.roleId)
+            const current = accountNativeModel(
+              account.definitions.find(row => row.roleId === definitionChange.roleId)
+            )
+            if (
+              !definition ||
+              (definition.executionDeviceId &&
+                definition.executionDeviceId !== settings.executionDeviceId) ||
+              (!dequal(current, model.before) && !dequal(current, model.after))
+            ) {
+              throw Object.assign(
+                new PersonalAssistantSavePreflightError('Cloud assistant model changed'),
+                {
+                  code: 'version_conflict',
+                }
+              )
+            }
+            if (!dequal(current, model.after)) {
+              definition.executionDeviceId = settings.executionDeviceId
+              definition.model = model.after ?? null
+            }
+          }
+          if (definitionChange.kind === 'create') {
+            if (
+              account.retiredRoleIds.includes(definitionChange.roleId) ||
+              (account.definitions.some(role => role.roleId === definitionChange.roleId) &&
+                !matchesDefinitions(account, nextDefinitions))
+            ) {
+              throw Object.assign(
+                new PersonalAssistantSavePreflightError('Cloud assistant definition changed'),
+                { code: 'version_conflict' }
+              )
+            }
+          }
+          return syncDefinitions(
+            account,
+            deviceSettings,
+            nextDefinitions,
+            definitionChange.kind === 'delete' ? definitionChange.roleId : undefined,
+            !definitionChange.executionDeviceOnly && definitionChange.kind === 'create'
+              ? definitionChange.roleId
+              : undefined,
+            !definitionChange.executionDeviceOnly &&
+              (definitionChange.settingsChanged || definitionChange.kind === 'create')
+              ? definitionChange.roleId
+              : undefined
           )
         }
         let promotedRoleId: string | undefined
