@@ -294,6 +294,11 @@ interface UseWorkbenchRuntimeMessagingOptions {
   lifecycleStore: RuntimeTaskLifecycleStore
   projectExecutionMode: string
   projectWorktreeBranch: string | null
+  getProjectWorkSelection: () => {
+    state: Pick<WorkbenchState, 'currentProject' | 'selectedDeviceWorkspaceId'>
+    projectExecutionMode: string
+    projectWorktreeBranch: string | null
+  }
   isOptionsLocked: boolean
   attachmentSelection: RuntimeMessagingAttachmentSelection
   modelSelection: RuntimeMessagingModelSelection
@@ -426,6 +431,7 @@ export function useWorkbenchRuntimeMessaging({
   lifecycleStore,
   projectExecutionMode,
   projectWorktreeBranch,
+  getProjectWorkSelection,
   isOptionsLocked,
   attachmentSelection,
   modelSelection,
@@ -992,12 +998,14 @@ export function useWorkbenchRuntimeMessaging({
       deviceWorkspaceIdOverride?: number | null
     ): { intent: PreparedRuntimeTaskIntent; activeDeviceId?: string } => {
       const activeProject = projectOverride === undefined ? state.currentProject : projectOverride
-      const selectedProjectWorkspace = findProjectDeviceWorkspace(
-        state.runtimeWork,
-        activeProject?.id,
+      const workspaceId =
         deviceWorkspaceIdOverride === undefined
           ? state.selectedDeviceWorkspaceId
           : deviceWorkspaceIdOverride
+      const selectedProjectWorkspace = findProjectDeviceWorkspace(
+        state.runtimeWork,
+        activeProject?.id,
+        workspaceId
       )
       const selectedProjectDeviceId = worktreeWorkspaceDeviceId(selectedProjectWorkspace)
       const activeDeviceId =
@@ -1024,13 +1032,27 @@ export function useWorkbenchRuntimeMessaging({
         modelSelection.getSelectedModelOptions?.() ?? modelSelection.selectedModelOptions
 
       if (activeProject) {
-        const branch = projectWorktreeBranch?.trim()
-        const managedWorkspace = projectExecutionMode !== 'current_workspace'
+        const live = getProjectWorkSelection()
+        const isLiveScope =
+          activeProject.id === live.state.currentProject?.id &&
+          workspaceId === live.state.selectedDeviceWorkspaceId
+        const isRenderedScope =
+          activeProject.id === state.currentProject?.id &&
+          workspaceId === state.selectedDeviceWorkspaceId
+        const executionMode = isLiveScope
+          ? live.projectExecutionMode
+          : isRenderedScope
+            ? projectExecutionMode
+            : 'current_workspace'
+        const branch = (
+          isLiveScope ? live.projectWorktreeBranch : isRenderedScope ? projectWorktreeBranch : null
+        )?.trim()
+        const managedWorkspace = executionMode !== 'current_workspace'
         const config = getDesktopE2EInjectedConfig()
         if (config.controlUrl && !config.disabled) {
           logRuntimeTaskCreateStage('workbench-worktree-intent-prepared', {
             projectId: intent.projectId,
-            executionMode: projectExecutionMode,
+            executionMode,
             selectedRefPresent: Boolean(branch),
             worktreeRefProvided: managedWorkspace && Boolean(branch),
           })
@@ -1038,7 +1060,7 @@ export function useWorkbenchRuntimeMessaging({
         if (managedWorkspace) {
           intent.execution = {
             workspace: {
-              source: projectExecutionMode,
+              source: executionMode,
               ...(branch ? { branch } : {}),
             },
           }
@@ -1089,6 +1111,7 @@ export function useWorkbenchRuntimeMessaging({
       attachmentSelection.attachments,
       isOptionsLocked,
       modelSelection,
+      getProjectWorkSelection,
       projectExecutionMode,
       projectWorktreeBranch,
       skillSelection.selectedSkills,
@@ -1385,7 +1408,7 @@ export function useWorkbenchRuntimeMessaging({
             project: worktreeProject,
             workspace: selectedProjectWorkspace,
             device: worktreeDevice,
-            ref: workspaceExecution?.workspace?.branch ?? projectWorktreeBranch,
+            ref: workspaceExecution?.workspace?.branch,
           })
           if (!availability.available) {
             reportPreflightFailure('workspace')
@@ -1961,7 +1984,6 @@ export function useWorkbenchRuntimeMessaging({
       runtimeTasks,
       services.attachmentApi,
       services.runtimeWorkApi,
-      projectWorktreeBranch,
       state.currentProject,
       state.currentRuntimeTask,
       state.devices,
