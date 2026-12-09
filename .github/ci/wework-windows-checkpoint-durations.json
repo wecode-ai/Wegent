@@ -36,8 +36,11 @@
     "browser-annotation-core": 40,
     "browser-annotation-design": 34,
     "browser-toolbar-actions": 33,
+    "builtin-web-search": 56,
     "change-request-status": 62,
     "claude-runtime": 204,
+    "claude-runtime-message-sequence": 49,
+    "claude-runtime-personal-team": 212,
     "clipboard-history-image": 26,
     "cloud-context-resilience": 47,
     "cloud-login-proxy": 33,
@@ -124,6 +127,8 @@
     "human-interactions-hidden": 105,
     "human-interactions-issue": 96,
     "idle-executor-requests": 39,
+    "idle-filesystem-io": 50,
+    "interrupted-task-recovery": 82,
     "issue-human-handoff": 71,
     "issue-notification-read": 74,
     "issue-property-autosave": 59,
@@ -144,6 +149,7 @@
     "office-file-preview": 90,
     "offline-local-project-space": 45,
     "permission-modes": 247,
+    "platform-task-continuation": 86,
     "plugin-development": 82,
     "priority-filter": 98,
     "project-ai-settings": 76,
@@ -233,6 +239,7 @@
     "workbench-control": 117,
     "workbench-mode": 173,
     "workspace-attachments": 186,
+    "workspace-openers": 76,
     "workspace-tabs": 129
   },
   "refresh": {
@@ -290,6 +297,20 @@
       "collaboration-personal-issues": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
       "collaboration-exp": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075",
       "collaboration-home-assistant": "https://github.com/wecode-ai/Wegent/actions/runs/44151185498/job/134288234075"
+    }
+  },
+  "additionalCore5Measurements": {
+    "head": "314964364e152cbacff998eefeb5d48773355d4b",
+    "run": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395",
+    "note": "Ceil-rounded scheduler durations for previously unmeasured Windows Core 5 checkpoints that all reported PASS before the step deadline. Existing medians remain unchanged.",
+    "sources": {
+      "builtin-web-search": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "claude-runtime-message-sequence": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "claude-runtime-personal-team": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "idle-filesystem-io": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "interrupted-task-recovery": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "platform-task-continuation": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656",
+      "workspace-openers": "https://github.com/wecode-ai/Wegent/actions/runs/48191934395/job/147928328656"
     }
   }
 }

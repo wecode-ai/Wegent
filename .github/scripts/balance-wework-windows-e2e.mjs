@@ -15,6 +15,7 @@ const preparationGroups = {
   'local-harness': [
     'claude-runtime',
     'claude-runtime-personal-team',
+    'claude-runtime-message-sequence',
     'local-harness',
     'workbench-mode',
     'startup-fault-isolation',
@@ -120,14 +121,17 @@ export function selectWindowsCheckpoints(matrix) {
 export function balanceWindowsMatrix(matrix, seconds = measurements.seconds, runnerScale = 1) {
   matrix = selectWindowsCheckpoints(matrix)
   // Preserve the two exclusive benchmark shards when adding runner capacity.
-  const fixed = new Set(['core-9', 'core-10'])
+  const benchmarkShards = new Set(['core-9', 'core-10'])
+  const fixed = new Set(benchmarkShards)
   const unmeasured = new Set()
+  let hasUnknownOrdinaryCost = false
   const preparationSegments = new Set(Object.values(preparationGroups).flat())
   for (const entry of matrix.include) {
     const unknown = entry.segments
       .split(',')
       .filter(segment => checkpointSeconds(segment, seconds) === null)
     if (!unknown.length) continue
+    if (!benchmarkShards.has(entry.id)) hasUnknownOrdinaryCost = true
     // Do not split a preparation group when one member's cost is unknown.
     if (unknown.some(segment => preparationSegments.has(segment))) fixed.add(entry.id)
     else unmeasured.add(entry.id)
@@ -164,6 +168,21 @@ export function balanceWindowsMatrix(matrix, seconds = measurements.seconds, run
     }
   }
   balanceMeasuredWork(shards, ordinary, unmeasured, pending)
+  if (hasUnknownOrdinaryCost) {
+    const knownPeak = entries =>
+      Math.max(
+        ...entries
+          .filter(({ id }) => !benchmarkShards.has(id))
+          .map(({ segments }) =>
+            segments.reduce((sum, segment) => sum + (checkpointSeconds(segment, seconds) ?? 0), 0)
+          )
+      )
+    const originalPeak = knownPeak(
+      matrix.include.map(entry => ({ ...entry, segments: entry.segments.split(',') }))
+    )
+    // Consolidating shared preparation must not overload the remaining measured runners.
+    if (knownPeak(shards) > originalPeak) return matrix
+  }
   return {
     include: shards
       .filter(shard => shard.segments.length)
