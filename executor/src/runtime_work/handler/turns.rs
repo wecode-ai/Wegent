@@ -220,15 +220,19 @@ pub(super) fn remove_worktree_turns_after_restart(
         {
             return true;
         }
-        let deferred_worktree = turn
-            .request
-            .extra
-            .contains_key("deferred_worktree_source_path");
+        let deferred_worktree = super::multi_worktree::DEFERRED_WORKTREE_EXTRA_KEYS
+            .iter()
+            .any(|key| turn.request.extra.contains_key(*key));
         let managed_worktree = turn
             .request
             .project_workspace_path
             .as_deref()
-            .is_some_and(|path| worktrees.is_managed_path(Path::new(path)));
+            .is_some_and(|path| worktrees.is_managed_path_or_descendant(Path::new(path)))
+            || turn
+                .request
+                .runtime_workspace_roots
+                .iter()
+                .any(|path| worktrees.is_managed_path_or_descendant(Path::new(path)));
         !deferred_worktree && !managed_worktree
     });
     initial_count - turns.len()
@@ -299,11 +303,14 @@ pub(super) struct RemovedTurn {
 const USE_SAVED_STAND_IN_PERMISSIONS: &str = "useSavedStandInTaskPermissions";
 pub(super) const SAVED_TASK_GRANT_ACCOUNT: &str = "savedRoleGrantAccount";
 pub(super) const CONTROL_ACCOUNT_PENDING: &str = "control_account_pending";
+pub(super) const ISSUE_DEVICE_REGISTRATION_PENDING: &str = "issue_device_registration_pending";
 
+/// The authenticated account that owns a saved permission grant. The Backend
+/// URL only routes a connection and never identifies the account, so devices
+/// can reach one account system through different HTTP entry points.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct ControlAccountScope {
     pub(super) user: i64,
-    backend_url: String,
 }
 
 impl ControlAccountScope {
@@ -312,33 +319,21 @@ impl ControlAccountScope {
         if connection.auth_token.trim().is_empty() {
             return None;
         }
-        Self::new(user, &connection.backend_url)
+        Self::new(user)
     }
 
-    pub(super) fn new(user: i64, backend_url: &str) -> Option<Self> {
+    pub(super) fn new(user: i64) -> Option<Self> {
         Some(Self {
             user: (user > 0).then_some(user)?,
-            backend_url: Self::canonical_backend(backend_url)?,
         })
     }
-
-    fn canonical_backend(backend_url: &str) -> Option<String> {
-        let url = reqwest::Url::parse(backend_url.trim()).ok()?;
-        (matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none())
-        .then(|| url.as_str().trim_end_matches('/').to_owned())
-    }
 }
-
 #[derive(Default)]
 pub(super) enum ControlConnectionReadiness {
     #[default]
     Disconnected,
-    Authenticating(Option<String>),
+    Authenticating,
+    AwaitingRegistration,
     Resolved,
 }
 
@@ -358,15 +353,20 @@ impl ControlConnectionReadiness {
             {
                 Self::Resolved
             }
-            Some(connection) => Self::Authenticating(ControlAccountScope::canonical_backend(
-                &connection.backend_url,
-            )),
+            Some(_) => Self::Authenticating,
         }
     }
 
     pub(super) fn waits_for(&self, request: &ExecutionRequest) -> bool {
         if matches!(self, Self::Resolved) {
             return false;
+        }
+        if matches!(self, Self::AwaitingRegistration) {
+            return request
+                .extra
+                .get(SAVED_TASK_GRANT_ACCOUNT)
+                .is_some_and(|account| account["issueIdentity"].is_string())
+                && needs_restored_issue_credentials(request);
         }
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::queued_account(request)
@@ -376,11 +376,11 @@ impl ControlConnectionReadiness {
         self.waits_for_scope(&scope)
     }
 
-    pub(super) fn waits_for_scope(&self, scope: &ControlAccountScope) -> bool {
+    pub(super) fn waits_for_scope(&self, _scope: &ControlAccountScope) -> bool {
         match self {
             Self::Disconnected => true,
-            Self::Authenticating(backend) => backend.as_ref() == Some(&scope.backend_url),
-            Self::Resolved => false,
+            Self::Authenticating => true,
+            Self::Resolved | Self::AwaitingRegistration => false,
         }
     }
 }
@@ -420,8 +420,7 @@ impl StandInPermissionSource {
             Some(Value::String(scope)) if scope == "owner-turn" => Self::OwnerTurn,
             Some(scope @ Value::Object(_)) => scope["controlUserId"]
                 .as_i64()
-                .zip(scope["controlBackendUrl"].as_str())
-                .and_then(|(user, url)| ControlAccountScope::new(user, url))
+                .and_then(ControlAccountScope::new)
                 .map_or(Self::UnscopedControlSavedTask, Self::ControlSavedTask),
             _ => Self::SourcePolicy,
         }
@@ -431,10 +430,7 @@ impl StandInPermissionSource {
         match self {
             Self::SourcePolicy => None,
             Self::SavedTask => Some(Value::Bool(true)),
-            Self::ControlSavedTask(scope) => Some(json!({
-                "controlUserId": scope.user,
-                "controlBackendUrl": scope.backend_url,
-            })),
+            Self::ControlSavedTask(scope) => Some(json!({"controlUserId": scope.user})),
             Self::UnscopedControlSavedTask => Some(json!({})),
             Self::OwnerTurn => Some(json!("owner-turn")),
         }
@@ -743,6 +739,8 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(bool, crate::protocol::TaskStatus), AppIpcError> {
         use crate::protocol::TaskStatus;
         let local_task_id = turn.local_task_id.clone();
+        self.record_assistant_execution_placement(&turn.request, &local_task_id)
+            .await?;
         let operation = self.turn_queue_operation.lock().await;
         let command = turn.platform_command.clone();
         let starting: Vec<SpawnTurnRequest> = if let Some((key, binding)) = delivery {
@@ -1001,6 +999,7 @@ impl RuntimeWorkRpcHandler {
         queue_only: bool,
         delivery: Option<((String, String), Arc<platform_turns::Delivery>)>,
     ) -> Result<(Option<SpawnTurnRequest>, Option<Value>), AppIpcError> {
+        self.validate_assistant_role_lifecycle(&turn.request, &turn.local_task_id)?;
         let local_task_id = turn.local_task_id.clone();
         let scoped_owner = turn
             .scoped_followup
@@ -1541,96 +1540,45 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    #[cfg(test)]
     pub(super) async fn prepare_deferred_worktree(
         &self,
         turn: &mut SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
-        let Some(source_path) = turn
-            .request
-            .extra
-            .remove("deferred_worktree_source_path")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
+        let mut ledger = super::multi_worktree::PreparedWorktreeLedger::default();
+        let Some(managed_paths) = self
+            .prepare_deferred_worktree_with_ledger(turn, &mut ledger)
+            .await?
         else {
             return Ok(());
         };
-        let git_ref = turn
-            .request
-            .extra
-            .remove("deferred_worktree_ref")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned));
-        let explicit_ref = git_ref
-            .as_ref()
-            .is_some_and(|value| !value.trim().is_empty());
-        let planned_path = turn
-            .request
-            .extra
-            .remove("deferred_worktree_path")
-            .and_then(|value| value.as_str().map(PathBuf::from));
-        let repo_root_fingerprint = turn
-            .request
-            .extra
-            .remove("deferred_worktree_repo_root_fingerprint")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned));
-        let worktrees = self.worktrees.clone();
-        let worktree_id = turn.local_task_id.clone();
-        let previous_root = source_path.clone();
-        let record =
-            tokio::task::spawn_blocking(move || match (planned_path, repo_root_fingerprint) {
-                (Some(planned_path), Some(repo_root_fingerprint)) => worktrees.prepare_planned(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                    &planned_path,
-                    &repo_root_fingerprint,
-                ),
-                (Some(planned_path), None) => worktrees.prepare_at(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                    &planned_path,
-                ),
-                (None, _) => worktrees.prepare(
-                    Path::new(&source_path),
-                    &worktree_id,
-                    git_ref.as_deref(),
-                    false,
-                ),
-            })
-            .await
-            .map_err(|error| {
-                AppIpcError::new(
-                    "worktree_prepare_failed",
-                    format!("Worktree preparation task failed: {error}"),
-                )
-            })?
-            .map_err(|error| AppIpcError::new(worktree_error_code(&error), error))?;
-        turn.request.project_workspace_path = Some(record.path.clone());
-        for root in &mut turn.request.runtime_workspace_roots {
-            if crate::runtime_work::worktrees::same_path(root, &previous_root) {
-                *root = record.path.clone();
-            }
-        }
-        log_executor_event(
-            "runtime worktree permission roots resolved",
-            &[
-                ("local_task_id", turn.local_task_id.clone()),
-                ("source_path", previous_root),
-                ("workspace_path", record.path.clone()),
-                ("explicit_start_ref", explicit_ref.to_string()),
-                (
-                    "runtime_workspace_roots",
-                    json!(turn.request.runtime_workspace_roots).to_string(),
-                ),
-            ],
-        );
+        let primary_path = turn.request.cwd().unwrap_or_default().to_owned();
+        let updated_roots = turn.request.runtime_workspace_roots.clone();
         self.store.update_task(&turn.local_task_id, |link| {
-            link.workspace_path = record.path.clone();
+            link.workspace_path = primary_path;
+            link.runtime_workspace_roots = updated_roots;
+            link.managed_worktree_paths = managed_paths;
             link.updated_at = now_ms();
         });
-        self.schedule_worktree_prune();
         Ok(())
+    }
+
+    async fn prepare_deferred_worktree_with_ledger(
+        &self,
+        turn: &mut SpawnTurnRequest,
+        ledger: &mut super::multi_worktree::PreparedWorktreeLedger,
+    ) -> Result<Option<Vec<String>>, AppIpcError> {
+        let Some(managed_paths) = super::multi_worktree::prepare_deferred_worktrees_with_ledger(
+            &self.worktrees,
+            turn,
+            ledger,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        self.schedule_worktree_prune();
+        Ok(Some(managed_paths))
     }
 
     pub(super) fn reserve_turn_preparation(&self, turn: &SpawnTurnRequest) {
@@ -1654,7 +1602,7 @@ impl RuntimeWorkRpcHandler {
         if !setup && issue_grant_owner.is_none() {
             return;
         }
-        if setup {
+        if setup || issue_grant_owner.is_some() {
             self.store.update_task(&turn.local_task_id, |link| {
                 if quota {
                     // Checking quota does not start the deferred native turn.
@@ -1779,43 +1727,77 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    async fn cleanup_cancelled_worktree(&self, turn: &SpawnTurnRequest) {
-        let Some(path) = turn
-            .request
-            .project_workspace_path
-            .as_deref()
-            .map(PathBuf::from)
-        else {
-            return;
-        };
-        if !self.worktrees.is_managed_path(&path) {
+    async fn cleanup_cancelled_worktree(
+        &self,
+        turn: &SpawnTurnRequest,
+        ledger: &mut super::multi_worktree::PreparedWorktreeLedger,
+    ) {
+        let worktrees = self.worktrees.clone();
+        let worktree_id = turn.local_task_id.clone();
+        if !ledger.is_empty() {
+            let mut owned = std::mem::take(ledger);
+            let warnings =
+                tokio::task::spawn_blocking(move || owned.rollback(&worktrees, &worktree_id))
+                    .await
+                    .unwrap_or_else(|error| vec![error.to_string()]);
+            if !warnings.is_empty() {
+                log_executor_event(
+                    "cancelled deferred worktree cleanup failed",
+                    &[
+                        ("local_task_id", turn.local_task_id.clone()),
+                        ("error", warnings.join("; ")),
+                    ],
+                );
+            }
             return;
         }
-        let worktrees = self.worktrees.clone();
-        let cleanup_path = path.clone();
-        let worktree_id = turn.local_task_id.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            worktrees
-                .delete(&cleanup_path, false)
-                .map(|_| ())
-                .or_else(|delete_error| {
-                    worktrees
-                        .discard_failed_preparation(&cleanup_path, &worktree_id)
-                        .map(|_| ())
-                        .map_err(|discard_error| format!("{delete_error}; {discard_error}"))
-                })
-        })
-        .await;
-        if let Err(error) = result
-            .map_err(|error| error.to_string())
-            .and_then(|result| result.map_err(|error| error.to_string()))
+        // Fallback when cancellation happened before the preparation ledger recorded any path.
+        // Only discard failed/preparing worktrees owned by this preparation; never delete reused paths.
+        let mut fallback_paths: Vec<PathBuf> = Vec::new();
+        if let Some(path) = turn
+            .request
+            .extra
+            .get("deferred_worktree_path")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
         {
+            fallback_paths.push(path);
+        }
+        if let Some(additional) = turn
+            .request
+            .extra
+            .get(super::multi_worktree::DEFERRED_ADDITIONAL_WORKTREES)
+            .and_then(Value::as_array)
+        {
+            for item in additional {
+                if let Some(path) = item.get("path").and_then(Value::as_str).map(PathBuf::from) {
+                    fallback_paths.push(path);
+                }
+            }
+        }
+        fallback_paths.retain(|path| self.worktrees.is_managed_path(path));
+        if fallback_paths.is_empty() {
+            return;
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            let mut errors = Vec::new();
+            for path in fallback_paths {
+                if let Err(error) = worktrees.discard_failed_preparation(&path, &worktree_id) {
+                    if !error.contains("Pre-existing target") {
+                        errors.push(format!("{}: {error}", path.display()));
+                    }
+                }
+            }
+            errors
+        })
+        .await
+        .unwrap_or_else(|error| vec![error.to_string()]);
+        if !result.is_empty() {
             log_executor_event(
                 "cancelled deferred worktree cleanup failed",
                 &[
                     ("local_task_id", turn.local_task_id.clone()),
-                    ("path", path.display().to_string()),
-                    ("error", error),
+                    ("error", result.join("; ")),
                 ],
             );
         }
@@ -1825,14 +1807,21 @@ impl RuntimeWorkRpcHandler {
         &self,
         mut turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        let mut ledger = super::multi_worktree::PreparedWorktreeLedger::default();
         let preparation = async {
             self.prepare_project_environment(&mut turn).await?;
-            self.prepare_deferred_worktree(&mut turn).await?;
+            let managed_paths = self
+                .prepare_deferred_worktree_with_ledger(&mut turn, &mut ledger)
+                .await?;
             self.prepare_creation_branch(&mut turn.request).await?;
             self.persist_prepared_project_workspace(&turn)?;
             self.store.update_task(&turn.local_task_id, |link| {
                 link.workspace_path = turn.request.cwd().unwrap_or_default().to_owned();
                 link.runtime_workspace_roots = turn.request.runtime_workspace_roots.clone();
+                if let Some(managed) = managed_paths.clone() {
+                    link.managed_worktree_paths = managed;
+                }
+                link.updated_at = now_ms();
                 store_runtime_execution_request(&mut link.runtime_handle, &turn.request);
             });
             Ok::<(), AppIpcError>(())
@@ -1860,7 +1849,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 preparing.remove(&turn.local_task_id);
             }
-            self.cleanup_cancelled_worktree(&turn).await;
+            self.cleanup_cancelled_worktree(&turn, &mut ledger).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
             self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
                 .await;
@@ -1876,13 +1865,30 @@ impl RuntimeWorkRpcHandler {
                 .is_some_and(|preparation| preparation.cancellation_requested)
         };
         if cancelled {
-            self.cleanup_cancelled_worktree(&turn).await;
+            self.cleanup_cancelled_worktree(&turn, &mut ledger).await;
             self.mark_deferred_worktree_cancelled(&turn.local_task_id);
             self.finish_prepared_command(&turn, command_journal::CommandState::Cancelled)
                 .await;
             return Ok(());
         }
         let error = preparation.expect_err("failed preparation should contain an error");
+        if !ledger.is_empty() {
+            let worktrees = self.worktrees.clone();
+            let worktree_id = turn.local_task_id.clone();
+            let warnings =
+                tokio::task::spawn_blocking(move || ledger.rollback(&worktrees, &worktree_id))
+                    .await
+                    .unwrap_or_else(|err| vec![err.to_string()]);
+            if !warnings.is_empty() {
+                log_executor_event(
+                    "failed preparation worktree rollback warnings",
+                    &[
+                        ("local_task_id", turn.local_task_id.clone()),
+                        ("warnings", warnings.join("; ")),
+                    ],
+                );
+            }
+        }
         self.mark_deferred_worktree_failed(&turn, &error);
         self.finish_prepared_command(&turn, command_journal::CommandState::Failed)
             .await;
@@ -1894,6 +1900,10 @@ impl RuntimeWorkRpcHandler {
         &self,
         turn: SpawnTurnRequest,
     ) -> Result<(), AppIpcError> {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            self.start_queued_turn(turn);
+            return Ok(());
+        }
         if project_preparation::needs_preparation(&turn)
             && !turn
                 .request
@@ -1908,6 +1918,37 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn start_queued_turn(&self, turn: SpawnTurnRequest) {
+        if turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true)) {
+            let handler = self.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handler
+                    .record_assistant_execution_placement(&turn.request, &turn.local_task_id)
+                    .await
+                {
+                    if error.code == "stand_in_role_stopped"
+                        && handler
+                            .cancel_task_with_stop_policy(
+                                json!({"taskId": turn.local_task_id}),
+                                Duration::from_secs(10),
+                                true,
+                                None,
+                            )
+                            .await
+                            .is_ok()
+                    {
+                        return;
+                    }
+                    handler.fail_session_shell_preparation(turn, error);
+                    return;
+                }
+                handler.start_registered_queued_turn(turn);
+            });
+            return;
+        }
+        self.start_registered_queued_turn(turn);
+    }
+
+    fn start_registered_queued_turn(&self, turn: SpawnTurnRequest) {
         if turn.request.extra.contains_key(quota_recovery::MARKER) {
             let handler = self.clone();
             tokio::spawn(async move { handler.start_quota_turn(turn).await });
@@ -2121,7 +2162,10 @@ impl RuntimeWorkRpcHandler {
             self.bind_saved_task_grant_account(&mut turn, false);
             if previous.as_ref().is_some_and(|account| {
                 account["issueIdentity"].is_string()
-                    && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                    && !super::stand_in_task_permissions::same_saved_permission_account(
+                        Some(account),
+                        turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                    )
             }) {
                 self.fail_session_shell_preparation(
                     turn,
@@ -2177,14 +2221,15 @@ impl RuntimeWorkRpcHandler {
                             )))),
                         },
                         Ok(None) => Some(Err(super::stand_in_role_delegation::denied())),
-                        Err(error) if error.code == CONTROL_ACCOUNT_PENDING => {
-                            drop(restore_permit);
-                            handler.park_waiting_prepared_turn(turn).await;
-                            handler.quota_wake.notify_one();
-                            return;
-                        }
                         Err(error) => Some(Err(error)),
                     };
+                    if matches!(&refreshed, Some(Err(error)) if matches!(error.code.as_str(), CONTROL_ACCOUNT_PENDING | ISSUE_DEVICE_REGISTRATION_PENDING))
+                    {
+                        drop(restore_permit);
+                        handler.park_waiting_prepared_turn(turn).await;
+                        handler.quota_wake.notify_one();
+                        return;
+                    }
                     let refreshed = if used_restore_permit && matches!(refreshed, Some(Ok(_))) {
                         tokio::select! {
                             biased;
@@ -2678,7 +2723,10 @@ impl RuntimeWorkRpcHandler {
         self.bind_saved_task_grant_account(&mut turn, false);
         if queued_grant_account.as_ref().is_some_and(|account| {
             account.get("issueIdentity").is_some()
-                && Some(account) != turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT)
+                && !super::stand_in_task_permissions::same_saved_permission_account(
+                    Some(account),
+                    turn.request.extra.get(SAVED_TASK_GRANT_ACCOUNT),
+                )
         }) {
             self.fail_session_shell_preparation(turn, super::stand_in_role_delegation::denied());
             return None;
@@ -4346,7 +4394,7 @@ impl RuntimeWorkRpcHandler {
         let Some(cwd) = request.cwd() else {
             return;
         };
-        let project_index = CodexGlobalProjectIndex::load();
+        let project_index = CodexGlobalProjectIndex::load_shared();
         let Some(project) = project_index.project_for_path(cwd) else {
             return;
         };
@@ -5276,7 +5324,7 @@ mod tests {
             ..Default::default()
         };
         let mut control = scheduled_turn("control");
-        let scope = ControlAccountScope::new(7, &connection.backend_url).unwrap();
+        let scope = ControlAccountScope::new(7).unwrap();
         control.request.extra.insert(
             USE_SAVED_STAND_IN_PERMISSIONS.into(),
             StandInPermissionSource::ControlSavedTask(scope)
@@ -5341,15 +5389,54 @@ mod tests {
         ));
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
 
-        // A known different backend must reach normal terminal validation even
-        // before that backend has returned an authenticated user.
-        *snapshot.lock().unwrap() = Some(ConnectionConfig {
+        // Another entry point still waits until the Backend authenticates the
+        // account, then reaches normal terminal validation.
+        let replacement = ConnectionConfig {
             backend_url: "https://replacement.example".into(),
             ..connection
-        });
+        };
+        *snapshot.lock().unwrap() = Some(replacement.clone());
+        let owner_cache = super::super::runtime_owner::ConnectionOwnerCache::default();
         let mut scheduler = recovered();
-        scheduler.bind_backend_connection(snapshot);
+        scheduler.bind_backend_connection(snapshot.clone());
+        scheduler.bind_connection_owner_cache(owner_cache.clone());
+        let route = Arc::new(Mutex::new(None));
+        scheduler.bind_backend_device_route(Some(route.clone()));
+        let control = &mut scheduler.queued_turns[0];
+        control.request.auth_token = Some("saved-cloud-credential".into());
+        control
+            .request
+            .extra
+            .insert(RESTORED_TURN_MARKER.into(), json!(true));
+        control.request.extra.insert(
+            SAVED_TASK_GRANT_ACCOUNT.into(),
+            json!({
+                "controlUserId": 7,
+                "issueIdentity": "saved-issue",
+            }),
+        );
+        assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
+        assert!(scheduler.finish("ordinary").is_empty());
+        assert_eq!(scheduler.queued_position("control"), Some(0));
+        assert!(scheduler.take_available().is_empty());
+        *owner_cache.lock().unwrap() = Some((
+            super::super::runtime_owner::connection_owner_key(&replacement),
+            Some(7),
+        ));
+        assert!(scheduler.force_start("control").is_none());
+        assert!(scheduler.take_available().is_empty());
+        assert_eq!(scheduler.queued_position("control"), Some(0));
+        let mut compiled = scheduler.queued_turns[0].clone();
+        compiled.request.extra.insert(
+            super::super::runtime_rpc::COMPILED_CONTINUATION_ACCOUNT.into(),
+            json!({"controlUserId": 7, "taskId": "control"}),
+        );
+        assert!(scheduler.has_capacity(&compiled));
+        *route.lock().unwrap() = Some("app-record-42".into());
+        assert!(scheduler.take_device_registration_wait());
+        assert!(!scheduler.take_device_registration_wait());
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
+        assert!(scheduler.take_available().is_empty());
     }
 
     #[test]

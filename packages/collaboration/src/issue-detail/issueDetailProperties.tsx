@@ -117,6 +117,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     startDate,
     dueDate,
     assigneeTarget,
+    nativeIssueProvider,
+    projectMemberIds,
     outsidePeople,
     assigneeQuery,
     assigneeSearch,
@@ -163,7 +165,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setStatusHistoryOpen,
     setStatusHistoryTrigger,
     effectiveTasks,
-    availableCollaborators,
     parentOptions,
     childItems,
     statusLabel,
@@ -193,6 +194,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   // activity rail on the right. Edit mode with a project always gets this
   // layout so the task detail shape matches the design even before chat
   // connectivity is available.
+  const directoryIds = new Set(assigneeSearch.users.map(user => user.id))
   const assigneeOptions: SearchableSelectOption<IssueAssigneeTarget>[] = [
     {
       value: '',
@@ -228,23 +230,22 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       .filter(
         member =>
           member.can_be_assignee !== false ||
-          ((project?.task_provider ?? 'local') === 'local' && member.role === 'Viewer')
+          (nativeIssueProvider && member.role === 'Viewer')
       )
       .map(member => ({
         value: `user:${member.user_id}` as IssueAssigneeTarget,
         label: member.user_name,
         group: t('todo.members', '成员'),
+        searchText: directoryIds.has(member.user_id) ? assigneeQuery : (member.email ?? undefined),
       })),
     ...outsidePeople
-      .filter(user => !projectMembers.some(member => member.user_id === user.id))
+      .filter(user => !projectMemberIds.has(user.id))
       .map(user => ({
         value: `user:${user.id}` as IssueAssigneeTarget,
         label: user.user_name,
         group: t('todo.members', '成员'),
         description: outsideLabel,
-        searchText: assigneeSearch.users.some(result => result.id === user.id)
-          ? assigneeQuery
-          : undefined,
+        searchText: directoryIds.has(user.id) ? assigneeQuery : undefined,
       })),
     ...projectAgents.map(agent => ({
       value: `agent:${agent.id}` as IssueAssigneeTarget,
@@ -569,7 +570,9 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             ) : undefined
           }
           options={issueAssignmentOptions(
-            shortcuts,
+            assigneeQuery.trim()
+              ? shortcuts.filter(option => option.kind !== 'recent')
+              : shortcuts,
             assigneeOptions,
             'cloud-todo-detail-assignee',
             t
@@ -791,8 +794,8 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     </div>
   )
   const collaboratorPickerProps = {
-    members: availableCollaborators,
-    projectMemberIds: new Set(projectMembers.map(member => member.user_id)),
+    members: projectMembers,
+    projectMemberIds,
     excludedUserIds: new Set([
       ...collaborators.map(member => member.user_id),
       ...(item && !item.cloud_project_id ? [item.created_by_user_id] : []),

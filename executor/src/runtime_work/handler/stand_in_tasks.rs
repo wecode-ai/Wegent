@@ -313,6 +313,9 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await;
         }
+        if name == "list_devices" {
+            return self.list_stand_in_devices(&identity).await;
+        }
         if name == "propose_profile" {
             return self.propose_stand_in_profile(&identity, &args);
         }
@@ -854,6 +857,15 @@ impl RuntimeWorkRpcHandler {
                 json!({"projectKey":project,"executionMode":"current_workspace"});
         }
         let saved_workspace = if args["followupRequestId"].is_string() {
+            if args
+                .get("repositories")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "repositories cannot be changed when continuing an existing delegated task",
+                ));
+            }
             // The role's configured directory may have changed since creation.
             let link = self
                 .local_task_link(id)
@@ -864,6 +876,18 @@ impl RuntimeWorkRpcHandler {
                 .remove("workspace");
             Some(link)
         } else {
+            if let Some(repositories) = args.get("repositories").filter(|value| value.is_array()) {
+                let Some(workspace) = selected_config
+                    .get_mut("workspace")
+                    .and_then(Value::as_object_mut)
+                else {
+                    return Err(AppIpcError::new(
+                        "workspace_unavailable",
+                        "The target assistant has no bound local project for repository selection",
+                    ));
+                };
+                workspace.insert("repositories".into(), repositories.clone());
+            }
             None
         };
         let mut payload = self
@@ -912,6 +936,132 @@ impl RuntimeWorkRpcHandler {
                 .await?;
         super::stand_in_execution::accepted_stand_in_result(result)
     }
+
+    async fn list_stand_in_devices(
+        &self,
+        identity: &StandInMcpIdentity,
+    ) -> Result<Value, AppIpcError> {
+        if identity.device != self.device_id
+            || identity.work.is_some()
+            || identity.project.is_some()
+            || identity.coordinator_batch.is_some()
+            || identity.readonly_worker
+            || identity.review
+            || identity.memory_review
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Only an identity conversation can list execution devices",
+            ));
+        }
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut warning = None;
+        let snapshot = self.backend_connection_snapshot()?;
+        if let Some(conn) = snapshot.as_ref() {
+            if conn
+                .authenticated_user_id
+                .is_some_and(|owner| owner != identity.user)
+            {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The requested owner must match the connected account",
+                ));
+            }
+        }
+        let connection =
+            snapshot.filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty());
+        let cloud_connected = connection.is_some();
+        if let Some(connection) = connection {
+            let owner = self.connected_runtime_user(&connection).await?;
+            if owner != identity.user {
+                return Err(AppIpcError::new(
+                    "permission_denied",
+                    "The requested owner must match the connected account",
+                ));
+            }
+            match Self::runtime_http_on(&connection, reqwest::Method::GET, "/devices", None).await {
+                Ok(response) => {
+                    for device in response["items"].as_array().into_iter().flatten() {
+                        if let Some(entry) = project_stand_in_device(device, &self.device_id) {
+                            let id = entry["deviceId"].as_str().unwrap_or_default().to_owned();
+                            if seen.insert(id) {
+                                items.push(entry);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    warning = Some(format!("Unable to query cloud devices: {}", error.message));
+                }
+            }
+        }
+        if !items.iter().any(|item| item["isCurrent"] == true)
+            && seen.insert(self.device_id.clone())
+        {
+            items.insert(
+                0,
+                json!({
+                    "deviceId": self.device_id,
+                    "name": "Local Executor",
+                    "deviceType": "local",
+                    "status": "online",
+                    "isDefault": false,
+                    "isCurrent": true,
+                }),
+            );
+        }
+        let mut result = json!({
+            "currentDeviceId": self.device_id,
+            "cloudConnected": cloud_connected,
+            "items": items,
+        });
+        if let Some(warning) = warning {
+            result["warning"] = json!(warning);
+        }
+        Ok(result)
+    }
+}
+
+fn project_stand_in_device(device: &Value, current_device_id: &str) -> Option<Value> {
+    let bind_shell = device["bind_shell"].as_str().unwrap_or("claudecode");
+    if !bind_shell.eq_ignore_ascii_case("claudecode") {
+        return None;
+    }
+    let device_type = device["device_type"].as_str().unwrap_or("local");
+    let execution_target = device["execution_target_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let is_current = [
+        device["device_id"].as_str(),
+        device["app_device_id"].as_str(),
+        execution_target,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|id| id == current_device_id);
+    // Remote App registrations only allow read/session Stand-in RPCs under
+    // runtime_rpc_policy (never runtime.stand_in.personal.save), so only the
+    // current Executor and cloud/remote Executors can accept Stand-in migrations.
+    let device_id = if is_current {
+        current_device_id
+    } else if matches!(device_type, "cloud" | "remote") {
+        device["device_id"].as_str()?.trim()
+    } else {
+        return None;
+    };
+    if device_id.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "deviceId": device_id,
+        "name": device["name"].as_str().unwrap_or(device_id),
+        "deviceType": device_type,
+        "status": if is_current { "online" } else { device["status"].as_str().unwrap_or("offline") },
+        "isDefault": device["is_default"] == true,
+        "isCurrent": is_current,
+    }))
 }
 
 pub(super) fn resume_saved_stand_in_request(
@@ -1517,5 +1667,167 @@ mod operation_tests {
                 .code,
             "permission_denied"
         );
+    }
+
+    #[tokio::test]
+    async fn list_devices_enforces_connected_account_isolation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let device_hits = Arc::new(AtomicUsize::new(0));
+        let hits = Arc::clone(&device_hits);
+        let router = axum::Router::new()
+            .route(
+                "/api/devices",
+                axum::routing::get(move || {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({
+                            "items": [
+                                {
+                                    "device_id": "cloud-secret",
+                                    "name": "New Account Cloud",
+                                    "device_type": "cloud",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                },
+                                {
+                                    "device_id": "remote-box",
+                                    "name": "Remote Server",
+                                    "device_type": "remote",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                },
+                                {
+                                    "device_id": "app-mac-record",
+                                    "app_device_id": "mac",
+                                    "execution_target_id": "mac",
+                                    "name": "Current Mac App",
+                                    "device_type": "app",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": true,
+                                    "runtime_features": {
+                                        "remoteTaskAccess": { "version": 1, "enabled": true }
+                                    },
+                                },
+                                {
+                                    "device_id": "app-peer-record",
+                                    "app_device_id": "peer-laptop",
+                                    "execution_target_id": "remote-app-target",
+                                    "name": "Peer Laptop App",
+                                    "device_type": "app",
+                                    "status": "online",
+                                    "bind_shell": "claudecode",
+                                    "is_default": false,
+                                    "runtime_features": {
+                                        "remoteTaskAccess": { "version": 1, "enabled": true }
+                                    },
+                                }
+                            ]
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/devices/runtime-owner",
+                axum::routing::get(|| async { axum::Json(json!({ "id": 8 })) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend_url = format!("http://{addr}");
+
+        let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let identity = StandInMcpIdentity {
+            task_id: "primary".into(),
+            user: 7,
+            device: "mac".into(),
+            role: None,
+            work: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: false,
+            ask_before_act: true,
+            coordinator_batch: None,
+        };
+
+        // 1. Account switched to user 8: old identity (user 7) must be denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "jwt-user-8".into(),
+            authenticated_user_id: Some(8),
+            authenticated_user_name: Some("other".into()),
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Unverified desktop token (authenticated_user_id=None): denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "jwt-unverified".into(),
+            authenticated_user_id: None,
+            authenticated_user_name: None,
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 3. API-key token belonging to user 8 (/api/v1/users/me -> 8): denied with zero /devices calls.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url: backend_url.clone(),
+            auth_token: "wg-foreign-key".into(),
+            authenticated_user_id: None,
+            authenticated_user_name: None,
+            ..Default::default()
+        });
+        let err = handler
+            .stand_in_task_operation(identity.clone(), "list_devices", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "permission_denied");
+        assert_eq!(device_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Matching account (user 7): allowed and returns cloud devices.
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            backend_url,
+            auth_token: "jwt-user-7".into(),
+            authenticated_user_id: Some(7),
+            authenticated_user_name: Some("owner".into()),
+            ..Default::default()
+        });
+        let listed = handler
+            .stand_in_task_operation(identity, "list_devices", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(device_hits.load(Ordering::SeqCst), 1);
+        let items = listed["items"].as_array().unwrap();
+        assert!(items.iter().any(|item| item["deviceId"] == "cloud-secret"));
+        assert!(items.iter().any(|item| item["deviceId"] == "remote-box"));
+        assert!(items
+            .iter()
+            .any(|item| item["deviceId"] == "mac" && item["isCurrent"] == true));
+        assert!(
+            !items.iter().any(|item| item["deviceId"] == "remote-app-target"
+                || item["deviceId"] == "app-peer-record"),
+            "remote App registrations cannot accept runtime.stand_in.personal.save and must not be listed as migration targets"
+        );
+
+        server.abort();
     }
 }

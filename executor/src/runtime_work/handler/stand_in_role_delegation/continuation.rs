@@ -272,6 +272,10 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(denied)?,
         };
         let mut intent = saved["intent"].clone();
+        intent
+            .as_object_mut()
+            .ok_or_else(denied)?
+            .remove("repositories");
         // An explicit owner message may select an older task. The task's original
         // group still owns its ancestry, dependencies, cancellation and routing.
         let task_root = saved["root"].as_str().ok_or_else(denied)?;
@@ -320,7 +324,6 @@ impl RuntimeWorkRpcHandler {
         if !intent["sourceRoute"].is_null() {
             let connection = self.require_runtime_connection()?;
             if self.connected_runtime_user(&connection).await? != user
-                || intent["backendUrl"] != connection.backend_url
                 || intent["sourceRoute"] != self.cloud_device_id()?
             {
                 return Err(denied());

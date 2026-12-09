@@ -12,6 +12,7 @@ import {
 } from '../modules/subagent-request.mjs'
 import { accountCommandResult } from '../modules/account-auth-command.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { createNativeSubagentResumeStory } from '../modules/stand-in-native-subagent-resume.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { shellCommandPollResponse } from '../modules/shell-command-response.mjs'
 import { openStandInDetails, openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
@@ -85,6 +86,7 @@ export function createDesktopScenario({
   let mainChatReportReceived = false
   const waitOutputs = []
   const messageVisibility = []
+  const nativeSubagentResume = createNativeSubagentResumeStory()
   const reply = (response, events) => {
     const id = `${MARKER}-${Date.now()}`
     response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
@@ -158,6 +160,7 @@ export function createDesktopScenario({
       const body = await readRequestBody(req)
       if (handleModelMaintenanceRequest(body, response)) return true
       if (isReplyPredictionRequest(body)) return false
+      if (nativeSubagentResume.handle(body, req.headers, response, reply)) return true
       if (isCollaborationSubagentRequest(req.headers)) {
         heldChild = response
         return true
@@ -982,6 +985,59 @@ export function createDesktopScenario({
           ),
         },
       })
+      const beforeResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...beforeResume,
+          roles: beforeResume.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    policy: {
+                      ...role.collaboration.policy,
+                      askBeforeAct: false,
+                    },
+                  },
+                }
+              : role
+          ),
+        },
+      })
+      await nativeSubagentResume.verify({
+        rpc,
+        request,
+        until,
+        user,
+        project,
+        roleId: ROLE,
+        participant,
+        participantToken: participantSession.access_token,
+      })
+      const afterResume = await rpc('runtime.stand_in.personal.get', { userId: user.id })
+      const previousPolicy = beforeResume.roles.find(role => role.id === ROLE).collaboration.policy
+      await rpc('runtime.stand_in.personal.save', {
+        userId: user.id,
+        settings: {
+          ...afterResume,
+          roles: afterResume.roles.map(role =>
+            role.id === ROLE
+              ? {
+                  ...role,
+                  collaboration: {
+                    ...role.collaboration,
+                    policy: {
+                      ...role.collaboration.policy,
+                      askBeforeAct: previousPolicy.askBeforeAct,
+                    },
+                  },
+                }
+              : role
+          ),
+        },
+      })
       await verifyStandInRoleDeviceChange({
         control,
         environment,
@@ -1012,6 +1068,12 @@ export function createDesktopScenario({
         0,
         'Obsolete routine issue delegation whitelist UI must not render'
       )
+      await until(
+        () => rpc('runtime.tasks.running_count', {}),
+        value => value.runningCount === 0,
+        'All issue-conversation tasks must settle before deleting temporary roles'
+      )
+      settings = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {

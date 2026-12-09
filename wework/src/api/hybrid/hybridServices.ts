@@ -1938,6 +1938,10 @@ export function createHybridWorkbenchServices(
       async binding(deviceId, operation, version, target) {
         return (await standInApiForDevice(deviceId)).binding(deviceId, operation, version, target)
       },
+      async assistantLifecycle(userId, deviceId, roleId, operation, accountRevision) {
+        const api = await standInApiForDevice(deviceId, true)
+        return api.assistantLifecycle(userId, deviceId, roleId, operation, accountRevision)
+      },
       async lifecycle(userId, deviceId, operation, expectedVersion) {
         const api = await standInApiForDevice(deviceId, operation === 'stop')
         return api.lifecycle(userId, deviceId, operation, expectedVersion)
@@ -2152,13 +2156,24 @@ export function createHybridWorkbenchServices(
       async runLearning(userId, deviceId, roleId) {
         return (await standInApiForDevice(deviceId)).runLearning(userId, deviceId, roleId)
       },
-      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion) {
+      async resolveProposal(userId, deviceId, proposalId, accept, undoVersion, options) {
         return (await standInApiForDevice(deviceId)).resolveProposal(
           userId,
           deviceId,
           proposalId,
           accept,
-          undoVersion
+          undoVersion,
+          options
+        )
+      },
+      async proposalTransfer(userId, deviceId, proposalId, action, leaseId, recovery) {
+        return (await standInApiForDevice(deviceId)).proposalTransfer(
+          userId,
+          deviceId,
+          proposalId,
+          action,
+          leaseId,
+          recovery
         )
       },
       async notifyAssignment(projectId, issueId, assignmentId, userId, deviceId) {

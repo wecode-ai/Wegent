@@ -110,6 +110,21 @@ struct RuntimeWorkIndex {
     deleted_archived_task_ids: HashMap<String, i64>,
 }
 
+pub(super) fn assistant_task_owner(origin: &Value) -> Option<(i64, &str)> {
+    if origin["initiatedBy"] != "stand_in"
+        && !matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_coordinator" | "stand_in_schedule")
+        )
+    {
+        return None;
+    }
+    Some((
+        origin["userId"].as_i64()?,
+        origin["standInId"].as_str().unwrap_or("@primary"),
+    ))
+}
+
 pub(super) fn workspace_task_key(path: &str) -> String {
     if cfg!(windows) {
         return normalize_workspace_path(
@@ -139,11 +154,26 @@ fn blocks_archived_cleanup(task: &RuntimeTaskLink) -> bool {
     task.running || task.status != "archived"
 }
 
-fn task_workspace(task: &RuntimeTaskLink) -> (String, bool) {
-    (
-        workspace_task_key(&task.workspace_path),
-        blocks_archived_cleanup(task),
-    )
+fn task_workspace(task: &RuntimeTaskLink) -> (Vec<String>, bool) {
+    let mut keys = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_key = |path: &str| {
+        if path.trim().is_empty() {
+            return;
+        }
+        let key = workspace_task_key(path);
+        if seen.insert(key.clone()) {
+            keys.push(key);
+        }
+    };
+    push_key(&task.workspace_path);
+    for path in &task.managed_worktree_paths {
+        push_key(path);
+    }
+    if keys.is_empty() {
+        keys.push(workspace_task_key(&task.workspace_path));
+    }
+    (keys, blocks_archived_cleanup(task))
 }
 
 impl RuntimeWorkIndex {
@@ -180,13 +210,15 @@ impl RuntimeWorkIndex {
         self.workspace_blockers.clear();
         self.role_children.clear();
         for (id, task) in self.tasks.iter() {
-            let (workspace, blocker) = task_workspace(task);
-            self.workspace_tasks
-                .entry(workspace.clone())
-                .or_default()
-                .insert(id.clone());
-            if blocker {
-                *self.workspace_blockers.entry(workspace).or_default() += 1;
+            let (workspaces, blocker) = task_workspace(task);
+            for workspace in workspaces {
+                self.workspace_tasks
+                    .entry(workspace.clone())
+                    .or_default()
+                    .insert(id.clone());
+                if blocker {
+                    *self.workspace_blockers.entry(workspace).or_default() += 1;
+                }
             }
             if let Some(key) = RoleChildKey::from_task(task) {
                 self.role_children
@@ -209,9 +241,9 @@ impl RuntimeWorkIndex {
         }
     }
 
-    fn remove_workspace_task(&mut self, (workspace, blocker): (String, bool), id: &str) {
+    fn remove_single_workspace_task(&mut self, workspace: &str, blocker: bool, id: &str) {
         if blocker {
-            self.remove_workspace_blocker(&workspace);
+            self.remove_workspace_blocker(workspace);
         }
         if let Entry::Occupied(mut entry) = self.workspace_tasks.entry(workspace.to_owned()) {
             entry.get_mut().remove(id);
@@ -223,33 +255,51 @@ impl RuntimeWorkIndex {
         }
     }
 
+    fn remove_workspace_task(&mut self, (workspaces, blocker): (Vec<String>, bool), id: &str) {
+        for workspace in workspaces {
+            self.remove_single_workspace_task(&workspace, blocker, id);
+        }
+    }
+
     fn update_workspace_task(
         &mut self,
         id: &str,
-        previous: Option<(String, bool)>,
-        (workspace, blocker): (String, bool),
+        previous: Option<(Vec<String>, bool)>,
+        (workspaces, blocker): (Vec<String>, bool),
     ) {
-        if let Some((previous, was_blocker)) = previous {
-            if previous == workspace {
-                match (was_blocker, blocker) {
-                    (true, false) => self.remove_workspace_blocker(&workspace),
-                    (false, true) => *self.workspace_blockers.entry(workspace).or_default() += 1,
-                    _ => {}
+        let next_set: HashSet<&str> = workspaces.iter().map(String::as_str).collect();
+        let mut retained = HashSet::new();
+        if let Some((previous_workspaces, was_blocker)) = previous {
+            for prev in previous_workspaces {
+                if next_set.contains(prev.as_str()) {
+                    match (was_blocker, blocker) {
+                        (true, false) => self.remove_workspace_blocker(&prev),
+                        (false, true) => {
+                            *self.workspace_blockers.entry(prev.clone()).or_default() += 1
+                        }
+                        _ => {}
+                    }
+                    retained.insert(prev);
+                } else {
+                    self.remove_single_workspace_task(&prev, was_blocker, id);
                 }
-                return;
             }
-            self.remove_workspace_task((previous, was_blocker), id);
         }
-        if blocker {
-            *self
-                .workspace_blockers
-                .entry(workspace.clone())
-                .or_default() += 1;
+        for workspace in workspaces {
+            if retained.contains(&workspace) {
+                continue;
+            }
+            if blocker {
+                *self
+                    .workspace_blockers
+                    .entry(workspace.clone())
+                    .or_default() += 1;
+            }
+            self.workspace_tasks
+                .entry(workspace)
+                .or_default()
+                .insert(id.to_owned());
         }
-        self.workspace_tasks
-            .entry(workspace)
-            .or_default()
-            .insert(id.to_owned());
     }
 }
 
@@ -312,6 +362,8 @@ struct PersistedRuntimeTask {
     ephemeral: bool,
     runtime_project_key: Option<String>,
     runtime_workspace_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    managed_worktree_paths: Vec<String>,
     project_instructions: String,
     project_plugin_ids: Vec<String>,
 }
@@ -343,6 +395,7 @@ struct PersistedRuntimeTaskInput {
     ephemeral: bool,
     runtime_project_key: Option<String>,
     runtime_workspace_roots: Vec<String>,
+    managed_worktree_paths: Vec<String>,
     project_instructions: String,
     project_plugin_ids: Vec<String>,
 }
@@ -377,6 +430,7 @@ impl From<PersistedRuntimeTaskInput> for PersistedRuntimeTask {
             ephemeral: input.ephemeral,
             runtime_project_key: input.runtime_project_key,
             runtime_workspace_roots: input.runtime_workspace_roots,
+            managed_worktree_paths: input.managed_worktree_paths,
             project_instructions: input.project_instructions,
             project_plugin_ids: input.project_plugin_ids,
         }
@@ -409,6 +463,7 @@ impl PersistedRuntimeTask {
             ephemeral: link.ephemeral,
             runtime_project_key: link.runtime_project_key.clone(),
             runtime_workspace_roots: link.runtime_workspace_roots.clone(),
+            managed_worktree_paths: link.managed_worktree_paths.clone(),
             project_instructions: link.project_instructions.clone(),
             project_plugin_ids: link.project_plugin_ids.clone(),
         }
@@ -459,6 +514,7 @@ impl PersistedRuntimeTask {
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key,
             runtime_workspace_roots: self.runtime_workspace_roots,
+            managed_worktree_paths: self.managed_worktree_paths,
             project_instructions: self.project_instructions,
             project_plugin_ids: self.project_plugin_ids,
             list_order: None,
@@ -504,6 +560,7 @@ impl PersistedRuntimeTask {
         task.ephemeral = self.ephemeral;
         task.runtime_project_key = self.runtime_project_key;
         task.runtime_workspace_roots = self.runtime_workspace_roots;
+        task.managed_worktree_paths = self.managed_worktree_paths;
         task.project_instructions = self.project_instructions;
         task.project_plugin_ids = self.project_plugin_ids;
 
@@ -710,6 +767,23 @@ impl RuntimeWorkStore {
         if !changes.is_empty() {
             self.persist_current_index();
         }
+    }
+
+    pub(super) fn active_assistant_tasks(
+        &self,
+        user: i64,
+        role: &str,
+    ) -> Result<Vec<String>, String> {
+        if !self.task_index_is_readable()
+            && !fs::metadata(&self.index_path)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return Err("Runtime task index is unavailable".into());
+        }
+        self.index
+            .lock()
+            .map(|index| index.tasks.active_assistant_tasks(user, role))
+            .map_err(|_| "Runtime task index lock is unavailable".into())
     }
 
     pub fn list_task_summaries(&self, include_archived: bool) -> Vec<RuntimeTaskLink> {
@@ -1131,18 +1205,21 @@ impl RuntimeWorkStore {
         updater(&mut updated);
         before.advance(&mut updated);
         let workspace = task_workspace(&updated);
-        let unlinked = previous_workspace.0 != workspace.0
-            && index
-                .workspace_tasks
-                .get(&previous_workspace.0)
-                .is_some_and(|ids| ids.len() == 1);
-        let previous_unlink = unlinked
-            .then(|| {
-                index
+        let next_keys: HashSet<&str> = workspace.0.iter().map(String::as_str).collect();
+        let mut previous_unlinks = Vec::new();
+        for prev in &previous_workspace.0 {
+            if !next_keys.contains(prev.as_str())
+                && index
+                    .workspace_tasks
+                    .get(prev)
+                    .is_some_and(|ids| ids.len() == 1)
+            {
+                let prior = index
                     .workspace_last_unlinked
-                    .insert(previous_workspace.0.clone(), current_time_ms())
-            })
-            .flatten();
+                    .insert(prev.clone(), current_time_ms());
+                previous_unlinks.push((prev.clone(), prior));
+            }
+        }
 
         // Readers cannot observe the staged task while the index lock is held.
         // Leave the derived indexes untouched until the atomic write succeeds.
@@ -1160,13 +1237,11 @@ impl RuntimeWorkStore {
             Ok(payload) => payload,
             Err(error) => {
                 index.tasks.insert(local_task_id.to_owned(), previous);
-                if unlinked {
-                    if let Some(time) = previous_unlink {
-                        index
-                            .workspace_last_unlinked
-                            .insert(previous_workspace.0, time);
+                for (key, prior) in previous_unlinks {
+                    if let Some(time) = prior {
+                        index.workspace_last_unlinked.insert(key, time);
                     } else {
-                        index.workspace_last_unlinked.remove(&previous_workspace.0);
+                        index.workspace_last_unlinked.remove(&key);
                     }
                 }
                 return Err(error);

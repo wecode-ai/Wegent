@@ -83,6 +83,8 @@ function fromMetadata(
   return {
     key: JSON.stringify([resolved.deviceId, resolved.taskId]),
     ownerUserId: source.ownerUserId,
+    assistantRoleId:
+      identity || delegated ? (roleId ?? '@primary') : (inbox?.roleId ?? accepted?.assistantRoleId),
     address: metadata ? resolved : (accepted?.address ?? resolved),
     bindingIds: [],
     sourceNodeIds: [],

@@ -17,6 +17,13 @@ import {
   createOwnerFollowupStory,
   ownerFollowupRoles,
 } from '../modules/stand-in-role-owner-followup.mjs'
+import {
+  MULTI_REPO_PROJECT_KEY,
+  createMultiRepoDelegationStory,
+  grantMultiRepoRoleWritePermission,
+  multiRepoRole,
+  prepareMultiRepoFixtures,
+} from '../modules/stand-in-role-multi-repo.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import {
@@ -139,6 +146,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
   })
   const ownerFollowup = createOwnerFollowupStory({ reply, tool })
+  const multiRepo = createMultiRepoDelegationStory({ reply, tool })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -266,6 +274,7 @@ export function createDesktopScenario({
           return true
         }
         if (rework.handleResult(body, response, child, latest, results)) return true
+        if (multiRepo.handleResult(body, response, child, latest, results)) return true
         if ([...cancellationTasks.values()].includes(child)) {
           reply(response, [])
           return true
@@ -312,6 +321,7 @@ export function createDesktopScenario({
       }
       if (rework.handleRequest(body, response, latest)) return true
       if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
+      if (multiRepo.handleRequest(body, response, latest)) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
@@ -451,13 +461,17 @@ export function createDesktopScenario({
       const selected = catalog.models.find(model => model.runtime === 'codex' && model.is_default)
       assert.ok(selected, 'A real Codex execution route is required')
       const configuredRoles = [...roles, ...ownerFollowupRoles]
-      const workspaces = await Promise.all(
-        configuredRoles.map(async role => {
-          const path = join(workspacePath, role.id)
-          await mkdir(path, { recursive: true })
-          return realpath(path)
-        })
-      )
+      const [workspaces, multiRepos] = await Promise.all([
+        Promise.all(
+          configuredRoles.map(async role => {
+            const path = join(workspacePath, role.id)
+            await mkdir(path, { recursive: true })
+            return realpath(path)
+          })
+        ),
+        prepareMultiRepoFixtures(workspacePath),
+      ])
+      multiRepo.setRepos(multiRepos)
       writingWorkspace = workspaces[1]
       for (const [index, role] of configuredRoles.entries()) {
         await control.command('seedLocalProject', 'body', {
@@ -468,6 +482,13 @@ export function createDesktopScenario({
           }),
         })
       }
+      await control.command('seedLocalProject', 'body', {
+        value: JSON.stringify({
+          projectKey: MULTI_REPO_PROJECT_KEY,
+          name: multiRepoRole.name,
+          roots: [multiRepos.primaryRepo, multiRepos.secondaryRepo],
+        }),
+      })
       const model = {
         runtime: selected.runtime,
         provider: selected.provider,
@@ -484,25 +505,46 @@ export function createDesktopScenario({
             preferences: before.primary?.preferences ?? '',
             model,
           },
-          roles: configuredRoles.map((role, index) => ({
-            ...role,
-            enabled: true,
-            version: 0,
-            model,
-            executionDeviceId: before.executionDeviceId,
-            workspace: {
-              projectKey: role.id,
-              workspacePath: workspaces[index],
-              executionMode: 'current_workspace',
+          roles: [
+            ...configuredRoles.map((role, index) => ({
+              ...role,
+              enabled: true,
+              version: 0,
+              model,
+              executionDeviceId: before.executionDeviceId,
+              workspace: {
+                projectKey: role.id,
+                workspacePath: workspaces[index],
+                executionMode: 'current_workspace',
+              },
+              collaboration: {
+                enabled: false,
+                allProjects: false,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
+            })),
+            {
+              ...multiRepoRole,
+              enabled: true,
+              version: 0,
+              model,
+              executionDeviceId: before.executionDeviceId,
+              workspace: {
+                projectKey: MULTI_REPO_PROJECT_KEY,
+                executionMode: 'git_worktree',
+                branch: 'develop',
+              },
+              collaboration: {
+                enabled: false,
+                allProjects: false,
+                projects: [],
+                excludedProjects: [],
+                tags: [],
+              },
             },
-            collaboration: {
-              enabled: false,
-              allProjects: false,
-              projects: [],
-              excludedProjects: [],
-              tags: [],
-            },
-          })),
+          ],
         },
       })
       try {
@@ -990,6 +1032,20 @@ export function createDesktopScenario({
           visible: false,
         })
         await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        await grantMultiRepoRoleWritePermission(
+          cloud,
+          assistantOwnerToken,
+          before.executionDeviceId
+        )
+        await multiRepo.verify({
+          control,
+          primarySelector: PRIMARY,
+          editorSelector: EDITOR,
+          uiTimeoutMs,
+          rpc,
+          send,
+          waitForReply,
+        })
       } finally {
         rework.close()
         for (const { response } of waitingModels.values()) {
