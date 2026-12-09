@@ -37,11 +37,15 @@ export async function profileRevision(profile: string): Promise<string> {
   return hash.digest('hex')
 }
 
-export async function cloneReleaseProfile(source: string, target: string): Promise<string> {
+export async function cloneReleaseProfile(
+  source: string,
+  target: string,
+  options: { finalDestination?: string } = {}
+): Promise<string> {
   const before = await profileRevision(source)
   await removePhysicalRelease(target)
   await mkdir(dirname(target), { recursive: true, mode: 0o700 })
-  await copyPhysicalRelease(await realpath(source), target)
+  await copyPhysicalRelease(await realpath(source), target, options)
   if (before !== (await profileRevision(source)))
     throw new Error('Plugins changed while preparing the update; prepare again')
   return before

@@ -148,6 +148,19 @@ function withVirtualSymlinks(
       if (spec) return spec.target
       return baseFs.readlink(path as Parameters<typeof fsPromises.readlink>[0])
     }) as typeof fsPromises.readlink,
+    realpath: (async (path: Parameters<typeof fsPromises.realpath>[0]) => {
+      const spec = links.get(String(path))
+      if (spec) {
+        if (!spec.backingPath) {
+          throw Object.assign(
+            new Error(`ENOENT: no such file or directory, realpath '${String(path)}'`),
+            { code: 'ENOENT' }
+          )
+        }
+        return baseFs.realpath(spec.backingPath)
+      }
+      return baseFs.realpath(path)
+    }) as typeof fsPromises.realpath,
     stat: (async (path: Parameters<typeof fsPromises.stat>[0]) => {
       const spec = links.get(String(path))
       if (spec) {
@@ -276,13 +289,20 @@ test('copies Windows release trees with live/dangling junctions (without trailin
   overlayLinks.delete(join(pluginModules, 'stale'))
   const { wrappedFs, inspectLinkType } = withVirtualSymlinks(unprivilegedBaseFs, overlayLinks)
 
-  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, {
-    inspectLinkType: async linkPath => {
-      if (linkPath === join(pluginModules, 'stale')) return 'junction'
-      return inspectLinkType(linkPath)
+  await copyWindowsReleaseTree(
+    source,
+    staging,
+    wrappedFs,
+    pathModule,
+    {
+      inspectLinkType: async linkPath => {
+        if (linkPath === join(pluginModules, 'stale')) return 'junction'
+        return inspectLinkType(linkPath)
+      },
+      isNetworkDrive: async () => false,
     },
-    isNetworkDrive: async () => false,
-  })
+    finalProfile
+  )
   // Mirror windows-release-installation.ts: rename profile.staging -> profile after copy.
   await rename(staging, finalProfile)
 
@@ -309,7 +329,7 @@ test('copies Windows release trees with live/dangling junctions (without trailin
   expect(await readlink(copiedStale)).toBe(await readlink(join(pluginModules, 'stale')))
 
   const copiedLocalPkg = join(finalProfile, 'node_modules', 'local-pkg')
-  expect((await lstat(copiedLocalPkg)).isDirectory()).toBe(true)
+  expect((await lstat(copiedLocalPkg)).isSymbolicLink()).toBe(true)
   expect(await readFile(join(copiedLocalPkg, 'index.js'), 'utf8')).toBe('export const ok = true')
 
   const copiedExternalRel = join(finalProfile, 'node_modules', 'external-rel')
@@ -493,15 +513,24 @@ test('preserves relative, UNC, mapped-network-drive, and dangling file symlinks 
   }
 })
 
-test('preserves duplicate internal relative directory aliases via hard links without recopying files, and caps nested DAG depth', async () => {
+test('anchors duplicate aliases, multi-layer DAGs, and external junction traversals to finalDestination without recopying files or creating hard links', async () => {
   const { root } = await fixture()
   const source = join(root, 'alias-source')
   const staging = join(root, 'profile.staging')
   const finalProfile = join(root, 'profile')
+  const externalShared = join(root, 'external-runtime', 'shared-sub')
   const sharedDir = join(source, '.store', 'shared')
   await mkdir(sharedDir, { recursive: true })
+  await mkdir(externalShared, { recursive: true })
   await mkdir(join(source, 'node_modules'), { recursive: true })
   await writeFile(join(sharedDir, 'payload.txt'), 'shared data')
+  await writeFile(join(externalShared, 'ext.txt'), 'external data')
+
+  // Build a 6-layer acyclic DAG (layers 0..6) plus duplicate aliases and a relative link crossing an external junction.
+  for (let level = 0; level <= 6; level++) {
+    await mkdir(join(source, `layer-${level}`), { recursive: true })
+  }
+  await writeFile(join(source, 'layer-6', 'leaf.txt'), 'deep leaf')
 
   const links = new Map<string, VirtualLinkSpec>([
     [
@@ -512,93 +541,95 @@ test('preserves duplicate internal relative directory aliases via hard links wit
       join(source, 'node_modules', 'alias-b'),
       { target: join('..', '.store', 'shared'), kind: 'dir', backingPath: sharedDir },
     ],
+    [
+      join(source, 'node_modules', 'via-ext-junction'),
+      {
+        target: join('..', 'ext-junc', 'shared-sub'),
+        kind: 'dir',
+        backingPath: externalShared,
+      },
+    ],
   ])
+  for (let level = 0; level < 6; level++) {
+    const nextDir = join(source, `layer-${level + 1}`)
+    links.set(join(source, `layer-${level}`, 'next-a'), {
+      target: join('..', `layer-${level + 1}`),
+      kind: 'dir',
+      backingPath: nextDir,
+    })
+    links.set(join(source, `layer-${level}`, 'next-b'), {
+      target: join('..', `layer-${level + 1}`),
+      kind: 'dir',
+      backingPath: nextDir,
+    })
+  }
+
   let payloadCopies = 0
-  let hardlinkCount = 0
+  let leafCopies = 0
   const { wrappedFs, inspectLinkType } = withVirtualSymlinks(
     {
       ...fsPromises,
-      symlink: async (_target, _path, type) => {
+      symlink: async (target, path, type) => {
         if (type !== 'junction') {
           throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
             code: 'EPERM',
           })
         }
+        await fsPromises.symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
       },
       copyFile: async (src, dst, mode) => {
         if (String(src).endsWith('payload.txt')) payloadCopies++
+        if (String(src).endsWith('leaf.txt')) leafCopies++
         await fsPromises.copyFile(src, dst, mode)
-      },
-      link: async (existingPath, newPath) => {
-        hardlinkCount++
-        await fsPromises.link(existingPath, newPath)
       },
     },
     links
   )
 
-  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, {
-    inspectLinkType,
-    isNetworkDrive: async () => false,
-  })
+  await copyWindowsReleaseTree(
+    source,
+    staging,
+    wrappedFs,
+    pathModule,
+    { inspectLinkType, isNetworkDrive: async () => false },
+    finalProfile
+  )
   await rename(staging, finalProfile)
 
-  // Both aliases survive staging rename while payload.txt is copied from source only once.
+  // Every physical file is copied strictly once; duplicate aliases and the 6-layer DAG resolve through finalProfile junctions.
   expect(payloadCopies).toBe(1)
-  expect(hardlinkCount).toBe(2)
-  expect(await readFile(join(finalProfile, '.store', 'shared', 'payload.txt'), 'utf8')).toBe(
-    'shared data'
-  )
+  expect(leafCopies).toBe(1)
   expect(await readFile(join(finalProfile, 'node_modules', 'alias-a', 'payload.txt'), 'utf8')).toBe(
     'shared data'
   )
   expect(await readFile(join(finalProfile, 'node_modules', 'alias-b', 'payload.txt'), 'utf8')).toBe(
     'shared data'
   )
+  expect(
+    await readFile(join(finalProfile, 'node_modules', 'via-ext-junction', 'ext.txt'), 'utf8')
+  ).toBe('external data')
+  expect(
+    await readFile(
+      join(
+        finalProfile,
+        'layer-0',
+        'next-a',
+        'next-b',
+        'next-a',
+        'next-b',
+        'next-a',
+        'next-b',
+        'leaf.txt'
+      ),
+      'utf8'
+    )
+  ).toBe('deep leaf')
+
+  // Mutating the copied profile leaves source isolated (no cross-tree hard links).
+  await writeFile(join(finalProfile, '.store', 'shared', 'payload.txt'), 'mutated')
   expect(await readFile(join(source, '.store', 'shared', 'payload.txt'), 'utf8')).toBe(
     'shared data'
   )
-
-  // Multi-layer acyclic DAG deeper than MAX_MATERIALIZE_DEPTH is rejected before exponential amplification.
-  const dagSource = join(root, 'deep-dag-source')
-  const dagDest = join(root, 'deep-dag-dest')
-  const dagLinks = new Map<string, VirtualLinkSpec>()
-  for (let level = 0; level <= 5; level++) {
-    await mkdir(join(dagSource, `layer-${level}`), { recursive: true })
-  }
-  await writeFile(join(dagSource, 'layer-5', 'leaf.txt'), 'leaf')
-  for (let level = 0; level < 5; level++) {
-    const nextDir = join(dagSource, `layer-${level + 1}`)
-    dagLinks.set(join(dagSource, `layer-${level}`, 'next-a'), {
-      target: join('..', `layer-${level + 1}`),
-      kind: 'dir',
-      backingPath: nextDir,
-    })
-    dagLinks.set(join(dagSource, `layer-${level}`, 'next-b'), {
-      target: join('..', `layer-${level + 1}`),
-      kind: 'dir',
-      backingPath: nextDir,
-    })
-  }
-  const { wrappedFs: dagFs, inspectLinkType: dagInspect } = withVirtualSymlinks(
-    {
-      ...fsPromises,
-      symlink: async (_target, _path, type) => {
-        if (type !== 'junction') {
-          throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
-            code: 'EPERM',
-          })
-        }
-      },
-    },
-    dagLinks
-  )
-  await expect(
-    copyWindowsReleaseTree(dagSource, dagDest, dagFs, pathModule, {
-      inspectLinkType: dagInspect,
-      isNetworkDrive: async () => false,
-    })
-  ).rejects.toMatchObject({ code: 'EPERM' })
 })
 
 test('bounds queued entries for wide directories and waits for in-flight mkdir when opendir fails', async () => {

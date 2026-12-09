@@ -74,8 +74,9 @@ export async function prepareWindowsInstallationProfile(
     })
     if (resolve(source) !== resolve(target)) {
       // Stage into a sibling directory so an interrupted retry never deletes the
-      // last valid profile copy before replacement succeeds.
-      await cloneReleaseProfile(source, staging)
+      // last valid profile copy before replacement succeeds. Anchor internal
+      // relative directory links to the post-rename target path.
+      await cloneReleaseProfile(source, staging, { finalDestination: target })
       await removePhysicalRelease(target)
       await rename(staging, target)
     }
