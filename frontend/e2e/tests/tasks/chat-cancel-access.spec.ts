@@ -112,7 +112,11 @@ async function expectHeldModel(request: APIRequestContext, prompt: string): Prom
 }
 
 async function sendFromBrowser(page: Page, prompt: string): Promise<void> {
-  await page.getByTestId('message-input').fill(prompt)
+  const input = page.getByTestId('message-input').and(page.locator('[contenteditable="true"]'))
+  await expect(input, 'The task composer must finish loading before sending').toBeEditable({
+    timeout: 15_000,
+  })
+  await input.fill(prompt)
   await expect(page.getByTestId('send-button')).toBeEnabled()
   await page.getByTestId('send-button').click()
 }
