@@ -3199,6 +3199,13 @@ impl RuntimeWorkRpcHandler {
                         .refresh_shared_conversation_request(&mut request)
                         .await
                     {
+                        handler.event_goal_admission_failed(&turn_local_task_id, &request);
+                        if error.code == "cloud_unavailable"
+                            && handler.codex_app_server.executor_shutdown_requested()
+                        {
+                            completion.settle(command_journal::CommandState::RecoveryRequired);
+                            return;
+                        }
                         handler.store.update_task(&turn_local_task_id, |link| {
                             let active = handler
                                 .active_local_executions
@@ -3751,7 +3758,7 @@ impl RuntimeWorkRpcHandler {
                             ExecutionOutcome::Failed { .. } => "failed",
                             ExecutionOutcome::Running => "inProgress",
                         },
-                        Err(_) if interrupted_by_runtime_stop(&result) => "inProgress",
+                        Err(_) if runtime_was_stopped => "inProgress",
                         Err(_) => "failed",
                     };
                     let active_turn = hook_turn
