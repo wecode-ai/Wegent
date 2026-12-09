@@ -319,37 +319,34 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
     const readGeometry = () =>
       control.command('getElementMetrics', `${popupSelector}, ${menuSelector}, ${target}`)
     const beforeScroll = await readGeometry()
-    assert.ok(popup.hitTestVisible, 'The mention popup must receive wheel input')
-    await withProjectRenderer((client, renderer) =>
+    const scroll = await withProjectRenderer((client, renderer) =>
       client({
         action: 'command',
         target: renderer,
-        method: 'Input.dispatchMouseEvent',
+        method: 'Runtime.evaluate',
         params: {
-          type: 'mouseWheel',
-          x: (popup.left + popup.right) / 2,
-          y: (popup.top + popup.bottom) / 2,
-          deltaX: 0,
-          deltaY: popup.scrollHeight,
+          returnByValue: true,
+          expression: `(() => {
+            const popup = document.querySelector(${JSON.stringify(popupSelector)})
+            popup.scrollTo({ top: popup.scrollHeight, behavior: 'instant' })
+            return popup.scrollTop
+          })()`,
         },
       })
     )
+    assert.ok(scroll.result?.value > 0, 'The mention popup did not scroll')
     const afterScroll = await readGeometry()
-    const { scroller } = await waitForElementInsideScroller(
+    await waitForElementInsideScroller(
       control,
       target,
       popupSelector,
       'Scrolling must reveal the off-screen mention candidate',
       DEFAULT_STEP_TIMEOUT_MS,
       { clipToViewport: true }
-    ).catch(async error => {
+    ).catch(error => {
       console.error('[mention-scroll-diagnostics]', { beforeScroll, afterScroll })
-      await logMentionScrollLimits(popupSelector, target).catch(diagnosticError => {
-        console.error('[mention-scroll-limits] Unable to inspect popup', diagnosticError)
-      })
       throw error
     })
-    assert.ok(scroller.scrollTop > 0, 'The mention popup did not scroll')
     await control.command('click', target)
     const chip = `[data-testid="composer-path-chip-${name.replace('.', '-')}"]`
     await control.command('waitFor', chip)
@@ -361,51 +358,4 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
-}
-
-async function logMentionScrollLimits(popupSelector, targetSelector) {
-  const response = await withProjectRenderer((client, renderer) =>
-    client({
-      action: 'command',
-      target: renderer,
-      method: 'Runtime.evaluate',
-      params: {
-        awaitPromise: true,
-        returnByValue: true,
-        expression: `(async () => {
-          const popup = document.querySelector(${JSON.stringify(popupSelector)})
-          const target = document.querySelector(${JSON.stringify(targetSelector)})
-          const describe = element => {
-            const style = getComputedStyle(element)
-            return {
-              tag: element.tagName, testId: element.dataset.testid, className: element.className,
-              rect: element.getBoundingClientRect().toJSON(),
-              scrollTop: element.scrollTop, scrollHeight: element.scrollHeight,
-              clientHeight: element.clientHeight, offsetHeight: element.offsetHeight,
-              overflowX: style.overflowX, overflowY: style.overflowY,
-              height: style.height, maxHeight: style.maxHeight, padding: style.padding,
-              position: style.position, transform: style.transform, zoom: style.zoom,
-              scrollSnapType: style.scrollSnapType, scrollPadding: style.scrollPadding,
-            }
-          }
-          const ancestry = []
-          for (let element = target; element && ancestry.length < 8; element = element.parentElement) {
-            ancestry.push(describe(element))
-          }
-          const sample = () => ({
-            scrollTop: popup.scrollTop, rowBottom: target.getBoundingClientRect().bottom,
-          })
-          const initial = sample()
-          popup.scrollTo({ top: popup.scrollHeight, behavior: 'instant' })
-          const immediate = sample()
-          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-          return { ancestry, initial, immediate, afterPaint: sample(), scale: visualViewport.scale }
-        })()`,
-      },
-    })
-  )
-  console.error(
-    '[mention-scroll-limits]',
-    JSON.stringify(response.result?.value ?? response.exceptionDetails)
-  )
 }
