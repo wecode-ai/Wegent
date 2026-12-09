@@ -11,6 +11,7 @@ from app.api.endpoints.admin.public_bots import (
     _get_model_category_type,
     _validate_bot_resource_references,
     create_public_bot,
+    delete_public_bot,
     update_public_bot,
 )
 from app.api.endpoints.admin.public_ghosts import update_public_ghost
@@ -105,6 +106,7 @@ async def test_public_bot_saves_raw_bindings_without_editing_shared_ghost(
     )
     assert cleared.default_knowledge_base_refs == []
     assert cleared.system_prompt == "Keep the shared prompt."
+    assert cleared.ghost_name == bound.ghost_name
     assert (
         _bot_to_response(
             test_db.get(Kind, original.id), test_db
@@ -117,6 +119,48 @@ async def test_public_bot_saves_raw_bindings_without_editing_shared_ghost(
         ).default_knowledge_base_refs
         == []
     )
+    await delete_public_bot(cleared.id, test_db, test_user)
+    assert (
+        test_db.query(Kind).filter_by(kind="Ghost", name=cleared.ghost_name).first()
+        is None
+    )
+    assert test_db.get(Kind, ghost.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_edit_prompt_rejects_an_inactive_ghost_without_changing_the_bot(
+    test_db, test_user, binding_refs
+):
+    company, _ = binding_refs
+    ghost = Kind(
+        user_id=0,
+        kind="Ghost",
+        name="inactive-configured-ghost",
+        namespace="default",
+        json={"spec": {"skills": ["example"], "defaultKnowledgeBaseRefs": company}},
+        is_active=True,
+    )
+    test_db.add(ghost)
+    test_db.flush()
+    bot_json = {"spec": {"ghostRef": {"name": ghost.name}}}
+    bot = await create_public_bot(
+        PublicBotCreate(name="inactive-ghost-bot", json=bot_json), test_db, test_user
+    )
+    await update_public_ghost(
+        PublicGhostUpdate(is_active=False), ghost.id, test_db, test_user
+    )
+
+    with pytest.raises(HTTPException, match="inactive") as error:
+        await update_public_bot(
+            PublicBotUpdate(system_prompt="Update prompt"), bot.id, test_db, test_user
+        )
+
+    assert error.value.status_code == 409
+    test_db.expire_all()
+    saved = _bot_to_response(test_db.get(Kind, bot.id), test_db)
+    assert saved.ghost_name == ghost.name
+    assert saved.default_knowledge_base_refs == company
+    assert saved.skills == ["example"]
 
 
 @pytest.mark.asyncio

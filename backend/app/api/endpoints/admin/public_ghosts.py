@@ -23,6 +23,11 @@ from app.services.knowledge.public_bindings import (
     get_public_ghost_knowledge_refs,
     validate_public_knowledge_bindings,
 )
+from app.services.public_bot_ghosts import (
+    ghost_json_with_owner,
+    ghost_owner_id,
+    ghost_referencing_bots,
+)
 
 router = APIRouter()
 
@@ -127,7 +132,7 @@ async def create_public_ghost(
         kind="Ghost",
         name=ghost_data.name,
         namespace=ghost_data.namespace,
-        json=ghost_data.ghost_json,
+        json=ghost_json_with_owner(ghost_data.ghost_json, None),
         is_active=True,
     )
     db.add(new_ghost)
@@ -150,6 +155,7 @@ async def update_public_ghost(
     ghost = (
         db.query(Kind)
         .filter(Kind.id == ghost_id, Kind.user_id == 0, Kind.kind == "Ghost")
+        .with_for_update()
         .first()
     )
     if not ghost:
@@ -191,7 +197,7 @@ async def update_public_ghost(
     if ghost_data.namespace is not None:
         ghost.namespace = ghost_data.namespace
     if ghost_data.ghost_json is not None:
-        ghost.json = ghost_data.ghost_json
+        ghost.json = ghost_json_with_owner(ghost_data.ghost_json, ghost_owner_id(ghost))
     if ghost_data.is_active is not None:
         ghost.is_active = ghost_data.is_active
 
@@ -214,6 +220,7 @@ async def delete_public_ghost(
     ghost = (
         db.query(Kind)
         .filter(Kind.id == ghost_id, Kind.user_id == 0, Kind.kind == "Ghost")
+        .with_for_update()
         .first()
     )
     if not ghost:
@@ -222,39 +229,17 @@ async def delete_public_ghost(
             detail=f"Public ghost with id {ghost_id} not found",
         )
 
-    # Check if any public bots (active or inactive) reference this ghost
     bots_using_ghost = (
-        db.query(Kind)
-        .filter(
-            Kind.user_id == 0,
-            Kind.kind == "Bot",
-        )
+        ghost_referencing_bots(db, ghost)
+        .filter(Kind.user_id == 0)
+        .with_entities(Kind.name)
         .all()
     )
-
-    referencing_bots = []
-    for bot in bots_using_ghost:
-        # Defensive validation: ensure bot.json is a dict
-        if not isinstance(bot.json, dict):
-            continue
-        spec = bot.json.get("spec", {})
-        # Defensive validation: ensure spec is a dict
-        if not isinstance(spec, dict):
-            continue
-        ghost_ref = spec.get("ghostRef")
-        # Defensive validation: ensure ghostRef is a dict
-        if not isinstance(ghost_ref, dict):
-            continue
-        if (
-            ghost_ref.get("name") == ghost.name
-            and ghost_ref.get("namespace", "default") == ghost.namespace
-        ):
-            referencing_bots.append(bot.name)
-
-    if referencing_bots:
+    if bots_using_ghost:
+        referencing_bots = ", ".join(name for (name,) in bots_using_ghost)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot delete ghost '{ghost.name}' because it is referenced by public bots: {', '.join(referencing_bots)}",
+            detail=f"Cannot delete ghost '{ghost.name}' because it is referenced by public bots: {referencing_bots}",
         )
 
     db.delete(ghost)

@@ -10,6 +10,7 @@ import { createApiClient } from '../../utils/api-client'
 interface PublicBot {
   id: number
   json: Record<string, unknown>
+  ghost_name: string
   default_knowledge_base_refs: { id: number; name: string }[]
 }
 
@@ -84,6 +85,8 @@ test('persists public Bot knowledge bindings without changing another Bot using 
     })
     expect(cleared.status, JSON.stringify(cleared.data)).toBe(200)
     expect(await readBindings()).toEqual({ edited: [], untouched: refs })
+    const ownedGhostName = cleared.data!.ghost_name
+    expect(ownedGhostName).not.toBe(ghostName)
 
     const added = await api.put<PublicBot>('/api/admin/public-bots/' + edited.id, {
       json: cleared.data!.json,
@@ -91,6 +94,16 @@ test('persists public Bot knowledge bindings without changing another Bot using 
     })
     expect(added.status, JSON.stringify(added.data)).toBe(200)
     expect(await readBindings()).toEqual({ edited: refs, untouched: refs })
+    expect(added.data!.ghost_name).toBe(ownedGhostName)
+
+    expect((await api.delete('/api/admin/public-bots/' + edited.id)).status).toBe(204)
+    botIds.splice(botIds.indexOf(edited.id), 1)
+    const ghosts = await api.get<{ items: { name: string }[] }>(
+      '/api/admin/public-ghosts?limit=1000'
+    )
+    expect(ghosts.status).toBe(200)
+    expect(ghosts.data!.items.map(ghost => ghost.name)).toContain(ghostName)
+    expect(ghosts.data!.items.map(ghost => ghost.name)).not.toContain(ownedGhostName)
   } finally {
     for (const id of botIds) {
       expect((await api.delete('/api/admin/public-bots/' + id)).status).toBe(204)

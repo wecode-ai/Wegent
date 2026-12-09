@@ -33,6 +33,14 @@ from app.services.knowledge.public_bindings import (
     get_public_ghost_knowledge_refs,
     validate_public_knowledge_bindings,
 )
+from app.services.public_bot_ghosts import (
+    ghost_json_with_owner,
+    ghost_owner_id,
+    ghost_reference,
+    lock_public_ghost,
+    retire_bot_ghost,
+    save_bot_ghost,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,9 +204,9 @@ def _validate_bot_resource_references(
 
 
 def _apply_public_bot_knowledge_bindings(
-    db: Session, bot_json: dict, refs: list[dict] | None
-) -> dict:
-    """Validate effective bindings and copy the referenced Ghost on change."""
+    db: Session, bot_json: dict, refs: list[dict] | None, owner_id: int | None = None
+) -> tuple[dict, Kind | None]:
+    """Validate effective bindings and return any newly managed Ghost."""
     spec = bot_json.get("spec", {}) if isinstance(bot_json, dict) else None
     if not isinstance(spec, dict):
         raise HTTPException(status_code=400, detail="Invalid public Bot spec")
@@ -208,24 +216,14 @@ def _apply_public_bot_knowledge_bindings(
     name = ghost_ref.get("name")
     namespace = ghost_ref.get("namespace", "default")
     if name in (None, "") and not refs:
-        return bot_json
+        return bot_json, None
     if not isinstance(name, str) or not name or not isinstance(namespace, str):
         raise HTTPException(
             status_code=400, detail="A public Ghost reference is required"
         )
 
-    ghost = (
-        db.query(Kind)
-        .filter(
-            Kind.user_id == 0,
-            Kind.kind == "Ghost",
-            Kind.name == name,
-            Kind.namespace == namespace,
-            Kind.is_active.is_(True),
-        )
-        .first()
-    )
-    if ghost is None:
+    ghost = lock_public_ghost(db, name, namespace)
+    if ghost is None or not ghost.is_active:
         raise HTTPException(
             status_code=400,
             detail=f"Ghost '{namespace}/{name}' is not an active public resource.",
@@ -233,50 +231,31 @@ def _apply_public_bot_knowledge_bindings(
 
     existing_refs = get_public_ghost_knowledge_refs(ghost.json)
     validate_public_knowledge_bindings(db, existing_refs if refs is None else refs)
-    if refs is None or refs == (existing_refs or []):
-        return bot_json
+    changed = refs is not None and refs != (existing_refs or [])
+    source_owner = ghost_owner_id(ghost)
+    if not changed and (source_owner is None or source_owner == owner_id):
+        return bot_json, None
 
-    ghost_json = {
-        **ghost.json,
-        "spec": {**ghost.json.get("spec", {}), "defaultKnowledgeBaseRefs": refs},
-    }
-    copied = _copy_public_ghost(db, ghost, ghost_json)
-    return {
-        **bot_json,
-        "spec": {**spec, "ghostRef": {**ghost_ref, "name": copied.name}},
-    }
-
-
-def _copy_public_ghost(db: Session, source: Kind, ghost_json: dict) -> Kind:
-    """Save a changed Bot configuration without editing other Ghost references."""
-    suffix = f"-{uuid4().hex}"
-    name = f"{source.name[:100 - len(suffix)]}{suffix}"
-    ghost = Kind(
-        user_id=0,
-        kind="Ghost",
-        name=name,
-        namespace=source.namespace,
-        json={
+    ghost_json = ghost.json
+    if changed:
+        ghost_json = {
             **ghost_json,
-            "metadata": {
-                **(ghost_json.get("metadata") or {}),
-                "name": name,
-                "namespace": source.namespace,
-            },
-        },
-        is_active=True,
+            "spec": {**ghost_json.get("spec", {}), "defaultKnowledgeBaseRefs": refs},
+        }
+    saved = save_bot_ghost(db, ghost, ghost_json, owner_id)
+    return (
+        {**bot_json, "spec": {**spec, "ghostRef": {**ghost_ref, "name": saved.name}}},
+        saved if saved is not ghost else None,
     )
-    db.add(ghost)
-    return ghost
 
 
 def _prepare_raw_public_bot(
-    db: Session, bot_json: dict, refs: list[dict] | None
-) -> dict:
+    db: Session, bot_json: dict, refs: list[dict] | None, owner_id: int | None = None
+) -> tuple[dict, Kind | None]:
     is_valid, error_message = _validate_bot_resource_references(db, bot_json)
     if not is_valid:
         raise HTTPException(status_code=400, detail=error_message)
-    return _apply_public_bot_knowledge_bindings(db, bot_json, refs)
+    return _apply_public_bot_knowledge_bindings(db, bot_json, refs, owner_id)
 
 
 def _normalize_skill_refs(refs: Optional[dict]) -> dict[str, SkillRefMeta]:
@@ -654,7 +633,7 @@ async def create_public_bot(
 
     # Determine which mode to use
     if bot_data.bot_json:
-        bot_json = _prepare_raw_public_bot(
+        bot_json, owned_ghost = _prepare_raw_public_bot(
             db, bot_data.bot_json, bot_data.default_knowledge_base_refs
         )
     elif bot_data.shell_name:
@@ -694,6 +673,7 @@ async def create_public_bot(
             bot_data.default_knowledge_base_refs or [],
         )
         ghost_name = ghost.name
+        owned_ghost = ghost
 
         # Determine model reference
         model_ref_name = None
@@ -785,6 +765,9 @@ async def create_public_bot(
         is_active=True,
     )
     db.add(new_bot)
+    if owned_ghost is not None:
+        db.flush([new_bot])
+        owned_ghost.json = ghost_json_with_owner(owned_ghost.json, new_bot.id)
     db.commit()
     db.refresh(new_bot)
 
@@ -810,6 +793,7 @@ async def update_public_bot(
     bot = (
         db.query(Kind)
         .filter(Kind.id == bot_id, Kind.user_id == 0, Kind.kind == "Bot")
+        .with_for_update()
         .first()
     )
     if not bot:
@@ -819,6 +803,7 @@ async def update_public_bot(
         )
 
     # Check name uniqueness if being changed
+    previous_ghost = ghost_reference(bot.json)
     new_name = bot_data.name if bot_data.name else bot.name
     new_namespace = bot_data.namespace if bot_data.namespace else bot.namespace
 
@@ -841,8 +826,8 @@ async def update_public_bot(
 
     # Determine which mode to use
     if bot_data.bot_json:
-        bot.json = _prepare_raw_public_bot(
-            db, bot_data.bot_json, bot_data.default_knowledge_base_refs
+        bot.json, _ = _prepare_raw_public_bot(
+            db, bot_data.bot_json, bot_data.default_knowledge_base_refs, bot.id
         )
     elif (
         bot_data.shell_name is not None
@@ -907,18 +892,15 @@ async def update_public_bot(
         )
         refs = bot_data.default_knowledge_base_refs
         if update_ghost:
-            # Get existing ghost to preserve unchanged fields
             existing_ghost = (
-                db.query(Kind)
-                .filter(
-                    Kind.user_id == 0,
-                    Kind.kind == "Ghost",
-                    Kind.name == ghost_name,
-                    Kind.namespace == ghost_namespace,
-                    Kind.is_active.is_(True),
-                )
-                .first()
+                lock_public_ghost(db, ghost_name, ghost_namespace)
+                if ghost_name
+                else None
             )
+            if existing_ghost is not None and not existing_ghost.is_active:
+                raise HTTPException(
+                    status_code=409, detail="The referenced public Ghost is inactive."
+                )
 
             if existing_ghost:
                 ghost_crd = Ghost.model_validate(existing_ghost.json)
@@ -943,12 +925,15 @@ async def update_public_bot(
                     db, existing_refs if refs is None else refs
                 )
                 ghost_json = ghost_crd.model_dump()
-                if refs is not None and refs != (existing_refs or []):
+                changed_bindings = refs is not None and refs != (existing_refs or [])
+                if changed_bindings:
                     ghost_json["spec"]["defaultKnowledgeBaseRefs"] = refs
-                    ghost_name = _copy_public_ghost(db, existing_ghost, ghost_json).name
+                if changed_bindings or ghost_owner_id(existing_ghost) is not None:
+                    ghost_name = save_bot_ghost(
+                        db, existing_ghost, ghost_json, bot.id
+                    ).name
                 else:
                     existing_ghost.json = ghost_json
-                    flag_modified(existing_ghost, "json")
             else:
                 validate_public_knowledge_bindings(db, refs)
                 ghost = _create_public_ghost(
@@ -965,6 +950,7 @@ async def update_public_bot(
                 )
                 ghost_name = ghost.name
                 ghost_namespace = ghost.namespace
+                ghost.json = ghost_json_with_owner(ghost.json, bot.id)
 
         # Determine model reference
         model_ref_name = current_model_ref.get("name") if current_model_ref else None
@@ -1059,15 +1045,15 @@ async def update_public_bot(
             secondary_model_namespace,
             ghost_namespace=ghost_namespace,
         )
-        bot.json = (
-            updated_json
-            if update_ghost
-            else _apply_public_bot_knowledge_bindings(db, updated_json, refs)
-        )
+        if not update_ghost:
+            updated_json, _ = _apply_public_bot_knowledge_bindings(
+                db, updated_json, refs, bot.id
+            )
+        bot.json = updated_json
         flag_modified(bot, "json")
 
     elif bot_data.is_active is True and not bot.is_active:
-        _apply_public_bot_knowledge_bindings(db, bot.json, None)
+        bot.json, _ = _apply_public_bot_knowledge_bindings(db, bot.json, None, bot.id)
 
     # Update basic fields
     if bot_data.name is not None:
@@ -1077,6 +1063,7 @@ async def update_public_bot(
     if bot_data.is_active is not None:
         bot.is_active = bot_data.is_active
 
+    retire_bot_ghost(db, previous_ghost, bot.id, ghost_reference(bot.json))
     db.commit()
     db.refresh(bot)
 
@@ -1096,6 +1083,7 @@ async def delete_public_bot(
     bot = (
         db.query(Kind)
         .filter(Kind.id == bot_id, Kind.user_id == 0, Kind.kind == "Bot")
+        .with_for_update()
         .first()
     )
     if not bot:
@@ -1148,6 +1136,7 @@ async def delete_public_bot(
             detail=f"Cannot delete bot '{bot.name}' because it is referenced by public teams: {', '.join(referencing_teams)}",
         )
 
+    retire_bot_ghost(db, ghost_reference(bot.json), bot.id)
     db.delete(bot)
     db.commit()
 
