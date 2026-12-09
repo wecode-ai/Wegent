@@ -429,6 +429,14 @@ fn ensure_operation_index_locked(connection: &mut Connection) -> Result<(), AppI
     Ok(())
 }
 
+pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<(), AppIpcError> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(());
+    }
+    let _writer = lock_writer();
+    ensure_operation_index_locked(&mut open(path)?)
+}
+
 fn query_resuming_goal_operations(
     connection: &Connection,
     task: &str,
@@ -436,7 +444,7 @@ fn query_resuming_goal_operations(
 ) -> Result<Vec<(String, Value)>, AppIpcError> {
     let mut statement = connection
         .prepare(
-            "SELECT id, value FROM records \
+            "SELECT id, value FROM records INDEXED BY records_task_operation \
              WHERE section='operations' AND task=?1 AND status='resuming_goal' \
                AND json_extract(value,'$.operation_id')=?2",
         )
@@ -473,15 +481,6 @@ pub(super) fn fail_resuming_goal_operations(
         return Ok(None);
     }
     let connection = open(path)?;
-    let connection = if has_operation_index(&connection)? {
-        connection
-    } else {
-        drop(connection);
-        let _writer = lock_writer();
-        let mut connection = open(path)?;
-        ensure_operation_index_locked(&mut connection)?;
-        connection
-    };
     if query_resuming_goal_operations(&connection, task, operations)?.is_empty() {
         return Ok(None);
     }
@@ -489,7 +488,6 @@ pub(super) fn fail_resuming_goal_operations(
 
     let _writer = lock_writer();
     let mut connection = open(path)?;
-    ensure_operation_index_locked(&mut connection)?;
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;

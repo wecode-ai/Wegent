@@ -522,7 +522,11 @@ fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
         .unwrap();
     drop(connection);
 
-    // Non-matching lookups lazily recreate the index (keeping user_version=1) and perform no write.
+    // Live recovery must never build an index on an existing database.
+    assert!(fail_resuming_goal_operations(&path, "task", &["op-1"]).is_err());
+    assert!(!has_operation_index(&open(&path).unwrap()).unwrap());
+    prepare_existing(&path).unwrap();
+    prepare_existing(&path).unwrap();
     assert!(fail_resuming_goal_operations(
         &path,
         "task",

@@ -683,6 +683,7 @@ pub struct RuntimeWorkRpcHandler {
     backend_device_route: Option<Arc<Mutex<Option<String>>>>,
     cloud_connection_observations: Arc<AtomicBool>,
     connection_dispatcher_started: Arc<AtomicBool>,
+    connection_event_store_preparation_pending: Arc<AtomicBool>,
     connection_subscribers: Arc<Mutex<stand_in_ingress::ConnectionSubscribers>>,
     connection_observation_wakeup: Arc<tokio::sync::Notify>,
 }
@@ -1322,6 +1323,7 @@ impl RuntimeWorkRpcHandler {
             backend_device_route,
             cloud_connection_observations: Arc::new(AtomicBool::new(false)),
             connection_dispatcher_started: Arc::new(AtomicBool::new(false)),
+            connection_event_store_preparation_pending: Arc::new(AtomicBool::new(false)),
             connection_subscribers: Arc::new(Mutex::new(Default::default())),
             connection_observation_wakeup: Arc::new(tokio::sync::Notify::new()),
         };
@@ -1332,6 +1334,7 @@ impl RuntimeWorkRpcHandler {
             .queued_turns
             .clone();
         handler.project_quota_waits(&queued);
+        handler.prepare_connection_event_store();
         handler.reconcile_command_recovery();
         handler.spawn_archived_delete_worker(archived_delete_rx);
         crate::workbench_control::register(&handler.device_id, Arc::new(handler.clone()));

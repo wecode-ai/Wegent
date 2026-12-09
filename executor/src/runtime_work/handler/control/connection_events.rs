@@ -294,6 +294,23 @@ impl RuntimeWorkRpcHandler {
         Ok(known)
     }
 
+    pub(in crate::runtime_work::handler) fn prepare_connection_event_store(&self) {
+        let previous = self
+            .connection_event_store_preparation_pending
+            .load(Ordering::Acquire);
+        let result = event_store::prepare_existing(&self.event_subscription_path());
+        self.connection_event_store_preparation_pending
+            .store(result.is_err(), Ordering::Release);
+        if let Err(error) = result {
+            log_executor_event(
+                "runtime connection event store preparation failed",
+                &[("code", error.code)],
+            );
+        } else if previous {
+            self.reconcile_command_recovery();
+        }
+    }
+
     fn event_subscription_path(&self) -> PathBuf {
         self.store
             .index_path()
@@ -571,6 +588,18 @@ impl RuntimeWorkRpcHandler {
         // dispatch so a slow DingTalk status check never delays regular events.
         let inquiries = self.poll_dingtalk_inquiries(maintenance);
         let subscriptions = async {
+            if maintenance
+                && self
+                    .connection_event_store_preparation_pending
+                    .load(Ordering::Acquire)
+            {
+                let handler = self.clone();
+                tokio::task::spawn_blocking(move || handler.prepare_connection_event_store())
+                    .await
+                    .map_err(|error| {
+                        AppIpcError::new("control_storage_failed", error.to_string())
+                    })?;
+            }
             let records = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::ActiveOperations,
