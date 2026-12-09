@@ -17,7 +17,8 @@
     "https://github.com/wecode-ai/Wegent/actions/runs/42442121034",
     "https://github.com/wecode-ai/Wegent/actions/runs/44151185498",
     "https://github.com/wecode-ai/Wegent/actions/runs/45853768005",
-    "https://github.com/wecode-ai/Wegent/actions/runs/48216643050"
+    "https://github.com/wecode-ai/Wegent/actions/runs/48216643050",
+    "https://github.com/wecode-ai/Wegent/actions/runs/48227490785"
   ],
   "preparationSource": "https://github.com/wecode-ai/Wegent/actions/runs/40747839908/job/123040595116",
   "preparationDescription": "Successful conditional setup on a cold Windows runner; cache hits can reduce these costs.",
@@ -250,6 +251,7 @@
     "task-attachments": 36,
     "task-board-association": 133,
     "task-board-bulk-actions": 73,
+    "task-completion-notifications": 143,
     "task-share-as-issue": 290,
     "task-status-sync": 84,
     "template-cloud-model-selection": 148,
@@ -327,7 +329,7 @@
   "additionalCheckpointMeasurements20261209": {
     "head": "a06a8c9949050c0d38a9678f9a33703f2654cb4f",
     "run": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050",
-    "note": "Only previously unmeasured successful checkpoints from run 48216643050 are added, using ceil-rounded scheduler start/end durations. Existing medians are unchanged. Failed or unfinished checkpoints (including task-completion-notifications and the interrupted human-interactions-issue run on Core 5) are excluded. Recording claude-runtime-personal-team unpins Core 5 from its local-harness preparation group so the existing balancer distributes its 23 checkpoints across Windows Core runners.",
+    "note": "Only previously unmeasured successful checkpoints from runs 48216643050 and 48227490785 are added, using ceil-rounded scheduler start/end durations. Existing medians are unchanged. Failed or unfinished checkpoints are excluded. Recording claude-runtime-personal-team unpins Core 5 from its local-harness preparation group so the existing balancer distributes checkpoints evenly across Windows Core runners.",
     "sources": {
       "async-turn-hooks": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390854",
       "background-request-isolation": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390802",
@@ -358,6 +360,7 @@
       "streaming-subagent-interruption": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390844",
       "subagent-command-approval": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390930",
       "subagent-mcp-approval": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390930",
+      "task-completion-notifications": "https://github.com/wecode-ai/Wegent/actions/runs/48227490785/job/148049921793",
       "task-share-as-issue": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390942",
       "workspace-openers": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390810"
     }
