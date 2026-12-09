@@ -16,9 +16,12 @@ import { ImageEditContext, type ImageEditActions } from './ImageEditContext'
 import { composeImageMarkupMessage } from './imageEdit'
 import { markupSurfaceSize, strokeGeometry } from './imageMarkup'
 import { useAttachmentImageServices } from '../useAttachmentImageServices'
-import { AttachmentPreviewContext } from '../AttachmentPreviewContext'
+import {
+  AttachmentPreviewContext,
+  createDialogAttachmentPreview,
+  type AttachmentPreviewHandler,
+} from '../AttachmentPreviewContext'
 import type { Attachment } from '@/types/api'
-import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -78,7 +81,7 @@ function renderImageEditor(
     attachment?: Attachment
     fromComposer?: boolean
     onClose?: () => void
-    openPanel?: (source: WorkspaceAttachmentPreviewSource) => void
+    openPanel?: AttachmentPreviewHandler
     loadFile?: () => Promise<File>
   } = {}
 ) {
@@ -1032,4 +1035,11 @@ test('cancels an active edit before closing or opening the side panel', () => {
 
   fireEvent.click(screen.getByTestId('attachment-image-lightbox-close'))
   expect(close).toHaveBeenCalledOnce()
+})
+
+test('hides the open-in-panel action when attachment preview is backed by a modal dialog', () => {
+  renderImageEditor(vi.fn().mockResolvedValue(true), undefined, {
+    openPanel: createDialogAttachmentPreview(vi.fn()),
+  })
+  expect(screen.queryByTestId('attachment-image-open-in-panel')).toBeNull()
 })
