@@ -301,6 +301,24 @@ export function useKnowledgeSidebar({
     const current = () => scopeRef.current === scope && requestRef.current === request
     setIsLoading(true)
     setLoadError(null)
+    const catalogTarget = detailTarget.current?.fromCatalog ? latestSelectedKbIdRef.current : null
+    const selectionGeneration = detailVersion.current
+    if (catalogTarget !== null) {
+      void getKnowledgeBase(catalogTarget, { cache: 'no-store' }).catch(error => {
+        if (
+          !current() ||
+          latestSelectedKbIdRef.current !== catalogTarget ||
+          detailVersion.current !== selectionGeneration
+        )
+          return
+        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+          latestSelectedKbIdRef.current = null
+          setDetailRequest({ kbId: catalogTarget, status: 'error' })
+          setSelectedKb(null)
+          setSelectedKbId(null)
+        }
+      })
+    }
     try {
       const response = await knowledgeBaseApi.getAllGrouped()
       if (!current()) return
@@ -315,26 +333,6 @@ export function useKnowledgeSidebar({
           latestSelectedKbIdRef.current = null
         setSelectedKb(prev => (prev && ids.has(prev.id) ? prev : null))
         setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
-      } else if (latestSelectedKbIdRef.current !== null) {
-        // Catalog-only targets are absent from grouped data, so revalidate the
-        // selection apart from the grouped loading lifetime. A confirmed denial
-        // drops the selection and leaves an unavailable state that Retry can redo.
-        const catalogTarget = latestSelectedKbIdRef.current
-        const selectionGeneration = detailVersion.current
-        void getKnowledgeBase(catalogTarget, { cache: 'no-store' }).catch(error => {
-          if (
-            !current() ||
-            latestSelectedKbIdRef.current !== catalogTarget ||
-            detailVersion.current !== selectionGeneration
-          )
-            return
-          if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-            latestSelectedKbIdRef.current = null
-            setDetailRequest({ kbId: catalogTarget, status: 'error' })
-            setSelectedKb(null)
-            setSelectedKbId(null)
-          }
-        })
       }
     } catch (error) {
       if (current()) setLoadError(error instanceof Error ? error.message : String(error))

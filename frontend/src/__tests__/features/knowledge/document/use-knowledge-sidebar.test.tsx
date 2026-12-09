@@ -230,6 +230,27 @@ describe('relationship navigation and scoped requests', () => {
     await act(async () => detail.resolve({ id: 9 } as never))
     expect(result.current.selectedKb?.id).toBe(9)
   })
+  it('clears a revoked catalog-only selection while grouped navigation is pending', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never, true))
+    const grouped = pending<ReturnType<typeof dataset>>()
+    mockGetAllGrouped.mockReturnValueOnce(grouped.promise)
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('denied', 403))
+
+    await act(async () => {
+      void result.current.refreshAll()
+    })
+
+    expect(result.current.isGroupsLoading).toBe(true)
+    expect(result.current.selectedKb).toBeNull()
+    expect(result.current.detailRequest).toEqual({ kbId: 9, status: 'error' })
+    await act(async () => grouped.reject(new Error('navigation unavailable')))
+    expect(result.current.selectedKbId).toBeNull()
+  })
   it('ignores a delayed denial from a refresh that predates a newer selection', async () => {
     const { ApiError } = jest.requireMock('@/apis/client')
     mockGetAllGrouped.mockResolvedValue(dataset())
