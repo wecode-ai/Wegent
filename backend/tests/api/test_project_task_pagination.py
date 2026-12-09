@@ -10,6 +10,7 @@ import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -72,35 +73,40 @@ def test_deletion_scope_paginates_a_single_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     cache = {}
-    write_sizes = []
     monkeypatch.setattr(project_deletion_snapshot, "PAGE_SIZE", 2)
-    monkeypatch.setattr(project_deletion_snapshot, "PAGES_PER_WRITE", 2)
+    monkeypatch.setattr(project_deletion_snapshot, "MAX_SNAPSHOT_TASKS", 8)
+    monkeypatch.setattr(
+        project_deletion_snapshot.distributed_lock,
+        "owned_lock",
+        lambda _key: MagicMock(),
+    )
 
-    def store_pages(pages: dict, *, expire: int) -> bool:
+    def store_pages(key: str, pages: dict, *, expire: int) -> None:
         assert expire > 0
-        write_sizes.append(len(pages))
-        cache.update(pages)
-        return True
+        assert not test_db.in_transaction()
+        cache[key] = pages
 
     monkeypatch.setattr(
-        project_deletion_snapshot.cache_manager, "set_many_sync", store_pages
+        project_deletion_snapshot.cache_manager, "replace_hash_sync", store_pages
     )
     monkeypatch.setattr(
-        project_deletion_snapshot.cache_manager, "get_sync_or_raise", cache.get
+        project_deletion_snapshot.cache_manager,
+        "get_hash_field_sync",
+        lambda key, field: cache.get(key, {}).get(field),
     )
     existing = {_task(test_db, project).id for _ in range(7)}
     unassigned = _task(test_db, project, project_id=None)
+    test_db.commit()
     url = f"/api/projects/{project.id}/tasks"
 
     with _selects(test_db) as statements:
         first = client.get(url, params={"deletion_scope": "ids"}).json()
     assert first["count"] == len(existing)
     assert len(first["task_ids"]) == 2
-    assert write_sizes == [2, 1]
     assert sum("FROM tasks" in sql for sql in statements) == 1
 
     unassigned.project_id = project.id
-    test_db.flush()
+    test_db.commit()
     seen = first["task_ids"]
     cursor = first["next_cursor"]
     while cursor:
@@ -112,11 +118,22 @@ def test_deletion_scope_paginates_a_single_confirmation(
     assert len(seen) == len(existing)
     assert set(seen) == {str(task_id) for task_id in existing}
 
-    cache.clear()
+    replacement = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert replacement["count"] == 8
+    assert len(cache) == 1
     gone = client.get(
         url, params={"deletion_scope": "ids", "cursor": first["next_cursor"]}
     )
     assert gone.status_code == 410
+
+    _task(test_db, project)
+    test_db.commit()
+    oversized = client.get(url, params={"deletion_scope": "ids"})
+    assert oversized.status_code == 413
+    kept = client.get(
+        url, params={"deletion_scope": "ids", "cursor": replacement["next_cursor"]}
+    )
+    assert kept.status_code == 200
 
 
 @contextmanager

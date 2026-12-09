@@ -1,13 +1,18 @@
+import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
+from app.models.project import Project
 from app.models.subtask import Subtask
 from app.models.task import TaskResource
+from app.services import project_service
 from app.services.adapters.task_kinds import TaskKindsService
+from app.services.execution import inprocess_chat
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
@@ -39,6 +44,87 @@ def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
         },
     }
     return task
+
+
+@pytest.mark.asyncio
+async def test_stop_inprocess_chat_waits_for_execution_exit(monkeypatch):
+    from chat_shell.services import chat_service
+
+    started = asyncio.Event()
+    released = asyncio.Event()
+
+    async def chat(*args):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            released.set()
+
+    monkeypatch.setattr(inprocess_chat, "_is_dispatchable", lambda _task_id: True)
+    monkeypatch.setattr(chat_service, "ChatService", lambda: SimpleNamespace(chat=chat))
+    request = SimpleNamespace(task_id=13, subtask_id=42, message_id=1)
+    run = asyncio.create_task(
+        inprocess_chat.dispatch_inprocess_chat(request, Mock(), Mock())
+    )
+    await asyncio.wait_for(started.wait(), 1)
+    assert await asyncio.to_thread(inprocess_chat.stop_inprocess_chat, 13)
+    assert released.is_set()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+
+
+def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user):
+    from fastapi import HTTPException
+
+    service = TaskKindsService(Kind)
+    project = Project(user_id=test_user.id, name="Cleanup", client_origin="frontend")
+    test_db.add(project)
+    test_db.flush()
+    project_id = project.id
+    owner_id = test_user.id
+    task = TaskResource(
+        user_id=owner_id,
+        kind="Task",
+        name="pending-delete",
+        project_id=project_id,
+        client_origin="frontend",
+        json={"status": {"status": "COMPLETED"}},
+    )
+    test_db.add(task)
+    test_db.commit()
+    task_id = task.id
+
+    def cleanup(*_args, **_kwargs):
+        assert not test_db.in_transaction()
+        with pytest.raises(HTTPException) as exc:
+            project_service.delete_project(test_db, project_id, owner_id, "frontend")
+        assert exc.value.status_code == 409
+        return False
+
+    request = dict(
+        project_id=project_id,
+        user_id=owner_id,
+        client_origin="frontend",
+        task_ids=[task_id],
+    )
+    with patch.object(service, "_cleanup_task_runtime_for_refs", side_effect=cleanup):
+        assert service.bulk_delete_project_tasks(test_db, **request) == (
+            [],
+            [str(task_id)],
+        )
+    assert task.is_active == TaskResource.STATE_PROJECT_DELETING
+    assert task.project_id == project_id
+    test_db.rollback()
+
+    with (
+        patch.object(service, "_cleanup_task_runtime_for_refs", return_value=True),
+        patch.object(service, "_cleanup_task_memories"),
+    ):
+        assert service.bulk_delete_project_tasks(test_db, **request) == (
+            [str(task_id)],
+            [],
+        )
+    assert task.is_active == TaskResource.STATE_DELETED
 
 
 @pytest.mark.unit
@@ -208,42 +294,73 @@ def test_delete_task_cleans_runtime_by_task_id_when_executor_binding_missing():
 
 
 @pytest.mark.parametrize(
-    ("standalone", "refs", "manager_expected", "cleanup_response", "deleted"),
+    (
+        "standalone",
+        "refs",
+        "manager_expected",
+        "cleanup_response",
+        "device_accepted",
+        "deleted",
+    ),
     [
-        (False, [], True, {"reason": "executor_manager_error"}, False),
+        (False, [], True, {"reason": "executor_manager_error"}, True, False),
         (
             False,
             [],
             True,
             {"reason": "sandbox_metadata_cleared", "redis_cleared": True},
             True,
+            True,
         ),
-        (True, [], False, {}, True),
+        (True, [], False, {}, True, True),
         (
             True,
             [("standalone", "inprocess-chat"), (None, "device-local")],
             False,
             {},
             True,
+            True,
         ),
-        (True, [("managed", "executor-1")], True, {}, False),
+        (True, [(None, "device-local")], False, {}, False, False),
+        (True, [("managed", "executor-1")], True, {}, True, False),
     ],
 )
 def test_project_delete_requires_confirmed_executor_cleanup(
-    standalone, refs, manager_expected, cleanup_response, deleted
+    standalone, refs, manager_expected, cleanup_response, device_accepted, deleted
 ):
     service = TaskKindsService(Kind)
     db = Mock(spec=Session)
     task = _create_mock_task_resource(100, 1)
     task.project_id = 7
     task.client_origin = "frontend"
+    project_query = Mock()
+    project_query.filter.return_value = project_query
+    project_query.with_for_update.return_value = project_query
+    project_query.first.return_value = (7,)
+    db.query.return_value = project_query
+    run_cleanup = service._cleanup_task_runtime_for_refs
+
+    def outside_transaction(*args, **kwargs):
+        db.commit.assert_called_once()
+        assert task.is_active == TaskResource.STATE_PROJECT_DELETING
+        return run_cleanup(*args, **kwargs)
 
     with (
         patch(
             "app.services.adapters.task_kinds.operations.settings.STANDALONE_MODE",
             standalone,
         ),
-        patch.object(service, "_schedule_close_session_to_device") as close_device,
+        patch.object(
+            service,
+            "_publish_deleted_device_session_close",
+            return_value=device_accepted,
+        ) as close_device,
+        patch("app.stores.tasks.sqlalchemy_task_store.flag_modified"),
+        patch.object(
+            service,
+            "_cleanup_task_runtime_for_refs",
+            side_effect=outside_transaction,
+        ),
         patch(
             "app.services.adapters.task_kinds.operations.executor_kinds_service"
             ".delete_executor_task_sync",
@@ -268,6 +385,7 @@ def test_project_delete_requires_confirmed_executor_cleanup(
         runtime = runtime_client_factory.return_value
         runtime.get_sandbox = AsyncMock(return_value=(None, None))
         runtime.cleanup_sandbox_by_task_id = AsyncMock(return_value=cleanup_response)
+
         result = service.bulk_delete_project_tasks(
             db,
             project_id=7,
@@ -281,4 +399,6 @@ def test_project_delete_requires_confirmed_executor_cleanup(
     if any(name == "device-local" for _, name in refs):
         close_device.assert_called_once_with(1, "local", 100)
     assert mark_deleted.called is deleted
-    assert db.commit.called is deleted
+    assert db.commit.call_count == 2
+    assert "_project_deletion_claim" not in task.json
+    assert task.is_active == TaskResource.STATE_PROJECT_DELETING

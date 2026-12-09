@@ -10,7 +10,7 @@ from datetime import datetime
 from time import perf_counter
 from typing import Any, Callable, Generator, Iterator, Literal, Optional, Sequence
 
-from sqlalchemy import and_, exists, func, or_, text, tuple_, union_all
+from sqlalchemy import and_, exists, func, or_, select, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -1289,6 +1289,7 @@ class SqlAlchemyTaskStore:
         project_id: int,
         user_id: int,
         client_origin: str | None,
+        limit: int,
     ) -> Generator[int, None, None]:
         """Read only IDs, using the same disjoint sources as project task listing."""
         queries = [
@@ -1298,7 +1299,12 @@ class SqlAlchemyTaskStore:
             )
         ]
         # One statement captures both sources at the same point under READ COMMITTED.
-        statement = union_all(*(query.statement for query in queries))
+        bounded = (
+            union_all(*(query.statement for query in queries)).limit(limit).subquery()
+        )
+        statement = select(bounded.c.id).prefix_with(
+            "/*+ MAX_EXECUTION_TIME(10000) */", dialect="mysql"
+        )
         result = db.execute(statement.execution_options(yield_per=100))
         try:
             yield from result.scalars()
@@ -1306,10 +1312,23 @@ class SqlAlchemyTaskStore:
             result.close()
 
     def project_has_tasks_for_deletion(
-        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        pending_only: bool = False,
     ) -> bool:
         return any(
-            query.with_entities(model.id).first() is not None
+            (
+                query.filter(model.is_active == TaskResource.STATE_PROJECT_DELETING)
+                if pending_only
+                else query
+            )
+            .with_entities(model.id)
+            .first()
+            is not None
             for model, query in self._project_task_deletion_queries(
                 db, project_id=project_id, user_id=user_id, client_origin=client_origin
             )
@@ -1334,7 +1353,11 @@ class SqlAlchemyTaskStore:
                 model.user_id == user_id,
                 model.kind == "Task",
                 model.is_active.in_(
-                    (TaskResource.STATE_ACTIVE, TaskResource.STATE_ARCHIVED)
+                    (
+                        TaskResource.STATE_ACTIVE,
+                        TaskResource.STATE_ARCHIVED,
+                        TaskResource.STATE_PROJECT_DELETING,
+                    )
                 ),
             )
             if client_origin:
@@ -1507,6 +1530,7 @@ class SqlAlchemyTaskStore:
         query = db.query(TaskResource).filter(
             TaskResource.project_id == project_id,
             TaskResource.user_id == user_id,
+            TaskResource.is_active != TaskResource.STATE_PROJECT_DELETING,
         )
         if client_origin:
             query = query.filter(TaskResource.client_origin == client_origin)

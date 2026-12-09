@@ -6,7 +6,6 @@
 
 import asyncio
 import threading
-import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -123,8 +122,11 @@ async def test_worker_device_dispatch_uses_cross_process_message(
     published = []
 
     class FakeRedis:
-        def publish(self, channel, message):
-            published.append((channel, message))
+        def eval(self, _script, keys, fence, message):
+            assert keys == 1
+            assert fence == "task:delete-fence:1"
+            published.append(("socketio", message))
+            return 1
 
         def close(self):
             return None
@@ -166,14 +168,12 @@ async def test_device_publish_keeps_main_loop_responsive(
     release = threading.Event()
 
     class BlockingRedis:
-        def publish(self, _channel, _message):
+        def eval(self, _script, _keys, _fence, _message):
             started.set()
+            release.wait(2)
             if failure == "error":
                 raise RuntimeError("Redis unavailable")
-            if failure == "slow":
-                time.sleep(0.15)
-                return
-            release.wait(2)
+            return 1
 
         def close(self):
             return None
@@ -191,18 +191,18 @@ async def test_device_publish_keeps_main_loop_responsive(
             payload={},
         )
     )
-    await asyncio.to_thread(started.wait, 1)
-    heartbeat_started = time.monotonic()
-    await asyncio.sleep(0.01)
-    heartbeat_delay = time.monotonic() - heartbeat_started
-
-    assert heartbeat_delay < 0.1
-    if failure == "slow":
-        await publishing
-    else:
-        with pytest.raises((RuntimeError, TimeoutError)):
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        assert not publishing.done()
+        if failure != "timeout":
+            release.set()
+        if failure == "slow":
             await publishing
-    release.set()
+        else:
+            with pytest.raises((RuntimeError, TimeoutError)):
+                await publishing
+    finally:
+        release.set()
 
 
 async def test_app_device_routes_to_record_scoped_socket_room(

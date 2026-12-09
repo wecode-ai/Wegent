@@ -66,6 +66,7 @@ function ProjectDeleteConfirmation({
   const [remaining, setRemaining] = useState<{ ids: string[]; cursor: string | null } | null>(null)
   const [hasNewTasks, setHasNewTasks] = useState(false)
   const [scopeExpired, setScopeExpired] = useState(false)
+  const [scopeTooLarge, setScopeTooLarge] = useState(false)
   const [deletionError, setDeletionError] = useState(false)
   const [previewChanged, setPreviewChanged] = useState(false)
 
@@ -176,6 +177,8 @@ function ProjectDeleteConfirmation({
         setHasNewTasks(true)
       } else if (error instanceof ApiError && error.status === 410) {
         setScopeExpired(true)
+      } else if (error instanceof ApiError && error.status === 413) {
+        setScopeTooLarge(true)
       } else {
         setDeletionError(true)
       }
@@ -215,6 +218,7 @@ function ProjectDeleteConfirmation({
               setTaskCount(null)
               setPreviewError(false)
               setPreviewChanged(false)
+              setScopeTooLarge(false)
               setDeleteTasks(checked === true)
             }}
           />
@@ -237,6 +241,7 @@ function ProjectDeleteConfirmation({
                 : t('delete.continuationFailed', { count: deletedCount })
               : null}
             {scopeExpired && t('delete.scopeExpired', { count: deletedCount })}
+            {scopeTooLarge && t('delete.scopeTooLarge')}
             {previewError && t('delete.previewFailed')}
             {deletionError && !remaining?.cursor && t('delete.requestFailed')}
             {previewChanged && t('delete.previewChanged')}
@@ -266,7 +271,7 @@ function ProjectDeleteConfirmation({
               variant="destructive"
               className="min-h-11"
               onClick={handleDelete}
-              disabled={isDeleting || (deleteTasks && taskCount === null)}
+              disabled={isDeleting || (deleteTasks && (taskCount === null || scopeTooLarge))}
             >
               {isDeleting || !deleteTasks
                 ? t(isDeleting ? 'common:actions.deleting' : 'delete.confirm')

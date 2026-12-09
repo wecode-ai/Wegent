@@ -1515,25 +1515,32 @@ def delete_project(
     Raises:
         HTTPException: If project not found
     """
+    detach_tasks = not require_empty and client_origin != CLIENT_ORIGIN_WEWORK
     project = _get_active_project(
-        db, project_id, user_id, client_origin, lock="update" if require_empty else None
+        db,
+        project_id,
+        user_id,
+        client_origin,
+        lock=None if detach_tasks else "update",
     )
-    if require_empty:
-        if task_store.project_has_tasks_for_deletion(
-            db,
-            project_id=project_id,
-            user_id=user_id,
-            client_origin=project.client_origin,
-        ):
-            raise HTTPException(status_code=409, detail="Project still contains tasks")
-    elif client_origin != CLIENT_ORIGIN_WEWORK:
-        # Frontend project deletion intentionally moves project tasks to history.
+    if detach_tasks:
+        # Lock task rows before taking the project lock, as a deletion claim does.
         task_store.clear_project_for_owned_tasks(
-            db,
-            project_id=project_id,
-            user_id=user_id,
-            client_origin=client_origin,
+            db, project_id=project_id, user_id=user_id, client_origin=client_origin
         )
+        project = _get_active_project(
+            db, project_id, user_id, client_origin, lock="update"
+        )
+    pending_only = not (require_empty or detach_tasks)
+    if task_store.project_has_tasks_for_deletion(
+        db,
+        project_id=project_id,
+        user_id=user_id,
+        client_origin=project.client_origin,
+        pending_only=pending_only,
+    ):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Project still contains tasks")
 
     # Soft delete the project
     project.is_active = False

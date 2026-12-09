@@ -500,10 +500,17 @@ class TaskStore(Protocol):
         project_id: int,
         user_id: int,
         client_origin: str | None,
+        limit: int,
     ) -> Generator[int, None, None]: ...
 
     def project_has_tasks_for_deletion(
-        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        pending_only: bool = False,
     ) -> bool: ...
 
     def count_project_tasks_for_deletion(

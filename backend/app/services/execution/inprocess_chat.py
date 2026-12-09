@@ -5,15 +5,44 @@
 
 """Package-mode Chat Shell execution and event transport."""
 
+import asyncio
 import logging
+from threading import Event, Lock
+from time import monotonic
 from typing import Optional
 
+import app.stores.tasks as task_stores
+from app.db.session import SessionLocal
+from app.models.task import TaskResource
 from shared.models import ExecutionRequest
 
 from .emitters import ResultEmitter
 from .response_parser import ResponsesAPIEventParser
 
 logger = logging.getLogger(__name__)
+_active_runs: dict[int, dict[asyncio.Task, Event]] = {}
+_active_runs_lock = Lock()
+
+
+def stop_inprocess_chat(task_id: int, *, timeout: float = 5.0) -> bool:
+    """Cancel on the execution loop and wait until the local run exits."""
+    with _active_runs_lock:
+        runs = tuple(_active_runs.get(task_id, {}).items())
+    deadline = monotonic() + timeout
+    for run, finished in runs:
+        if not finished.is_set():
+            try:
+                run.get_loop().call_soon_threadsafe(run.cancel)
+            except RuntimeError:
+                if not finished.is_set():
+                    return False
+    return all(finished.wait(max(0, deadline - monotonic())) for _, finished in runs)
+
+
+def _is_dispatchable(task_id: int) -> bool:
+    with SessionLocal() as db:
+        task = task_stores.task_store.get_by_id(db, task_id=task_id)
+        return task is not None and task.is_active in TaskResource.is_active_query()
 
 
 async def dispatch_inprocess_chat(
@@ -36,7 +65,14 @@ async def dispatch_inprocess_chat(
         f"task_id={request.task_id}, subtask_id={request.subtask_id}"
     )
 
+    run = asyncio.current_task()
+    assert run is not None
+    finished = Event()
+    with _active_runs_lock:
+        _active_runs.setdefault(request.task_id, {})[run] = finished
     try:
+        if not await asyncio.to_thread(_is_dispatchable, request.task_id):
+            raise RuntimeError("Task is no longer dispatchable")
         # Import chat_shell's ChatService
         from chat_shell.services.chat_service import ChatService
         from shared.models import EmitterBuilder
@@ -83,6 +119,13 @@ async def dispatch_inprocess_chat(
         # emits a classified error with format_error_message. Emitting
         # twice causes a race on the frontend.
         raise
+    finally:
+        with _active_runs_lock:
+            runs = _active_runs[request.task_id]
+            del runs[run]
+            if not runs:
+                del _active_runs[request.task_id]
+            finished.set()
 
 
 class ChatShellBridgeTransport:

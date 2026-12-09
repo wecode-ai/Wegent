@@ -4,9 +4,8 @@
 
 """Immutable, bounded pages of a folder's confirmed deletion scope."""
 
-from collections.abc import Iterator
 from contextlib import closing
-from itertools import islice
+from re import fullmatch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -15,10 +14,11 @@ from sqlalchemy.orm import Session
 
 import app.stores.tasks as task_stores
 from app.core.cache import cache_manager
+from app.core.distributed_lock import DistributedLockUnavailableError, distributed_lock
 from app.schemas.project import ProjectTaskDeletionScope
 
 PAGE_SIZE = 50
-PAGES_PER_WRITE = 16
+MAX_SNAPSHOT_TASKS = 10_000
 SNAPSHOT_TTL = 3600
 
 
@@ -30,10 +30,13 @@ def project_deletion_snapshot_page(
     client_origin: str,
     cursor: str | None,
 ) -> ProjectTaskDeletionScope:
-    prefix = f"project-deletion:{user_id}:{client_origin}:{project_id}:"
+    key = f"project-deletion:{user_id}:{client_origin}:{project_id}"
+    db.rollback()
     if cursor is not None:
+        if fullmatch(r"[0-9a-f]{32}:[1-9][0-9]*", cursor) is None:
+            raise HTTPException(410, "Task deletion scope expired")
         try:
-            page = cache_manager.get_sync_or_raise(prefix + cursor)
+            page = cache_manager.get_hash_field_sync(key, cursor)
         except RedisError as error:
             raise HTTPException(
                 503, "Task deletion scope temporarily unavailable"
@@ -42,48 +45,52 @@ def project_deletion_snapshot_page(
             raise HTTPException(410, "Task deletion scope expired")
         return ProjectTaskDeletionScope.model_validate(page)
 
-    ids = task_stores.task_store.iter_project_task_ids_for_deletion(
-        db, project_id=project_id, user_id=user_id, client_origin=client_origin
-    )
-    with closing(ids):
-        return _capture_snapshot(prefix, ids)
-
-
-def _capture_snapshot(prefix: str, ids: Iterator[int]) -> ProjectTaskDeletionScope:
-    snapshot = uuid4().hex
-    first = ProjectTaskDeletionScope(
-        task_ids=[str(task_id) for task_id in islice(ids, PAGE_SIZE)]
-    )
-    count = len(first.task_ids)
-    page = first
-    cursor = None
-    page_index = 1
-    pending: dict[str, dict] = {}
-    while following_ids := [str(task_id) for task_id in islice(ids, PAGE_SIZE)]:
-        page.next_cursor = f"{snapshot}:{page_index}"
-        if cursor is not None:
-            pending[prefix + cursor] = page.model_dump()
-            if len(pending) == PAGES_PER_WRITE:
-                _store_pages(pending)
-                pending.clear()
-        cursor = page.next_cursor
-        page = ProjectTaskDeletionScope(task_ids=following_ids)
-        count += len(following_ids)
-        page_index += 1
-    if cursor is not None:
-        pending[prefix + cursor] = page.model_dump()
-    if pending:
-        _store_pages(pending)
-    first.count = count
-    return first
-
-
-def _store_pages(pages: dict[str, dict]) -> None:
     try:
-        stored = cache_manager.set_many_sync(pages, expire=SNAPSHOT_TTL)
-    except RedisError as error:
+        lock = distributed_lock.owned_lock(f"project-deletion-capture:{user_id}")
+        with lock:
+            first, pages = _capture_snapshot(db, project_id, user_id, client_origin)
+            lock.reacquire()
+            cache_manager.replace_hash_sync(
+                key, pages or {"empty": True}, expire=SNAPSHOT_TTL
+            )
+            return first
+    except (RedisError, DistributedLockUnavailableError) as error:
         raise HTTPException(
             503, "Task deletion scope temporarily unavailable"
         ) from error
-    if not stored:
-        raise HTTPException(503, "Task deletion scope temporarily unavailable")
+
+
+def _capture_snapshot(
+    db: Session, project_id: int, user_id: int, client_origin: str
+) -> tuple[ProjectTaskDeletionScope, dict[str, dict]]:
+    try:
+        with closing(
+            task_stores.task_store.iter_project_task_ids_for_deletion(
+                db,
+                project_id=project_id,
+                user_id=user_id,
+                client_origin=client_origin,
+                limit=MAX_SNAPSHOT_TASKS + 1,
+            )
+        ) as ids:
+            captured = [str(task_id) for task_id in ids]
+    finally:
+        db.rollback()
+    if len(captured) > MAX_SNAPSHOT_TASKS:
+        raise HTTPException(413, "Task deletion scope exceeds 10000 tasks")
+
+    generation = uuid4().hex
+    count = len(captured)
+    first = ProjectTaskDeletionScope(task_ids=[], count=count)
+    pages = {}
+    for offset in range(0, count, PAGE_SIZE):
+        following = offset + PAGE_SIZE
+        page = ProjectTaskDeletionScope(
+            task_ids=captured[offset:following],
+            next_cursor=f"{generation}:{following}" if following < count else None,
+        )
+        if offset == 0:
+            first = page.model_copy(update={"count": count})
+        else:
+            pages[f"{generation}:{offset}"] = page.model_dump()
+    return first, pages
