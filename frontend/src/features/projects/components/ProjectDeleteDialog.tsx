@@ -231,12 +231,14 @@ function ProjectDeleteConfirmation({
             remaining?.ids.length
               ? t('delete.partial', { count: deletedCount, remaining: remaining.ids.length })
               : null}
-            {!isDeleting && remaining?.cursor && remaining.ids.length > 0 && !scopeExpired
-              ? t('delete.paused', { count: deletedCount, failed: remaining.ids.length })
+            {!isDeleting && remaining?.cursor && !scopeExpired
+              ? remaining.ids.length > 0
+                ? t('delete.paused', { count: deletedCount, failed: remaining.ids.length })
+                : t('delete.continuationFailed', { count: deletedCount })
               : null}
             {scopeExpired && t('delete.scopeExpired', { count: deletedCount })}
             {previewError && t('delete.previewFailed')}
-            {deletionError && t('delete.requestFailed')}
+            {deletionError && !remaining?.cursor && t('delete.requestFailed')}
             {previewChanged && t('delete.previewChanged')}
             {taskCount === null && !previewError && t('delete.loadingScope')}
           </div>

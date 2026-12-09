@@ -180,7 +180,7 @@ def _patch_common(monkeypatch, source, *, created=None, history=None, workspace=
 
 
 def test_fork_rejects_running_source(monkeypatch):
-    source = _task(1, status="RUNNING")
+    source = _task(1)
     monkeypatch.setattr(
         "app.services.task_fork.task_store.get_active_non_deleted_task",
         lambda db, *, task_id, owner_user_id=None, client_origin=None: source,
@@ -188,6 +188,10 @@ def test_fork_rejects_running_source(monkeypatch):
     monkeypatch.setattr(
         "app.services.task_fork.task_access_store.is_member",
         lambda db, *, task_id, user_id: True,
+    )
+    monkeypatch.setattr(
+        "app.services.task_fork.task_store.get_by_id_for_update",
+        lambda db, *, task_id, owner_user_id: _task(1, status="RUNNING"),
     )
 
     with pytest.raises(HTTPException) as exc:

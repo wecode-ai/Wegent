@@ -111,6 +111,7 @@
     "retryPreview": "Retry task count",
     "scopeExpired": "Tasks deleted: {{count}}. The confirmation expired. Open the dialog again to review the remaining tasks.",
     "paused": "Tasks deleted: {{count}}. Tasks that failed in the current page: {{failed}}. Retry to continue.",
+    "continuationFailed": "Tasks deleted: {{count}}. Couldn't load the next batch. Retry to continue.",
     "requestFailed": "Couldn't start task deletion. Try again.",
     "previewChanged": "More tasks were added before deletion started. Review the updated count.",
     "progress": "Tasks deleted so far: {{count}}",

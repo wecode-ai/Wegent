@@ -478,7 +478,7 @@ describe('project sidebar behavior', () => {
       expect(deleteProjectMock).not.toHaveBeenCalled()
       expect(handleOpenChange).not.toHaveBeenCalled()
       fireEvent.click(screen.getByText('delete.retry'))
-      await screen.findByText('delete.requestFailed')
+      await screen.findByText('delete.continuationFailed')
       expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, [taskIds[0]])
       fireEvent.click(screen.getByText('delete.retry'))
 

@@ -49,8 +49,21 @@ class TaskForkService:
         if source_task.user_id != user_id:
             raise HTTPException(status_code=403, detail="cross_user_fork_not_supported")
 
+        source_task = task_store.get_by_id_for_update(
+            db, task_id=source_task_id, owner_user_id=user_id
+        )
+        if (
+            source_task is None
+            or source_task.kind != "Task"
+            or source_task.client_origin != client_origin
+            or source_task.is_active not in TaskResource.is_active_query()
+        ):
+            raise HTTPException(status_code=404, detail="task_not_found")
+
         source_crd = Task.model_validate(source_task.json)
         source_status = source_crd.status.status if source_crd.status else "PENDING"
+        if source_status == "DELETE":
+            raise HTTPException(status_code=404, detail="task_not_found")
         if source_status in RUNNING_TASK_STATUSES:
             raise HTTPException(status_code=409, detail="task_is_running")
 
@@ -119,25 +132,18 @@ class TaskForkService:
     ) -> int:
         if not source_task.project_id:
             return 0
-        task = task_store.get_by_id_for_update(
-            db, task_id=source_task.id, owner_user_id=source_task.user_id
-        )
-        if not task or task.is_active not in TaskResource.is_active_query():
-            raise HTTPException(status_code=404, detail="task_not_found")
-        if not task.project_id:
-            return 0
         project = (
             db.query(Project.id)
             .filter(
-                Project.id == task.project_id,
-                Project.user_id == task.user_id,
+                Project.id == source_task.project_id,
+                Project.user_id == source_task.user_id,
                 Project.client_origin == client_origin,
                 Project.is_active == True,
             )
             .with_for_update(read=True)
             .first()
         )
-        return task.project_id if project is not None else 0
+        return source_task.project_id if project is not None else 0
 
     def _resolve_target_device_id(
         self,
