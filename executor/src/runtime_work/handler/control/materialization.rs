@@ -164,6 +164,13 @@ impl RuntimeWorkRpcHandler {
             body["compileOnDevice"] = json!(true);
         }
         let materialized = if let Some(connection) = connection {
+            let device = self.cloud_device_id().map_err(|error| {
+                AppIpcError::new(
+                    super::super::turns::ISSUE_DEVICE_REGISTRATION_PENDING,
+                    error.message,
+                )
+            })?;
+            body["deviceId"] = json!(device);
             Self::runtime_http_on(
                 connection,
                 reqwest::Method::POST,
@@ -242,7 +249,12 @@ mod tests {
                     axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
                         assert!(body.get("executionRequest").is_none());
                         assert!(body.get("inheritModelConfiguration").is_none());
-                        assert_eq!(body["deviceId"], "control-test-device");
+                        let device = if body["message"] == "registered" {
+                            "app-record-42"
+                        } else {
+                            "control-test-device"
+                        };
+                        assert_eq!(body["deviceId"], device);
                         assert_eq!(body["modelId"], "saved-model");
                         let team = body["message"] == "team";
                         assert_eq!(body["schemaVersion"], if team { 3 } else { 2 });
@@ -250,7 +262,7 @@ mod tests {
                         axum::Json(json!({"payload":{
                             "taskId":if body["message"] == "foreign-task" {"other-task"} else {"target"},
                             "workspacePath":if body["message"] == "foreign-workspace" {"/other"} else {"/repo"},
-                            "executionRequest":{"model_config":{"model_id":"current-backend-model"},
+                            "executionRequest":{"user_id":7,"model_config":{"model_id":"current-backend-model"},
                                 "origin":{"type":"board_task","dispatch_role":"executor"}}
                         }}))
                     }),
@@ -279,6 +291,36 @@ mod tests {
                         assert_eq!(compiled["executionRequest"]["origin"]["dispatch_role"], "executor");
                     }
                 }
+                let connection = ConnectionConfig {
+                    backend_url: ctx.request.backend_url.clone().unwrap(),
+                    auth_token: "synthetic-token".into(),
+                    authenticated_user_id: Some(7),
+                    ..Default::default()
+                };
+                let route = Arc::new(Mutex::new(None));
+                let handler = handler.with_backend_device_route(route.clone());
+                *handler.backend_connection.lock().unwrap() = Some(connection.clone());
+                let materialize = || {
+                    handler.materialize_local_execution(
+                        None,
+                        Some(&connection),
+                        json!({
+                            "taskId": "target",
+                            "workspacePath": "/repo",
+                            "message": "registered",
+                            "modelSelection": {"modelName": "saved-model", "modelType": "public"},
+                        }),
+                        false,
+                    )
+                };
+                assert_eq!(
+                    materialize().await.unwrap_err().code,
+                    super::super::super::turns::ISSUE_DEVICE_REGISTRATION_PENDING
+                );
+                *route.lock().unwrap() = Some("app-record-42".into());
+                let compiled = materialize().await.unwrap();
+                assert_eq!(compiled["deviceId"], "control-test-device");
+                assert_eq!(compiled["executionRequest"]["user_id"], 7);
                 server.abort();
             });
     }
