@@ -9,15 +9,35 @@ const execute = promisify(execFile)
 const require = createRequire(import.meta.url)
 
 // Node's fs.cp recreates Windows junctions via bare fs.symlink(), which requires
-// elevated symlink privileges (EPERM on standard user accounts). Copy trees with
-// a fixed DFS worker pool and recreate directory links as unprivileged junctions.
+// elevated symlink privileges (EPERM on standard user accounts). Stream directories
+// through a bounded queue with fixed workers, preserving relative/file link semantics
+// and using unprivileged NTFS junctions for external/absolute directory links.
 const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, fs, path) {
+  const CONCURRENCY = 32
+  const MAX_QUEUE = 64
+  const rootSource = path.resolve(source)
   let fileSymlinksUnsupported = false
-  const copyLink = async (linkSource, linkDestination) => {
-    const [linkTarget, target] = await Promise.all([
+  let dirSymlinksUnsupported = false
+  const isInside = (parent, child) => {
+    const rel = path.relative(parent, child)
+    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+  }
+  const deferredDirs = []
+  let producerWaiter = null
+  const wakeProducer = () => {
+    if (!producerWaiter) return
+    const wake = producerWaiter
+    producerWaiter = null
+    wake()
+  }
+  const copyLink = async (linkSource, linkDestination, ancestors) => {
+    const [readlinkResult, statResult] = await Promise.allSettled([
       fs.readlink(linkSource),
-      fs.stat(linkSource).catch(() => null),
+      fs.stat(linkSource),
     ])
+    if (readlinkResult.status === 'rejected') throw readlinkResult.reason
+    const linkTarget = readlinkResult.value
+    const target = statResult.status === 'fulfilled' ? statResult.value : null
     if (target && !target.isDirectory()) {
       if (fileSymlinksUnsupported) {
         await fs.copyFile(linkSource, linkDestination)
@@ -35,91 +55,199 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(source, destination, f
       }
       return
     }
-    await fs.symlink(linkTarget, linkDestination, 'junction')
+    if (target && target.isDirectory()) {
+      if (path.isAbsolute(linkTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'junction')
+        return
+      }
+      if (!dirSymlinksUnsupported) {
+        try {
+          await fs.symlink(linkTarget, linkDestination, 'dir')
+          return
+        } catch (error) {
+          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
+          else throw error
+        }
+      }
+      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
+      if (isInside(rootSource, resolvedTarget)) {
+        if (
+          isInside(resolvedTarget, linkSource) ||
+          (ancestors !== null && ancestors.has(resolvedTarget))
+        ) {
+          throw new Error('Cannot materialize cyclic relative directory symlink')
+        }
+        const nextAncestors = new Set(ancestors || undefined)
+        nextAncestors.add(path.dirname(linkSource))
+        nextAncestors.add(resolvedTarget)
+        deferredDirs.push({ src: resolvedTarget, dst: linkDestination, ancestors: nextAncestors })
+        wakeProducer()
+        return
+      }
+      await fs.symlink(resolvedTarget, linkDestination, 'junction')
+      return
+    }
+    // Dangling link: only treat paths with a trailing separator as directory links/junctions
+    // so dangling file symlinks are never miscreated as directory junctions.
+    if (/[\\\\/]$/.test(linkTarget)) {
+      if (path.isAbsolute(linkTarget)) {
+        await fs.symlink(linkTarget, linkDestination, 'junction')
+        return
+      }
+      if (!dirSymlinksUnsupported) {
+        try {
+          await fs.symlink(linkTarget, linkDestination, 'dir')
+          return
+        } catch (error) {
+          if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
+          else throw error
+        }
+      }
+      const resolvedTarget = path.resolve(path.dirname(linkSource), linkTarget)
+      if (!isInside(rootSource, resolvedTarget)) {
+        await fs.symlink(resolvedTarget, linkDestination, 'junction')
+        return
+      }
+      const error = new Error('EPERM: operation not permitted, symlink')
+      error.code = 'EPERM'
+      throw error
+    }
+    await fs.symlink(linkTarget, linkDestination, 'file')
   }
-  const metadata = await fs.lstat(source)
+  const metadata = await fs.lstat(rootSource)
   if (metadata.isSymbolicLink()) {
     await fs.mkdir(path.dirname(destination), { recursive: true })
-    await copyLink(source, destination)
+    await copyLink(rootSource, destination, null)
     return
   }
   if (!metadata.isDirectory()) {
     await fs.mkdir(path.dirname(destination), { recursive: true })
-    await fs.copyFile(source, destination)
+    await fs.copyFile(rootSource, destination)
     return
   }
-  const CONCURRENCY = 32
-  const stack = [{ kind: 'dir', src: source, dst: destination }]
-  const idle = []
-  let active = 0
+  const queue = new Array(MAX_QUEUE)
+  let queueHead = 0
+  let queueSize = 0
+  const idleWorkers = []
+  let spaceWaiter = null
+  let activeWorkers = 0
+  let producerDone = false
   let firstError = null
-  const wake = () => {
-    let count =
-      firstError !== null || active === 0 ? idle.length : Math.min(idle.length, stack.length)
-    while (count-- > 0) idle.pop()()
+  const wakeSpace = () => {
+    if (!spaceWaiter) return
+    const wake = spaceWaiter
+    spaceWaiter = null
+    wake()
+  }
+  const fail = error => {
+    if (firstError === null) firstError = error
+    while (queueSize > 0) {
+      queue[queueHead] = undefined
+      queueHead = (queueHead + 1) % MAX_QUEUE
+      queueSize--
+    }
+    deferredDirs.length = 0
+    wakeSpace()
+    wakeProducer()
+    while (idleWorkers.length > 0) idleWorkers.pop()()
+  }
+  const enqueue = async task => {
+    while (queueSize >= MAX_QUEUE && firstError === null) {
+      await new Promise(resolve => {
+        spaceWaiter = resolve
+      })
+    }
+    if (firstError !== null) return
+    queue[(queueHead + queueSize) % MAX_QUEUE] = task
+    queueSize++
+    if (idleWorkers.length > 0) idleWorkers.pop()()
+  }
+  const walkDirectory = async (dirSource, dirDestination, ancestors) => {
+    const [dirResult, mkdirResult] = await Promise.allSettled([
+      fs.opendir(dirSource, { bufferSize: 128 }),
+      fs.mkdir(dirDestination, { recursive: true }),
+    ])
+    const dir = dirResult.status === 'fulfilled' ? dirResult.value : null
+    try {
+      if (dirResult.status === 'rejected') throw dirResult.reason
+      if (mkdirResult.status === 'rejected') throw mkdirResult.reason
+      while (firstError === null) {
+        const entry = await dir.read()
+        if (!entry || firstError !== null) break
+        const childSrc = path.join(dirSource, entry.name)
+        const childDst = path.join(dirDestination, entry.name)
+        if (entry.isDirectory()) {
+          await walkDirectory(childSrc, childDst, ancestors)
+          continue
+        }
+        const kind = entry.isSymbolicLink() ? 'link' : entry.isFile() ? 'file' : 'unknown'
+        await enqueue({ kind, src: childSrc, dst: childDst, ancestors })
+      }
+    } finally {
+      if (dir) await dir.close().catch(() => {})
+    }
+  }
+  const producer = async () => {
+    try {
+      await walkDirectory(rootSource, destination, null)
+      while (firstError === null) {
+        if (deferredDirs.length > 0) {
+          const nextDir = deferredDirs.pop()
+          await walkDirectory(nextDir.src, nextDir.dst, nextDir.ancestors)
+          continue
+        }
+        if (queueSize === 0 && activeWorkers === 0) break
+        await new Promise(resolve => {
+          producerWaiter = resolve
+        })
+      }
+    } catch (error) {
+      fail(error)
+    } finally {
+      producerDone = true
+      while (idleWorkers.length > 0) idleWorkers.pop()()
+    }
   }
   const worker = async () => {
     while (true) {
       if (firstError !== null) return
-      const task = stack.pop()
-      if (!task) {
-        if (active === 0) {
-          wake()
-          return
-        }
-        await new Promise(resolve => idle.push(resolve))
+      if (queueSize === 0) {
+        if (producerDone) return
+        await new Promise(resolve => idleWorkers.push(resolve))
         continue
       }
-      active++
+      const task = queue[queueHead]
+      queue[queueHead] = undefined
+      queueHead = (queueHead + 1) % MAX_QUEUE
+      queueSize--
+      wakeSpace()
+      activeWorkers++
       try {
-        if (task.kind === 'dir') {
-          const [entries] = await Promise.all([
-            fs.readdir(task.src, { withFileTypes: true }),
-            fs.mkdir(task.dst, { recursive: true }),
-          ])
-          if (firstError === null) {
-            for (let index = entries.length - 1; index >= 0; index--) {
-              const entry = entries[index]
-              const kind = entry.isSymbolicLink()
-                ? 'link'
-                : entry.isDirectory()
-                  ? 'dir'
-                  : entry.isFile()
-                    ? 'file'
-                    : 'unknown'
-              stack.push({
-                kind,
-                src: path.join(task.src, entry.name),
-                dst: path.join(task.dst, entry.name),
-              })
-            }
-            wake()
-          }
-        } else if (task.kind === 'link') {
-          await copyLink(task.src, task.dst)
+        if (task.kind === 'link') {
+          await copyLink(task.src, task.dst, task.ancestors)
         } else if (task.kind === 'file') {
           await fs.copyFile(task.src, task.dst)
         } else {
           const entryStat = await fs.lstat(task.src)
           if (firstError === null) {
-            if (entryStat.isSymbolicLink()) await copyLink(task.src, task.dst)
+            if (entryStat.isSymbolicLink()) await copyLink(task.src, task.dst, task.ancestors)
             else if (entryStat.isDirectory()) {
-              stack.push({ kind: 'dir', src: task.src, dst: task.dst })
-              wake()
-            } else await fs.copyFile(task.src, task.dst)
+              deferredDirs.push({ src: task.src, dst: task.dst, ancestors: task.ancestors })
+              wakeProducer()
+            } else {
+              await fs.copyFile(task.src, task.dst)
+            }
           }
         }
       } catch (error) {
-        if (firstError === null) firstError = error
-        stack.length = 0
-        wake()
+        fail(error)
       } finally {
-        active--
-        if (active === 0 && stack.length === 0) wake()
+        activeWorkers--
+        if (deferredDirs.length > 0 || (queueSize === 0 && activeWorkers === 0)) wakeProducer()
       }
     }
   }
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker))
+  await Promise.all([producer(), ...Array.from({ length: CONCURRENCY }, worker)])
   if (firstError !== null) throw firstError
 }`
 
@@ -167,13 +295,17 @@ ${WINDOWS_COPY_TREE}
 
 type WindowsCopyFs = Pick<
   typeof fsPromises,
-  'copyFile' | 'lstat' | 'mkdir' | 'readdir' | 'readlink' | 'stat' | 'symlink'
+  'copyFile' | 'lstat' | 'mkdir' | 'opendir' | 'readlink' | 'stat' | 'symlink'
+>
+type WindowsCopyPath = Pick<
+  typeof pathModule,
+  'dirname' | 'isAbsolute' | 'join' | 'relative' | 'resolve' | 'sep'
 >
 type WindowsCopyTree = (
   source: string,
   destination: string,
   fs: WindowsCopyFs,
-  path: Pick<typeof pathModule, 'dirname' | 'join'>
+  path: WindowsCopyPath
 ) => Promise<void>
 
 let compiledWindowsCopyTree: WindowsCopyTree | null = null
@@ -182,7 +314,7 @@ export const copyWindowsReleaseTree = (
   source: string,
   destination: string,
   fs: WindowsCopyFs = fsPromises,
-  path: Pick<typeof pathModule, 'dirname' | 'join'> = pathModule
+  path: WindowsCopyPath = pathModule
 ): Promise<void> => {
   compiledWindowsCopyTree ??= runInThisContext(`(${WINDOWS_COPY_TREE})`) as WindowsCopyTree
   return compiledWindowsCopyTree(source, destination, fs, path)
