@@ -456,6 +456,7 @@ async fn delegated_worker_raw_catalog_is_readonly_and_roles_have_history_tools()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.contains(&"list_tasks".into()) && names.contains(&"read_task".into()));
+    assert!(names.contains(&"list_devices".into()));
     assert!(!names.contains(&"create_task".into()));
 }
 
