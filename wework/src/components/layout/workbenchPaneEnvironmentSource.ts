@@ -241,6 +241,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       })
       if (
         force &&
+        info.error === undefined &&
         requestIsCurrent() &&
         requestSequence === requestId &&
         pendingTaskRefresh === taskRefreshAtStart
