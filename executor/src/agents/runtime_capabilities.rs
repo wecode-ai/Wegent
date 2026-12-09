@@ -2739,10 +2739,14 @@ fn mcp_headers_summary_from_value(value: &Value) -> String {
 }
 
 fn has_mcp_headers(server: &Value) -> bool {
-    server
-        .get("headers")
-        .and_then(Value::as_object)
-        .is_some_and(|headers| !headers.is_empty())
+    // Request-level entries store headers under auth; count either source so
+    // the summary reflects the effective authentication configuration.
+    ["headers", "auth"].iter().any(|key| {
+        server
+            .get(*key)
+            .and_then(Value::as_object)
+            .is_some_and(|headers| !headers.is_empty())
+    })
 }
 
 pub(super) fn load_global_mcp_records() -> Result<BTreeMap<String, Value>, String> {
