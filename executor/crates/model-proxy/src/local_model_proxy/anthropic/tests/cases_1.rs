@@ -53,7 +53,7 @@ fn converts_history_tools_and_results() {
 #[test]
 fn converts_codex_reasoning_to_adaptive_thinking() {
     let input = json!({
-        "model": "weibo-glm-5.3",
+        "model": "glm-5.3",
         "instructions": "Be concise",
         "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
         "reasoning": {"effort": "high"},
@@ -75,7 +75,7 @@ fn maps_glm_reasoning_efforts() {
         ("max", "max"),
     ] {
         let input = json!({
-            "model": "weibo-glm-5.3",
+            "model": "glm-5.3",
             "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
             "reasoning": {"effort": effort}
         });
@@ -89,10 +89,10 @@ fn maps_glm_reasoning_efforts() {
 
 #[test]
 fn gates_adaptive_thinking_to_glm_5_3_and_newer() {
-    for model in ["weibo-glm-5.3", "thudm-glm-5.4", "glm-5.10", "glm-6"] {
+    for model in ["glm-5.3", "provider-glm-5.4", "glm-5.10", "glm-6"] {
         assert!(supports_glm_adaptive_thinking(model), "{model}");
     }
-    for model in ["weibo-glm-5.2", "glm-4.5", "kimi-for-coding"] {
+    for model in ["glm-5.2", "glm-4.5", "kimi-for-coding"] {
         assert!(!supports_glm_adaptive_thinking(model), "{model}");
     }
 }
@@ -100,7 +100,7 @@ fn gates_adaptive_thinking_to_glm_5_3_and_newer() {
 #[test]
 fn does_not_enable_adaptive_thinking_for_glm_5_2() {
     let input = json!({
-        "model": "weibo-glm-5.2",
+        "model": "glm-5.2",
         "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
         "reasoning": {"effort": "high"}
     });
@@ -113,7 +113,7 @@ fn does_not_enable_adaptive_thinking_for_glm_5_2() {
 #[test]
 fn omits_thinking_when_reasoning_is_disabled() {
     let input = json!({
-        "model": "weibo-glm-5.3",
+        "model": "glm-5.3",
         "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
         "reasoning": {"effort": "none"}
     });
@@ -126,7 +126,7 @@ fn omits_thinking_when_reasoning_is_disabled() {
 #[test]
 fn replays_glm_reasoning_in_assistant_history() {
     let input = json!({
-        "model": "weibo-glm-5.3",
+        "model": "glm-5.3",
         "input": [
             {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}]},
             {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "patch"},
@@ -147,7 +147,7 @@ fn replays_glm_reasoning_in_assistant_history() {
 #[test]
 fn does_not_replay_glm_reasoning_when_reasoning_is_disabled() {
     let input = json!({
-        "model": "weibo-glm-5.3",
+        "model": "glm-5.3",
         "input": [
             {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}]},
             {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "patch"},
@@ -165,7 +165,7 @@ fn does_not_replay_glm_reasoning_when_reasoning_is_disabled() {
 #[test]
 fn adds_code_mode_output_notice_to_anthropic_tool_result() {
     let input = json!({
-        "model": "weibo-glm-5.3",
+        "model": "glm-5.3",
         "input": [
             {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
              "input": "await tools.apply_patch(patch);"},
