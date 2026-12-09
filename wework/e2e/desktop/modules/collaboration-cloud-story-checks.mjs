@@ -147,11 +147,13 @@ export function firstRoundPlan({
 }
 
 export async function assignStoryGroup(control, scoped, groupId, groupName, timeoutMs) {
+  const optionSelector = `[data-testid="cloud-todo-detail-assignee-option-group:${groupId}"]`
+  await control.command('waitFor', scoped('[data-testid="cloud-todo-detail-assignee"]'), {
+    timeoutMs,
+  })
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  await control.command(
-    'click',
-    `[data-testid="cloud-todo-detail-assignee-option-group:${groupId}"]`
-  )
+  await control.command('waitFor', optionSelector, { timeoutMs })
+  await control.command('click', optionSelector)
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
     text: groupName,
     timeoutMs,
