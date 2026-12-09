@@ -7,6 +7,7 @@ import {
   type PersonalHomeIssueSource,
 } from './personalHomeIssuesSource'
 import { createPersonalIssuesApi } from './personalIssuesApi'
+import { parseIssueDescriptionSummary } from './PersonalIssueList'
 
 function issue(id: string): WorkspaceMyWorkItem {
   return {
@@ -99,4 +100,82 @@ it('paginates Issues without a project while a project source is still loading',
   } finally {
     unsubscribe()
   }
+})
+
+it('preserves loaded pages and retries failed pagination with the original cursor', async () => {
+  let failSecondPage = true
+  const pageCalls: Array<string | undefined> = []
+  const sourceApi: PersonalHomeIssueSource = {
+    myWork: {
+      async page(input) {
+        pageCalls.push(input?.cursor)
+        if (!input?.cursor) return { items: [issue('first')], nextCursor: 'cursor-2' }
+        if (failSecondPage) throw new Error('network timeout')
+        return { items: [issue('second')], nextCursor: null }
+      },
+    },
+  }
+  const source = createPersonalHomeIssuesSource([sourceApi], {
+    scope: 'assigned',
+    includeCompleted: false,
+    order: 'attention',
+    viewerIds: [1],
+  })
+  const unsubscribe = source.subscribe(() => {})
+  try {
+    await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('cursor-2')
+    await source.loadMore({ retryFailed: false })
+    expect(source.getSnapshot().rows[0]).toMatchObject({
+      error: true,
+      loading: false,
+      nextCursor: 'cursor-2',
+    })
+    expect(source.getSnapshot().rows[0].items.map(item => item.id)).toEqual(['first'])
+
+    // Scroll auto-load must not retry a failed cursor in a loop.
+    await source.loadMore({ retryFailed: false })
+    expect(pageCalls).toEqual([undefined, 'cursor-2'])
+
+    // Explicit retry resumes from the original cursor without discarding page 1.
+    failSecondPage = false
+    await source.retry()
+    expect(pageCalls).toEqual([undefined, 'cursor-2', 'cursor-2'])
+    expect(source.getSnapshot().rows[0]).toMatchObject({
+      error: false,
+      loading: false,
+      nextCursor: null,
+    })
+    expect(source.getSnapshot().rows[0].items.map(item => item.id)).toEqual(['first', 'second'])
+  } finally {
+    unsubscribe()
+  }
+})
+
+it('extracts PR/MR badges from Markdown named links and disambiguates colliding repositories', () => {
+  const named = parseIssueDescriptionSummary(
+    '标题\n\n请查看 [修复链接](https://github.com/org-a/repo/pull/42) 与 [另一个 PR](https://github.com/org-b/repo/pull/42)，已就绪',
+    '标题'
+  )
+  expect(named.refs).toEqual([
+    { key: 'github.com/org-a/repo:PR:42', label: 'org-a/repo#42' },
+    { key: 'github.com/org-b/repo:PR:42', label: 'org-b/repo#42' },
+  ])
+  expect(named.cleaned).toBe('请查看 修复链接 与 另一个 PR，已就绪')
+
+  const bare = parseIssueDescriptionSummary(
+    '见 https://gitlab.example/group/app/-/merge_requests/7，已合并',
+    '其他标题'
+  )
+  expect(bare.refs).toEqual([{ key: 'gitlab.example/group/app:MR:7', label: 'MR !7' }])
+  expect(bare.cleaned).toBe('见 ，已合并')
+
+  const leadingBareBeforeNamed = parseIssueDescriptionSummary(
+    '见 https://github.com/org/repo/pull/1，然后看 [第二个](https://github.com/org/repo/pull/2) 和 [第三个](https://github.com/org/repo/pull/3)',
+    '其他标题'
+  )
+  expect(leadingBareBeforeNamed.refs).toEqual([
+    { key: 'github.com/org/repo:PR:1', label: 'PR #1' },
+    { key: 'github.com/org/repo:PR:2', label: 'PR #2' },
+  ])
+  expect(leadingBareBeforeNamed.cleaned).not.toContain('https://github.com/org/repo/pull/1')
 })

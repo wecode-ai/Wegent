@@ -8,6 +8,7 @@ import { createCollaborationTranslator } from '../i18n'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 import { IssueChatMessage } from './IssueChatMessage'
 import {
+  mentionsCoverTargets,
   splitPlainTextMentions,
   type CommentMentionTarget,
 } from './issueCommentMentionHighlight'
@@ -164,5 +165,14 @@ describe('issueCommentMentionHighlight', () => {
     })
 
     expect(container.querySelector('.issue-comment-mention')?.textContent).toBe('@alex')
+  })
+
+  it('requires type and id parity when reusing a shared mention target list', () => {
+    const shared: CommentMentionTarget[] = [{ type: 'user', id: '1', label: 'Alice' }]
+    expect(mentionsCoverTargets(shared, [{ type: 'user', id: '1', label: 'Alice' }])).toBe(true)
+    expect(mentionsCoverTargets(shared, [{ type: 'agent', id: 'bot-1', label: 'Alice' }])).toBe(
+      false
+    )
+    expect(mentionsCoverTargets(shared, [{ type: 'user', id: '2', label: 'Alice' }])).toBe(false)
   })
 })

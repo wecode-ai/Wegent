@@ -60,12 +60,22 @@ function hasExecutionCard(message: ProjectChatMessage): boolean {
   return false
 }
 
+function isExplicitProgressMessage(message: ProjectChatMessage): boolean {
+  return (
+    message.type === 'agent_status' ||
+    message.type === 'agent_chunk' ||
+    message.metadata.activity_type === 'manager_status_comment' ||
+    message.metadata.kind === 'task_ai_subagent'
+  )
+}
+
 function isEligibleProgressItem(
   activity: CommentActivity,
   pinnedMessageIds: ReadonlySet<string>
 ): boolean {
   const { root } = activity.card
   if (root.sender.type !== 'agent') return false
+  if (!isExplicitProgressMessage(root)) return false
   if (pinnedMessageIds.has(root.messageId)) return false
   const replies = activity.card.displayReplies ?? activity.card.replies
   if (replies.length > 0) return false
@@ -132,14 +142,6 @@ export function groupConsecutiveAgentProgressRows(
   options: { pinnedMessageIds?: ReadonlySet<string> } = {}
 ): GroupedIssueActivityRow[] {
   const pinned = options.pinnedMessageIds ?? new Set<string>()
-  let lastCommentIndex = -1
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const candidate = rows[i]
-    if (candidate.kind === 'activity' && candidate.activity.kind === 'comment') {
-      lastCommentIndex = i
-      break
-    }
-  }
   const result: GroupedIssueActivityRow[] = []
   let index = 0
 
@@ -177,36 +179,20 @@ export function groupConsecutiveAgentProgressRows(
       cursor += 1
     }
 
-    const hasFollowingComment = cursor <= lastCommentIndex
-    const allExplicitStatus = burst.every(item => item.card.root.type === 'agent_status')
-
-    // If a non-status burst sits at the very end of the timeline, keep its latest
-    // message visible so the user always sees the most recent agent reply.
-    let collapsible = burst
-    let trailing: CommentActivity | null = null
-    if (!hasFollowingComment && !allExplicitStatus) {
-      trailing = burst[burst.length - 1]
-      collapsible = burst.slice(0, -1)
-    }
-
-    if (collapsible.length >= 2) {
-      const last = collapsible[collapsible.length - 1]
+    if (burst.length >= 2) {
+      const last = burst[burst.length - 1]
       result.push({
         kind: 'agent-progress-group',
-        key: `agent-progress-${collapsible[0].card.root.messageId}`,
-        author: agentDisplayAuthor(collapsible[0].card.root),
+        key: `agent-progress-${burst[0].card.root.messageId}`,
+        author: agentDisplayAuthor(burst[0].card.root),
         lastAt: last.at,
-        items: collapsible,
-        ...sequenceBounds(collapsible),
+        items: burst,
+        ...sequenceBounds(burst),
       })
     } else {
-      for (const item of collapsible) {
+      for (const item of burst) {
         result.push({ kind: 'activity', activity: item })
       }
-    }
-
-    if (trailing) {
-      result.push({ kind: 'activity', activity: trailing })
     }
 
     index = cursor

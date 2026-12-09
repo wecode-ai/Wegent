@@ -35,6 +35,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type UIEvent,
 } from 'react'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
 import {
@@ -364,10 +365,27 @@ export function WeworkPersonalHome({
     }
   }
   const firstUse = !projects.length && !independent?.api
+  const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
+    if (!state.hasMore || !state.canAutoLoadMore) return
+    if (!isDesktop && activeTab !== 'stand-in') return
+    const el = event.currentTarget
+    if (el.scrollHeight <= el.clientHeight) return
+    const itemsRegion = el.querySelector<HTMLElement>('[data-testid="personal-home-items-region"]')
+    const regionRect = itemsRegion?.getBoundingClientRect()
+    const viewportRect = el.getBoundingClientRect()
+    const nearRegionBottom =
+      regionRect && viewportRect.height > 0 && regionRect.height > 0
+        ? regionRect.bottom > viewportRect.top && regionRect.bottom - viewportRect.bottom <= 120
+        : el.scrollHeight - el.scrollTop - el.clientHeight <= 120
+    if (nearRegionBottom) {
+      void state.loadMore({ retryFailed: false })
+    }
+  }
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
       <div
         ref={setViewportRef}
+        onScroll={handleViewportScroll}
         className="isolate flex h-full min-h-0 flex-col overflow-auto lg:flex-row lg:overflow-hidden"
         data-testid="personal-home"
       >

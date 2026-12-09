@@ -525,7 +525,11 @@ export function useTaskActivityController({
     explicitReadSequence,
     fullyConsumedByScroll ? localAckedReadSequence : 0
   )
-  const [unreadReveal, setUnreadReveal] = useState<{ id: string; revision: number } | null>(null)
+  const [unreadReveal, setUnreadReveal] = useState<{
+    id: string
+    revision: number
+    contextKey: string
+  } | null>(null)
   const [unreadJumpPendingScope, setUnreadJumpPendingScope] = useState<string | null>(null)
   const unreadJumpPending = unreadJumpPendingScope === activityScope
   const completeUnreadJump = useCallback(() => {
@@ -671,32 +675,41 @@ export function useTaskActivityController({
   }
   const issueHistory = discussionIndex?.history ?? EMPTY_ACTIVITY_ENTRIES
   const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
+  const firstUnread = discussionGroups?.unread[0]
+  const anchorContextKey = [
+    activityScope,
+    filterScope ?? '',
+    notificationCommentId ?? '',
+    focusedCommentId ?? '',
+    discussionFilter,
+    replyTarget?.root.messageId ?? '',
+  ].join('|')
+  const activeUnreadRevealId =
+    unreadReveal && unreadReveal.contextKey === anchorContextKey ? unreadReveal.id : undefined
+  const anchorActivityMessageId =
+    activeUnreadRevealId ??
+    replyTarget?.root.messageId ??
+    notificationCommentId ??
+    focusedCommentId ??
+    (discussionFilter === 'unread' ? firstUnread?.card.root.messageId : undefined)
   const collapsedActivity = useMemo(
     () =>
       collapsedIssueActivity(
         discussionEntries,
-        expandedActivityScope === activityScope ||
-          discussionFilter === 'unread' ||
-          Boolean(notificationCommentId ?? focusedCommentId) ||
-          Boolean(replyTarget)
+        expandedActivityScope === activityScope,
+        anchorActivityMessageId
       ),
-    [
-      discussionEntries,
-      activityScope,
-      discussionFilter,
-      expandedActivityScope,
-      notificationCommentId,
-      focusedCommentId,
-      replyTarget,
-    ]
+    [discussionEntries, activityScope, expandedActivityScope, anchorActivityMessageId]
   )
-  const firstUnread = discussionGroups?.unread[0]
   const revealFirstUnread = () => {
     if (!firstUnread) return
-    setExpandedActivityScope(activityScope)
     setUnreadJumpPendingScope(activityScope)
     const id = firstUnread.card.root.messageId
-    setUnreadReveal(previous => ({ id, revision: (previous?.revision ?? 0) + 1 }))
+    setUnreadReveal(previous => ({
+      id,
+      revision: (previous?.revision ?? 0) + 1,
+      contextKey: anchorContextKey,
+    }))
   }
   const latestDiscussionSequence = Math.max(
     latestThreadSequence,

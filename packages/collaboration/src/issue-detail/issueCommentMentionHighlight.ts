@@ -65,6 +65,25 @@ function compileMentions(mentions?: readonly CommentMentionTarget[]): CompiledMe
   return compiled
 }
 
+/** Check whether a shared mention list already indexes every label/type/id in `extra` without reallocating. */
+export function mentionsCoverTargets(
+  base: readonly CommentMentionTarget[],
+  extra: readonly CommentMentionTarget[]
+): boolean {
+  const compiled = compileMentions(base)
+  if (!compiled) return extra.length === 0
+  for (const target of extra) {
+    const label = target?.label?.replace(/[\r\n]+/g, ' ').trim()
+    if (!label) continue
+    const existing = compiled.byLabel.get(label)
+    const targetType = target.type === 'agent' ? 'agent' : 'user'
+    if (!existing || existing.type !== targetType || (target.id && existing.id !== target.id)) {
+      return false
+    }
+  }
+  return true
+}
+
 function isValidMentionBoundary(
   source: string,
   start: number,

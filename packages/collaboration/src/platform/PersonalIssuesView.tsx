@@ -191,11 +191,11 @@ export function PersonalIssuesView({
     (independentId && independent?.api && renderIndependentIssue)
   )
   const handleListScroll = (event: UIEvent<HTMLElement>) => {
-    if (!state.hasMore || !state.canLoadMore) return
+    if (!state.hasMore || !state.canAutoLoadMore) return
     const el = event.currentTarget
     if (el.scrollHeight <= el.clientHeight) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {
-      void state.loadMore()
+      void state.loadMore({ retryFailed: false })
     }
   }
   return (
@@ -327,7 +327,7 @@ export function PersonalIssuesView({
                     type="button"
                     disabled={!state.canLoadMore}
                     data-testid="personal-issues-load-more"
-                    onClick={() => void state.loadMore()}
+                    onClick={() => void state.loadMore({ retryFailed: true })}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-background px-4 text-xs font-medium text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-60 md:min-h-8"
                   >
                     {state.loadingMore ? (

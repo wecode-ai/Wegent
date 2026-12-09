@@ -8,6 +8,17 @@ import {
 } from './personalHomeIssuesSource'
 export type { PersonalHomeIssueOrder } from './personalHomeIssuesSource'
 const subscribeInactive = () => () => undefined
+const MAX_CACHED_QUERIES = 8
+const MAX_CACHED_ITEMS_PER_SOURCE = 30
+const MAX_CACHED_TOTAL_ROWS = 240
+
+function snapshotRowCount<Source extends PersonalHomeIssueSource>(
+  snapshot: ReturnType<ReturnType<typeof createPersonalHomeIssuesSource<Source>>['getSnapshot']>
+): number {
+  let count = 0
+  for (const row of snapshot.rows) count += row.items.length
+  return count
+}
 
 /** Each store publishes one bounded page independently; cards never fetch their own context. */
 export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
@@ -45,13 +56,31 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
       ? new Map<string, SourceSnapshot>()
       : new Map<string, SourceSnapshot>(owner.cache)
     if (!sourcesChanged) {
-      const validRows = previous.rows.filter(row => !row.loading && !row.error)
+      const validRows = previous.rows
+        .filter(row => !row.loading && !row.error)
+        .map(row =>
+          row.items.length > MAX_CACHED_ITEMS_PER_SOURCE
+            ? {
+                ...row,
+                items: row.items.slice(0, MAX_CACHED_ITEMS_PER_SOURCE),
+                nextCursor: null,
+              }
+            : row
+        )
       if (validRows.length > 0) {
         nextCache.delete(owner.queryKey)
         nextCache.set(owner.queryKey, { rows: validRows, revision: previous.revision })
-        if (nextCache.size > 8) {
+        let totalRows = 0
+        for (const entry of nextCache.values()) totalRows += snapshotRowCount(entry)
+        while (
+          nextCache.size > MAX_CACHED_QUERIES ||
+          (totalRows > MAX_CACHED_TOTAL_ROWS && nextCache.size > 1)
+        ) {
           const oldestKey = nextCache.keys().next().value
-          if (oldestKey !== undefined) nextCache.delete(oldestKey)
+          if (oldestKey === undefined) break
+          const removed = nextCache.get(oldestKey)
+          if (removed) totalRows -= snapshotRowCount(removed)
+          nextCache.delete(oldestKey)
         }
       }
     }
@@ -114,8 +143,10 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     loadingMore: current.some(row => row.nextCursor !== null && row.loading),
     error: current.some(row => row.error),
     hasMore: current.some(row => row.nextCursor !== null),
-    canLoadMore: current.some(row => row.nextCursor !== null && !row.loading && !row.error),
+    canLoadMore: current.some(row => row.nextCursor !== null && !row.loading),
+    canAutoLoadMore: current.some(row => row.nextCursor !== null && !row.loading && !row.error),
     reload: owner.source.reload,
+    retry: owner.source.retry,
     loadMore: owner.source.loadMore,
     replaceIssue,
   }

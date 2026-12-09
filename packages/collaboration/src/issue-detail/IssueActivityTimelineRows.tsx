@@ -51,7 +51,8 @@ function AgentProgressGroup({
         <CollapsibleTrigger
           className="desktop-issue-agent-progress-trigger"
           data-testid={`issue-agent-progress-trigger-${group.items[0].card.root.messageId}`}
-          data-activity-sequence={open ? undefined : group.lastSequence}
+          data-activity-collapsed-first-sequence={!open ? group.firstSequence : undefined}
+          data-activity-collapsed-last-sequence={!open ? group.lastSequence : undefined}
         >
           <span className="desktop-issue-agent-progress-avatar" aria-hidden="true">
             <IssueActivityAvatar author={group.author} agent />
@@ -69,14 +70,16 @@ function AgentProgressGroup({
           </time>
         </CollapsibleTrigger>
         <CollapsiblePanel>
-          <div className="desktop-issue-agent-progress-list">
-            {group.items.map(item => (
-              <Fragment key={item.card.root.messageId}>
-                {renderBeforeComment?.(item.card)}
-                {renderComment(item.card, item.at)}
-              </Fragment>
-            ))}
-          </div>
+          {open ? (
+            <div className="desktop-issue-agent-progress-list">
+              {group.items.map(item => (
+                <Fragment key={item.card.root.messageId}>
+                  {renderBeforeComment?.(item.card)}
+                  {renderComment(item.card, item.at)}
+                </Fragment>
+              ))}
+            </div>
+          ) : null}
         </CollapsiblePanel>
       </CollapsibleRoot>
     </div>
@@ -132,19 +135,23 @@ export function IssueActivityTimelineRows({
   )
   let previousDayKey: string | null = null
   let hasPreviousHistoryRow = false
+  let collapsedCount = 0
   return (
     <div className="flex flex-col">
-      {displayRows.map(row => {
+      {displayRows.map((row, rowIndex) => {
         if (row.kind === 'collapsed') {
           previousDayKey = null
           hasPreviousHistoryRow = false
+          const suffix = collapsedCount === 0 ? '' : `-${collapsedCount}`
+          collapsedCount += 1
           return (
             <IssueCollapsedActivity
-              key="collapsed-middle"
+              key={`collapsed-${row.firstSequence ?? 'none'}-${row.lastSequence ?? 'none'}-${rowIndex}`}
               firstSequence={row.firstSequence}
               lastSequence={row.lastSequence}
               label={expandLabel(row.count)}
               onExpand={onExpand}
+              testIdSuffix={suffix}
             />
           )
         }

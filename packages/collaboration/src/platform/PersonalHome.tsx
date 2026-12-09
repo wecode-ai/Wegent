@@ -157,11 +157,11 @@ export function PersonalHome({
       overrides: new Set(),
     })
   const handleScroll = (event: UIEvent<HTMLElement>) => {
-    if (!state.hasMore || !state.canLoadMore) return
+    if (!state.hasMore || !state.canAutoLoadMore) return
     const el = event.currentTarget
     if (el.scrollHeight <= el.clientHeight) return
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 120) {
-      void state.loadMore()
+      void state.loadMore({ retryFailed: false })
     }
   }
 
@@ -355,7 +355,7 @@ export function PersonalHome({
               type="button"
               data-testid="personal-home-load-more"
               disabled={!state.canLoadMore}
-              onClick={() => void state.loadMore()}
+              onClick={() => void state.loadMore({ retryFailed: true })}
               className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-background px-4 text-xs font-medium text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-60 md:min-h-8"
             >
               {state.loadingMore ? (

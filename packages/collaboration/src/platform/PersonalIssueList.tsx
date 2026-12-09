@@ -1,7 +1,7 @@
 import { localizeStandardStatusName } from '../i18n'
 import type { CollaborationProject } from '../types'
 import type { WorkspaceMyWorkItem, WorkspaceTaskBinding } from '../ports/SharedWorkspaceApi'
-import { composerMarkdownText } from '../composer'
+import { extractComposerMarkdownSummary, type ComposerMarkdownSummaryLink } from '../composer'
 import { resolveIssueCardAssignee } from '../issue-card/model'
 import { AvatarMark } from '../issue-detail/IssueEditorControls'
 import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
@@ -189,23 +189,38 @@ function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
   return null
 }
 
-export function parseSummaryChangeRequests(text: string): {
+export function parseSummaryChangeRequests(
+  text: string,
+  markdownLinks: readonly ComposerMarkdownSummaryLink[] = []
+): {
   refs: Array<{ key: string; label: string }>
   cleaned: string
 } {
-  if (!text) return { refs: [], cleaned: '' }
+  if (!text && !markdownLinks.length) return { refs: [], cleaned: '' }
   const seen = new Set<string>()
   const parsedRefs: ParsedChangeRequestRef[] = []
+  const registerParsed = (rawUrl: string): boolean => {
+    const parsed = parseChangeRequestUrl(rawUrl)
+    if (!parsed) return false
+    if (seen.has(parsed.key)) return true
+    if (parsedRefs.length >= 2) return false
+    seen.add(parsed.key)
+    parsedRefs.push(parsed)
+    return true
+  }
+  for (const link of markdownLinks) {
+    if (link.explicit) {
+      registerParsed(link.url)
+      continue
+    }
+    const token = link.url.match(SUMMARY_URL_TOKEN_PATTERN)?.[0] ?? link.url
+    const trailing = token.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
+    registerParsed(trailing ? token.slice(0, -trailing.length) : token)
+  }
   const stripped = text.replace(SUMMARY_URL_TOKEN_PATTERN, match => {
     const trailing = match.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
     const candidate = trailing ? match.slice(0, -trailing.length) : match
-    const parsed = parseChangeRequestUrl(candidate)
-    if (!parsed) return match
-    if (seen.has(parsed.key)) return trailing
-    if (parsedRefs.length >= 2) return match
-    seen.add(parsed.key)
-    parsedRefs.push(parsed)
-    return trailing
+    return registerParsed(candidate) ? trailing : match
   })
   if (!parsedRefs.length) return { refs: [], cleaned: text }
   const numberCounts = new Map<string, number>()
@@ -241,6 +256,41 @@ export function parseSummaryChangeRequests(text: string): {
     .replace(/\s{2,}/g, ' ')
     .trim()
   return { refs, cleaned }
+}
+
+const MAX_ISSUE_SUMMARY_CACHE_ENTRIES = 500
+const issueSummaryCache = new Map<
+  string,
+  { refs: Array<{ key: string; label: string }>; cleaned: string }
+>()
+
+export function parseIssueDescriptionSummary(
+  description: string,
+  title: string
+): { refs: Array<{ key: string; label: string }>; cleaned: string } {
+  const normalizedTitle = title.trim().replace(/\s+/g, ' ')
+  const cacheKey = `${normalizedTitle}\0${description}`
+  const cached = issueSummaryCache.get(cacheKey)
+  if (cached) {
+    issueSummaryCache.delete(cacheKey)
+    issueSummaryCache.set(cacheKey, cached)
+    return cached
+  }
+  const { text, links } = extractComposerMarkdownSummary(description)
+  const following = text.charAt(normalizedTitle.length)
+  const rawSummaryText =
+    !normalizedTitle.endsWith('…') &&
+    text.startsWith(normalizedTitle) &&
+    (!following || /\s/.test(following))
+      ? text.slice(normalizedTitle.length).trim()
+      : text
+  const result = parseSummaryChangeRequests(rawSummaryText, links)
+  issueSummaryCache.set(cacheKey, result)
+  if (issueSummaryCache.size > MAX_ISSUE_SUMMARY_CACHE_ENTRIES) {
+    const oldest = issueSummaryCache.keys().next().value
+    if (oldest !== undefined) issueSummaryCache.delete(oldest)
+  }
+  return result
 }
 
 function PersonalIssueStatusIcon({ status }: { status: string }) {
@@ -482,16 +532,7 @@ export function PersonalIssueList({
                   const assignedAt = personalHomeAssignmentAt(item, viewerIds)
                   const waiting =
                     pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                  const text = composerMarkdownText(item.description)
-                  const title = item.title.trim().replace(/\s+/g, ' ')
-                  const following = text.charAt(title.length)
-                  const rawSummaryText =
-                    !title.endsWith('…') &&
-                    text.startsWith(title) &&
-                    (!following || /\s/.test(following))
-                      ? text.slice(title.length).trim()
-                      : text
-                  const parsedSummary = parseSummaryChangeRequests(rawSummaryText)
+                  const parsedSummary = parseIssueDescriptionSummary(item.description, item.title)
                   const summary = parsedSummary.cleaned ? (
                     <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
                       {parsedSummary.cleaned}

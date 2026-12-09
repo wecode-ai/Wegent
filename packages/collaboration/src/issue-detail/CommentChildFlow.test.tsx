@@ -153,3 +153,69 @@ it('submits normal replies when child assignment becomes unavailable', async () 
   await act(() => flow.submit('Reply'))
   expect(send).toHaveBeenCalledWith('Reply', [])
 })
+
+it('updates the idempotently returned child when a retry changes the title after a lost create response', async () => {
+  const createdChild = {
+    id: 'child-1',
+    cloud_project_id: 'proj-1',
+    sequence_number: 2,
+    parent_id: 'parent-1',
+    title: 'Initial title',
+    description: 'Comment body',
+    status: 'pending',
+    priority: 'medium',
+    due_at: null,
+    created_by_user_id: 1,
+    assignee_user_id: null,
+    tags: [],
+    sort_order: 0,
+    version: 1,
+    created_at: '2026-12-09T00:00:00Z',
+    updated_at: '2026-12-09T00:00:00Z',
+    completed_at: null,
+  } as CollaborationIssue
+  const updatedChild = { ...createdChild, title: 'Updated title', version: 2 }
+  const create = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Network dropped after server commit'))
+    .mockResolvedValueOnce(createdChild)
+  const update = vi.fn().mockResolvedValue(updatedChild)
+  const get = vi.fn().mockResolvedValue(updatedChild)
+  const onCreated = vi.fn()
+  let createChild!: ReturnType<typeof useCommentChildIssue>
+  function Harness() {
+    createChild = useCommentChildIssue({
+      port: { issues: { create, update, get } as never },
+      project: { id: 'proj-1', project_store: 'backend' } as CollaborationProject,
+      parent: { ...createdChild, id: 'parent-1', sequence_number: 1, title: 'Parent' },
+      resolveTarget: async target => target,
+      assign: async issue => issue,
+      onCreated,
+    })
+    return null
+  }
+  act(() => root.render(<Harness />))
+  await expect(
+    createChild({
+      body: 'Comment body',
+      title: 'Initial title',
+      target: '',
+      sourceMessageId: 'msg-1',
+      requestId: 'req-1',
+    })
+  ).rejects.toThrow('Network dropped after server commit')
+
+  const result = await createChild({
+    body: 'Comment body',
+    title: 'Updated title',
+    target: '',
+    sourceMessageId: 'msg-1',
+    requestId: 'req-1',
+  })
+  expect(update).toHaveBeenCalledExactlyOnceWith('child-1', {
+    version: 1,
+    title: 'Updated title',
+  })
+  expect(result.title).toBe('Updated title')
+  expect(onCreated).toHaveBeenCalledWith(updatedChild)
+})

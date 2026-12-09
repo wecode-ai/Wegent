@@ -37,6 +37,7 @@ import { executionDisplayStatus, isExecutionTerminal } from "./executionStatus";
 import { IssueActivityContent } from "./IssueActivityContent";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
 import {
+  mentionsCoverTargets,
   splitPlainTextMentions,
   type CommentMentionTarget,
 } from "./issueCommentMentionHighlight";
@@ -334,7 +335,7 @@ export function IssueChatMessage({
     binding?.task_user_id,
     binding?.device_id,
   );
-  const resolvedMentions = useMemo<CommentMentionTarget[]>(() => {
+  const resolvedMentions = useMemo<readonly CommentMentionTarget[]>(() => {
     const raw = message.metadata.mentions;
     const fromMessage: CommentMentionTarget[] = Array.isArray(raw)
       ? raw.flatMap((entry) => {
@@ -355,9 +356,10 @@ export function IssueChatMessage({
         })
       : [];
     if (!mentionTargets?.length) return fromMessage;
-    return fromMessage.length
-      ? [...fromMessage, ...mentionTargets]
-      : [...mentionTargets];
+    if (!fromMessage.length || mentionsCoverTargets(mentionTargets, fromMessage)) {
+      return mentionTargets;
+    }
+    return [...fromMessage, ...mentionTargets];
   }, [message.metadata.mentions, mentionTargets]);
   const plainTextMentionParts = useMemo(
     () =>

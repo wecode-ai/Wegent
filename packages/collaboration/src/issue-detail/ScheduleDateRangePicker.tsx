@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useState, type KeyboardEvent } from 'react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Button as ControlButton } from '../markdown/Button'
 import { cn, type TodoEditorProps } from './issueEditorSupport'
@@ -121,6 +121,7 @@ function initialViewMonth(startIso: string, dueIso: string, fallbackIso: string)
 
 function DateInputField({
   label,
+  clearLabel,
   testId,
   value,
   inputType,
@@ -129,6 +130,7 @@ function DateInputField({
   onChange,
 }: {
   label: string
+  clearLabel: string
   testId: string
   value: string
   inputType: 'date' | 'datetime-local'
@@ -147,30 +149,71 @@ function DateInputField({
     }
     const trimmed = next.trim()
     setDraft({ synced: value, text: next })
-    if (trimmed === '' || isValidIsoDate(trimmed)) {
+    if (isValidIsoDate(trimmed)) {
       onChange(trimmed)
+    }
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (inputType !== 'date') return
+    if (event.key === 'Escape') {
+      setDraft(null)
+      return
+    }
+    if (event.key === 'Enter') {
+      const trimmed = displayValue.trim()
+      if (trimmed === '' && value !== '') {
+        event.preventDefault()
+        setDraft(null)
+        onChange('')
+      } else if (isValidIsoDate(trimmed) && trimmed !== value) {
+        event.preventDefault()
+        setDraft(null)
+        onChange(trimmed)
+      }
     }
   }
 
   return (
     <label className="grid gap-1 text-xs text-text-muted">
       <span>{label}</span>
-      <ControlInput
-        data-testid={testId}
-        density="compact"
-        type={inputType === 'date' ? 'text' : 'datetime-local'}
-        inputMode={inputType === 'date' ? 'numeric' : undefined}
-        placeholder={inputType === 'date' ? 'YYYY-MM-DD' : undefined}
-        maxLength={inputType === 'date' ? 10 : undefined}
-        value={displayValue}
-        onFocus={onFocus}
-        onBlur={() => setDraft(null)}
-        onChange={event => handleChange(event.target.value)}
-        className={cn(
-          'rounded-lg border border-border bg-background px-2 text-xs tabular-nums text-text-primary outline-none transition-colors focus:border-text-primary/50',
-          active && 'border-text-primary/50'
-        )}
-      />
+      <div className="relative flex items-center">
+        <ControlInput
+          data-testid={testId}
+          density="compact"
+          type={inputType === 'date' ? 'text' : 'datetime-local'}
+          inputMode={inputType === 'date' ? 'numeric' : undefined}
+          placeholder={inputType === 'date' ? 'YYYY-MM-DD' : undefined}
+          maxLength={inputType === 'date' ? 10 : undefined}
+          value={displayValue}
+          onFocus={onFocus}
+          onBlur={() => setDraft(null)}
+          onKeyDown={handleKeyDown}
+          onChange={event => handleChange(event.target.value)}
+          className={cn(
+            'w-full rounded-lg border border-border bg-background px-2 text-xs tabular-nums text-text-primary outline-none transition-colors focus:border-text-primary/50',
+            inputType === 'date' && value && 'pr-7',
+            active && 'border-text-primary/50'
+          )}
+        />
+        {inputType === 'date' && value ? (
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            showTooltip={false}
+            data-testid={`${testId}-field-clear`}
+            aria-label={`${clearLabel} ${label}`}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => {
+              setDraft(null)
+              onChange('')
+            }}
+            className="absolute right-1 inline-flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </ControlButton>
+        ) : null}
+      </div>
     </label>
   )
 }
@@ -305,6 +348,7 @@ export function ScheduleDateRangePicker({
         {supportsStart ? (
           <DateInputField
             label={translate('todo.start_date', '开始时间')}
+            clearLabel={translate('todo.date_clear', '清除')}
             testId={startTestId}
             value={startDate}
             inputType={inputType}
@@ -318,6 +362,7 @@ export function ScheduleDateRangePicker({
         ) : null}
         <DateInputField
           label={translate('todo.due_date', '结束时间')}
+          clearLabel={translate('todo.date_clear', '清除')}
           testId={dueTestId}
           value={dueDate}
           inputType={inputType}

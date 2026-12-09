@@ -42,6 +42,25 @@ export function useCommentChildIssue({
     const resolvedTitle = Array.from(input.title?.trim() || draft.title)
       .slice(0, 255)
       .join('')
+      .trim()
+    const updateChildTitle = async (current: CollaborationIssue): Promise<CollaborationIssue> => {
+      try {
+        const updated = await port.issues.update(current.id, {
+          version: current.version,
+          title: resolvedTitle,
+        })
+        progress.current.set(key, { child: updated, submittedTitle: resolvedTitle })
+        return updated
+      } catch (error) {
+        try {
+          const latest = await port.issues.get(current.id)
+          progress.current.set(key, { child: latest, submittedTitle: latest.title })
+        } catch {
+          // Preserve the original update error if the refresh also fails.
+        }
+        throw error
+      }
+    }
     const retained = progress.current.get(key)
     let child: CollaborationIssue
     if (!retained) {
@@ -59,23 +78,15 @@ export function useCommentChildIssue({
         ...(!project && target.startsWith('agent:') ? { assignee_agent_id: target.slice(6) } : {}),
         ...(!project && target.startsWith('group:') ? { assignee_group_id: target.slice(6) } : {}),
       })
-      progress.current.set(key, { child, submittedTitle: resolvedTitle })
-    } else if (input.title?.trim() && resolvedTitle !== retained.submittedTitle) {
-      try {
-        child = await port.issues.update(retained.child.id, {
-          version: retained.child.version,
-          title: resolvedTitle,
-        })
-        progress.current.set(key, { child, submittedTitle: resolvedTitle })
-      } catch (error) {
-        try {
-          const latest = await port.issues.get(retained.child.id)
-          progress.current.set(key, { child: latest, submittedTitle: latest.title })
-        } catch {
-          // Preserve the original update error if the refresh also fails.
-        }
-        throw error
+      progress.current.set(key, { child, submittedTitle: child.title })
+      // If an earlier create succeeded server-side before the client lost its response,
+      // the idempotent retry returns the existing child with its older title. Reconcile
+      // the same child to the user's updated title instead of silently keeping the old one.
+      if (input.title?.trim() && child.title !== resolvedTitle) {
+        child = await updateChildTitle(child)
       }
+    } else if (input.title?.trim() && resolvedTitle !== retained.submittedTitle) {
+      child = await updateChildTitle(retained.child)
     } else {
       child = await port.issues.get(retained.child.id)
       progress.current.set(key, { child, submittedTitle: retained.submittedTitle })

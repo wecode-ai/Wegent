@@ -55,16 +55,14 @@ export type IssueActivityRow =
   | { kind: 'activity'; activity: IssueActivity }
   | { kind: 'collapsed'; count: number; firstSequence?: number; lastSequence?: number }
 
-/** Keep both ends of a long discussion without mounting its hidden middle. */
-export function collapsedIssueActivity(
+function collapsedRangeRow(
   activities: readonly IssueActivity[],
-  expanded: boolean
-): IssueActivityRow[] {
-  const row = (activity: IssueActivity): IssueActivityRow => ({ kind: 'activity', activity })
-  if (expanded || activities.length <= 20) return activities.map(row)
+  start: number,
+  end: number
+): Extract<IssueActivityRow, { kind: 'collapsed' }> {
   let firstSequence = Infinity
   let lastSequence = 0
-  for (let index = 2; index < activities.length - 10; index++) {
+  for (let index = start; index < end; index++) {
     const activity = activities[index]
     if (activity.kind !== 'comment') continue
     for (const { sequenceNumber } of [activity.card.root, ...activity.card.replies]) {
@@ -74,13 +72,55 @@ export function collapsedIssueActivity(
       }
     }
   }
+  return {
+    kind: 'collapsed',
+    count: end - start,
+    ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),
+  }
+}
+
+const MAX_ANCHOR_WINDOW = 20
+
+/** Keep both ends of a long discussion without mounting its hidden middle. */
+export function collapsedIssueActivity(
+  activities: readonly IssueActivity[],
+  expanded: boolean,
+  anchorMessageId?: string | null
+): IssueActivityRow[] {
+  const row = (activity: IssueActivity): IssueActivityRow => ({ kind: 'activity', activity })
+  if (expanded || activities.length <= 20) return activities.map(row)
+  const middleStart = 2
+  const middleEnd = activities.length - 10
+  if (anchorMessageId) {
+    let anchorIndex = -1
+    for (let index = middleStart; index < middleEnd; index++) {
+      const activity = activities[index]
+      if (activity.kind !== 'comment') continue
+      if (
+        activity.card.root.messageId === anchorMessageId ||
+        activity.card.replies.some(reply => reply.messageId === anchorMessageId)
+      ) {
+        anchorIndex = index
+        break
+      }
+    }
+    if (anchorIndex >= 0) {
+      const windowEnd = Math.min(middleEnd, anchorIndex + MAX_ANCHOR_WINDOW)
+      const rows: IssueActivityRow[] = [...activities.slice(0, middleStart).map(row)]
+      if (anchorIndex > middleStart) {
+        rows.push(collapsedRangeRow(activities, middleStart, anchorIndex))
+      }
+      rows.push(...activities.slice(anchorIndex, windowEnd).map(row))
+      if (windowEnd < middleEnd) {
+        rows.push(collapsedRangeRow(activities, windowEnd, middleEnd))
+      }
+      rows.push(...activities.slice(middleEnd).map(row))
+      return rows
+    }
+  }
   return [
-    ...activities.slice(0, 2).map(row),
-    {
-      kind: 'collapsed',
-      count: activities.length - 12,
-      ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),
-    },
-    ...activities.slice(-10).map(row),
+    ...activities.slice(0, middleStart).map(row),
+    collapsedRangeRow(activities, middleStart, middleEnd),
+    ...activities.slice(middleEnd).map(row),
   ]
 }

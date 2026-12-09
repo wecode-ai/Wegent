@@ -11,16 +11,18 @@ export function IssueCollapsedActivity({
   lastSequence,
   label,
   onExpand,
+  testIdSuffix = '',
 }: {
   firstSequence?: number
   lastSequence?: number
   label: string
   onExpand(): void
+  testIdSuffix?: string
 }) {
   return (
     <div
       className="my-3 flex items-center gap-3"
-      data-testid="issue-collapsed-activity"
+      data-testid={`issue-collapsed-activity${testIdSuffix}`}
       data-activity-collapsed-first-sequence={firstSequence}
       data-activity-collapsed-last-sequence={lastSequence}
     >
@@ -28,7 +30,7 @@ export function IssueCollapsedActivity({
       <ControlButton
         variant="unstyled"
         type="button"
-        data-testid="issue-expand-activity"
+        data-testid={`issue-expand-activity${testIdSuffix}`}
         onClick={onExpand}
         className="min-h-11 shrink-0 rounded-lg border border-border px-3 text-sm text-text-secondary transition-colors hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 md:min-h-8"
       >

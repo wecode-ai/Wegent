@@ -327,10 +327,12 @@ export function useResizableRightPanel({
   const { startResize, stopResize } = usePanelResizeDrag()
   const cancelResize = useStableEvent(stopResize)
   const latestExpandedRef = useRef(expanded)
+  const latestContainerWidthRef = useRef(containerWidth)
 
   useLayoutEffect(() => {
     latestExpandedRef.current = expanded
-  }, [expanded])
+    latestContainerWidthRef.current = containerWidth
+  }, [expanded, containerWidth])
 
   useLayoutEffect(() => {
     if (!enabled) cancelResize()
@@ -370,7 +372,8 @@ export function useResizableRightPanel({
         )
       : null
 
-  const readLiveContainerWidth = () => {
+  const readObservedContainerWidth = () => {
+    if (latestContainerWidthRef.current > 0) return latestContainerWidthRef.current
     const measured = containerRef.current?.getBoundingClientRect().width ?? 0
     return measured > 0 ? measured : containerWidth
   }
@@ -411,7 +414,7 @@ export function useResizableRightPanel({
       return
     }
     stopResize()
-    const startContainerWidth = readLiveContainerWidth()
+    const startContainerWidth = readObservedContainerWidth()
     if (startContainerWidth <= 0) return
 
     const measuredPanelWidth = panelRef.current?.getBoundingClientRect().width ?? 0
@@ -421,6 +424,7 @@ export function useResizableRightPanel({
     const startX = event.clientX
     const startedExpanded = expanded
     let currentWidth = initialWidth
+    let lastAppliedWidth = initialWidth
     let resized = false
     let collapsed = false
 
@@ -431,7 +435,10 @@ export function useResizableRightPanel({
       cursor: 'col-resize',
       onMove: ({ x }) => {
         if (collapsed) return
-        const liveContainerWidth = readLiveContainerWidth()
+        const liveContainerWidth =
+          latestContainerWidthRef.current > 0
+            ? latestContainerWidthRef.current
+            : startContainerWidth
         if (liveContainerWidth <= 0) return
         const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)
         const rawWidth = initialWidth + startX - x
@@ -448,7 +455,10 @@ export function useResizableRightPanel({
         }
         currentWidth = Math.round(clamp(rawWidth, liveRange.minimum, liveRange.maximum))
         resized = true
-        setDragStyleWidth(currentWidth)
+        if (currentWidth !== lastAppliedWidth) {
+          lastAppliedWidth = currentWidth
+          setDragStyleWidth(currentWidth)
+        }
       },
       onFinish: () => {
         setDragStyleWidth(null)
@@ -457,7 +467,10 @@ export function useResizableRightPanel({
       onEnd: canceled => {
         if (collapsed || canceled || !resized) return
         if (latestExpandedRef.current !== startedExpanded) return
-        const liveContainerWidth = readLiveContainerWidth()
+        const liveContainerWidth =
+          latestContainerWidthRef.current > 0
+            ? latestContainerWidthRef.current
+            : startContainerWidth
         if (liveContainerWidth <= 0) return
         const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)
         const finalWidth = Math.round(clamp(currentWidth, liveRange.minimum, liveRange.maximum))
@@ -468,7 +481,7 @@ export function useResizableRightPanel({
 
   const handleKeyDown = useStableEvent((event: KeyboardEvent<HTMLDivElement>) => {
     if (!enabled || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const liveContainerWidth = readLiveContainerWidth()
+    const liveContainerWidth = readObservedContainerWidth()
     if (liveContainerWidth <= 0) return
 
     const liveRange = getRightPanelWidthRange(liveContainerWidth, minPanelWidth, minMainWidth)

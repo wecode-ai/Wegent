@@ -7,35 +7,67 @@ import { isHttpUrl } from "@wegent/chat-core/http-url";
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 
+function readComposerMarkdownNode(node: Nodes): string {
+  if (node.type === "break") return "\n";
+  if (node.type === "html" && /^<br\s*\/?>$/i.test(node.value)) return "\n";
+  if (node.type === "image" || node.type === "imageReference")
+    return node.alt ?? "";
+  if ("value" in node) return node.value;
+  if (!("children" in node)) return " ";
+  const inline = [
+    "paragraph",
+    "heading",
+    "tableCell",
+    "strong",
+    "emphasis",
+    "delete",
+    "link",
+    "linkReference",
+  ].includes(node.type);
+  return node.children.map(readComposerMarkdownNode).join(inline ? "" : "\n");
+}
+
 /** Read the same Markdown grammar as the editor without exposing its source syntax. */
 export function composerMarkdownText(
   value: string,
   options?: { firstLine?: boolean },
 ): string {
-  const read = (node: Nodes): string => {
-    if (node.type === "break") return "\n";
-    if (node.type === "html" && /^<br\s*\/?>$/i.test(node.value)) return "\n";
-    if (node.type === "image" || node.type === "imageReference")
-      return node.alt ?? "";
-    if ("value" in node) return node.value;
-    if (!("children" in node)) return " ";
-    const inline = [
-      "paragraph",
-      "heading",
-      "tableCell",
-      "strong",
-      "emphasis",
-      "delete",
-      "link",
-      "linkReference",
-    ].includes(node.type);
-    return node.children.map(read).join(inline ? "" : "\n");
-  };
-  const text = read(parser.parse(value)).trim();
+  const text = readComposerMarkdownNode(parser.parse(value)).trim();
   const selected = options?.firstLine
     ? (text.split(/\r?\n/).find((line) => line.trim()) ?? "")
     : text;
   return selected.replace(/\s+/g, " ").trim();
+}
+
+export interface ComposerMarkdownSummaryLink {
+  url: string;
+  label: string;
+  explicit: boolean;
+}
+
+/** Parse Markdown once to extract both readable text and all HTTP link targets (including named links). */
+export function extractComposerMarkdownSummary(value: string): {
+  text: string;
+  links: ComposerMarkdownSummaryLink[];
+} {
+  if (!value) return { text: "", links: [] };
+  const tree = parser.parse(value);
+  const links: ComposerMarkdownSummaryLink[] = [];
+  if (/https?:\/\//i.test(value)) {
+    const visit = (node: RootContent | PhrasingContent) => {
+      if (node.type === "link" && isHttpUrl(node.url)) {
+        const start = node.position?.start.offset;
+        const explicit = typeof start === "number" ? value[start] === "[" : false;
+        const label = readComposerMarkdownNode(node).replace(/\s+/g, " ").trim();
+        links.push({ url: node.url, label, explicit });
+        return;
+      }
+      if ("children" in node) node.children.forEach(visit);
+    };
+    tree.children.forEach(visit);
+  }
+  const text = readComposerMarkdownNode(tree).replace(/\s+/g, " ").trim();
+  return { text, links };
 }
 
 export function findComposerMarkdownLinks(value: string) {

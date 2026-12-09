@@ -120,13 +120,19 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     snapshot = { ...snapshot, revision: snapshot.revision + 1 }
     void readFirstPages()
   }
-  const loadMore = async () => {
+  const loadMore = async (options?: { retryFailed?: boolean; onlyFailed?: boolean }) => {
     if (!hasActiveReaders()) return
+    const retryFailed = options?.retryFailed ?? true
+    const onlyFailed = options?.onlyFailed ?? false
     const epoch = generation
     await Promise.all(
       snapshot.rows
         .filter(
-          row => row.nextCursor && !row.loading && !row.error && !pendingPages.has(row.api)
+          row =>
+            row.nextCursor &&
+            !row.loading &&
+            (onlyFailed ? row.error : retryFailed || !row.error) &&
+            !pendingPages.has(row.api)
         )
         .map(async row => {
           const api = row.api
@@ -156,9 +162,49 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         })
     )
   }
+  const retry = async () => {
+    if (!hasActiveReaders()) return
+    const failedFirstPage = snapshot.rows.filter(
+      row => row.error && !row.nextCursor && !row.loading && !pendingPages.has(row.api)
+    )
+    const failedNextPage = snapshot.rows.some(
+      row => row.error && row.nextCursor && !row.loading && !pendingPages.has(row.api)
+    )
+    if (!failedFirstPage.length && !failedNextPage) {
+      reload()
+      return
+    }
+    const epoch = generation
+    await Promise.all([
+      ...failedFirstPage.map(async row => {
+        const api = row.api
+        pendingPages.add(api)
+        update(api, current => ({ ...current, loading: true, error: false }))
+        try {
+          if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
+          const page = await api.myWork.page({ ...query, limit: 30 })
+          if (current(epoch))
+            update(api, current => ({
+              ...current,
+              items: page.items,
+              nextCursor: page.nextCursor,
+              loading: false,
+              error: false,
+            }))
+        } catch {
+          if (current(epoch))
+            update(api, current => ({ ...current, nextCursor: null, loading: false, error: true }))
+        } finally {
+          if (current(epoch)) pendingPages.delete(api)
+        }
+      }),
+      ...(failedNextPage ? [loadMore({ retryFailed: true, onlyFailed: true })] : []),
+    ])
+  }
   return {
     getSnapshot: () => snapshot,
     reload,
+    retry,
     loadMore,
     replaceIssue(updated: WorkspaceMyWorkItem) {
       snapshot = {

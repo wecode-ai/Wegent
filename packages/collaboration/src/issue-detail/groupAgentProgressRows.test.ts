@@ -5,7 +5,7 @@
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import { describe, expect, it } from 'vitest'
 import { groupConsecutiveAgentProgressRows } from './groupAgentProgressRows'
-import type { IssueActivityRow } from './issueActivityTimeline'
+import { collapsedIssueActivity, type IssueActivityRow } from './issueActivityTimeline'
 
 function commentRow(
   id: string,
@@ -56,11 +56,24 @@ function commentRow(
 }
 
 describe('groupConsecutiveAgentProgressRows', () => {
-  it('collapses consecutive short-interval agent updates across mixed UTC formats before a conclusion', () => {
+  it('collapses consecutive explicit progress updates across mixed UTC formats', () => {
     const rows: IssueActivityRow[] = [
-      commentRow('m1', '2026-12-09T06:17:00', { sequenceNumber: 1, content: '开始检查 PR' }),
-      commentRow('m2', '2026-12-09T06:18:00Z', { sequenceNumber: 2, content: '已委派子任务核对' }),
-      commentRow('m3', '2026-12-09T06:19:00', { sequenceNumber: 3, content: '正在汇总检查结论' }),
+      commentRow('m1', '2026-12-09T06:17:00', {
+        type: 'agent_status',
+        sequenceNumber: 1,
+        content: '开始检查 PR',
+      }),
+      commentRow('m2', '2026-12-09T06:18:00Z', {
+        type: 'agent_chunk',
+        sequenceNumber: 2,
+        content: '已委派子任务核对',
+      }),
+      commentRow('m3', '2026-12-09T06:19:00', {
+        type: 'text',
+        metadata: { activity_type: 'manager_status_comment' },
+        sequenceNumber: 3,
+        content: '正在汇总检查结论',
+      }),
       commentRow('m4', '2026-12-09T06:30:00Z', {
         senderType: 'user',
         senderId: 'user-1',
@@ -84,40 +97,55 @@ describe('groupConsecutiveAgentProgressRows', () => {
     expect(grouped[1].kind).toBe('activity')
   })
 
-  it('keeps the latest agent message visible when the burst ends the timeline', () => {
+  it('never collapses short plain-text agent conclusions even when followed by later comments', () => {
     const rows: IssueActivityRow[] = [
-      commentRow('m1', '2026-12-09T06:17:00Z', { sequenceNumber: 1 }),
-      commentRow('m2', '2026-12-09T06:18:00Z', { sequenceNumber: 2 }),
-      commentRow('m3', '2026-12-09T06:19:00Z', { sequenceNumber: 3, content: '最新结果已就绪' }),
+      commentRow('m1', '2026-12-09T06:17:00Z', {
+        type: 'text',
+        sequenceNumber: 1,
+        content: '已复核完成，同意合并。',
+      }),
+      commentRow('m2', '2026-12-09T06:18:00Z', {
+        type: 'text',
+        sequenceNumber: 2,
+        content: '已补充验证结论。',
+      }),
+      commentRow('m3', '2026-12-09T06:19:00Z', {
+        senderType: 'user',
+        senderId: 'user-1',
+        senderName: 'alice',
+        sequenceNumber: 3,
+        content: '收到',
+      }),
     ]
     const grouped = groupConsecutiveAgentProgressRows(rows)
-    expect(grouped).toHaveLength(2)
-    expect(grouped[0].kind).toBe('agent-progress-group')
-    if (grouped[0].kind === 'agent-progress-group') {
-      expect(grouped[0].items.map(item => item.card.root.messageId)).toEqual(['m1', 'm2'])
-    }
-    expect(grouped[1].kind).toBe('activity')
+    expect(grouped).toHaveLength(3)
+    expect(grouped.every(row => row.kind === 'activity')).toBe(true)
   })
 
   it('does not collapse execution cards, links/attachments, active/failed statuses, or distinct stand-in owners', () => {
     const rows: IssueActivityRow[] = [
       commentRow('exec-1', '2026-12-09T06:10:00Z', {
+        type: 'agent_status',
         sequenceNumber: 1,
         runtimeAddress: { deviceId: 'dev-1', taskId: 'task-1' },
       }),
       commentRow('exec-2', '2026-12-09T06:11:00Z', {
+        type: 'agent_status',
         sequenceNumber: 2,
         metadata: { activity_type: 'member_execution' },
       }),
       commentRow('exec-3', '2026-12-09T06:12:00Z', {
+        type: 'agent_status',
         sequenceNumber: 3,
         metadata: { backend_task_id: 42, execution_url: 'https://example.com/tasks/42' },
       }),
       commentRow('link-1', '2026-12-09T06:13:00Z', {
+        type: 'agent_status',
         sequenceNumber: 4,
         content: '已创建 PR https://example.com/org/repo/pull/123',
       }),
       commentRow('attach-1', '2026-12-09T06:14:00Z', {
+        type: 'agent_status',
         sequenceNumber: 5,
         content: '报告已上传 [report.md](wegent://attachments/att-1)',
       }),
@@ -134,6 +162,7 @@ describe('groupConsecutiveAgentProgressRows', () => {
         metadata: { run_status: 'failed' },
       }),
       commentRow('standin-a', '2026-12-09T06:17:00Z', {
+        type: 'agent_status',
         sequenceNumber: 8,
         senderId: 'stand-in:primary',
         senderName: '我的助理',
@@ -141,6 +170,7 @@ describe('groupConsecutiveAgentProgressRows', () => {
         actorDisplayName: 'alice',
       }),
       commentRow('standin-b', '2026-12-09T06:18:00Z', {
+        type: 'agent_status',
         sequenceNumber: 9,
         senderId: 'stand-in:primary',
         senderName: '我的助理',
@@ -148,6 +178,8 @@ describe('groupConsecutiveAgentProgressRows', () => {
         actorDisplayName: 'bob',
       }),
       commentRow('standin-b-2', '2026-12-09T06:19:00Z', {
+        type: 'text',
+        metadata: { kind: 'task_ai_subagent' },
         sequenceNumber: 10,
         senderId: 'stand-in:primary',
         senderName: '我的助理',
@@ -177,9 +209,10 @@ describe('groupConsecutiveAgentProgressRows', () => {
 
   it('does not collapse across >15m gaps, replies, structured conclusions, streaming, or pinned items', () => {
     const rows: IssueActivityRow[] = [
-      commentRow('gap-1', '2026-12-09T06:00:00Z', { sequenceNumber: 1 }),
-      commentRow('gap-2', '2026-12-09T06:20:00Z', { sequenceNumber: 2 }),
+      commentRow('gap-1', '2026-12-09T06:00:00Z', { type: 'agent_status', sequenceNumber: 1 }),
+      commentRow('gap-2', '2026-12-09T06:20:00Z', { type: 'agent_status', sequenceNumber: 2 }),
       commentRow('with-reply', '2026-12-09T06:21:00Z', {
+        type: 'agent_status',
         sequenceNumber: 3,
         replies: [
           {
@@ -196,20 +229,24 @@ describe('groupConsecutiveAgentProgressRows', () => {
         ],
       }),
       commentRow('structured', '2026-12-09T06:22:00Z', {
+        type: 'agent_status',
         sequenceNumber: 5,
         content: '1. 第一项问题\n2. 第二项问题',
       }),
-      commentRow('pinned', '2026-12-09T06:23:00Z', { sequenceNumber: 6 }),
+      commentRow('pinned', '2026-12-09T06:23:00Z', { type: 'agent_status', sequenceNumber: 6 }),
       commentRow('streaming', '2026-12-09T06:24:00Z', {
+        type: 'agent_status',
         sequenceNumber: 7,
         status: 'streaming',
       }),
       commentRow('standin-result', '2026-12-09T06:25:00Z', {
+        type: 'agent_status',
         sequenceNumber: 8,
         content: '已确认，可以合并。',
         metadata: { member_assistant_result: { status: 'completed', summary: '已确认，可以合并。' } },
       }),
       commentRow('after-result', '2026-12-09T06:26:00Z', {
+        type: 'agent_status',
         sequenceNumber: 9,
         content: '已完成后续检查。',
       }),
@@ -219,5 +256,25 @@ describe('groupConsecutiveAgentProgressRows', () => {
     })
     expect(grouped.every(row => row.kind === 'activity')).toBe(true)
     expect(grouped).toHaveLength(rows.length)
+  })
+
+  it('bounds mounted rows when collapsing a long discussion around an anchor message', () => {
+    const activities = Array.from({ length: 100 }, (_, index) => {
+      const row = commentRow(`m-${index + 1}`, `2026-12-09T06:${String(index % 60).padStart(2, '0')}:00Z`, {
+        sequenceNumber: index + 1,
+      })
+      if (row.kind !== 'activity') throw new Error('expected activity row')
+      return row.activity
+    })
+    const rows = collapsedIssueActivity(activities, false, 'm-41')
+    const mountedComments = rows.filter(row => row.kind === 'activity')
+    const collapsedPlaceholders = rows.filter(row => row.kind === 'collapsed')
+    expect(mountedComments.length).toBeLessThanOrEqual(32)
+    expect(
+      mountedComments.some(
+        row => row.activity.kind === 'comment' && row.activity.card.root.messageId === 'm-41'
+      )
+    ).toBe(true)
+    expect(collapsedPlaceholders).toHaveLength(2)
   })
 })
