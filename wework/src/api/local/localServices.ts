@@ -2384,7 +2384,10 @@ export function createRuntimeWorkApiFromIpc(
       .catch(() => undefined)
       .then(async () => {
         const configuredModels = listLocalModelConfigs()
-        const modelsById = new Map(configuredModels.map(model => [model.id, model]))
+        const modelsById = new Map<string, LocalModelConfig>()
+        for (const model of configuredModels) {
+          if (!modelsById.has(model.id)) modelsById.set(model.id, model)
+        }
         // Share PAC decisions within this snapshot and resolve them again on the next operation.
         const proxyByUrl = new Map<string, Promise<string | null>>()
         const resolveProfileProxy: RuntimeProxyResolver | undefined = resolveProxy

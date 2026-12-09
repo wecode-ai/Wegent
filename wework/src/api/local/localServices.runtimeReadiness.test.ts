@@ -1,6 +1,7 @@
 import { createDefaultLocalModelCatalogEntry } from '@/features/model-settings/localModelCatalog'
 import {
   clearLocalModelConfigs,
+  LOCAL_MODEL_SETTINGS_STORAGE_KEY,
   saveLocalModelConfig,
 } from '@/features/model-settings/localModelSettings'
 import { getLocalRuntimeSourceIdentity } from '@/lib/local-runtime-sidebar-identity'
@@ -677,6 +678,45 @@ test.each([false, true])('pending catalog already loaded: %s', async alreadyLoad
       expect.objectContaining({ runtime: 'codex', modelName: 'local-model:execution-pending' }),
     ]),
   })
+})
+
+test('does not resolve a legacy vision binding through a later duplicate', async () => {
+  localStorage.clear()
+  const vision = saveLocalModelConfig({
+    id: 'legacy-vision',
+    modelId: 'legacy-vision',
+    catalogReady: true,
+    catalogEntry: {
+      ...createDefaultLocalModelCatalogEntry({
+        id: 'legacy-vision',
+        displayName: 'Vision',
+        toolProfile: 'function',
+      }),
+      input_modalities: ['text', 'image'],
+    },
+    baseUrl: 'https://models.example.com/v1',
+  })
+  const main = saveLocalModelConfig({
+    id: 'legacy-main',
+    modelId: 'legacy-main',
+    catalogReady: true,
+    baseUrl: 'https://models.example.com/v1',
+    visionModelConfigId: vision.id,
+  })
+  localStorage.setItem(
+    LOCAL_MODEL_SETTINGS_STORAGE_KEY,
+    JSON.stringify([{ ...vision, enabled: false }, vision, main])
+  )
+  const request = vi.fn().mockResolvedValue({})
+  const api = createRuntimeWorkApiFromIpc(request, async () => status.deviceId)
+  try {
+    await expect(
+      api.prepareRuntimeModel({ runtime: 'claude_code', deviceId: status.deviceId })
+    ).rejects.toThrow('Vision proxy model is missing or disabled')
+    expect(request).not.toHaveBeenCalled()
+  } finally {
+    clearLocalModelConfigs()
+  }
 })
 
 test('work reads use their proven owner without a default-device lookup and reject owner replacement', async () => {
