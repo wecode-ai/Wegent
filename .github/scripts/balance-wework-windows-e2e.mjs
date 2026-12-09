@@ -15,6 +15,7 @@ const preparationGroups = {
   'local-harness': [
     'claude-runtime',
     'claude-runtime-personal-team',
+    'claude-runtime-message-sequence',
     'local-harness',
     'workbench-mode',
     'startup-fault-isolation',
