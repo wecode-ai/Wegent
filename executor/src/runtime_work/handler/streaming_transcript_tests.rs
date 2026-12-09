@@ -110,10 +110,14 @@ fn retry_discards_provisional_agent_text_from_the_active_transcript() {
             "params": {"itemId": "abandoned", "delta": "Unfinished"}
         }),
     );
-    handler.record_active_codex_transcript_item("task-1", "turn-1", &json!({
-        "method": "item/started",
-        "params": {"item": {"id": "plan", "type": "plan", "text": ""}}
-    }));
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/started",
+            "params": {"item": {"id": "plan", "type": "plan", "text": ""}}
+        }),
+    );
     handler.record_active_codex_transcript_item(
         "task-1",
         "turn-1",
@@ -125,10 +129,14 @@ fn retry_discards_provisional_agent_text_from_the_active_transcript() {
         }),
     );
 
-    handler.record_active_codex_transcript_item("task-1", "turn-1", &json!({
-        "method": "item/plan/delta",
-        "params": {"itemId": "plan", "delta": "Continue."}
-    }));
+    handler.record_active_codex_transcript_item(
+        "task-1",
+        "turn-1",
+        &json!({
+            "method": "item/plan/delta",
+            "params": {"itemId": "plan", "delta": "Continue."}
+        }),
+    );
 
     let messages = handler.active_codex_transcript_messages("task-1");
     let items = messages[0]["runtimeItems"].as_array().unwrap();
