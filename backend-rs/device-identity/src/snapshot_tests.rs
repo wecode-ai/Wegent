@@ -40,7 +40,7 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         ]),
         ..Default::default()
     };
-    snapshot.index_aliases();
+    snapshot.rebuild_indices();
     for (owner, submitted, canonical) in [
         (7, "shared", "app-record-1"),
         (8, "shared", "app-record-11"),
@@ -131,4 +131,52 @@ async fn loaded_canonical_cloud_status_is_not_reclassified_by_another_runtime_al
         Some(("local-name".into(), false))
     );
     assert_eq!(fixture.queries().len(), 1);
+}
+
+#[tokio::test]
+async fn indexed_shared_snapshot_matches_alias_rules_with_one_device_query() {
+    let devices_by_user = HashMap::from([
+        (
+            7,
+            vec![
+                device(1, "app", "app", "shared"),
+                device(2, "local", "local", "shared"),
+                device(3, "app-a", "app", "ambiguous"),
+                device(4, "app-b", "app", "ambiguous"),
+                device(5, "local-name", "local", "local-alias"),
+                device(6, "cloud-name", "cloud", "cloud-alias"),
+                device(7, "remote-name", "remote", "remote-alias"),
+            ],
+        ),
+        (8, vec![device(11, "app", "app", "shared")]),
+    ]);
+    let indexed = DeviceIdentitySnapshot::from_devices_by_user(devices_by_user);
+    for (owner, submitted, canonical) in [
+        (7, "shared", "app-record-1"),
+        (8, "shared", "app-record-11"),
+        (9, "shared", "shared"),
+        (7, " ambiguous ", "ambiguous"),
+        (7, "local-alias", "local-name"),
+        (7, "cloud-alias", "cloud-name"),
+        (7, "remote-alias", "remote-name"),
+        (7, "app-record-1", "app-record-1"),
+        (7, "app-record-001", "app-record-1"),
+        (7, "app-record-5", "app-record-5"),
+        (7, " unknown ", "unknown"),
+        (7, "", ""),
+        (7, "   ", ""),
+    ] {
+        assert_eq!(indexed.resolve_shared(owner, submitted), canonical);
+    }
+
+    let capture = wegent_backend_test_support::KindQueryCapture::default();
+    let mut session = &capture;
+    let loaded = DeviceIdentitySnapshot::load_for_user_on(&mut session, 7)
+        .await
+        .unwrap();
+    assert_eq!(loaded.device_count(), 0);
+    let queries = capture.queries();
+    assert_eq!(queries.len(), 1);
+    assert!(queries[0].sql.contains("kinds.kind = 'Device'"));
+    assert_eq!(queries[0].first_integer, Some(7));
 }

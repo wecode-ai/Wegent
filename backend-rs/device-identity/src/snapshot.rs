@@ -4,7 +4,8 @@
 
 //! Request-local owned-device resolution with one database read.
 use super::{
-    DeviceKindRow, canonical_device_id, device_identity_ids, is_app_device, record_id_from_route,
+    DeviceKindRow, KINDS_DEVICE_QUERY, canonical_device_id, device_identity_ids, is_app_device,
+    record_id_from_route,
 };
 use brz_mysql::{FromMysqlRow, MysqlResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -26,11 +27,91 @@ struct SnapshotDeviceRow {
     json: serde_json::Value,
 }
 
+#[derive(Default)]
+struct UserAliasIndex {
+    app_records: HashMap<i64, String>,
+    aliases: HashMap<String, String>,
+}
+
+struct AliasMatchCounts {
+    total: usize,
+    first_canonical: String,
+    app_total: usize,
+    first_app_canonical: Option<String>,
+}
+
+impl UserAliasIndex {
+    fn from_devices(devices: &[DeviceKindRow]) -> Self {
+        let mut app_records = HashMap::new();
+        let mut candidates: HashMap<String, AliasMatchCounts> = HashMap::new();
+        for device in devices {
+            let is_app = is_app_device(device);
+            let canonical = canonical_device_id(device);
+            if is_app {
+                app_records
+                    .entry(device.id)
+                    .or_insert_with(|| canonical.clone());
+            }
+            let mut ids = device_identity_ids(device);
+            ids.sort_unstable();
+            ids.dedup();
+            for alias in ids {
+                let entry = candidates.entry(alias).or_insert_with(|| AliasMatchCounts {
+                    total: 0,
+                    first_canonical: canonical.clone(),
+                    app_total: 0,
+                    first_app_canonical: None,
+                });
+                entry.total += 1;
+                if is_app {
+                    entry.app_total += 1;
+                    if entry.first_app_canonical.is_none() {
+                        entry.first_app_canonical = Some(canonical.clone());
+                    }
+                }
+            }
+        }
+        let mut aliases = HashMap::with_capacity(candidates.len());
+        for (alias, counts) in candidates {
+            if counts.total == 1 {
+                aliases.insert(alias, counts.first_canonical);
+            } else if counts.app_total == 1
+                && let Some(canonical) = counts.first_app_canonical
+            {
+                aliases.insert(alias, canonical);
+            }
+        }
+        Self {
+            app_records,
+            aliases,
+        }
+    }
+
+    fn resolve(&self, device_id: &str) -> String {
+        let submitted = device_id.trim();
+        if submitted.is_empty() {
+            return String::new();
+        }
+        if let Some(record_id) = record_id_from_route(submitted) {
+            return self
+                .app_records
+                .get(&record_id)
+                .cloned()
+                .unwrap_or_else(|| submitted.to_string());
+        }
+        self.aliases
+            .get(submitted)
+            .cloned()
+            .unwrap_or_else(|| submitted.to_string())
+    }
+}
+
 /// A snapshot is scoped to this request and partitioned by device owner.
 #[derive(Default)]
 pub struct DeviceIdentitySnapshot {
     canonical_ids: HashSet<(i64, String)>,
     devices_by_user: HashMap<i64, Vec<DeviceKindRow>>,
+    index_by_user: HashMap<i64, UserAliasIndex>,
     identities: HashMap<(i64, String), String>,
     cloud_targets: HashMap<(i64, String), bool>,
 }
@@ -43,16 +124,43 @@ impl DeviceIdentitySnapshot {
         canonical: &str,
         cloud: bool,
     ) {
+        self.canonical_ids.insert((owner, canonical.to_owned()));
         self.identities
             .insert((owner, id.to_owned()), canonical.to_owned());
         self.cloud_targets
             .insert((owner, canonical.to_owned()), cloud);
     }
+
+    pub fn from_devices_by_user(devices_by_user: HashMap<i64, Vec<DeviceKindRow>>) -> Self {
+        let mut snapshot = Self {
+            devices_by_user,
+            ..Self::default()
+        };
+        snapshot.rebuild_indices();
+        snapshot
+    }
+
     pub async fn load<M: brz_mysql::Mysql>(
         mysql: &M,
         identities: Vec<(i64, String)>,
     ) -> MysqlResult<Self> {
         Self::load_on(&mut &*mysql, identities).await
+    }
+
+    pub async fn load_for_user<M: brz_mysql::Mysql>(mysql: &M, user_id: i64) -> MysqlResult<Self> {
+        Self::load_for_user_on(&mut &*mysql, user_id).await
+    }
+
+    pub async fn load_for_user_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+        mysql: &mut Q,
+        user_id: i64,
+    ) -> MysqlResult<Self> {
+        let rows: Vec<DeviceKindRow> = mysql.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+        let mut devices_by_user = HashMap::new();
+        if !rows.is_empty() {
+            devices_by_user.insert(user_id, rows);
+        }
+        Ok(Self::from_devices_by_user(devices_by_user))
     }
 
     pub async fn load_on<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
@@ -111,70 +219,55 @@ impl DeviceIdentitySnapshot {
                 .or_default()
                 .push(device);
         }
-        snapshot.index_aliases();
+        snapshot.rebuild_indices();
         Ok(snapshot)
     }
 
-    fn index_aliases(&mut self) {
-        #[derive(Default)]
-        struct Candidates {
-            total: usize,
-            any: String,
-            apps: usize,
-            app: String,
-        }
-        let mut aliases: HashMap<(i64, String), Candidates> = HashMap::new();
-        for (owner, devices) in &self.devices_by_user {
+    fn rebuild_indices(&mut self) {
+        self.index_by_user = self
+            .devices_by_user
+            .iter()
+            .map(|(&user_id, devices)| (user_id, UserAliasIndex::from_devices(devices)))
+            .collect();
+        self.canonical_ids.clear();
+        self.cloud_targets.clear();
+        for (&owner, devices) in &self.devices_by_user {
             for device in devices {
                 let canonical = canonical_device_id(device);
-                let app = is_app_device(device);
                 let cloud = matches!(
                     device.json["spec"]["deviceType"].as_str(),
                     Some("cloud" | "remote")
                 );
-                self.canonical_ids.insert((*owner, canonical.clone()));
+                self.canonical_ids.insert((owner, canonical.clone()));
                 self.cloud_targets
-                    .entry((*owner, canonical.clone()))
-                    .and_modify(|existing| *existing &= cloud)
+                    .entry((owner, canonical))
+                    .and_modify(|value| *value &= cloud)
                     .or_insert(cloud);
-                let mut device_aliases = device_identity_ids(device);
-                device_aliases.sort_unstable();
-                device_aliases.dedup();
-                for alias in device_aliases {
-                    if let Some(id) = record_id_from_route(&alias)
-                        && (!app || id != device.id)
-                    {
-                        continue;
-                    }
-                    let entry = aliases.entry((*owner, alias)).or_default();
-                    entry.total += 1;
-                    entry.any = canonical.clone();
-                    if app {
-                        entry.apps += 1;
-                        entry.app = canonical.clone();
-                    }
-                }
             }
         }
-        for (key, candidates) in aliases {
-            let canonical = if candidates.total == 1 {
-                candidates.any
-            } else if candidates.apps == 1 {
-                candidates.app
-            } else {
-                key.1.clone()
-            };
-            self.identities.insert(key, canonical);
+    }
+
+    /// Resolve an alias using an immutable shared snapshot without database I/O.
+    pub fn resolve_shared(&self, user_id: i64, device_id: &str) -> String {
+        let submitted = device_id.trim();
+        if let Some(resolved) = self.identities.get(&(user_id, submitted.to_owned())) {
+            return resolved.clone();
         }
+        self.index_by_user
+            .get(&user_id)
+            .map(|index| index.resolve(submitted))
+            .unwrap_or_else(|| submitted.to_owned())
     }
 
     /// Cache misses as well as resolved aliases; a repeated unknown ID is cheap.
     pub fn resolve(&mut self, user_id: i64, device_id: &str) -> String {
-        let key = (user_id, device_id.to_string());
-        self.identities
-            .entry((key.0, key.1.trim().to_owned()))
-            .or_insert_with(|| device_id.trim().to_owned())
-            .clone()
+        let key = (user_id, device_id.trim().to_owned());
+        if let Some(resolved) = self.identities.get(&key) {
+            return resolved.clone();
+        }
+        let resolved = self.resolve_shared(user_id, &key.1);
+        self.identities.insert(key, resolved.clone());
+        resolved
     }
 
     pub fn device_count(&self) -> usize {
@@ -184,17 +277,25 @@ impl DeviceIdentitySnapshot {
     /// Receipt keys are canonical database identities, unlike request aliases.
     /// Only legacy keys without a canonical record require alias resolution.
     pub fn resolve_persisted(&mut self, owner: i64, device_id: &str) -> String {
-        let key = (owner, device_id.to_owned());
+        self.resolve_persisted_shared(owner, device_id)
+    }
+
+    pub fn resolve_persisted_shared(&self, owner: i64, device_id: &str) -> String {
+        let key = (owner, device_id.trim().to_owned());
         if self.canonical_ids.contains(&key) {
             return key.1;
         }
-        self.resolve(owner, device_id)
+        self.resolve_shared(owner, &key.1)
     }
 
     /// Device views address canonical records; transport aliases remain accepted
     /// only when they resolve to a known record in this same owner scope.
     pub fn read_target(&mut self, owner: i64, device_id: &str) -> Option<(String, bool)> {
-        let canonical = self.resolve_persisted(owner, device_id);
+        self.read_target_shared(owner, device_id)
+    }
+
+    pub fn read_target_shared(&self, owner: i64, device_id: &str) -> Option<(String, bool)> {
+        let canonical = self.resolve_persisted_shared(owner, device_id);
         if !self.canonical_ids.contains(&(owner, canonical.clone())) {
             return None;
         }
@@ -206,7 +307,11 @@ impl DeviceIdentitySnapshot {
 
     /// Reuse the resolved target and its already loaded Device document.
     pub fn is_cloud(&mut self, user_id: i64, device_id: &str) -> bool {
-        let canonical = self.resolve(user_id, device_id);
+        self.is_cloud_shared(user_id, device_id)
+    }
+
+    pub fn is_cloud_shared(&self, user_id: i64, device_id: &str) -> bool {
+        let canonical = self.resolve_shared(user_id, device_id);
         self.cloud_targets
             .get(&(user_id, canonical))
             .copied()

@@ -537,10 +537,25 @@ where
     Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let mut rows: Vec<InstalledKindRow> = mysql
-        .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
-        .await?;
-    rows.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let rows: Vec<InstalledKindRow> = match installed_ids {
+        None => {
+            mysql
+                .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
+                .await?
+        }
+        Some([]) => return Ok(0),
+        Some(ids) => {
+            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
+            let statement = format!(
+                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND \
+                 kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' \
+                 AND kinds.is_active IS true AND {filter} ORDER BY kinds.id ASC"
+            );
+            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
+            arguments.extend(id_arguments);
+            mysql.fetch_all(statement, arguments).await?
+        }
+    };
     if rows.is_empty() {
         return Ok(0);
     }

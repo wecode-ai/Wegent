@@ -484,11 +484,12 @@ async fn load_installed_plugins<Q: MysqlQuery>(
     binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows(query, user_id, "InstalledPlugin").await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows, binding).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding, None).await
 }
 
 /// `_load_installed_plugins(only_ids=...)`: the same desired-plugin payloads
 /// restricted to one id list, used by the versioned recording.
+#[allow(dead_code)]
 pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -496,8 +497,22 @@ pub(crate) async fn load_installed_plugins_for_ids<Q: MysqlQuery>(
     only_ids: &[i64],
     binding: Option<&DeviceBinding>,
 ) -> Result<Vec<Value>, BuildError> {
+    load_installed_plugins_for_ids_with_devices(query, user_id, device_id, only_ids, None, binding)
+        .await
+}
+
+/// `_load_installed_plugins(only_ids=...)` reusing a preloaded device identity
+/// snapshot so per-installation receipt persistence avoids per-plugin device scans.
+pub(crate) async fn load_installed_plugins_for_ids_with_devices<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+    only_ids: &[i64],
+    devices: Option<&DeviceIdentitySnapshot>,
+    binding: Option<&DeviceBinding>,
+) -> Result<Vec<Value>, BuildError> {
     let rows = installed_kind_rows_for_ids(query, user_id, "InstalledPlugin", only_ids).await?;
-    resolve_plugin_payloads(query, user_id, device_id, rows, binding).await
+    resolve_plugin_payloads(query, user_id, device_id, rows, binding, devices).await
 }
 
 /// `_device_release_overrides`: preserve an exhausted retry's actual release.
@@ -508,6 +523,7 @@ async fn device_release_overrides<Q: MysqlQuery>(
     installed_rows: &[InstalledKindRow],
     resolve_target: bool,
     binding: Option<&DeviceBinding>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> Result<(HashMap<i64, i64>, bool), BuildError> {
     if device_id.is_empty() || installed_rows.is_empty() {
         return Ok((HashMap::new(), false));
@@ -526,24 +542,49 @@ async fn device_release_overrides<Q: MysqlQuery>(
             return Ok((HashMap::new(), binding.is_cloud()));
         }
         let cloud = resolve_target
-            && super::builtin_cloud::indexed_cloud_target(query, user_id, device_id)
-                .await?
-                .unwrap_or(false);
+            && match devices {
+                Some(snapshot) => {
+                    let canonical = snapshot.resolve_shared(user_id, device_id);
+                    snapshot
+                        .read_target_shared(user_id, &canonical)
+                        .is_some_and(|(_, cloud)| cloud)
+                }
+                None => super::builtin_cloud::indexed_cloud_target(query, user_id, device_id)
+                    .await?
+                    .unwrap_or(false),
+            };
         return Ok((HashMap::new(), cloud));
     }
-    let identities = rows
-        .iter()
-        .map(|row| (user_id, row.device_id.clone()))
-        .chain(std::iter::once((user_id, device_id.to_owned())))
-        .collect();
-    let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
-    if let Some(binding) = binding {
-        binding.pin_snapshot(&mut snapshot);
-    }
-    let canonical_id = snapshot.resolve(user_id, device_id);
-    let target_is_cloud = snapshot.is_cloud(user_id, device_id);
+    let mut owned_snapshot;
+    let snapshot = match devices {
+        Some(snapshot) => snapshot,
+        None => {
+            let identities = rows
+                .iter()
+                .map(|row| (user_id, row.device_id.clone()))
+                .chain(std::iter::once((user_id, device_id.to_owned())))
+                .collect();
+            owned_snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
+            if let Some(binding) = binding {
+                binding.pin_snapshot(&mut owned_snapshot);
+            }
+            &owned_snapshot
+        }
+    };
+    let canonical_id = binding.map_or_else(
+        || snapshot.resolve_shared(user_id, device_id),
+        |binding| binding.canonical_id().to_owned(),
+    );
+    let target_is_cloud = binding.map_or_else(
+        || {
+            snapshot
+                .read_target_shared(user_id, &canonical_id)
+                .is_some_and(|(_, cloud)| cloud)
+        },
+        |binding| binding.is_cloud(),
+    );
     let selected = coalesce_plugin_device_rows_resolved(rows, |owner, id| {
-        snapshot.resolve_persisted(owner, id)
+        snapshot.resolve_persisted_shared(owner, id)
     });
     let rows_by_installed: HashMap<i64, PluginDeviceInstallationRow> = selected
         .into_iter()
@@ -570,6 +611,7 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
     device_id: &str,
     rows: Vec<InstalledKindRow>,
     binding: Option<&DeviceBinding>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> Result<Vec<Value>, BuildError> {
     let marked: std::collections::BTreeMap<_, _> = rows
         .iter()
@@ -582,6 +624,7 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
         &rows,
         !marked.is_empty(),
         binding,
+        devices,
     )
     .await?;
     let hidden = super::builtin_cloud::hidden_installations(query, target_is_cloud, marked).await?;

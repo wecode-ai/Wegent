@@ -147,6 +147,7 @@ async fn target_lifecycle_contract(
         "app-record-8999",
         None,
         Some(&ids),
+        None,
     )
     .await
     .unwrap();
@@ -174,6 +175,7 @@ async fn target_lifecycle_contract(
         "cloud-fixture",
         None,
         Some(&[builtin_id]),
+        None,
     )
     .await
     .unwrap();
