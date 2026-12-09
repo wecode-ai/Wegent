@@ -235,6 +235,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
     "verify_archive_checksum",
     "resolve_install_owner_pid",
     "write_install_lock_metadata",
+    "read_install_lock_pid",
+    "release_owned_lock_dir",
     "try_reclaim_stale_install_lock",
     "acquire_install_lock",
     "release_install_lock",
@@ -804,13 +806,16 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         print_warning() { :; }
         print_error() { printf '%s\\n' "$*" >&2; }
         ${installFunctions}
-        tar() {
-          local label="B"
-          if [[ "$2" == "$TEST_ARCHIVE_A" ]]; then
-            label="A"
+        release_install_lock() {
+          if [[ -n "\${INSTALL_LOCK_OWNER:-}" ]]; then
+            printf '%s_exit\\n' "$TEST_LABEL" >> "$EVENTS_LOG"
           fi
-          printf '%s_enter\\n' "$label" >> "$EVENTS_LOG"
-          if [[ "$label" == "A" ]]; then
+          release_owned_lock_dir "$INSTALL_DIR/.install.lock" "\${INSTALL_LOCK_OWNER:-}"
+          INSTALL_LOCK_OWNER=""
+        }
+        tar() {
+          printf '%s_enter\\n' "$TEST_LABEL" >> "$EVENTS_LOG"
+          if [[ "$TEST_LABEL" == "A" ]]; then
             : > "$SYNC_DIR/a_holding"
             while [[ ! -f "$SYNC_DIR/release_a" ]]; do
               sleep 0.05
@@ -819,8 +824,8 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
           command tar "$@"
         }
         (
+          TEST_LABEL="A"
           install_runtime_archive "$TEST_ARCHIVE_A"
-          printf 'A_exit\\n' >> "$EVENTS_LOG"
         ) &
         pid_a=$!
         while [[ ! -f "$SYNC_DIR/a_holding" ]]; do
@@ -834,13 +839,13 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
           exit 1
         fi
         (
+          TEST_LABEL="B"
           install_runtime_archive "$TEST_ARCHIVE_B"
-          printf 'B_exit\\n' >> "$EVENTS_LOG"
         ) &
         pid_b=$!
         # A third installer with a 1s timeout must fail while A holds the live lock,
         # proving neither B nor C can falsely reclaim A's lock.
-        if (WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1 install_runtime_archive "$TEST_ARCHIVE_B") 2>"$SYNC_DIR/c.err"; then
+        if (TEST_LABEL="C" WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1 install_runtime_archive "$TEST_ARCHIVE_B") 2>"$SYNC_DIR/c.err"; then
           echo "Third installer bypassed live lock" >&2
           : > "$SYNC_DIR/release_a"
           wait "$pid_a" "$pid_b" || true
@@ -903,6 +908,13 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         print_warning() { :; }
         print_error() { printf '%s\\n' "$*" >&2; }
         ${installFunctions}
+        release_install_lock() {
+          if [[ -n "\${INSTALL_LOCK_OWNER:-}" ]]; then
+            printf 'exit\\n' >> "$EVENTS_LOG"
+          fi
+          release_owned_lock_dir "$INSTALL_DIR/.install.lock" "\${INSTALL_LOCK_OWNER:-}"
+          INSTALL_LOCK_OWNER=""
+        }
         true &
         dead_pid=$!
         wait "$dead_pid"
@@ -921,12 +933,10 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
         }
         (
           install_runtime_archive "$TEST_ARCHIVE_A"
-          printf 'exit\\n' >> "$EVENTS_LOG"
         ) &
         pid_1=$!
         (
           install_runtime_archive "$TEST_ARCHIVE_B"
-          printf 'exit\\n' >> "$EVENTS_LOG"
         ) &
         pid_2=$!
         while [[ ! -f "$SYNC_DIR/winner_holding" ]]; do
@@ -1073,6 +1083,233 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       readFileSync(join(arm64UpgradeDir, ".install-mode"), "utf8").trim(),
       "runtime-archive",
     );
+
+    // Bounded exit when stale-lock reclaim fails due to a live reclaimer (no infinite loop / busy-spin).
+    const liveReclaimDir = join(workDir, "live-reclaim-bin");
+    const liveReclaimSleepLog = join(workDir, "live-reclaim-sleeps");
+    mkdirSync(liveReclaimDir, { recursive: true });
+    const liveReclaimResult = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        sleep() {
+          printf '%s\\n' "$1" >> "$TEST_SLEEP_LOG"
+          command sleep 0.01
+        }
+        ${installFunctions}
+        true &
+        dead_pid=$!
+        wait "$dead_pid"
+        mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"
+        printf '%s\\n' "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"
+        printf '%s\\n' "$$" > "$INSTALL_DIR/.install.lock.reclaim/pid"
+        printf '%s\\n' "live-reclaimer" > "$INSTALL_DIR/.install.lock.reclaim/owner"
+        acquire_install_lock
+      `,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: liveReclaimDir,
+          TEST_SLEEP_LOG: liveReclaimSleepLog,
+        },
+      },
+    );
+    assert.notEqual(liveReclaimResult.status, 0);
+    assert.match(liveReclaimResult.stderr, /installation is already in progress/);
+    assert.equal(existsSync(join(liveReclaimDir, ".install.lock.reclaim")), true);
+    assert.equal(
+      readFileSync(join(liveReclaimSleepLog), "utf8").trim().split("\n").length,
+      4,
+      "Contended reclaim must sleep between bounded attempts (max_attempts=5 -> 4 sleeps)",
+    );
+
+    // Bounded exit when moving the stale lock aside keeps failing (no bypass of attempts/sleep).
+    const failedMoveDir = join(workDir, "failed-move-bin");
+    const failedMoveSleepLog = join(workDir, "failed-move-sleeps");
+    mkdirSync(failedMoveDir, { recursive: true });
+    const failedMoveResult = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+        set -euo pipefail
+        BINARY_NAME=wegent-executor
+        INSTALL_DIR="$TEST_INSTALL_DIR"
+        WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=1
+        print_info() { :; }
+        print_success() { :; }
+        print_warning() { :; }
+        print_error() { printf '%s\\n' "$*" >&2; }
+        sleep() {
+          printf '%s\\n' "$1" >> "$TEST_SLEEP_LOG"
+          command sleep 0.01
+        }
+        mv() {
+          if [[ "$1" == "$INSTALL_DIR/.install.lock" && "$2" == "$INSTALL_DIR/.install.lock.stale."* ]]; then
+            return 1
+          fi
+          command mv "$@"
+        }
+        ${installFunctions}
+        true &
+        dead_pid=$!
+        wait "$dead_pid"
+        mkdir -p "$INSTALL_DIR/.install.lock"
+        printf '%s\\n' "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"
+        acquire_install_lock
+      `,
+      ],
+      {
+        encoding: "utf8",
+        timeout: 10000,
+        env: {
+          ...process.env,
+          TEST_INSTALL_DIR: failedMoveDir,
+          TEST_SLEEP_LOG: failedMoveSleepLog,
+        },
+      },
+    );
+    assert.notEqual(failedMoveResult.status, 0);
+    assert.match(failedMoveResult.stderr, /installation is already in progress/);
+    assert.equal(existsSync(join(failedMoveDir, ".install.lock.reclaim")), false);
+    assert.equal(
+      readFileSync(failedMoveSleepLog, "utf8").trim().split("\n").length,
+      4,
+      "Failed stale-lock move must count attempts and sleep rather than spin infinitely",
+    );
+
+    // Interrupted lock/reclaim initialization recovery:
+    // 1) .install.lock without pid, 2) dead .install.lock + .install.lock.reclaim without pid,
+    // 3) both .install.lock (no pid) and .install.lock.reclaim (corrupt pid) simultaneously.
+    for (const [label, setupCmd] of [
+      ["lock-missing-pid", 'mkdir -p "$INSTALL_DIR/.install.lock"'],
+      [
+        "reclaim-missing-pid",
+        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"',
+      ],
+      [
+        "both-corrupt-or-missing-pid",
+        'mkdir -p "$INSTALL_DIR/.install.lock" "$INSTALL_DIR/.install.lock.reclaim"; printf "corrupt\\n" > "$INSTALL_DIR/.install.lock.reclaim/pid"',
+      ],
+    ]) {
+      const initDir = join(workDir, `init-${label}`);
+      mkdirSync(initDir, { recursive: true });
+      const initResult = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=2
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { :; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          sleep() { command sleep 0.01; }
+          ${installFunctions}
+          ${setupCmd}
+          acquire_install_lock
+          recorded_pid="$(tr -d '[:space:]' < "$INSTALL_DIR/.install.lock/pid")"
+          [[ "$recorded_pid" == "$INSTALL_OWNER_PID" ]]
+          release_install_lock
+        `,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          env: { ...process.env, TEST_INSTALL_DIR: initDir },
+        },
+      );
+      assert.equal(initResult.status, 0, `${label}: ${initResult.stderr}`);
+      assert.equal(existsSync(join(initDir, ".install.lock")), false, label);
+      assert.equal(existsSync(join(initDir, ".install.lock.reclaim")), false, label);
+    }
+
+    // Metadata write failures must fail fast (zero retries/sleeps) and clean up lock directories
+    // across fresh acquire, reclaim-lock initialization, and post-reclaim lock initialization.
+    for (const [label, setupCmd, failTarget, expectedErr] of [
+      [
+        "fresh-lock-metadata",
+        ":",
+        "$INSTALL_DIR/.install.lock/pid",
+        /Failed to record installation lock owner/,
+      ],
+      [
+        "reclaim-lock-metadata",
+        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"',
+        "$INSTALL_DIR/.install.lock.reclaim/pid",
+        /Failed to record installation reclaim lock owner/,
+      ],
+      [
+        "reclaimed-lock-metadata",
+        'true & dead_pid=$!; wait "$dead_pid"; mkdir -p "$INSTALL_DIR/.install.lock"; printf "%s\\n" "$dead_pid" > "$INSTALL_DIR/.install.lock/pid"',
+        "$INSTALL_DIR/.install.lock/pid",
+        /Failed to record installation lock owner/,
+      ],
+    ]) {
+      const metaDir = join(workDir, `meta-${label}`);
+      const metaSleepLog = join(workDir, `meta-${label}-sleeps`);
+      mkdirSync(metaDir, { recursive: true });
+      const metaResult = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS=2
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { :; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          sleep() {
+            printf '%s\\n' "$1" >> "$TEST_SLEEP_LOG"
+            command sleep 0.01
+          }
+          mv() {
+            if [[ "$1" == "-f" && "$3" == "${failTarget}" ]]; then
+              return 1
+            fi
+            command mv "$@"
+          }
+          ${installFunctions}
+          ${setupCmd}
+          acquire_install_lock
+        `,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          env: {
+            ...process.env,
+            TEST_INSTALL_DIR: metaDir,
+            TEST_SLEEP_LOG: metaSleepLog,
+          },
+        },
+      );
+      assert.notEqual(metaResult.status, 0, label);
+      assert.match(metaResult.stderr, expectedErr, label);
+      assert.equal(existsSync(metaSleepLog), false, `${label}: metadata write failure must not retry`);
+      assert.equal(existsSync(join(metaDir, ".install.lock.reclaim")), false, label);
+      if (label !== "reclaim-lock-metadata") {
+        assert.equal(existsSync(join(metaDir, ".install.lock")), false, label);
+      }
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

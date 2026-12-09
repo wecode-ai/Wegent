@@ -20,6 +20,8 @@ const INSTALLER_FUNCTIONS = [
   'verify_archive_checksum',
   'resolve_install_owner_pid',
   'write_install_lock_metadata',
+  'read_install_lock_pid',
+  'release_owned_lock_dir',
   'try_reclaim_stale_install_lock',
   'acquire_install_lock',
   'release_install_lock',

@@ -1333,8 +1333,7 @@ async function verifyGoalRestartRecoveryLifecycle({
       await withTimeout(
         control.awaitScenarioRequestCount(
           recoveringScenario,
-          requestCountsBeforeRestart[recoveringTaskId] + 1,
-          WORKBENCH_READY_TIMEOUT_MS
+          requestCountsBeforeRestart[recoveringTaskId] + 1
         ),
         WORKBENCH_READY_TIMEOUT_MS,
         'The real executor did not start the queued Goal recovery after capacity became available'

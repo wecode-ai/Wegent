@@ -738,49 +738,120 @@ write_install_lock_metadata() {
     local pid_tmp="${lock_dir}/.pid.${owner_token}"
     local owner_tmp="${lock_dir}/.owner.${owner_token}"
 
-    printf '%s\n' "$owner_pid" > "$pid_tmp" \
-        && mv -f "$pid_tmp" "${lock_dir}/pid" \
-        && printf '%s\n' "$owner_token" > "$owner_tmp" \
-        && mv -f "$owner_tmp" "${lock_dir}/owner"
+    if printf '%s\n' "$owner_pid" > "$pid_tmp" 2>/dev/null \
+        && mv -f "$pid_tmp" "${lock_dir}/pid" 2>/dev/null \
+        && printf '%s\n' "$owner_token" > "$owner_tmp" 2>/dev/null \
+        && mv -f "$owner_tmp" "${lock_dir}/owner" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$pid_tmp" "$owner_tmp" 2>/dev/null || true
+    return 1
 }
 
+read_install_lock_pid() {
+    local lock_dir="$1"
+    local pid_value=""
+
+    if [[ -f "${lock_dir}/pid" ]]; then
+        pid_value="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+        if [[ "$pid_value" =~ ^[0-9]+$ ]]; then
+            printf '%s' "$pid_value"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+release_owned_lock_dir() {
+    local lock_dir="$1"
+    local expected_owner="$2"
+    local lock_owner=""
+
+    if [[ -n "$expected_owner" && -d "$lock_dir" && -f "${lock_dir}/owner" ]]; then
+        lock_owner="$(tr -d '[:space:]' < "${lock_dir}/owner" 2>/dev/null || true)"
+        if [[ "$lock_owner" == "$expected_owner" ]]; then
+            rm -rf "$lock_dir"
+        fi
+    fi
+}
+
+# Reclaim a stale lock under a separate reclaim mutex.
+# Returns:
+#   0 - stale lock reclaimed and $lock_dir acquired (INSTALL_LOCK_OWNER set)
+#   1 - contention or reclaim did not complete (caller must count attempt and sleep)
+#   2 - fatal metadata write error (caller must fail immediately)
 try_reclaim_stale_install_lock() {
     local lock_dir="$1"
     local reclaim_dir="$2"
     local owner_pid="$3"
     local owner_token="$4"
     local allow_missing_pid="$5"
+    local missing_pid_grace="$6"
     local rechecked_pid="" stale_dir="" reclaim_pid=""
 
     if ! mkdir "$reclaim_dir" 2>/dev/null; then
-        if [[ -f "${reclaim_dir}/pid" ]]; then
-            reclaim_pid="$(tr -d '[:space:]' < "${reclaim_dir}/pid" 2>/dev/null || true)"
-            if [[ "$reclaim_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$reclaim_pid" 2>/dev/null; then
-                stale_dir="${INSTALL_DIR}/.install.lock.reclaim.stale.${owner_token}"
-                if mv "$reclaim_dir" "$stale_dir" 2>/dev/null; then
-                    rm -rf "$stale_dir"
+        local should_clear_reclaim=false
+        if reclaim_pid="$(read_install_lock_pid "$reclaim_dir")"; then
+            INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+            if ! kill -0 "$reclaim_pid" 2>/dev/null; then
+                should_clear_reclaim=true
+            fi
+        elif [[ -d "$reclaim_dir" ]]; then
+            INSTALL_RECLAIM_MISSING_PID_CHECKS=$((INSTALL_RECLAIM_MISSING_PID_CHECKS + 1))
+            if (( INSTALL_RECLAIM_MISSING_PID_CHECKS >= missing_pid_grace )); then
+                sleep 0.05 2>/dev/null || true
+                if reclaim_pid="$(read_install_lock_pid "$reclaim_dir")"; then
+                    INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+                    if ! kill -0 "$reclaim_pid" 2>/dev/null; then
+                        should_clear_reclaim=true
+                    fi
+                elif [[ -d "$reclaim_dir" ]]; then
+                    should_clear_reclaim=true
                 fi
             fi
         fi
-        return 1
-    fi
 
-    printf '%s\n' "$owner_pid" > "${reclaim_dir}/.pid.${owner_token}" 2>/dev/null \
-        && mv -f "${reclaim_dir}/.pid.${owner_token}" "${reclaim_dir}/pid" 2>/dev/null || true
+        if [[ "$should_clear_reclaim" != true ]]; then
+            return 1
+        fi
 
-    local should_reclaim=false
-    if [[ -d "$lock_dir" ]]; then
-        if [[ -f "${lock_dir}/pid" ]]; then
-            rechecked_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
-            if [[ "$rechecked_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$rechecked_pid" 2>/dev/null; then
-                should_reclaim=true
-            fi
-        elif [[ "$allow_missing_pid" == true ]]; then
-            should_reclaim=true
+        stale_dir="${INSTALL_DIR}/.install.lock.reclaim.stale.${owner_token}"
+        if ! mv "$reclaim_dir" "$stale_dir" 2>/dev/null; then
+            return 1
+        fi
+        rm -rf "$stale_dir"
+        INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+        if ! mkdir "$reclaim_dir" 2>/dev/null; then
+            return 1
         fi
     fi
 
-    local acquired=1
+    INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+    if ! write_install_lock_metadata "$reclaim_dir" "$owner_pid" "$owner_token"; then
+        rm -rf "$reclaim_dir"
+        print_error "Failed to record installation reclaim lock owner in ${reclaim_dir}"
+        return 2
+    fi
+
+    local should_reclaim=false
+    if [[ -d "$lock_dir" ]]; then
+        if rechecked_pid="$(read_install_lock_pid "$lock_dir")"; then
+            if ! kill -0 "$rechecked_pid" 2>/dev/null; then
+                should_reclaim=true
+            fi
+        elif [[ "$allow_missing_pid" == true ]]; then
+            sleep 0.05 2>/dev/null || true
+            if rechecked_pid="$(read_install_lock_pid "$lock_dir")"; then
+                if ! kill -0 "$rechecked_pid" 2>/dev/null; then
+                    should_reclaim=true
+                fi
+            elif [[ -d "$lock_dir" ]]; then
+                should_reclaim=true
+            fi
+        fi
+    fi
+
+    local result=1
     if [[ "$should_reclaim" == true ]]; then
         stale_dir="${INSTALL_DIR}/.install.lock.stale.${owner_token}"
         if mv "$lock_dir" "$stale_dir" 2>/dev/null; then
@@ -788,31 +859,38 @@ try_reclaim_stale_install_lock() {
             if mkdir "$lock_dir" 2>/dev/null; then
                 if write_install_lock_metadata "$lock_dir" "$owner_pid" "$owner_token"; then
                     INSTALL_LOCK_OWNER="$owner_token"
-                    acquired=0
+                    result=0
                 else
                     rm -rf "$lock_dir"
+                    print_error "Failed to record installation lock owner in ${lock_dir}"
+                    result=2
                 fi
             fi
         fi
     fi
 
-    rm -rf "$reclaim_dir"
-    return "$acquired"
+    release_owned_lock_dir "$reclaim_dir" "$owner_token"
+    return "$result"
 }
 
 acquire_install_lock() {
     local lock_dir="${INSTALL_DIR}/.install.lock"
     local reclaim_dir="${INSTALL_DIR}/.install.lock.reclaim"
     local timeout_seconds="${WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS:-30}"
-    local attempts=0 max_attempts=0 missing_pid_checks=0 lock_pid="" owner_pid="" owner_token=""
+    local missing_pid_grace="${WEGENT_INSTALL_LOCK_MISSING_PID_GRACE_POLLS:-3}"
+    local attempts=0 max_attempts=0 missing_pid_checks=0 lock_pid="" owner_pid="" owner_token="" reclaim_status=0
 
     resolve_install_owner_pid
     owner_pid="$INSTALL_OWNER_PID"
     owner_token="${owner_pid}.${RANDOM}.${RANDOM}"
     INSTALL_LOCK_OWNER=""
+    INSTALL_RECLAIM_MISSING_PID_CHECKS=0
 
     if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
         timeout_seconds=30
+    fi
+    if [[ ! "$missing_pid_grace" =~ ^[0-9]+$ ]] || (( missing_pid_grace < 1 )); then
+        missing_pid_grace=3
     fi
     max_attempts=$((timeout_seconds * 5))
     if (( max_attempts < 1 )); then
@@ -830,22 +908,31 @@ acquire_install_lock() {
             return 1
         fi
 
-        if [[ -f "${lock_dir}/pid" ]]; then
+        if lock_pid="$(read_install_lock_pid "$lock_dir")"; then
             missing_pid_checks=0
-            lock_pid="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
-            if [[ "$lock_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$lock_pid" 2>/dev/null; then
-                if try_reclaim_stale_install_lock "$lock_dir" "$reclaim_dir" "$owner_pid" "$owner_token" false; then
+            if kill -0 "$lock_pid" 2>/dev/null; then
+                INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+            else
+                reclaim_status=0
+                try_reclaim_stale_install_lock "$lock_dir" "$reclaim_dir" "$owner_pid" "$owner_token" false "$missing_pid_grace" || reclaim_status=$?
+                if [[ "$reclaim_status" -eq 0 ]]; then
                     return 0
                 fi
-                continue
+                if [[ "$reclaim_status" -eq 2 ]]; then
+                    return 1
+                fi
             fi
         elif [[ -d "$lock_dir" ]]; then
             missing_pid_checks=$((missing_pid_checks + 1))
-            if (( missing_pid_checks >= 10 )); then
-                if try_reclaim_stale_install_lock "$lock_dir" "$reclaim_dir" "$owner_pid" "$owner_token" true; then
+            if (( missing_pid_checks >= missing_pid_grace )); then
+                reclaim_status=0
+                try_reclaim_stale_install_lock "$lock_dir" "$reclaim_dir" "$owner_pid" "$owner_token" true "$missing_pid_grace" || reclaim_status=$?
+                if [[ "$reclaim_status" -eq 0 ]]; then
                     return 0
                 fi
-                missing_pid_checks=0
+                if [[ "$reclaim_status" -eq 2 ]]; then
+                    return 1
+                fi
             fi
         fi
 
@@ -860,14 +947,8 @@ acquire_install_lock() {
 
 release_install_lock() {
     local lock_dir="${INSTALL_DIR}/.install.lock"
-    local lock_owner=""
 
-    if [[ -n "${INSTALL_LOCK_OWNER:-}" && -d "$lock_dir" && -f "${lock_dir}/owner" ]]; then
-        lock_owner="$(tr -d '[:space:]' < "${lock_dir}/owner" 2>/dev/null || true)"
-        if [[ "$lock_owner" == "$INSTALL_LOCK_OWNER" ]]; then
-            rm -rf "$lock_dir"
-        fi
-    fi
+    release_owned_lock_dir "$lock_dir" "${INSTALL_LOCK_OWNER:-}"
     INSTALL_LOCK_OWNER=""
 }
 
