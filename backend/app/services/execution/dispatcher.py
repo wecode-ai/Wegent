@@ -485,13 +485,13 @@ class ExecutionDispatcher:
 
         def bind() -> None:
             with SessionLocal() as db:
+                if lock_online_device_for_binding(db, user_id, device_id) != device_id:
+                    raise RuntimeError("Selected device is offline")
                 task = task_store.get_by_id_for_update(
                     db, task_id=task_id, owner_user_id=user_id
                 )
                 if task is None or task.is_active not in TaskResource.is_active_query():
                     raise RuntimeError("Task is no longer dispatchable")
-                if lock_online_device_for_binding(db, user_id, device_id) != device_id:
-                    raise RuntimeError("Selected device is offline")
                 subtask = subtask_store.get_basic_by_id_for_update(
                     db, subtask_id=subtask_id, owner_user_id=user_id
                 )

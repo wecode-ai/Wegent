@@ -127,8 +127,10 @@ def test_deletion_scope_paginates_a_single_confirmation(
     )
     assert gone.status_code == 410
 
-    _task(test_db, project)
+    for _ in range(2):
+        _task(test_db, project)
     test_db.commit()
+    assert client.get(url, params={"deletion_scope": "count"}).json() == {"count": 9}
     oversized = client.get(url, params={"deletion_scope": "ids"}).json()
     assert oversized["count"] == 8
     assert oversized["has_more_tasks"] is True
@@ -153,7 +155,7 @@ def test_deletion_scope_paginates_a_single_confirmation(
     test_db.commit()
 
     next_scope = client.get(url, params={"deletion_scope": "ids"}).json()
-    assert next_scope["count"] == 1
+    assert next_scope["count"] == 2
     assert "has_more_tasks" not in next_scope
     assert set(next_scope["task_ids"]).isdisjoint(seen)
 

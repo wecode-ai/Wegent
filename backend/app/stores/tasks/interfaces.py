@@ -514,7 +514,13 @@ class TaskStore(Protocol):
     ) -> bool: ...
 
     def count_project_tasks_for_deletion(
-        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
     ) -> int: ...
 
     def count_active_tasks_by_project(

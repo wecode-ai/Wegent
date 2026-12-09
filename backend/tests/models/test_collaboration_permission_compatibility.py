@@ -23,7 +23,9 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["d91c4a7e2b50"]
+    # Allow the independent subtask lookup index without changing the permission schema.
+    assert scripts.get_heads() == ["e8f4b971d620"]
+    assert scripts.get_revision("e8f4b971d620").down_revision == "d91c4a7e2b50"
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):

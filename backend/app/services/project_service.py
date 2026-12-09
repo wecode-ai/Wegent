@@ -44,12 +44,12 @@ from app.schemas.project import (
     ProjectWorktreeTaskRef,
 )
 from app.schemas.task import TaskCreate
+from app.services import project_deletion_snapshot
 from app.services.adapters.task_kinds import task_kinds_service
 from app.services.device.command_service import (
     execute_configured_device_command,
 )
 from app.services.device_service import device_service
-from app.services.project_deletion_snapshot import project_deletion_snapshot_page
 from app.services.project_task_queries import (
     _get_project_tasks,
     _task_status,
@@ -1560,10 +1560,14 @@ def project_task_deletion_scope(
     if count_only:
         return ProjectTaskDeletionCount(
             count=task_store.count_project_tasks_for_deletion(
-                db, project_id=project.id, user_id=user_id, client_origin=client_origin
+                db,
+                project_id=project.id,
+                user_id=user_id,
+                client_origin=client_origin,
+                limit=project_deletion_snapshot.MAX_SNAPSHOT_TASKS + 1,
             )
         )
-    return project_deletion_snapshot_page(
+    return project_deletion_snapshot.project_deletion_snapshot_page(
         db,
         project_id=project.id,
         user_id=user_id,

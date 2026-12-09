@@ -169,21 +169,6 @@ async fn set_subtask_executor(
     let now = chrono::Local::now().naive_local();
     mysql
         .with_transaction(async |transaction| {
-            let task: Option<brz_mysql::MysqlRow> = transaction
-                .fetch_optional(
-                    format!(
-                        "SELECT id FROM {} WHERE id=? AND kind='Task' AND is_active IN (1, 2) FOR UPDATE",
-                        tables.tasks
-                    ),
-                    (request.task_id,),
-                )
-                .await?;
-            if task.is_none() {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    "Task is no longer dispatchable",
-                )));
-            }
             let registration = crate::device_records::lock_online_device_for_binding(
                 transaction,
                 redis,
@@ -197,6 +182,22 @@ async fn set_subtask_executor(
                 return Ok(Err(FastApiError::detail(
                     StatusCode::BAD_REQUEST,
                     "Selected device is offline",
+                )));
+            }
+            // A paused device registration must not lock out cancelling the turn.
+            let task: Option<brz_mysql::MysqlRow> = transaction
+                .fetch_optional(
+                    format!(
+                        "SELECT id FROM {} WHERE id=? AND kind='Task' AND is_active IN (1, 2) FOR UPDATE",
+                        tables.tasks
+                    ),
+                    (request.task_id,),
+                )
+                .await?;
+            if task.is_none() {
+                return Ok(Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "Task is no longer dispatchable",
                 )));
             }
             // The turn has just been committed. Read it on the binding writer

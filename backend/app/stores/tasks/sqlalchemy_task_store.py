@@ -13,6 +13,7 @@ from typing import Any, Callable, Generator, Iterator, Literal, Optional, Sequen
 from sqlalchemy import and_, exists, func, or_, select, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.sql.selectable import Subquery
 
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
@@ -1292,15 +1293,12 @@ class SqlAlchemyTaskStore:
         limit: int,
     ) -> Generator[int, None, None]:
         """Read only IDs, using the same disjoint sources as project task listing."""
-        queries = [
-            query.with_entities(model.id)
-            for model, query in self._project_task_deletion_queries(
-                db, project_id=project_id, user_id=user_id, client_origin=client_origin
-            )
-        ]
-        # One statement captures both sources at the same point under READ COMMITTED.
-        bounded = (
-            union_all(*(query.statement for query in queries)).limit(limit).subquery()
+        bounded = self._bounded_project_task_deletion_ids(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            client_origin=client_origin,
+            limit=limit,
         )
         statement = select(bounded.c.id).prefix_with(
             "/*+ MAX_EXECUTION_TIME(10000) */", dialect="mysql"
@@ -1335,14 +1333,45 @@ class SqlAlchemyTaskStore:
         )
 
     def count_project_tasks_for_deletion(
-        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
     ) -> int:
-        return sum(
-            query.with_entities(func.count(model.id)).scalar() or 0
+        bounded = self._bounded_project_task_deletion_ids(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            client_origin=client_origin,
+            limit=limit,
+        )
+        statement = (
+            select(func.count())
+            .select_from(bounded)
+            .prefix_with("/*+ MAX_EXECUTION_TIME(10000) */", dialect="mysql")
+        )
+        return db.execute(statement).scalar_one()
+
+    def _bounded_project_task_deletion_ids(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> Subquery:
+        queries = [
+            query.with_entities(model.id).statement
             for model, query in self._project_task_deletion_queries(
                 db, project_id=project_id, user_id=user_id, client_origin=client_origin
             )
-        )
+        ]
+        # Both task sources are read at the same point under READ COMMITTED.
+        return union_all(*queries).limit(limit).subquery()
 
     def _project_task_deletion_queries(
         self, db: Session, *, project_id: int, user_id: int, client_origin: str | None

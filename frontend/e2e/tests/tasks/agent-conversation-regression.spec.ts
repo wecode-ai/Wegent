@@ -233,6 +233,70 @@ test.describe('Agent conversation regression', () => {
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
   })
 
+  test('inherits an active folder and clears the binding when the source folder is inactive', async ({
+    request,
+  }) => {
+    const title = `${TEST_PREFIX}-fork-folder`
+    const project = await seedMentionProject(request, title)
+    const sourceId = await seedMentionTask(request, {
+      title,
+      prompt: 'Start the source conversation',
+      projectId: project.id,
+    })
+    await waitForBackendTerminal(request, sourceId)
+
+    const fork = async (): Promise<number> => {
+      const response = await request.post(`${API_BASE_URL}/api/tasks/${sourceId}/fork`, {
+        headers: authHeaders(),
+        data: { target: { type: 'managed' } },
+      })
+      expect(response.ok(), await response.text()).toBe(true)
+      const { task_id: taskId } = (await response.json()) as { task_id: number }
+      createdTaskIds.add(taskId)
+      return taskId
+    }
+    const activeFork = await fork()
+    // Keep the source link to exercise an existing task whose folder became unavailable.
+    await runIsolatedDatabasePython(
+      '-c',
+      { project_id: project.id },
+      30_000,
+      `import json, os
+from app.db.session import SessionLocal
+from app.models.project import Project
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    project = db.get(Project, payload["project_id"])
+    assert project is not None and project.is_active
+    project.is_active = False
+    db.commit()`
+    )
+    createdProjectIds.delete(project.id)
+    const inactiveFork = await fork()
+
+    const bindings = await runIsolatedDatabasePython(
+      '-c',
+      { task_ids: [sourceId, activeFork, inactiveFork] },
+      30_000,
+      `import json, os
+from app.db.session import SessionLocal
+from app.models.task import TaskResource
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    tasks = [db.get(TaskResource, task_id) for task_id in payload["task_ids"]]
+    assert all(task is not None for task in tasks)
+    print(json.dumps([
+        {"project_id": task.project_id, "label": (task.json.get("metadata", {}).get("labels") or {}).get("projectId")}
+        for task in tasks
+    ]))`
+    )
+    expect(JSON.parse(bindings)).toEqual([
+      { project_id: project.id, label: String(project.id) },
+      { project_id: project.id, label: String(project.id) },
+      { project_id: 0, label: null },
+    ])
+  })
+
   test('preserves fork history and its scroll anchor across pagination and reconnect', async ({
     page,
     request,
