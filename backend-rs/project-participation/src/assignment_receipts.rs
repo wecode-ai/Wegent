@@ -160,7 +160,7 @@ async fn acknowledge_assignment(
         cloud_project_id: String,
         title: Option<String>,
     }
-    let (written, notification) = mysql
+    let (conflict, notification) = mysql
         .with_transaction(async |tx| {
             // Assignment changes take the same Issue lock; no activity range is read or locked.
             let locked: Option<LockedRow> = tx
@@ -170,7 +170,7 @@ async fn acknowledge_assignment(
                 )
                 .await?;
             let Some(locked) = locked.filter(|row| row.id == item_id) else {
-                return Ok((false, None));
+                return Ok((Some("issue_changed"), None));
             };
             let assignment: Option<ReceiptRow> = tx
                 .fetch_optional(
@@ -183,13 +183,13 @@ async fn acknowledge_assignment(
                 )
                 .await?;
             if require_active_recipient(assignment.as_ref(), user.id).is_err() {
-                return Ok((false, None));
+                return Ok((Some("assignment_or_recipient_changed"), None));
             }
             if let Some(update) = payload.dispatch.as_ref() {
                 let previous = assignment.as_ref().and_then(ReceiptRow::metadata).and_then(|row| row.dispatch_receipt.as_ref());
-                if !accept_update(previous, &payload) { return Ok((false, None)); }
+                if !accept_update(previous, &payload) { return Ok((Some("observation_rejected"), None)); }
                 let public_result = if update.state == DispatchState::Completed {
-                    let Some(result) = public_result_on(tx, item_id, assignment_id, user.id, &payload).await? else { return Ok((false, None)) };
+                    let Some(result) = public_result_on(tx, item_id, assignment_id, user.id, &payload).await? else { return Ok((Some("public_result_unavailable"), None)) };
                     Some(result)
                 } else { None };
                 let confirmed = if let Some(result) = &public_result {
@@ -223,10 +223,10 @@ async fn acknowledge_assignment(
                             locked.title.as_deref().unwrap_or(item_id), update.failure_code.as_deref()
                         ).await?)
                     };
-                    return Ok((true, notification));
+                    return Ok((None, notification));
                 }
                 if update.state == DispatchState::BlockedPolicy {
-                    return Ok((true, None));
+                    return Ok((None, None));
                 }
             }
             tx.execute(
@@ -234,11 +234,12 @@ async fn acknowledge_assignment(
              WHERE id = ? AND loop_item_id = ? AND resource_type = 'comment'",
             (format!("$.{field}"), timestamp.as_str(), assignment_id, item_id),
         ).await?;
-            Ok((true, None))
+            Ok((None, None))
         })
         .await
         .map_err(internal)?;
-    if !written {
+    if let Some(reason) = conflict {
+        tracing::info!(reason, "Stand-in assignment receipt transaction rejected");
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
             "Assignment, observation or public result is no longer valid",
