@@ -120,6 +120,7 @@ def test_deletion_scope_paginates_a_single_confirmation(
 
     replacement = client.get(url, params={"deletion_scope": "ids"}).json()
     assert replacement["count"] == 8
+    assert "has_more_tasks" not in replacement
     assert len(cache) == 1
     gone = client.get(
         url, params={"deletion_scope": "ids", "cursor": first["next_cursor"]}
@@ -128,12 +129,33 @@ def test_deletion_scope_paginates_a_single_confirmation(
 
     _task(test_db, project)
     test_db.commit()
-    oversized = client.get(url, params={"deletion_scope": "ids"})
-    assert oversized.status_code == 413
-    kept = client.get(
+    oversized = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert oversized["count"] == 8
+    assert oversized["has_more_tasks"] is True
+    superseded = client.get(
         url, params={"deletion_scope": "ids", "cursor": replacement["next_cursor"]}
     )
-    assert kept.status_code == 200
+    assert superseded.status_code == 410
+
+    seen = oversized["task_ids"]
+    cursor = oversized["next_cursor"]
+    while cursor:
+        page = client.get(
+            url, params={"deletion_scope": "ids", "cursor": cursor}
+        ).json()
+        seen.extend(page["task_ids"])
+        cursor = page["next_cursor"]
+    assert len(seen) == 8
+    assert len(set(seen)) == 8
+    test_db.query(TaskResource).filter(
+        TaskResource.id.in_([int(task_id) for task_id in seen])
+    ).update({TaskResource.is_active: TaskResource.STATE_DELETED})
+    test_db.commit()
+
+    next_scope = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert next_scope["count"] == 1
+    assert "has_more_tasks" not in next_scope
+    assert set(next_scope["task_ids"]).isdisjoint(seen)
 
 
 @contextmanager

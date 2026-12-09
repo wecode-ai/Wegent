@@ -76,8 +76,9 @@ def _capture_snapshot(
             captured = [str(task_id) for task_id in ids]
     finally:
         db.rollback()
-    if len(captured) > MAX_SNAPSHOT_TASKS:
-        raise HTTPException(413, "Task deletion scope exceeds 10000 tasks")
+    has_more_tasks = len(captured) > MAX_SNAPSHOT_TASKS
+    if has_more_tasks:
+        captured.pop()
 
     generation = uuid4().hex
     count = len(captured)
@@ -90,7 +91,9 @@ def _capture_snapshot(
             next_cursor=f"{generation}:{following}" if following < count else None,
         )
         if offset == 0:
-            first = page.model_copy(update={"count": count})
+            first = page.model_copy(
+                update={"count": count, "has_more_tasks": has_more_tasks}
+            )
         else:
             pages[f"{generation}:{offset}"] = page.model_dump()
     return first, pages

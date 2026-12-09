@@ -72,6 +72,7 @@ class ProjectTaskDeletionScope(BaseModel):
     task_ids: list[str]
     count: int | None = None
     next_cursor: str | None = None
+    has_more_tasks: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ProjectTaskDeletionCount(BaseModel):

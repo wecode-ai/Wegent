@@ -494,6 +494,46 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test.each([10_000, 10_001])(
+    'keeps the folder after a limited cleanup with a preview of %i tasks',
+    async count => {
+      jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count })
+      jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+        task_ids: ['10'],
+        count: 10_000,
+        next_cursor: null,
+        has_more_tasks: true,
+      })
+      const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockResolvedValue({
+        deleted_task_ids: ['10'],
+        failed_task_ids: [],
+      })
+      try {
+        render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+        fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+        const confirm = screen.getByTestId('project-delete-confirm')
+        await waitFor(() => expect(confirm).toBeEnabled())
+        if (count === 10_000) {
+          fireEvent.click(confirm)
+          await waitFor(() =>
+            expect(screen.getByRole('status')).toHaveTextContent('delete.scopeLimited')
+          )
+          expect(bulkDelete).not.toHaveBeenCalled()
+        }
+        expect(confirm).toHaveTextContent('delete.confirmLimited')
+        fireEvent.click(confirm)
+
+        await screen.findByText('delete.limitedComplete')
+        expect(bulkDelete).toHaveBeenCalledTimes(1)
+        expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ['10'])
+        expect(deleteProjectMock).not.toHaveBeenCalled()
+        expect(screen.queryByTestId('project-delete-confirm')).not.toBeInTheDocument()
+      } finally {
+        jest.restoreAllMocks()
+      }
+    }
+  )
+
   test('spaces deletion requests across pages and finishes immediately after the last batch', async () => {
     jest.useFakeTimers()
     const taskIds = Array.from({ length: 51 }, (_, index) => String(index + 1))

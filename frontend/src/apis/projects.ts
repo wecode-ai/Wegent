@@ -106,7 +106,12 @@ export const projectApis = {
   getTaskDeletionScope: async (
     projectId: number,
     cursor?: string
-  ): Promise<{ task_ids: string[]; count: number | null; next_cursor: string | null }> => {
+  ): Promise<{
+    task_ids: string[]
+    count: number | null
+    next_cursor: string | null
+    has_more_tasks?: boolean
+  }> => {
     const query = new URLSearchParams({ deletion_scope: 'ids' })
     if (cursor) query.set('cursor', cursor)
     return apiClient.get(`/projects/${projectId}/tasks?${query}`, {
