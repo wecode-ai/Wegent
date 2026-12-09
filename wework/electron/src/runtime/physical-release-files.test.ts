@@ -276,9 +276,12 @@ test('copies Windows release trees with live/dangling junctions (without trailin
   overlayLinks.delete(join(pluginModules, 'stale'))
   const { wrappedFs, inspectLinkType } = withVirtualSymlinks(unprivilegedBaseFs, overlayLinks)
 
-  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, async linkPath => {
-    if (linkPath === join(pluginModules, 'stale')) return 'junction'
-    return inspectLinkType(linkPath)
+  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, {
+    inspectLinkType: async linkPath => {
+      if (linkPath === join(pluginModules, 'stale')) return 'junction'
+      return inspectLinkType(linkPath)
+    },
+    isNetworkDrive: async () => false,
   })
   // Mirror windows-release-installation.ts: rename profile.staging -> profile after copy.
   await rename(staging, finalProfile)
@@ -327,21 +330,23 @@ test('copies Windows release trees with live/dangling junctions (without trailin
   expect(await readFile(join(source, 'package.json'), 'utf8')).toBe('{"name":"profile"}')
 })
 
-test('preserves relative, UNC, and dangling file symlinks without converting them into junctions', async () => {
+test('preserves relative, UNC, mapped-network-drive, and dangling file symlinks without converting them into junctions', async () => {
   const { root } = await fixture()
   const source = join(root, 'source-profile')
   const staging = join(root, 'profile.staging')
   const finalProfile = join(root, 'profile')
-  const backingUncDir = join(root, 'mock-unc-target')
+  const backingRemoteDir = join(root, 'mock-remote-target')
   await mkdir(join(source, '.store', 'local-pkg'), { recursive: true })
   await mkdir(join(source, 'node_modules'), { recursive: true })
-  await mkdir(backingUncDir, { recursive: true })
+  await mkdir(backingRemoteDir, { recursive: true })
   await writeFile(join(source, '.store', 'local-pkg', 'index.js'), 'export const rel = 1')
 
   const relativeDirTarget = join('..', '.store', 'local-pkg')
   const danglingFileTarget = 'missing-config.json'
   const uncTarget = '\\\\fileserver\\share\\runtime'
   const namespacedUncTarget = '\\\\?\\UNC\\fileserver\\share\\offline'
+  const mappedDriveTarget = 'Z:\\shared\\runtime'
+  const namespacedMappedDriveTarget = '\\\\?\\Z:\\shared\\offline'
 
   const virtualLinks = new Map<string, VirtualLinkSpec>([
     [
@@ -353,11 +358,17 @@ test('preserves relative, UNC, and dangling file symlinks without converting the
       },
     ],
     [join(source, 'dangling-file.json'), { target: danglingFileTarget, kind: 'file' }],
-    [join(source, 'unc-live'), { target: uncTarget, kind: 'dir', backingPath: backingUncDir }],
+    [join(source, 'unc-live'), { target: uncTarget, kind: 'dir', backingPath: backingRemoteDir }],
     [join(source, 'unc-offline'), { target: namespacedUncTarget, kind: 'dir' }],
+    [
+      join(source, 'mapped-live'),
+      { target: mappedDriveTarget, kind: 'dir', backingPath: backingRemoteDir },
+    ],
+    [join(source, 'mapped-offline'), { target: namespacedMappedDriveTarget, kind: 'dir' }],
   ])
 
   const symlinkCalls: Array<{ target: string; path: string; type: string | null | undefined }> = []
+  let createdRealRelativeLink = false
   const privilegedBaseFs: typeof fsPromises = {
     ...fsPromises,
     symlink: async (target, path, type) => {
@@ -365,6 +376,7 @@ test('preserves relative, UNC, and dangling file symlinks without converting the
       if (String(target) === relativeDirTarget) {
         try {
           await fsPromises.symlink(target, path, type === 'junction' ? 'dir' : type)
+          createdRealRelativeLink = true
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
         }
@@ -375,10 +387,25 @@ test('preserves relative, UNC, and dangling file symlinks without converting the
     privilegedBaseFs,
     virtualLinks
   )
+  const driveQueries: string[] = []
+  let probeClosed = false
+  const probe = {
+    inspectLinkType,
+    isNetworkDrive: async (drive: string) => {
+      driveQueries.push(drive)
+      return drive === 'Z'
+    },
+    close: async () => {
+      probeClosed = true
+    },
+  }
 
-  await copyWindowsReleaseTree(source, staging, privilegedFs, pathModule, inspectLinkType)
+  await copyWindowsReleaseTree(source, staging, privilegedFs, pathModule, probe)
   await rename(staging, finalProfile)
 
+  expect(probeClosed).toBe(true)
+  // Drive Z must be queried once and cached even though both mapped-live and mapped-offline target Z:.
+  expect(driveQueries).toEqual(['Z'])
   expect(symlinkCalls).toContainEqual({
     target: relativeDirTarget,
     path: join(staging, 'node_modules', 'local-pkg'),
@@ -399,21 +426,43 @@ test('preserves relative, UNC, and dangling file symlinks without converting the
     path: join(staging, 'unc-offline'),
     type: 'dir',
   })
+  expect(symlinkCalls).toContainEqual({
+    target: mappedDriveTarget,
+    path: join(staging, 'mapped-live'),
+    type: 'dir',
+  })
+  expect(symlinkCalls).toContainEqual({
+    target: namespacedMappedDriveTarget,
+    path: join(staging, 'mapped-offline'),
+    type: 'dir',
+  })
   expect(symlinkCalls.some(call => call.type === 'junction')).toBe(false)
 
-  // Verify the copied relative symlink actually resolves inside finalProfile after staging rename.
+  // Verify the relative symlink resolves inside finalProfile after staging rename.
   const copiedRelDir = join(finalProfile, 'node_modules', 'local-pkg')
-  const relStat = await lstat(copiedRelDir).catch(() => null)
-  if (relStat?.isSymbolicLink()) {
+  if (process.platform !== 'win32' || createdRealRelativeLink) {
+    expect((await lstat(copiedRelDir)).isSymbolicLink()).toBe(true)
     expect(await readlink(copiedRelDir)).toBe(relativeDirTarget)
     expect(await readFile(join(copiedRelDir, 'index.js'), 'utf8')).toBe('export const rel = 1')
+  } else {
+    expect(
+      await readFile(
+        join(pathModule.resolve(dirname(copiedRelDir), relativeDirTarget), 'index.js'),
+        'utf8'
+      )
+    ).toBe('export const rel = 1')
   }
 
-  // Under unprivileged Windows, neither dangling file links nor UNC directory links may fall back to junctions.
+  // Under unprivileged Windows, dangling file, UNC, and mapped-network-drive links must never fall back to junctions.
   for (const [entryName, spec] of [
     ['dangling-file.json', { target: danglingFileTarget, kind: 'file' as const }],
-    ['unc-live', { target: uncTarget, kind: 'dir' as const, backingPath: backingUncDir }],
+    ['unc-live', { target: uncTarget, kind: 'dir' as const, backingPath: backingRemoteDir }],
     ['unc-offline', { target: namespacedUncTarget, kind: 'dir' as const }],
+    [
+      'mapped-live',
+      { target: mappedDriveTarget, kind: 'dir' as const, backingPath: backingRemoteDir },
+    ],
+    ['mapped-offline', { target: namespacedMappedDriveTarget, kind: 'dir' as const }],
   ] as const) {
     const singleSource = join(root, `single-${entryName}`)
     const singleTarget = join(root, `single-out-${entryName}`)
@@ -435,16 +484,20 @@ test('preserves relative, UNC, and dangling file symlinks without converting the
       singleLinks
     )
     await expect(
-      copyWindowsReleaseTree(singleSource, singleTarget, unprivFs, pathModule, singleInspect)
+      copyWindowsReleaseTree(singleSource, singleTarget, unprivFs, pathModule, {
+        inspectLinkType: singleInspect,
+        isNetworkDrive: async drive => drive === 'Z',
+      })
     ).rejects.toMatchObject({ code: 'EPERM' })
     expect(attemptedTypes).not.toContain('junction')
   }
 })
 
-test('prevents duplicate and exponential subtree materialization for repeated internal relative links', async () => {
+test('preserves duplicate internal relative directory aliases via hard links without recopying files, and caps nested DAG depth', async () => {
   const { root } = await fixture()
-  const source = join(root, 'dag-source')
-  const destination = join(root, 'dag-dest')
+  const source = join(root, 'alias-source')
+  const staging = join(root, 'profile.staging')
+  const finalProfile = join(root, 'profile')
   const sharedDir = join(source, '.store', 'shared')
   await mkdir(sharedDir, { recursive: true })
   await mkdir(join(source, 'node_modules'), { recursive: true })
@@ -461,6 +514,7 @@ test('prevents duplicate and exponential subtree materialization for repeated in
     ],
   ])
   let payloadCopies = 0
+  let hardlinkCount = 0
   const { wrappedFs, inspectLinkType } = withVirtualSymlinks(
     {
       ...fsPromises,
@@ -471,19 +525,80 @@ test('prevents duplicate and exponential subtree materialization for repeated in
           })
         }
       },
-      copyFile: async (src, dst) => {
+      copyFile: async (src, dst, mode) => {
         if (String(src).endsWith('payload.txt')) payloadCopies++
-        await fsPromises.copyFile(src, dst)
+        await fsPromises.copyFile(src, dst, mode)
+      },
+      link: async (existingPath, newPath) => {
+        hardlinkCount++
+        await fsPromises.link(existingPath, newPath)
       },
     },
     links
   )
 
+  await copyWindowsReleaseTree(source, staging, wrappedFs, pathModule, {
+    inspectLinkType,
+    isNetworkDrive: async () => false,
+  })
+  await rename(staging, finalProfile)
+
+  // Both aliases survive staging rename while payload.txt is copied from source only once.
+  expect(payloadCopies).toBe(1)
+  expect(hardlinkCount).toBe(2)
+  expect(await readFile(join(finalProfile, '.store', 'shared', 'payload.txt'), 'utf8')).toBe(
+    'shared data'
+  )
+  expect(await readFile(join(finalProfile, 'node_modules', 'alias-a', 'payload.txt'), 'utf8')).toBe(
+    'shared data'
+  )
+  expect(await readFile(join(finalProfile, 'node_modules', 'alias-b', 'payload.txt'), 'utf8')).toBe(
+    'shared data'
+  )
+  expect(await readFile(join(source, '.store', 'shared', 'payload.txt'), 'utf8')).toBe(
+    'shared data'
+  )
+
+  // Multi-layer acyclic DAG deeper than MAX_MATERIALIZE_DEPTH is rejected before exponential amplification.
+  const dagSource = join(root, 'deep-dag-source')
+  const dagDest = join(root, 'deep-dag-dest')
+  const dagLinks = new Map<string, VirtualLinkSpec>()
+  for (let level = 0; level <= 5; level++) {
+    await mkdir(join(dagSource, `layer-${level}`), { recursive: true })
+  }
+  await writeFile(join(dagSource, 'layer-5', 'leaf.txt'), 'leaf')
+  for (let level = 0; level < 5; level++) {
+    const nextDir = join(dagSource, `layer-${level + 1}`)
+    dagLinks.set(join(dagSource, `layer-${level}`, 'next-a'), {
+      target: join('..', `layer-${level + 1}`),
+      kind: 'dir',
+      backingPath: nextDir,
+    })
+    dagLinks.set(join(dagSource, `layer-${level}`, 'next-b'), {
+      target: join('..', `layer-${level + 1}`),
+      kind: 'dir',
+      backingPath: nextDir,
+    })
+  }
+  const { wrappedFs: dagFs, inspectLinkType: dagInspect } = withVirtualSymlinks(
+    {
+      ...fsPromises,
+      symlink: async (_target, _path, type) => {
+        if (type !== 'junction') {
+          throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
+            code: 'EPERM',
+          })
+        }
+      },
+    },
+    dagLinks
+  )
   await expect(
-    copyWindowsReleaseTree(source, destination, wrappedFs, pathModule, inspectLinkType)
+    copyWindowsReleaseTree(dagSource, dagDest, dagFs, pathModule, {
+      inspectLinkType: dagInspect,
+      isNetworkDrive: async () => false,
+    })
   ).rejects.toMatchObject({ code: 'EPERM' })
-  // Original .store/shared copy + at most one materialized copy; never duplicated for alias-b.
-  expect(payloadCopies).toBeLessThanOrEqual(2)
 })
 
 test('bounds queued entries for wide directories and waits for in-flight mkdir when opendir fails', async () => {
@@ -543,6 +658,10 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
   const mkdirStarted = new Promise<void>(resolve => {
     mkdirStartedResolve = resolve
   })
+  let opendirRejectedResolve!: () => void
+  const opendirRejected = new Promise<void>(resolve => {
+    opendirRejectedResolve = resolve
+  })
   let releaseMkdir!: () => void
   const mkdirGate = new Promise<void>(resolve => {
     releaseMkdir = resolve
@@ -552,6 +671,7 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
     ...fsPromises,
     opendir: async () => {
       await mkdirStarted
+      opendirRejectedResolve()
       throw Object.assign(new Error('simulated opendir failure'), { code: 'EACCES' })
     },
     mkdir: async (path, options) => {
@@ -568,8 +688,9 @@ test('bounds queued entries for wide directories and waits for in-flight mkdir w
       settled = true
     }
   )
-  await mkdirStarted
-  await Promise.resolve()
+  await opendirRejected
+  // Yield a full macrotask tick so a broken Promise.all would settle before mkdir finishes.
+  await new Promise(resolve => setImmediate(resolve))
   expect(settled).toBe(false)
   expect(mkdirFinished).toBe(false)
   releaseMkdir()
