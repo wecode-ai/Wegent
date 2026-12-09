@@ -1532,15 +1532,52 @@ test('blocks a current-task send that repeats the unavailable saved task model',
 })
 
 test.each([
-  { label: 'different provider across keys', runnerModelProvider: 'provider-b', expected: true },
-  { label: 'same provider across keys', runnerModelProvider: 'provider-a', expected: false },
+  {
+    label: 'different provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'same provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider supersedes stale codexProviderId for a replacement',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+    expected: true,
+  },
+  {
+    label:
+      'runnerModelProvider pointing to the unavailable provider still blocks despite codexProviderId',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider precedence also applies to the saved task selection',
+    taskOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    requestOptions: { codexProviderId: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'runnerModelProvider conflict against selectedModel without saved taskSelection',
+    taskOptions: null,
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
 ])(
-  'resolves provider identity across keys when comparing an explicit model to an unavailable saved task model ($label)',
-  async ({ runnerModelProvider, expected }) => {
+  'follows execution provider precedence when comparing an explicit model to an unavailable saved task model ($label)',
+  async ({ taskOptions, requestOptions, expected }) => {
     const savedUnavailable = {
       name: 'gpt-5.4',
       type: 'runtime' as const,
       provider: 'local' as const,
+      config: { codexProviderId: 'provider-a' },
+      runtime: { family: 'codex' as const, provider: 'provider-a' },
     }
     const { address, store, send, prepare, messaging } = messagingFixture(
       {
@@ -1551,11 +1588,13 @@ test.each([
       {
         selectionResolved: true,
         selectionReady: false,
-        taskSelection: {
-          modelName: 'gpt-5.4',
-          modelType: 'runtime',
-          options: { codexProviderId: 'provider-a' },
-        },
+        taskSelection: taskOptions
+          ? {
+              modelName: 'gpt-5.4',
+              modelType: 'runtime',
+              options: taskOptions,
+            }
+          : null,
         selectedModel: savedUnavailable,
         activeModel: savedUnavailable,
       }
@@ -1570,7 +1609,7 @@ test.each([
             message: 'Continue',
             modelId: 'gpt-5.4',
             modelType: 'runtime',
-            modelOptions: { runnerModelProvider },
+            modelOptions: requestOptions,
           },
           { onError }
         )
@@ -1587,6 +1626,107 @@ test.each([
     }
   }
 )
+
+test('resolves catalog compatibility using runnerModelProvider precedence and indexed lookup without scanning on send', async () => {
+  const disabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-a' },
+    runtime: { family: 'codex' as const, provider: 'provider-a' },
+    compatibilityDisabled: true,
+  }
+  const enabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-b' },
+    runtime: { family: 'codex' as const, provider: 'provider-b' },
+  }
+  let catalogReads = 0
+  const backingModels = [disabledProvider, enabledProvider]
+  const trackedModels = new Proxy(backingModels, {
+    get(target, prop, receiver) {
+      if (prop === '0' || prop === '1' || prop === Symbol.iterator) {
+        catalogReads += 1
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const { address, store, send, prepare, messaging } = messagingFixture(
+    {
+      models: trackedModels,
+      isSelectionReady: false,
+      isConfiguredModelUnavailable: true,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: false,
+      taskSelection: {
+        modelName: 'gpt-5.4',
+        modelType: 'runtime',
+        options: { codexProviderId: 'provider-a' },
+      },
+      selectedModel: disabledProvider,
+      activeModel: disabledProvider,
+    }
+  )
+  prepare.mockResolvedValue(true)
+  const onError = vi.fn()
+  const readsAfterMount = catalogReads
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Blocked disabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+
+    onError.mockClear()
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed enabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed independent catalog miss',
+          modelId: 'Huoshan-DS-V4.1-Flash',
+          modelType: 'public',
+          modelOptions: {
+            weworkCloudModelNamespace: 'default',
+            weworkCloudModelResourceUserId: '0',
+          },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+    expect(catalogReads).toBe(readsAfterMount)
+  } finally {
+    store.remove(address)
+  }
+})
 
 test('blocks a current-task send whose explicit request model is compatibility-disabled even when the pane selection is ready', async () => {
   const readyModel = {

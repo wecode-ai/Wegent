@@ -9,7 +9,7 @@ import {
   requestUserInputResponseAttachments,
 } from '@wegent/chat-core/runtime-user-input'
 import { pendingRequestUserInputPayload } from '@/components/layout/requestUserInputOverlay'
-import { useCallback, useRef } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import type { Dispatch } from 'react'
 import { ApiError } from '@/api/http'
 import type { ExecutorClient } from '@/api/executorAccess'
@@ -23,7 +23,7 @@ import {
   isDeviceBelowWeWorkVersion,
   isWeWorkCompatibleDevice,
 } from '@/lib/device-capabilities'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { modelSelectionKey } from '@/lib/model-ui'
 import {
   resolvePreparingAttachments,
   localRuntimeAttachments,
@@ -422,13 +422,82 @@ type RuntimeModelGuardRequest = Pick<
   'address' | 'modelId' | 'modelType' | 'modelOptions' | 'modelSelection'
 >
 
+interface ModelCatalogIndex {
+  bySelection: Map<string, UnifiedModel>
+  byModelKey: Map<string, UnifiedModel>
+}
+
 const CLOUD_IDENTITY_OPTION_KEYS = [
   'weworkCloudModelNamespace',
   'weworkCloudModelResourceUserId',
 ] as const
 
+// Match execution precedence in resolveLocalRuntimeModelConfig and
+// localRuntimeModelConfig: runnerModelProvider takes priority over codexProviderId.
 function selectionProviderId(options: ModelOptions | undefined): string | undefined {
-  return options?.codexProviderId?.trim() || options?.runnerModelProvider?.trim() || undefined
+  return (
+    options?.runnerModelProvider?.trim() ||
+    options?.codexProviderId?.trim() ||
+    options?.codex_model_provider?.trim() ||
+    undefined
+  )
+}
+
+function modelProviderId(model: UnifiedModel): string | undefined {
+  const configuredProviderId =
+    typeof model.config?.codexProviderId === 'string' ? model.config.codexProviderId.trim() : ''
+  return configuredProviderId || model.runtime?.provider?.trim() || undefined
+}
+
+function catalogSelectionKey(
+  modelName: string,
+  modelType: string,
+  providerId: string,
+  namespace: string,
+  resourceUserId: string
+): string {
+  return `${modelName}\0${modelType}\0${providerId}\0${namespace}\0${resourceUserId}`
+}
+
+function buildModelCatalogIndex(models: readonly UnifiedModel[]): ModelCatalogIndex {
+  const bySelection = new Map<string, UnifiedModel>()
+  const byModelKey = new Map<string, UnifiedModel>()
+  for (const model of models) {
+    const modelKey = modelSelectionKey(model)
+    if (!byModelKey.has(modelKey)) byModelKey.set(modelKey, model)
+    const types = model.type ? ['', model.type] : ['']
+    const providerId = modelProviderId(model) ?? ''
+    const providers = providerId ? ['', providerId] : ['']
+    const namespace = model.namespace?.trim() ?? ''
+    const namespaces = namespace ? ['', namespace] : ['']
+    const resourceUserId = model.resourceUserId != null ? String(model.resourceUserId) : ''
+    const resourceUserIds = resourceUserId ? ['', resourceUserId] : ['']
+    for (const type of types) {
+      for (const provider of providers) {
+        for (const ns of namespaces) {
+          for (const uid of resourceUserIds) {
+            const key = catalogSelectionKey(model.name, type, provider, ns, uid)
+            if (!bySelection.has(key)) bySelection.set(key, model)
+          }
+        }
+      }
+    }
+  }
+  return { bySelection, byModelKey }
+}
+
+function lookupCatalogModelForSelection(
+  index: ModelCatalogIndex,
+  selection: ModelSelectionConfig
+): UnifiedModel | null {
+  const key = catalogSelectionKey(
+    selection.modelName,
+    selection.modelType ?? '',
+    selectionProviderId(selection.options) ?? '',
+    selection.options?.weworkCloudModelNamespace?.trim() ?? '',
+    selection.options?.weworkCloudModelResourceUserId?.trim() ?? ''
+  )
+  return index.bySelection.get(key) ?? null
 }
 
 function explicitRequestModelSelection(
@@ -451,6 +520,8 @@ function matchesTaskModelSelection(
   taskSelection: Pick<RuntimeTaskModelSelectionControls, 'taskSelection' | 'selectedModel'>
 ): boolean {
   const saved = taskSelection.taskSelection
+  const explicitOptions = explicitSelection.options ?? {}
+  const explicitProvider = selectionProviderId(explicitOptions)
   if (saved?.modelName) {
     if (explicitSelection.modelName !== saved.modelName) return false
     if (
@@ -460,9 +531,7 @@ function matchesTaskModelSelection(
     ) {
       return false
     }
-    const explicitOptions = explicitSelection.options ?? {}
     const savedOptions = saved.options ?? {}
-    const explicitProvider = selectionProviderId(explicitOptions)
     const savedProvider = selectionProviderId(savedOptions)
     if (explicitProvider && savedProvider && explicitProvider !== savedProvider) {
       return false
@@ -473,7 +542,31 @@ function matchesTaskModelSelection(
     )
   }
   const selectedModel = taskSelection.selectedModel
-  return Boolean(selectedModel && findModelForSelection([selectedModel], explicitSelection))
+  if (!selectedModel || selectedModel.name !== explicitSelection.modelName) return false
+  if (explicitSelection.modelType && selectedModel.type !== explicitSelection.modelType) {
+    return false
+  }
+  const selectedProvider = modelProviderId(selectedModel)
+  if (explicitProvider && selectedProvider && explicitProvider !== selectedProvider) {
+    return false
+  }
+  const explicitNamespace = explicitOptions.weworkCloudModelNamespace?.trim()
+  if (
+    explicitNamespace &&
+    selectedModel.namespace &&
+    explicitNamespace !== selectedModel.namespace
+  ) {
+    return false
+  }
+  const explicitResourceUserId = explicitOptions.weworkCloudModelResourceUserId?.trim()
+  if (
+    explicitResourceUserId &&
+    selectedModel.resourceUserId != null &&
+    explicitResourceUserId !== String(selectedModel.resourceUserId)
+  ) {
+    return false
+  }
+  return true
 }
 
 export function useWorkbenchRuntimeMessaging({
@@ -598,6 +691,11 @@ export function useWorkbenchRuntimeMessaging({
     ]
   )
 
+  const modelCatalogIndex = useMemo(
+    () => buildModelCatalogIndex(modelSelection.models),
+    [modelSelection.models]
+  )
+
   const blockRuntimeSendForUnavailableModel = useCallback(
     (request: RuntimeModelGuardRequest, options?: RuntimePaneActionOptions): boolean => {
       const { address } = request
@@ -615,7 +713,7 @@ export function useWorkbenchRuntimeMessaging({
       }
       const explicitSelection = explicitRequestModelSelection(request)
       const explicitCatalogModel = explicitSelection
-        ? findModelForSelection(modelSelection.models, explicitSelection)
+        ? lookupCatalogModelForSelection(modelCatalogIndex, explicitSelection)
         : null
       if (explicitCatalogModel && !explicitCatalogModel.compatibilityDisabled) {
         return false
@@ -643,7 +741,7 @@ export function useWorkbenchRuntimeMessaging({
       // not-ready states (catalog loading, stale catalogs) stay sendable.
       const resolvedModel = taskSelection.selectedModel
       const resolvedCatalogModel = resolvedModel
-        ? modelSelection.models.find(model => isSameModelSelection(model, resolvedModel))
+        ? (modelCatalogIndex.byModelKey.get(modelSelectionKey(resolvedModel)) ?? null)
         : null
       if (
         !explicitCatalogModel?.compatibilityDisabled &&
@@ -666,9 +764,9 @@ export function useWorkbenchRuntimeMessaging({
       return true
     },
     [
+      modelCatalogIndex,
       modelSelection.isConfiguredModelUnavailable,
       modelSelection.isSelectionReady,
-      modelSelection.models,
       reportSendBlocked,
       resolveRuntimeTaskModelSelection,
       state.currentRuntimeTask,
