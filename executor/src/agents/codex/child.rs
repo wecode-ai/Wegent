@@ -34,8 +34,8 @@ pub(super) fn confirm_pending_reaps(deadline: std::time::Instant) -> Result<(), 
 /// Keeps a Home's authentication ownership until its native process exits,
 /// including when startup or a running turn is cancelled by dropping its future.
 pub(super) struct CodexAppServerChild {
-    child: Option<Child>,
     tree: ProcessTreeGuard,
+    child: Option<Child>,
     auth_lease: Option<FileLease>,
     catalog: Option<ProcessCatalog>,
     exit_proof: ProcessExitProof,
@@ -153,7 +153,6 @@ impl CodexAppServerChild {
     }
 
     pub(super) async fn kill(&mut self) -> std::io::Result<()> {
-        #[cfg(windows)]
         self.tree.terminate();
         signal_codex_app_server_child(self);
         self.wait().await?;
@@ -187,7 +186,7 @@ impl CodexAppServerChild {
         while !self.exit.try_reap(child) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        child.wait().await
+        self.tree.wait_child(child).await
     }
 }
 
@@ -287,12 +286,12 @@ impl Drop for CodexAppServerChild {
 }
 
 struct ReapResources {
+    #[cfg(windows)]
+    tree: ProcessTreeGuard,
     child: Child,
     _auth_lease: Option<FileLease>,
     _catalog: Option<ProcessCatalog>,
     exit_proof: ProcessExitProof,
-    #[cfg(windows)]
-    tree: ProcessTreeGuard,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     exit: super::process_exit::ExitProgress,
     #[cfg(all(test, windows))]

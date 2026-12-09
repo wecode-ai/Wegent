@@ -43,7 +43,7 @@ use crate::{
 
 use crate::ChildEnvironment;
 use std::sync::Arc;
-use wegent_subprocess::{decode_output, run_prepared_command, ProcessTreeGuard};
+use wegent_subprocess::{decode_output, run_prepared_command, TreeKillingChild};
 pub use wegent_subprocess::{hide_windows_console, spawn_program_parts};
 
 mod claude_resume;
