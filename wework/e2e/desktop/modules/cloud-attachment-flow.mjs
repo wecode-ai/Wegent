@@ -2,7 +2,6 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
 import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
-import { withProjectRenderer } from './project-create-test-utils.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -319,24 +318,14 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
     const readGeometry = () =>
       control.command('getElementMetrics', `${popupSelector}, ${menuSelector}, ${target}`)
     const beforeScroll = await readGeometry()
-    const scroll = await withProjectRenderer((client, renderer) =>
-      client({
-        action: 'command',
-        target: renderer,
-        method: 'Runtime.evaluate',
-        params: {
-          returnByValue: true,
-          expression: `(() => {
-            const popup = document.querySelector(${JSON.stringify(popupSelector)})
-            popup.scrollTo({ top: popup.scrollHeight, behavior: 'instant' })
-            return popup.scrollTop
-          })()`,
-        },
-      })
-    )
-    assert.ok(scroll.result?.value > 0, 'The mention popup did not scroll')
+    for (let index = 1; index < options.length; index += 1) {
+      await control.command('press', composerSelector, { key: 'ArrowDown' })
+    }
+    await control.command('waitFor', `${target}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
     const afterScroll = await readGeometry()
-    await waitForElementInsideScroller(
+    const { element, scroller } = await waitForElementInsideScroller(
       control,
       target,
       popupSelector,
@@ -347,6 +336,11 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
       console.error('[mention-scroll-diagnostics]', { beforeScroll, afterScroll })
       throw error
     })
+    assert.ok(scroller.scrollTop > 0, 'The mention popup did not scroll')
+    assert.ok(
+      element.hitTestVisible && element.visibleIntersection?.height === element.height,
+      'The entire last mention candidate must be visible and clickable'
+    )
     await control.command('click', target)
     const chip = `[data-testid="composer-path-chip-${name.replace('.', '-')}"]`
     await control.command('waitFor', chip)
