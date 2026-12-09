@@ -449,6 +449,13 @@ export interface StandInExecutorApi {
     operation: 'start' | 'stop',
     expectedVersion?: number
   ): Promise<PersonalStandInSettings>
+  assistantLifecycle(
+    userId: number,
+    deviceId: string,
+    roleId: string,
+    operation: 'startAssistant' | 'stopAssistant',
+    accountRevision: string
+  ): Promise<{ roleId: string; stopped: boolean }>
   taskCommands: RuntimeTaskCommandsApi
   setTaskPermissions(
     userId: number,
@@ -1050,6 +1057,12 @@ export function createStandInExecutorApi(
     },
     binding: (deviceId, operation = 'get', version, target) =>
       request('runtime.stand_in.binding', { operation, version, target }, deviceId),
+    assistantLifecycle: (userId, deviceId, roleId, operation, accountRevision) =>
+      request(
+        'runtime.stand_in.personal.lifecycle',
+        { userId, roleId, operation, accountRevision },
+        deviceId
+      ),
     lifecycle: async (userId, deviceId, operation, expectedVersion) => {
       const saved = await request<PersonalStandInSettings>(
         'runtime.stand_in.personal.lifecycle',

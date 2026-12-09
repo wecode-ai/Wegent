@@ -139,6 +139,20 @@ impl RuntimeReader {
         self.relay(device, method, params).await
     }
 
+    pub(super) async fn record_assistant_placement(
+        &self,
+        device: &str,
+        user: i64,
+        role: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.relay(
+            device,
+            "runtime.stand_in.execution_placement",
+            json!({"userId":user,"roleId":role}),
+        )
+        .await
+    }
+
     pub(super) async fn start_role_task(
         &self,
         device: &str,

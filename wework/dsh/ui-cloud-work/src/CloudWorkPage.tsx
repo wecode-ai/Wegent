@@ -2,6 +2,7 @@ import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { useCreatePermanentWorktree } from '@/components/layout/useCreatePermanentWorktree'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { DeviceSection } from './DeviceSection'
+import { DeviceAssistantControls } from './DeviceAssistantControls'
 import { createSettingsDeviceCollection } from './settingsDeviceCollection'
 import { Button } from '@/components/ui/button'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -286,6 +287,14 @@ export function CloudWorkPage() {
                       {t('workbench.cloud_work_no_devices', '还没有可用的云端设备')}
                     </div>
                   ) : null}
+                  {services?.personalAssistantAccountApi && cloudConnection.user && (
+                    <DeviceAssistantControls
+                      services={services}
+                      userId={Number(cloudConnection.user.id)}
+                      backendUrl={cloudConnection.apiBaseUrl ?? ''}
+                      devices={devices}
+                    />
+                  )}
                 </section>
 
                 <section data-testid="cloud-work-projects-section">

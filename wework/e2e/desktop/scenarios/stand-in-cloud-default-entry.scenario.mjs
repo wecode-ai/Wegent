@@ -408,9 +408,11 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, modelResponseTim
         '0',
         'The inaccessible executor must not expose a conversation'
       )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-open-device-management"]')
       const localChoice = '[data-testid="stand-in-instance-bind-1-' + deviceId + '"]'
       await control.command('clickWhenEnabled', localChoice, { timeoutMs: uiTimeoutMs })
       await assertStandInAccountDevice(1, deviceId, uiTimeoutMs, cloud)
+      await control.command('navigate', 'body', { value: '/stand-in' })
       await control.command('waitFor', peerConversation, { visible: true, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', peerConversation, {
         text: modelReply,
