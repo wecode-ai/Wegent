@@ -1304,6 +1304,21 @@ async function waitForDesktopControlTick(): Promise<void> {
   await new Promise<void>(resolve => window.setTimeout(resolve, 16))
 }
 
+async function sampleDesktopControlPresence(selector: string, durationMs: number): Promise<string> {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error('Presence sampling requires a finite positive durationMs')
+  }
+  const startedAt = performance.now()
+  let maxCount = 0
+  let samples = 0
+  while (performance.now() - startedAt < durationMs) {
+    maxCount = Math.max(maxCount, findDesktopControlElements(selector).length)
+    samples += 1
+    await waitForDesktopControlTick()
+  }
+  return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+}
+
 function desktopControlEventOptions(element: HTMLElement) {
   const rect = element.getBoundingClientRect()
   const clientX = Math.max(0, Math.floor(rect.left + rect.width / 2))
@@ -3288,18 +3303,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       )
     case 'sampleElementPresence': {
       const durationMs = Number(command.value)
-      if (!Number.isFinite(durationMs) || durationMs <= 0) {
-        throw new Error('sampleElementPresence requires a finite positive durationMs')
-      }
-      const startedAt = performance.now()
-      let maxCount = 0
-      let samples = 0
-      while (performance.now() - startedAt < durationMs) {
-        maxCount = Math.max(maxCount, findDesktopControlElements(command.selector).length)
-        samples += 1
-        await waitForDesktopControlTick()
-      }
-      return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+      return sampleDesktopControlPresence(command.selector, durationMs)
     }
     case 'getElementMetrics': {
       if (!command.value?.startsWith('{'))

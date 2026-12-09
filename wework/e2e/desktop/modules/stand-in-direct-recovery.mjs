@@ -9,6 +9,7 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
+import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
 import { createDirectDelayedIndexInquiry } from './stand-in-direct-delayed-index.mjs'
 import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
@@ -177,6 +178,13 @@ export function createDirectRecoveryVerification(options) {
         })
       }
       if (!events) events = delayedInquiry.handleModelRequest(body)
+      if (!events) {
+        const latestText = JSON.stringify(latestUser?.content ?? '')
+        const directIndexId = latestText.match(
+          new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
+        )?.[0]
+        if (directIndexId) events = [assistantMessage(`Handled ${directIndexId}`)]
+      }
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
         const read = `${MARKER}-read-${round}`
@@ -464,6 +472,13 @@ export function createDirectRecoveryVerification(options) {
           timeoutMs: options.modelResponseTimeoutMs,
         })
         assert.equal(collectionLockCalls, 1, 'The recovered all-contact message executes once')
+        await verifyAllDirectDelayedIndex({
+          database,
+          rpc: (method, params) => rpc(control, method, params),
+          root,
+          userId: USER,
+          providerId: PROVIDER,
+        })
         await rpc(control, 'runtime.tasks.archive', { taskId: direct.taskId })
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')

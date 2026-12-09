@@ -25,6 +25,7 @@ export async function createConversationEventDocker({
   workspacePath,
   timeoutMs,
   deviceId,
+  extraEnvironment = {},
 }) {
   const image = process.env.WEWORK_E2E_REMOTE_IMAGE
   assert.ok(image, 'The Remote Docker checkpoint requires its current-revision device image')
@@ -127,6 +128,7 @@ export async function createConversationEventDocker({
     DEVICE_SESSION_GATEWAY_ENABLED: 'false',
     DEVICE_TERMINAL_ENABLED: 'false',
     BIND_SHELL: 'claudecode',
+    ...extraEnvironment,
   }
   const mounts = [
     '--mount',
@@ -252,6 +254,14 @@ export async function createConversationEventDocker({
         'The delivered personal coordination worker must connect to the Docker Executor',
         timeoutMs
       )
+      for (const bundledDws of ['/app/dws', `${REMOTE_EXECUTOR_HOME}/bin/dws`]) {
+        const versionOutput = await docker('exec', id, bundledDws, 'version', '--format', 'json')
+        const parsed = JSON.parse(versionOutput)
+        assert.ok(
+          typeof parsed?.version === 'string' && parsed.version.length > 0,
+          `Bundled Docker dws at ${bundledDws} must report a valid version`
+        )
+      }
       return id
     },
     async destroy() {
