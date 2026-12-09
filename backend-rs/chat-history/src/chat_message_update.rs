@@ -24,12 +24,14 @@
 //! generalised rule.
 use brz_mysql::{MysqlError, MysqlRow};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use crate::ChatHistoryState;
 use crate::chat_repository::ChatHistoryRepository;
 use wegent_identity::internal_auth::http_error::HttpError;
-use wegent_python_compat::json_compat::{python_json_value, python_json_value_no_ascii};
+use wegent_python_compat::json_compat::python_json_value_no_ascii;
+use wegent_python_compat::py_json::python_dumps;
+use wegent_task_store::result_cap::{SUBTASK_RESULT_MAX_BYTES, cap_result_size};
 use wegent_task_store::task_store::{SubtaskContentField, subtask_column_index};
 
 /// `SubtaskRole.USER` — the only role whose content lands in `prompt`.
@@ -123,9 +125,15 @@ fn subtask_content_field(
     }
     // Any non-USER role stores `{"value": <content>}` and `flag_modified`
     // writes the column regardless of the loaded value.
-    Ok(Some(SubtaskContentField::Result(python_json_value(
-        &json!({ "value": content }),
-    ))))
+    Ok(Some(assistant_result(content)))
+}
+
+fn assistant_result(content: String) -> SubtaskContentField {
+    let result = Value::Object(Map::from_iter([("value".into(), Value::String(content))]));
+    SubtaskContentField::Result(python_dumps(&cap_result_size(
+        result,
+        SUBTASK_RESULT_MAX_BYTES,
+    )))
 }
 
 /// `message.content if isinstance(message.content, str) else
@@ -149,6 +157,7 @@ fn decode_column<T: brz_mysql::FromMysqlCol>(row: &MysqlRow, column: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use wegent_task_store::task_store::{
         subtask_by_id_statement, subtask_content_update_statement,
     };
@@ -213,11 +222,22 @@ mod tests {
 
     #[test]
     fn assistant_content_wraps_the_value_and_escapes_like_sqlalchemy() {
-        // `python_json_value` (ensure_ascii=True) is SQLAlchemy's JSON
-        // serializer, so the non-ASCII content of `{"value": ...}` is escaped.
-        assert_eq!(
-            python_json_value(&json!({ "value": "严" })),
-            "{\"value\": \"\\u4e25\"}"
-        );
+        let SubtaskContentField::Result(encoded) = assistant_result("严".into()) else {
+            panic!("expected a result write");
+        };
+        assert_eq!(encoded, "{\"value\": \"\\u4e25\"}");
+    }
+
+    #[test]
+    fn oversized_assistant_content_is_capped_as_written() {
+        let reply = format!("头{}尾", "x".repeat(SUBTASK_RESULT_MAX_BYTES));
+        let SubtaskContentField::Result(encoded) = assistant_result(reply) else {
+            panic!("expected a result write");
+        };
+        assert!(encoded.len() <= SUBTASK_RESULT_MAX_BYTES);
+        let result: Value = serde_json::from_str(&encoded).unwrap();
+        let value = result["value"].as_str().unwrap();
+        assert!(value.starts_with('头') && value.ends_with('尾'));
+        assert!(value.contains("truncated to fit the storage limit"));
     }
 }

@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, RedisResult, RedisValues};
+use serde_json::json;
+use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as Col};
+
+use super::*;
+
+// The SQL fixture has no run-metric timestamp. Stream cleanup is best effort
+// and can use the default unsupported arbitrary command without a Redis server.
+struct NoRedis;
+impl Redis for NoRedis {
+    async fn get<K: EncodeRedisArg + Send, R: FromRedisBulk + Send>(
+        &self,
+        _: K,
+    ) -> RedisResult<Option<R>> {
+        unreachable!()
+    }
+    async fn set<K: EncodeRedisArg + Send, V: EncodeRedisArg + Send>(
+        &self,
+        _: K,
+        _: V,
+    ) -> RedisResult<()> {
+        unreachable!()
+    }
+    async fn mget<K: EncodeRedisArgs + Send, R: FromRedisBulk + Send>(
+        &self,
+        _: K,
+    ) -> RedisResult<Vec<Option<R>>> {
+        unreachable!()
+    }
+    async fn del_many<K: EncodeRedisArgs + Send>(&self, _: K) -> RedisResult<i64> {
+        unreachable!()
+    }
+    async fn pfcount<K: EncodeRedisArgs + Send>(&self, _: K) -> RedisResult<i64> {
+        unreachable!()
+    }
+    async fn hget<K: EncodeRedisArg + Send, F: EncodeRedisArg + Send, R: FromRedisBulk + Send>(
+        &self,
+        _: K,
+        _: F,
+    ) -> RedisResult<Option<R>> {
+        unreachable!()
+    }
+    async fn hmget<K: EncodeRedisArg + Send, F: EncodeRedisArgs + Send, R: FromRedisBulk + Send>(
+        &self,
+        _: K,
+        _: F,
+    ) -> RedisResult<RedisValues<R>> {
+        unreachable!()
+    }
+}
+
+fn one_row(row: Row) -> (Row, Vec<Row>) {
+    (row.clone(), vec![row])
+}
+
+fn projected_row(size: usize, fields: &[(usize, &'static str, Col)]) -> Row {
+    let mut row = vec![("unused", Col::Null); size];
+    for (index, name, value) in fields {
+        row[*index] = (*name, value.clone());
+    }
+    row
+}
+
+async fn exercise_retry(
+    subtask_errors: &[u16],
+    parent_errors: &[u16],
+) -> (
+    MysqlResult<Option<Transition>>,
+    Vec<String>,
+    Vec<Value>,
+    Vec<Value>,
+) {
+    let subtask_errors = Mutex::new(VecDeque::from(subtask_errors.to_vec()));
+    let parent_errors = Mutex::new(VecDeque::from(parent_errors.to_vec()));
+    let subtask_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let parent_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let last_result = subtask_writes.clone();
+    let captured_subtasks = subtask_writes.clone();
+    let captured_parents = parent_writes.clone();
+    let fixture = MysqlRows::start_with_update_hook(
+        move |sql| {
+            if sql.starts_with("UPDATE ") {
+                (vec![], vec![])
+            } else if sql.contains("FROM subtasks") {
+                let (status, result) = if sql.ends_with("FOR UPDATE") {
+                    ("RUNNING", Col::Null)
+                } else {
+                    let writes = last_result.lock().unwrap();
+                    ("COMPLETED", Col::Text(python_dumps(writes.last().unwrap())))
+                };
+                one_row(projected_row(
+                    23,
+                    &[
+                        (0, "id", Col::I64(7)),
+                        (2, "task_id", Col::I64(91)),
+                        (13, "status", Col::Text(status.into())),
+                        (15, "result", result),
+                    ],
+                ))
+            } else {
+                assert!(
+                    sql.contains("FROM tasks") || sql.contains("FROM `tasks`"),
+                    "{sql}"
+                );
+                one_row(projected_row(
+                    12,
+                    &[
+                        (1, "user_id", Col::I64(5)),
+                        (6, "is_active", Col::I64(1)),
+                        (
+                            5,
+                            "json",
+                            Col::Text(r#"{"status":{"status":"RUNNING"}}"#.into()),
+                        ),
+                    ],
+                ))
+            }
+        },
+        move |sql, packet| {
+            let start = packet.iter().position(|byte| *byte == b'{').unwrap();
+            let result = serde_json::Deserializer::from_slice(&packet[start..])
+                .into_iter::<Value>()
+                .next()
+                .unwrap()
+                .unwrap();
+            if sql.starts_with("UPDATE subtasks ") {
+                captured_subtasks.lock().unwrap().push(result);
+                subtask_errors.lock().unwrap().pop_front()
+            } else {
+                assert!(sql.starts_with("UPDATE tasks "), "{sql}");
+                captured_parents.lock().unwrap().push(result);
+                parent_errors.lock().unwrap().pop_front()
+            }
+        },
+    )
+    .await;
+    let ctx = CompletionStore {
+        mysql: &fixture.mysql,
+        redis: &NoRedis,
+        tables: super::sql::Tables {
+            tasks: "tasks",
+            subtasks: "subtasks",
+        },
+        task_store: None,
+    };
+    let result = Arc::new(full_reply());
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        persist_terminal_transition(
+            &ctx,
+            91,
+            7,
+            "COMPLETED",
+            Some(&result),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((Delivery::Callback, None)),
+        ),
+    )
+    .await
+    .expect("terminal write should not hang");
+    let controls = fixture
+        .requests()
+        .into_iter()
+        .map(|query| query.sql)
+        .filter(|sql| matches!(sql.as_str(), "BEGIN" | "ROLLBACK" | "COMMIT"))
+        .collect();
+    let subtasks = subtask_writes.lock().unwrap().clone();
+    let parents = parent_writes.lock().unwrap().clone();
+    (outcome, controls, subtasks, parents)
+}
+
+fn minimal_reply() -> Value {
+    json!({"value": "reply", "blocks": [{"type": "text", "content": "answer"}]})
+}
+
+fn full_reply() -> Value {
+    let mut result = minimal_reply();
+    result["blocks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type": "tool", "tool_output": "detail"}));
+    result["sources"] = json!(["reference"]);
+    result["standalone_chat_workspace_path"] = json!("/workspace/chats/task-91");
+    result
+}
+
+#[tokio::test]
+async fn deadlock_retries_the_full_result_and_commits() {
+    let (outcome, controls, subtasks, parents) = exercise_retry(&[1213], &[]).await;
+    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
+    assert_eq!(subtasks, [full_reply(), full_reply()]);
+    assert_eq!(parents[0]["status"]["result"], full_reply());
+    assert_eq!(
+        parents[0]["spec"]["standaloneChatWorkspacePath"],
+        "/workspace/chats/task-91"
+    );
+}
+
+#[tokio::test]
+async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
+    for (subtask, parent) in [(&[1153][..], &[][..]), (&[][..], &[1406][..])] {
+        let (outcome, controls, subtasks, parents) = exercise_retry(subtask, parent).await;
+        assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+        assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
+        assert_eq!(subtasks, [full_reply(), minimal_reply()]);
+        let parent = parents.last().unwrap();
+        assert_eq!(parent["status"]["result"], minimal_reply());
+        assert_eq!(
+            parent["spec"]["standaloneChatWorkspacePath"],
+            "/workspace/chats/task-91"
+        );
+        assert_eq!(
+            parent["metadata"]["labels"][Delivery::Callback.label(7)],
+            "notify"
+        );
+    }
+}
+
+#[tokio::test]
+async fn repeated_size_failure_rolls_back_and_returns_the_last_mysql_error() {
+    let (outcome, controls, subtasks, _) = exercise_retry(&[1213], &[1153, 1406]).await;
+    assert!(matches!(outcome, Err(error) if error.database_code() == Some(1406)));
+    assert_eq!(
+        controls,
+        [
+            "BEGIN", "ROLLBACK", "BEGIN", "ROLLBACK", "BEGIN", "ROLLBACK"
+        ]
+    );
+    assert_eq!(subtasks, [full_reply(), full_reply(), minimal_reply()]);
+}

@@ -525,7 +525,7 @@ async fn persist_build_failure(
         task_id,
         subtask_id,
         "FAILED",
-        result.as_ref(),
+        result,
         Some(message),
         error_code,
         None,

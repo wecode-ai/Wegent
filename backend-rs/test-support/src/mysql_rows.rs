@@ -21,6 +21,7 @@ pub enum Value {
 
 pub type Row = Vec<(&'static str, Value)>;
 type Rows = Arc<dyn Fn(&str) -> (Row, Vec<Row>) + Send + Sync>;
+type Update = Arc<dyn Fn(&str, &[u8]) -> Option<u16> + Send + Sync>;
 const EOF: &[u8] = &[0xfe, 0, 0, 2, 0];
 
 fn string(bytes: &[u8], output: &mut Vec<u8>) {
@@ -119,6 +120,7 @@ async fn result(
 async fn connection(
     mut stream: TcpStream,
     rows: Rows,
+    update: Update,
     queries: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<super::Query>>>,
 ) {
@@ -165,7 +167,14 @@ async fn connection(
                 });
                 let (columns, results) = rows(query);
                 if columns.is_empty() && query.starts_with("UPDATE ") {
-                    packet(&mut stream, 1, &[0, 1, 0, status, 0, 0, 0]).await;
+                    if let Some(code) = update(query, &request) {
+                        let mut error = vec![0xff];
+                        error.extend_from_slice(&code.to_le_bytes());
+                        error.extend_from_slice(b"#HY000fixture write rejected");
+                        packet(&mut stream, 1, &error).await;
+                    } else {
+                        packet(&mut stream, 1, &[0, 1, 0, status, 0, 0, 0]).await;
+                    }
                 } else {
                     result(&mut stream, columns, results, status, binary_row).await;
                 }
@@ -220,9 +229,18 @@ impl MysqlRows {
     pub async fn start_results(
         rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
     ) -> Self {
+        Self::start_with_update_hook(rows, |_, _| None).await
+    }
+
+    /// Capture the bound UPDATE and optionally reject it with a MySQL error code.
+    pub async fn start_with_update_hook(
+        rows: impl Fn(&str) -> (Row, Vec<Row>) + Send + Sync + 'static,
+        update: impl Fn(&str, &[u8]) -> Option<u16> + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("mysql://test:test@{}/test", listener.local_addr().unwrap());
         let rows: Rows = Arc::new(rows);
+        let update: Update = Arc::new(update);
         let queries = Arc::new(Mutex::new(Vec::new()));
         let captured = queries.clone();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -233,7 +251,7 @@ impl MysqlRows {
                 tokio::select! {
                     accepted = listener.accept() => {
                         connections.spawn(connection(
-                            accepted.unwrap().0, rows.clone(), captured.clone(), captured_requests.clone(),
+                            accepted.unwrap().0, rows.clone(), update.clone(), captured.clone(), captured_requests.clone(),
                         ));
                     }
                     completed = connections.join_next(), if !connections.is_empty() => {

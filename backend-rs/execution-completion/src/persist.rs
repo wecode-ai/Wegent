@@ -4,6 +4,10 @@
 
 //! `persist_completed_result` and the task-status update it triggers
 //! (`app/services/chat/storage/db.py`, `app/services/chat/trigger/lifecycle.py`).
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use brz_mysql::{FromMysqlCol, Json, Mysql, MysqlError, MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::Redis;
 use chrono::NaiveDateTime;
@@ -181,18 +185,19 @@ pub async fn persist_completed_result<M: Mysql, R: Redis>(
     task_id: i64,
     subtask_id: i64,
     status: &str,
-    result: Option<&Value>,
+    result: Option<Value>,
     error: Option<&str>,
     error_code: Option<&str>,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
 ) -> MysqlResult<Option<bool>> {
+    let result = result.map(Arc::new);
     Ok(Box::pin(persist_terminal_transition(
         ctx,
         task_id,
         subtask_id,
         status,
-        result,
+        result.as_ref(),
         error,
         error_code,
         executor_name,
@@ -216,6 +221,54 @@ pub enum Transition {
     },
 }
 
+/// Retry the entire transaction so both rows and the delivery marker are
+/// locked and rechecked again. Never retry a possibly successful COMMIT.
+async fn write_terminal_with_retry<M, T, F>(
+    mysql: &M,
+    has_result: bool,
+    ready_to_commit: &AtomicBool,
+    reply_only: &AtomicBool,
+    operation: F,
+) -> MysqlResult<T>
+where
+    M: Mysql,
+    T: Send,
+    F: for<'a> AsyncFnOnce(&'a mut M::Transaction) -> MysqlResult<T> + Send + Copy,
+{
+    let mut retried = false;
+    loop {
+        ready_to_commit.store(false, Ordering::Relaxed);
+        let outcome = mysql.with_transaction(operation).await;
+        let Err(failure) = outcome else {
+            return outcome;
+        };
+        if ready_to_commit.load(Ordering::Relaxed) || reply_only.load(Ordering::Relaxed) {
+            return Err(failure);
+        }
+        let code = failure.database_code();
+        if !retried
+            && (matches!(code, Some(1205 | 1213))
+                || matches!(
+                    failure,
+                    MysqlError::QueryTimedOut | MysqlError::PoolTimedOut
+                ))
+        {
+            retried = true;
+            tracing::warn!(%failure, "retrying terminal transaction");
+            if code != Some(1213) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        } else if has_result && matches!(code, Some(1118 | 1153 | 1406 | 3150)) {
+            // Row, packet, column or JSON value too large. The parent task
+            // also stores a copy of the result, so either UPDATE may fail.
+            reply_only.store(true, Ordering::Relaxed);
+            tracing::warn!(%failure, "retrying terminal transaction with reply text only");
+        } else {
+            return Err(failure);
+        }
+    }
+}
+
 enum PendingTransition {
     Written(
         MysqlRow,
@@ -232,7 +285,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
     task_id: i64,
     subtask_id: i64,
     status: &str,
-    result: Option<&Value>,
+    result: Option<&Arc<Value>>,
     error: Option<&str>,
     error_code: Option<&str>,
     executor_name: Option<&str>,
@@ -248,8 +301,10 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         .route(wegent_backend_persistence::task_routing::ByTaskId(
             task_id as u64,
         ));
-    let ready_to_commit = std::sync::atomic::AtomicBool::new(false);
+    let ready_to_commit = AtomicBool::new(false);
+    let reply_only = AtomicBool::new(false);
     let operation = async |transaction: &mut M::Transaction| {
+        let reply_only = reply_only.load(Ordering::Relaxed);
         // Message edits and pipeline claims lock the task before its subtasks.
         let Some(task) = lock_task(transaction, &task_table, task_id).await? else {
             return Ok(None);
@@ -325,6 +380,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             subtask_id,
             &normalized_status,
             result,
+            reply_only,
             error,
             executor_name,
             executor_namespace,
@@ -346,11 +402,11 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             true,
             false,
             None,
-            result,
+            result.map(Arc::as_ref),
         )
         .await?
         .ok_or(MysqlError::RowNotFound)?;
-        ready_to_commit.store(true, std::sync::atomic::Ordering::Relaxed);
+        ready_to_commit.store(true, Ordering::Relaxed);
         Ok(Some(PendingTransition::Written(
             row,
             metrics_message,
@@ -358,30 +414,10 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             labels,
         )))
     };
+    let has_result = result.is_some_and(|result| result.is_object());
     let committed =
-        match wegent_backend_persistence::transaction_outcome::run_mysql_with_deadlock_retry(
-            &mysql, operation,
-        )
-        .await
-        {
-            Err(failure)
-                if !ready_to_commit.load(std::sync::atomic::Ordering::Relaxed)
-                    && (matches!(
-                        failure,
-                        MysqlError::QueryTimedOut | MysqlError::PoolTimedOut
-                    ) || failure.database_code() == Some(1205)) =>
-            {
-                // The operation never reached COMMIT. Reuse the collected result
-                // and lock/recheck both rows on the writer before attempting it again.
-                tracing::warn!(%failure, task_id, subtask_id, status, "retrying terminal transaction");
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                wegent_backend_persistence::transaction_outcome::run_mysql_with_deadlock_retry(
-                    &mysql, operation,
-                )
-                .await?
-            }
-            outcome => outcome?,
-        };
+        write_terminal_with_retry(&mysql, has_result, &ready_to_commit, &reply_only, operation)
+            .await?;
     let (row, metrics_message, task_status, labels) = match committed {
         None => return Ok(None),
         Some(PendingTransition::Replay(transition)) => return Ok(Some(transition)),
@@ -394,7 +430,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         &normalized_status,
         error_code,
         metrics_message.as_deref(),
-        result,
+        result.map(Arc::as_ref),
         labels,
     );
     publish_task_run_metrics(ctx, &row, subtask_id, &normalized_status, metrics_message).await;
@@ -464,66 +500,71 @@ pub async fn persist_executor_failure<M: Mysql>(
     subtask_table: &str,
     task_id: i64,
     subtask_id: i64,
-    result: Option<&Value>,
+    result: Option<&Arc<Value>>,
     message: &str,
 ) -> MysqlResult<Option<(MysqlRow, Option<String>, crate::chat_metrics::RunLabels)>> {
-    mysql
-        .route(wegent_backend_persistence::task_routing::ByTaskId(
-            task_id as u64,
-        ))
-        .with_transaction(async |transaction| {
-            let Some(task) = lock_task(transaction, task_table, task_id).await? else {
-                return Ok(None);
-            };
-            if !can_fail_dispatch(transaction, subtask_table, &task, task_id, subtask_id).await? {
-                return Ok(None);
-            }
-            let Some(row) = lock_subtask(transaction, subtask_table, subtask_id).await? else {
-                return Ok(None);
-            };
-            if subtask_column::<i64>(&row, "task_id") != Some(task_id)
-                || !matches!(
-                    subtask_column::<String>(&row, "status").as_deref(),
-                    Some("PENDING" | "RUNNING")
-                )
-            {
-                return Ok(None);
-            }
-            let Some(settled) = update_subtask_status_on(
-                transaction,
-                subtask_table,
-                row,
-                subtask_id,
-                "FAILED",
-                result,
-                Some(message),
-                None,
-                None,
-                None,
+    let mysql = mysql.route(wegent_backend_persistence::task_routing::ByTaskId(
+        task_id as u64,
+    ));
+    let has_result = result.is_some_and(|result| result.is_object());
+    let ready_to_commit = AtomicBool::new(false);
+    let reply_only = AtomicBool::new(false);
+    let operation = async |transaction: &mut M::Transaction| {
+        let reply_only = reply_only.load(Ordering::Relaxed);
+        let Some(task) = lock_task(transaction, task_table, task_id).await? else {
+            return Ok(None);
+        };
+        if !can_fail_dispatch(transaction, subtask_table, &task, task_id, subtask_id).await? {
+            return Ok(None);
+        }
+        let Some(row) = lock_subtask(transaction, subtask_table, subtask_id).await? else {
+            return Ok(None);
+        };
+        if subtask_column::<i64>(&row, "task_id") != Some(task_id)
+            || !matches!(
+                subtask_column::<String>(&row, "status").as_deref(),
+                Some("PENDING" | "RUNNING")
             )
-            .await?
-            else {
-                return Ok(None);
-            };
-            let labels = super::metrics::labels(&settled.0, &task);
-            update_locked_task_status(
-                transaction,
-                task_table,
-                subtask_table,
-                task,
-                task_id,
-                subtask_id,
-                None,
-                true,
-                false,
-                Some("FAILED"),
-                None,
-            )
-            .await?
-            .ok_or(MysqlError::RowNotFound)?;
-            Ok(Some((settled.0, settled.1, labels)))
-        })
-        .await
+        {
+            return Ok(None);
+        }
+        let Some(settled) = update_subtask_status_on(
+            transaction,
+            subtask_table,
+            row,
+            subtask_id,
+            "FAILED",
+            result,
+            reply_only,
+            Some(message),
+            None,
+            None,
+            None,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        let labels = super::metrics::labels(&settled.0, &task);
+        update_locked_task_status(
+            transaction,
+            task_table,
+            subtask_table,
+            task,
+            task_id,
+            subtask_id,
+            None,
+            true,
+            false,
+            Some("FAILED"),
+            None,
+        )
+        .await?
+        .ok_or(MysqlError::RowNotFound)?;
+        ready_to_commit.store(true, Ordering::Relaxed);
+        Ok(Some((settled.0, settled.1, labels)))
+    };
+    write_terminal_with_retry(&mysql, has_result, &ready_to_commit, &reply_only, operation).await
 }
 
 /// `TaskRunMetricHooks._after_commit` (`app/services/task_run_metric_hooks.py:157-175`):
@@ -815,6 +856,10 @@ fn local_isoformat() -> String {
         .format("%Y-%m-%dT%H:%M:%S%.6f")
         .to_string()
 }
+
+#[cfg(test)]
+#[path = "persist_retry_tests.rs"]
+mod persist_retry_tests;
 
 #[cfg(test)]
 #[path = "persist_status_read_tests.rs"]

@@ -9,11 +9,14 @@
 //! part of the UPDATE: a FAILED completion without a payload collects `None`
 //! and leaves the stored value untouched. `updated_at` and `completed_at` are
 //! independent wall-clock reads, `completed_at` first (`db.py:181-184`).
+use std::sync::Arc;
+
 use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::Value;
 
 use super::{local_datetime, sql, subtask_column};
 use wegent_python_compat::py_json::python_dumps;
+use wegent_task_store::result_cap::{SUBTASK_RESULT_MAX_BYTES, cap_result_size, retain_reply_only};
 
 /// `_update_subtask_sync`'s `result` assignment (`db.py:136-177`).
 ///
@@ -22,59 +25,42 @@ use wegent_python_compat::py_json::python_dumps;
 /// stored value untouched, which is the shape a FAILED completion without a
 /// payload records. A non-object result is treated as absent, matching the
 /// collected payloads this flow passes.
-fn stored_result(result: Option<&Value>, existing: Option<&Value>) -> Option<Value> {
-    let value = result.filter(|value| value.is_object())?;
-    let mut stored = value.clone();
-    if let Value::Object(stored) = &mut stored {
+fn stored_result(
+    result: Option<&Value>,
+    existing: Option<Value>,
+    reply_only: bool,
+) -> Option<Value> {
+    let mut stored = result?.as_object()?.clone();
+    if reply_only {
+        retain_reply_only(&mut stored);
+    } else {
         stored.shift_remove("_chat_metrics");
-    }
-    if let (Value::Object(stored), Some(Value::Object(existing))) = (&mut stored, existing) {
-        // Execution labels belong to the server's guarded startup transition.
-        if let Some(metadata) = existing.get("_chat_metrics") {
-            stored.insert("_chat_metrics".into(), metadata.clone());
+        if let Some(Value::Object(mut existing)) = existing {
+            // Execution labels belong to the server's guarded startup transition.
+            if let Some(metadata) = existing.shift_remove("_chat_metrics") {
+                stored.insert("_chat_metrics".into(), metadata);
+            }
+            if let Some(silent_exit) = existing
+                .shift_remove("silent_exit")
+                .filter(|v| !v.is_null())
+            {
+                stored.insert("silent_exit".into(), silent_exit);
+                if let Some(reason) = existing.shift_remove("silent_exit_reason") {
+                    stored.insert("silent_exit_reason".into(), reason);
+                }
+            }
+        }
+        if let Some(Value::Array(steps)) = stored.get_mut("thinking") {
+            for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+                step.shift_remove("input");
+                step.shift_remove("output");
+            }
         }
     }
-    if let (Value::Object(stored_object), Some(Value::Object(existing))) = (&mut stored, existing)
-        && existing
-            .get("silent_exit")
-            .is_some_and(|value| !value.is_null())
-    {
-        stored_object.insert("silent_exit".into(), existing["silent_exit"].clone());
-        if let Some(reason) = existing.get("silent_exit_reason") {
-            stored_object.insert("silent_exit_reason".into(), reason.clone());
-        }
-    }
-    Some(sanitize_result_for_storage(&stored))
-}
-
-/// `sanitize_result_for_storage`: drop tool input/output from stored thinking
-/// steps, leaving every other field untouched.
-fn sanitize_result_for_storage(result: &Value) -> Value {
-    let Some(object) = result.as_object() else {
-        return result.clone();
-    };
-    let Some(Value::Array(steps)) = object.get("thinking") else {
-        return result.clone();
-    };
-    let mut copy = object.clone();
-    copy.insert(
-        "thinking".into(),
-        Value::Array(
-            steps
-                .iter()
-                .map(|step| match step {
-                    Value::Object(step) => {
-                        let mut step = step.clone();
-                        step.shift_remove("input");
-                        step.shift_remove("output");
-                        Value::Object(step)
-                    }
-                    other => other.clone(),
-                })
-                .collect(),
-        ),
-    );
-    Value::Object(copy)
+    Some(cap_result_size(
+        Value::Object(stored),
+        SUBTASK_RESULT_MAX_BYTES,
+    ))
 }
 
 pub(super) async fn lock_subtask<T: MysqlTransaction>(
@@ -96,7 +82,8 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     row: MysqlRow,
     subtask_id: i64,
     status: &str,
-    result: Option<&Value>,
+    result: Option<&Arc<Value>>,
+    reply_only: bool,
     error: Option<&str>,
     executor_name: Option<&str>,
     executor_namespace: Option<&str>,
@@ -119,20 +106,27 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
         return Ok(None);
     }
     let existing_executor_name = subtask_column::<String>(&row, "executor_name");
-    // The ORM projection labels every column `{table}_{column}`, so the stored
-    // result is read by its position in that projection.
-    let existing_result: Option<Value> =
-        subtask_column::<Json<Value>>(&row, "result").map(|json| json.0);
-
-    let stored_result = stored_result(result, existing_result.as_ref());
-    let stored_json = stored_result.as_ref().map(python_dumps).unwrap_or_default();
-    // `_before_flush` reads the committed error message and result for the
-    // task-run metrics. A write without a `result` column leaves the stored
-    // result in place, so the hook observes the existing row value.
-    let metrics_message = wegent_execution_runtime::task_run_metrics::failure_message(
-        error,
-        stored_result.as_ref().or(existing_result.as_ref()),
-    );
+    // Move the row and a shared handle into the worker. Decoding the existing
+    // result, copying the incoming JSON, and encoding it can all be expensive.
+    let result = result.cloned();
+    let metrics_error = error.map(str::to_owned);
+    let (row, stored_json, metrics_message) = tokio::task::spawn_blocking(move || {
+        let existing = subtask_column::<Json<Value>>(&row, "result").map(|json| json.0);
+        let (stored_json, metrics_result) = if result.as_deref().is_some_and(Value::is_object) {
+            let stored = stored_result(result.as_deref(), existing, reply_only);
+            (stored.as_ref().map(python_dumps), stored)
+        } else {
+            // A status-only write leaves the existing result visible to metrics.
+            (None, existing)
+        };
+        let message = wegent_execution_runtime::task_run_metrics::failure_message(
+            metrics_error.as_deref(),
+            metrics_result.as_ref(),
+        );
+        (row, stored_json, message)
+    })
+    .await
+    .expect("terminal result preparation failed");
 
     // `fields["completed_at"] = datetime.now()` is assigned before the ORM's
     // `updated_at` `onupdate` stamp (`db.py:181-184`), so the two wall-clock
@@ -140,7 +134,8 @@ pub(super) async fn update_subtask_status_on<T: MysqlTransaction>(
     // recorded statements show.
     let completed_at = local_datetime();
     let updated_at = local_datetime();
-    let with_result = stored_result.is_some();
+    let with_result = stored_json.is_some();
+    let stored_json = stored_json.unwrap_or_default();
     let with_executor = executor_name.is_some_and(|name| !name.is_empty())
         && existing_executor_name.is_none_or(|name| name.is_empty());
     let with_error = error.is_some();
@@ -265,18 +260,20 @@ mod tests {
         // `if result is not None` (`db.py:136`): a FAILED completion without a
         // payload writes no `result` column.
         assert_eq!(
-            stored_result(None, Some(&json!({"value": "existing"}))),
+            stored_result(None, Some(json!({"value": "existing"})), false),
             None
         );
-        assert_eq!(stored_result(None, None), None);
     }
 
     #[test]
     fn a_present_result_still_merges_and_sanitizes() {
-        let existing = json!({"silent_exit": true, "silent_exit_reason": "max_steps"});
-        let result = stored_result(Some(&json!({"value": "ok"})), Some(&existing)).expect("result");
+        let existing = json!({"silent_exit": true, "silent_exit_reason": "max_steps", "_chat_metrics": {"shell": "Chat"}});
+        let input = json!({"value": "ok", "_chat_metrics": "caller supplied", "thinking": [{"title": "step", "input": "in", "output": "out"}]});
+        let result = stored_result(Some(&input), Some(existing), false).expect("result");
         assert_eq!(result["value"], json!("ok"));
         assert_eq!(result["silent_exit"], json!(true));
         assert_eq!(result["silent_exit_reason"], json!("max_steps"));
+        assert_eq!(result["_chat_metrics"], json!({"shell": "Chat"}));
+        assert_eq!(result["thinking"], json!([{"title": "step"}]));
     }
 }
