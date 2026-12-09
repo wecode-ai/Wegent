@@ -153,38 +153,43 @@ function projectProcessingSegments(
   })
 }
 
+function createAssistantMessageProjector() {
+  let previousMessage: WorkbenchMessage | undefined
+  let previousProjection: ReturnType<typeof getAssistantRenderProjection> | undefined
+  let processingSegments: ReturnType<typeof splitProcessingBlocks> = []
+
+  return (message: WorkbenchMessage) => {
+    const previous = previousProjection
+    // Reasoning is rendered separately from this immutable prose and tool projection.
+    if (
+      previous &&
+      previousMessage &&
+      (previousMessage === message || hasSameAssistantRenderInputs(previousMessage, message))
+    ) {
+      return { result: previous, processingSegments }
+    }
+
+    const result = getAssistantRenderProjection(message, false, previous)
+    processingSegments = result.interleaved
+      ? []
+      : previous && !previous.interleaved && previous.blocks === result.blocks
+        ? processingSegments
+        : projectProcessingSegments(result.blocks, processingSegments)
+    previousMessage = message
+    previousProjection =
+      result.interleaved && previous
+        ? { ...result, segments: retainProcessingSegments(result.segments, previous.segments) }
+        : result
+    return { result: previousProjection, processingSegments }
+  }
+}
+
 export function AssistantMessage(props: AssistantMessageProps) {
   recordComponentRenderDiagnostic('assistant-message')
   const { message } = props
-  const [projected, setProjected] = useState(() => {
-    const result = getAssistantRenderProjection(message)
-    return {
-      message,
-      result,
-      processingSegments: result.interleaved ? [] : projectProcessingSegments(result.blocks),
-    }
-  })
-  // Reasoning is rendered separately. Keep the tool and prose projections
-  // stable when the only thing that changed was the current reasoning text.
-  if (projected.message !== message && !hasSameAssistantRenderInputs(projected.message, message)) {
-    const result = getAssistantRenderProjection(message, false, projected.result)
-    setProjected({
-      message,
-      processingSegments: result.interleaved
-        ? []
-        : !projected.result.interleaved && result.blocks === projected.result.blocks
-          ? projected.processingSegments
-          : projectProcessingSegments(result.blocks, projected.processingSegments),
-      result: result.interleaved
-        ? {
-            ...result,
-            segments: retainProcessingSegments(result.segments, projected.result.segments),
-          }
-        : result,
-    })
-    // React retries this render before committing the updated projection.
-    return null
-  }
+  // The cache changes only object identities. Any render can recompute the projection.
+  const projectMessage = useMemo(createAssistantMessageProjector, [])
+  const { result, processingSegments } = projectMessage(message)
   const thinkingContent =
     !props.isHistoricalTurn && !isCancelledAssistantMessage(message)
       ? getRuntimeMessageActiveThinking(message)
@@ -192,8 +197,8 @@ export function AssistantMessage(props: AssistantMessageProps) {
   return (
     <AssistantMessageContent
       {...props}
-      renderProjection={projected.result}
-      processingSegments={projected.processingSegments}
+      renderProjection={result}
+      processingSegments={processingSegments}
       thinkingContent={thinkingContent}
     />
   )
