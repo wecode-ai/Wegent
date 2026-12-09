@@ -323,20 +323,19 @@ impl LocalTaskStore {
         connection.pragma_update(None, "foreign_keys", "ON")?;
         // Current stores can be read while another connection owns the writer slot.
         // Only schema initialization and default-board repair need serialization.
-        if store_is_current(&connection)? {
-            return Ok(Self {
-                connection: Arc::new(Mutex::new(connection)),
-                path,
-            });
+        if !store_is_current(&connection)? {
+            let _initialization = trace("task_store.initialization_lock", || {
+                LOCAL_TASK_STORE_INITIALIZATION.lock()
+            })
+            .map_err(|_| TaskRuntimeError::LockPoisoned)?;
+            // Another opener may have finished initialization while we waited.
+            if !store_is_current(&connection)? {
+                trace("task_store.journal_mode", || {
+                    connection.pragma_update(None, "journal_mode", "WAL")
+                })?;
+                trace("task_store.migrate", || migrate(&connection))?;
+            }
         }
-        let _initialization = trace("task_store.initialization_lock", || {
-            LOCAL_TASK_STORE_INITIALIZATION.lock()
-        })
-        .map_err(|_| TaskRuntimeError::LockPoisoned)?;
-        trace("task_store.journal_mode", || {
-            connection.pragma_update(None, "journal_mode", "WAL")
-        })?;
-        trace("task_store.migrate", || migrate(&connection))?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             path,
