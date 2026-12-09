@@ -328,10 +328,12 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
         }))),
         ..RuntimeWorkRpcHandler::new("mac", "unused")
     };
+    let config = json!({"id":"default","projectId":"project","projectStore":"cloud","userId":7});
+    let issue = json!({"id":"issue","title":"Issue"});
     let error = handler
         .create_stand_in_task(
-            &json!({"id":"default","projectId":"project","projectStore":"cloud","userId":7}),
-            &json!({"id":"issue","title":"Issue"}),
+            &config,
+            &issue,
             &json!({"humanAssignmentId":"human"}),
             json!({"schemaVersion":99}),
         )
@@ -339,6 +341,37 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
         .unwrap_err();
     assert_eq!(error.code, "unsupported_schema_version");
     assert_eq!(bindings.load(Ordering::SeqCst), 1);
+
+    let task_id = handler.stand_in_task_id(&config, &issue);
+    let mut previous_origin =
+        handler.stand_in_issue_origin(&config, &issue, &json!({"humanAssignmentId":"human"}));
+    previous_origin["backendUrl"] = json!("https://previous.example");
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id.clone(),
+        status: "done".into(),
+        runtime_handle: json!({"origin":previous_origin,"standInIssueWakeups":["human"]}),
+        ..Default::default()
+    });
+    let reassignment = json!({"humanAssignmentId":"new-assignment"});
+    let origin = handler.stand_in_issue_origin(&config, &issue, &reassignment);
+    let result = handler
+        .create_stand_in_task(
+            &config,
+            &issue,
+            &reassignment,
+            json!({"taskId":task_id,"schemaVersion":99,"origin":origin}),
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "The invalid runtime request must still be rejected"
+    );
+    assert_eq!(bindings.load(Ordering::SeqCst), 2);
+    assert_eq!(handler.stand_in_task_id(&config, &issue), task_id);
+    assert_eq!(
+        handler.local_task_link(&task_id).unwrap().runtime_handle["origin"],
+        origin
+    );
     server.abort();
 }
 
