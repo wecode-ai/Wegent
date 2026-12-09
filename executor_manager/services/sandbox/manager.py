@@ -214,7 +214,10 @@ class SandboxManager(metaclass=SingletonMeta):
                     task_key, activation=True
                 )
                 if lease is None:
-                    return self._repository.load_sandbox(task_key), lock_error
+                    return (
+                        await self._repository.load_sandbox_async(task_key),
+                        lock_error,
+                    )
                 try:
                     creation = asyncio.create_task(
                         self._create_sandbox_locked(

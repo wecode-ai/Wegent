@@ -224,6 +224,11 @@ def test_conditional_cleanup_keeps_pending_restore_until_recreation(
     pipe.expire.assert_called_once_with(key, 45 * 86400)
     pipe.zrem.assert_any_call(repository.active_sandboxes_zset, "12345")
 
+    interrupted = json.loads(saved)
+    interrupted["status"] = "terminating"
+    mock_redis_client.hgetall.return_value = {field: json.dumps(interrupted)}
+    assert repository.list_executions("12345") == ([], "Sandbox 12345 not found")
+
 
 def test_get_active_sandbox_ids_reads_only_owned_index(
     monkeypatch, mocker, mock_redis_client
