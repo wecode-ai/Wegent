@@ -13,8 +13,46 @@ use super::{
     AgentShutdownError, CodexAppServerSharedState, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
 };
 
-type SharedState = Arc<tokio::sync::Mutex<CodexAppServerSharedState>>;
-type WeakState = Weak<tokio::sync::Mutex<CodexAppServerSharedState>>;
+pub(super) struct SharedCodexState {
+    shutdown_requested: Arc<AtomicBool>,
+    inner: tokio::sync::Mutex<CodexAppServerSharedState>,
+}
+
+impl SharedCodexState {
+    pub(super) fn new(state: CodexAppServerSharedState) -> SharedState {
+        Arc::new(Self {
+            shutdown_requested: Arc::clone(&state.executor_shutdown_requested),
+            inner: tokio::sync::Mutex::new(state),
+        })
+    }
+
+    pub(super) async fn lock(&self) -> tokio::sync::MutexGuard<'_, CodexAppServerSharedState> {
+        self.inner.lock().await
+    }
+
+    pub(super) fn try_lock(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, tokio::sync::TryLockError>
+    {
+        self.inner.try_lock()
+    }
+
+    pub(super) fn shutdown_requested(&self) -> bool {
+        self.shutdown_requested.load(Ordering::Acquire)
+    }
+
+    pub(super) fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown_requested)
+    }
+
+    #[cfg(test)]
+    pub(super) fn request_shutdown(&self) {
+        self.shutdown_requested.store(true, Ordering::Release);
+    }
+}
+
+pub(super) type SharedState = Arc<SharedCodexState>;
+type WeakState = Weak<SharedCodexState>;
 
 #[derive(Default)]
 pub(super) struct CodexAppServerStates {
@@ -31,12 +69,12 @@ impl CodexAppServerStates {
             .expect("Codex app-server shared state registry should not be poisoned")
             .entry((binary.to_owned(), home))
             .or_insert_with(|| {
-                Arc::new(tokio::sync::Mutex::new(CodexAppServerSharedState {
+                SharedCodexState::new(CodexAppServerSharedState {
                     executor_shutdown_requested: Arc::clone(&self.shutdown_requested),
                     pending_process_exits: Arc::clone(&self.pending_process_exits),
                     private_states: Arc::clone(&self.private_states),
                     ..Default::default()
-                }))
+                })
             })
             .clone()
     }
@@ -57,7 +95,8 @@ impl CodexAppServerStates {
         let results = futures_util::future::join_all(states.into_iter().map(|state| async move {
             tokio::time::timeout_at(deadline, async {
                 let mut state = state.lock().await;
-                stop_codex_app_server_process(&mut state, None).await
+                stop_codex_app_server_process(&mut state, Some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN))
+                    .await
             })
             .await
         }))
@@ -99,7 +138,7 @@ impl PrivateStates {
             id,
             registry: Arc::clone(self),
         });
-        let state = Arc::new(tokio::sync::Mutex::new(state));
+        let state = SharedCodexState::new(state);
         registry.states.insert(id, Arc::downgrade(&state));
         state
     }

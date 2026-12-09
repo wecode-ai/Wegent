@@ -74,6 +74,7 @@ fn open(path: &Path) -> Result<Connection, AppIpcError> {
         task TEXT, source TEXT, status TEXT, expires INTEGER, cloud TEXT, active INTEGER NOT NULL, metadata TEXT NOT NULL, waiting INTEGER NOT NULL, consuming INTEGER NOT NULL, consumers INTEGER NOT NULL DEFAULT 0, stop_pending INTEGER NOT NULL, stop_attempt INTEGER NOT NULL,
         PRIMARY KEY(section,id));
         CREATE INDEX IF NOT EXISTS records_task ON records(section,task,status);
+        CREATE INDEX IF NOT EXISTS records_task_operation ON records(section,task,status,json_extract(value,'$.operation_id')) WHERE section='operations';
         CREATE INDEX IF NOT EXISTS records_waiting ON records(section,task,waiting);
         CREATE INDEX IF NOT EXISTS records_active ON records(section,active,expires);
         CREATE INDEX IF NOT EXISTS records_source_status ON records(section,source,status);
@@ -400,6 +401,112 @@ pub(super) fn remove_unreferenced(path: &Path, id: &str) -> Result<(), AppIpcErr
     let mut rows = statement.query([]).map_err(storage)?;
     while rows.next().map_err(storage)?.is_some() {}
     Ok(())
+}
+
+fn has_operation_index(connection: &Connection) -> Result<bool, AppIpcError> {
+    let mut statement = connection
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='records_task_operation'")
+        .map_err(storage)?;
+    let mut rows = statement.query([]).map_err(storage)?;
+    Ok(rows.next().map_err(storage)?.is_some())
+}
+
+fn ensure_operation_index_locked(connection: &mut Connection) -> Result<(), AppIpcError> {
+    if has_operation_index(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(storage)?;
+    transaction
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS records_task_operation \
+             ON records(section,task,status,json_extract(value,'$.operation_id')) \
+             WHERE section='operations';",
+        )
+        .map_err(storage)?;
+    transaction.commit().map_err(storage)?;
+    Ok(())
+}
+
+fn query_resuming_goal_operations(
+    connection: &Connection,
+    task: &str,
+    operations: &[&str],
+) -> Result<Vec<(String, Value)>, AppIpcError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, value FROM records \
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
+               AND json_extract(value,'$.operation_id')=?2",
+        )
+        .map_err(storage)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut matches = Vec::new();
+    for operation in operations {
+        let rows = statement
+            .query_map(params![task, *operation], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage)?;
+        for row in rows {
+            let (id, raw) = row.map_err(storage)?;
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let record: Value = serde_json::from_str(&raw).map_err(storage)?;
+            if record["native_guidance"] != "accepted" && !record["reused_operation_id"].is_string()
+            {
+                matches.push((id, record));
+            }
+        }
+    }
+    Ok(matches)
+}
+
+pub(super) fn fail_resuming_goal_operations(
+    path: &Path,
+    task: &str,
+    operations: &[&str],
+) -> Result<Option<Value>, AppIpcError> {
+    if operations.is_empty() || !path.exists() {
+        return Ok(None);
+    }
+    let connection = open(path)?;
+    let connection = if has_operation_index(&connection)? {
+        connection
+    } else {
+        drop(connection);
+        let _writer = lock_writer();
+        let mut connection = open(path)?;
+        ensure_operation_index_locked(&mut connection)?;
+        connection
+    };
+    if query_resuming_goal_operations(&connection, task, operations)?.is_empty() {
+        return Ok(None);
+    }
+    drop(connection);
+
+    let _writer = lock_writer();
+    let mut connection = open(path)?;
+    ensure_operation_index_locked(&mut connection)?;
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(storage)?;
+    let matches = query_resuming_goal_operations(&transaction, task, operations)?;
+    if matches.is_empty() {
+        transaction.commit().map_err(storage)?;
+        return Ok(None);
+    }
+    for (id, mut record) in matches {
+        record["status"] = json!("needs_attention");
+        record["error_code"] = json!("event_admission_failed");
+        mark_cloud_cancellation(&mut record);
+        save(&transaction, "operations", &id, &record)?;
+    }
+    let projected = load(&transaction, Scope::TaskProjection(task))?;
+    transaction.commit().map_err(storage)?;
+    Ok(Some(projected))
 }
 
 #[cfg(test)]
