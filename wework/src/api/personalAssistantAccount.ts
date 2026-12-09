@@ -35,6 +35,12 @@ export interface PersonalAssistantDefinitionSettings extends AssistantModelSetti
 
 export interface PersonalAssistantDefinition {
   roleId: string
+  stopped?: boolean
+  stopPending?: boolean
+  startPending?: boolean
+  executionDeviceHistory?: string[]
+  stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   taskPermissions?: StandInTaskPermissions
   settings?: PersonalAssistantDefinitionSettings
   team?: {
@@ -55,6 +61,11 @@ export interface PersonalAssistantDefinition {
 
 export interface PersonalAssistantDefinitionInput {
   roleId: string
+  stopped?: boolean
+  stopPending?: boolean
+  startPending?: boolean
+  stoppedDeviceIds?: string[]
+  activationPendingDeviceIds?: string[]
   name: string
   prompt: string
   executionDeviceId?: string
