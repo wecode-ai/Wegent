@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from random import randint
 from urllib.parse import urlsplit
 
 from redis.exceptions import RedisError
@@ -20,7 +21,7 @@ from app.core.distributed_lock import DistributedLockUnavailableError, distribut
 from app.db.session import SessionLocal
 from app.models.kind import Kind
 from app.models.knowledge import (
-    INDEX_SUBMISSION_KEY,
+    WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
     DocumentIndexStatus,
     DocumentStatus,
     KnowledgeDocument,
@@ -29,7 +30,6 @@ from app.models.user import User
 from app.services.context import context_service
 from app.services.knowledge.content_scope import assert_user_content_is_mutable
 from app.services.knowledge.external_refresh_snapshot import (
-    get_external_refresh_snapshot,
     stage_external_refresh_attachment,
 )
 from app.services.knowledge.index_state_machine import (
@@ -39,7 +39,8 @@ from app.services.knowledge.index_state_machine import (
     prepare_web_refresh_enqueue,
 )
 from app.services.knowledge.knowledge_service import KnowledgeService
-from app.services.web_scraper import get_web_scraper_service
+from app.services.web_scraper import ScrapedContent, WebScraperService
+from shared.telemetry.decorators import trace_sync
 
 logger = logging.getLogger(__name__)
 CHECK_KEY = "web_auto_update"
@@ -116,7 +117,7 @@ def _record_check(document: KnowledgeDocument, error: str | None) -> None:
     document.source_config = config
 
 
-async def _fetch(url: str):
+async def _fetch(url: str) -> ScrapedContent:
     hostname = urlsplit(url).hostname
     if not hostname:
         raise ValueError("Missing web source hostname")
@@ -131,9 +132,17 @@ async def _fetch(url: str):
             f"web-auto-update:started:{host}", "1", nx=True, ex=FETCH_START_INTERVAL
         ):
             raise DomainBusy
-        return await asyncio.wait_for(
-            get_web_scraper_service().scrape_url(url), timeout=FETCH_TIMEOUT
-        )
+        # Each Celery call owns an event loop. Close its browser before that loop ends.
+        scraper = WebScraperService()
+        try:
+            return await asyncio.wait_for(
+                scraper.scrape_url(url), timeout=FETCH_TIMEOUT
+            )
+        finally:
+            try:
+                await asyncio.wait_for(scraper.close(), timeout=10)
+            except Exception:
+                logger.warning("Cannot close web refresh crawler", exc_info=True)
     finally:
         try:
             lock.release()
@@ -197,9 +206,9 @@ def _stage_and_enqueue(
 @celery_app.task(
     bind=True,
     name="app.tasks.web_auto_update_tasks.refresh_web_document",
-    max_retries=8,
-    default_retry_delay=15,
+    max_retries=None,
 )
+@trace_sync(tracer_name="knowledge.auto_sync")
 def refresh_web_document_task(self, document_id: int, expected_generation: int):
     if not settings.WEB_AUTO_UPDATE_SCHEDULE_ENABLED:
         return "disabled"
@@ -211,13 +220,6 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
             or _update_context(db, document, require_enabled=True) is None
         ):
             return "ineligible"
-        attachment = context_service.get_context(
-            db, source.attachment_id, source.user_id
-        )
-        original = context_service.get_attachment_binary_data(db, attachment)
-        if original is None:
-            return "source_attachment_unavailable"
-        original_hash = sha256(original).digest()
         db.rollback()
         try:
             result = asyncio.run(_fetch(source.url))
@@ -228,11 +230,26 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
             )
             error = None if body else (result.error_code or "empty_content")
         except DomainBusy as exc:
-            raise self.retry(exc=exc)
+            # Contention is an admission delay. Jitter separates competing retry
+            # waves, and the original Celery message's expiry bounds the work.
+            delay = FETCH_START_INTERVAL * (2 ** min(self.request.retries, 6))
+            raise self.retry(exc=exc, countdown=randint(delay, 2 * delay))
         except (TimeoutError, ValueError):
             body, error = b"", "scrape_failed"
         except (RedisError, DistributedLockUnavailableError):
             body, error = b"", "domain_lock_unavailable"
+
+        unchanged = False
+        if not error:
+            attachment = context_service.get_context(
+                db, source.attachment_id, source.user_id
+            )
+            original = context_service.get_attachment_binary_data(db, attachment)
+            if original is None:
+                error = "source_attachment_unavailable"
+            else:
+                unchanged = sha256(body).digest() == sha256(original).digest()
+            db.rollback()
 
         document = lock_index_document(db, document_id)
         if (
@@ -243,7 +260,7 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
         context = _update_context(db, document, require_enabled=True)
         if context is None:
             return "ineligible"
-        if error or sha256(body).digest() == original_hash:
+        if error or unchanged:
             _record_check(document, error)
             db.commit()
             return error or "unchanged"
@@ -252,11 +269,12 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
 
 
 @celery_app.task(name="app.tasks.web_auto_update_tasks.recover_web_index")
+@trace_sync(tracer_name="knowledge.auto_sync")
 def recover_web_index_task(document_id: int, expected_generation: int):
     from app.services.knowledge.orchestrator import knowledge_orchestrator
 
     with SessionLocal() as db:
-        document = db.get(KnowledgeDocument, document_id)
+        document = lock_index_document(db, document_id)
         if (
             document is None
             or document.source_type != "web"
@@ -264,6 +282,8 @@ def recover_web_index_task(document_id: int, expected_generation: int):
             or document.index_status != DocumentIndexStatus.FAILED
             or document.status != DocumentStatus.ENABLED
             or not document.attachment_id
+            or (document.source_config or {}).get(WEB_INDEX_RECOVERY_ATTACHMENT_KEY)
+            != document.attachment_id
         ):
             return "stale"
         context = _update_context(db, document, require_enabled=False)
@@ -282,42 +302,12 @@ def recover_web_index_task(document_id: int, expected_generation: int):
         return "scheduled" if result["scheduled"] else result["reason"]
 
 
-def enqueue_web_index_recovery(document_id: int, generation: int) -> None:
+def enqueue_web_index_recovery(document_id: int, generation: int) -> bool:
     try:
         recover_web_index_task.delay(document_id, generation)
     except Exception:
         logger.exception(
             "Cannot enqueue web index recovery for document %d", document_id
         )
-
-
-@celery_app.task(name="app.tasks.web_auto_update_tasks.fail_stale_web_refresh")
-def fail_stale_web_refresh_task(document_id: int, expected_generation: int):
-    from app.services.knowledge.index_lease import missing_index_leases
-    from app.tasks.knowledge_tasks import _build_stale_processing_error
-
-    with SessionLocal() as db:
-        document = lock_index_document(db, document_id)
-        if document is None or document.source_type != "web":
-            return False
-        snapshot = get_external_refresh_snapshot(document, expected_generation)
-        if not snapshot or not snapshot.get("web_auto_update"):
-            return False
-        expired_index_lease = document.index_status == DocumentIndexStatus.INDEXING
-        submission = (document.source_config or {}).get(INDEX_SUBMISSION_KEY)
-        if expired_index_lease:
-            attempt = (document_id, expected_generation, submission)
-            if attempt not in missing_index_leases([attempt]):
-                return False
-        return mark_document_index_failed(
-            db,
-            document_id,
-            expected_generation,
-            error=_build_stale_processing_error(
-                document.index_status, generation=expected_generation
-            ),
-            require_stale=True,
-            expired_index_lease=expired_index_lease,
-            expected_submission_id=submission,
-            locked_document=document,
-        )
+        return False
+    return True

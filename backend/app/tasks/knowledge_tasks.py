@@ -19,7 +19,7 @@ from random import randint
 from typing import Optional
 
 from redis.exceptions import RedisError
-from sqlalchemy import case
+from sqlalchemy import and_, case, or_
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -553,6 +553,7 @@ def update_kb_summary_task(
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.scan_stale_index_tasks")
+@trace_sync(tracer_name="knowledge.tasks")
 def scan_stale_index_tasks():
     """Scan in-flight indexing states and mark stale ones as FAILED.
 
@@ -569,7 +570,9 @@ def scan_stale_index_tasks():
     """
     from app.models.knowledge import (
         INDEX_SUBMISSION_KEY,
+        WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
         DocumentIndexStatus,
+        DocumentStatus,
         KnowledgeDocument,
     )
     from app.services.knowledge.index_lease import missing_index_leases
@@ -577,9 +580,10 @@ def scan_stale_index_tasks():
         _get_active_index_stale_reason_for,
         mark_document_index_failed,
     )
+    from app.tasks.web_auto_update_tasks import enqueue_web_index_recovery
 
     with SessionLocal() as db:
-        active_docs = (
+        documents = (
             db.query(
                 KnowledgeDocument.id,
                 KnowledgeDocument.index_generation,
@@ -595,18 +599,37 @@ def scan_stale_index_tasks():
                 ),
             )
             .filter(
-                KnowledgeDocument.index_status.in_(
-                    [
-                        DocumentIndexStatus.QUEUED,
-                        DocumentIndexStatus.PENDING_CONVERSION,
-                        DocumentIndexStatus.CONVERTING,
-                        DocumentIndexStatus.INDEXING,
-                    ]
+                or_(
+                    KnowledgeDocument.index_status.in_(
+                        [
+                            DocumentIndexStatus.QUEUED,
+                            DocumentIndexStatus.PENDING_CONVERSION,
+                            DocumentIndexStatus.CONVERTING,
+                            DocumentIndexStatus.INDEXING,
+                        ]
+                    ),
+                    and_(
+                        KnowledgeDocument.index_status == DocumentIndexStatus.FAILED,
+                        KnowledgeDocument.source_type == "web",
+                        KnowledgeDocument.status == DocumentStatus.ENABLED,
+                        KnowledgeDocument.source_config[
+                            WEB_INDEX_RECOVERY_ATTACHMENT_KEY
+                        ].as_integer()
+                        == KnowledgeDocument.attachment_id,
+                    ),
                 ),
             )
             .all()
         )
 
+    recoveries = [
+        (doc_id, generation)
+        for doc_id, generation, status, _, _ in documents
+        if status == DocumentIndexStatus.FAILED
+    ]
+    active_docs = [
+        row for row in documents if row.index_status != DocumentIndexStatus.FAILED
+    ]
     indexing_attempts = [
         (doc_id, generation, submission_id)
         for doc_id, generation, status, _, submission_id in active_docs
@@ -652,10 +675,14 @@ def scan_stale_index_tasks():
                         f"reason={stale_reason}, status_was={index_status}"
                     )
 
-        logger.info(
-            f"[StaleScanner] Scan complete, marked {marked_count} documents as FAILED"
-        )
-        return {"marked_count": marked_count, "scanned_count": len(active_docs)}
+    for doc_id, generation in recoveries:
+        if not enqueue_web_index_recovery(doc_id, generation):
+            break
+
+    logger.info(
+        f"[StaleScanner] Scan complete, marked {marked_count} documents as FAILED"
+    )
+    return {"marked_count": marked_count, "scanned_count": len(active_docs)}
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.cleanup_knowledge_attachment_orphans")

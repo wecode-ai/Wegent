@@ -22,11 +22,9 @@ fn application_defaults(
             .job_allowlist
             .insert(super::device::RETENTION_JOB.to_owned());
         if web_auto_update {
-            configuration.job_allowlist.extend([
-                wegent_knowledge_jobs::WEB_SCAN.to_owned(),
-                wegent_knowledge_jobs::STALE_SCAN.to_owned(),
-                wegent_knowledge_jobs::ORPHAN_CLEANUP.to_owned(),
-            ]);
+            configuration
+                .job_allowlist
+                .insert(wegent_knowledge_jobs::WEB_SCAN.to_owned());
         }
         configuration.job_allowlist.extend([
             super::maintenance::COMMENT_RETENTION.to_owned(),
@@ -53,11 +51,11 @@ mod tests {
         }
     }
     #[test]
-    fn enables_web_refresh_and_its_maintenance_jobs() {
+    fn enables_web_refresh_without_changing_maintenance_ownership() {
         let jobs = application_defaults(configuration(), false, true).job_allowlist;
         assert!(jobs.contains(wegent_knowledge_jobs::WEB_SCAN));
-        assert!(jobs.contains(wegent_knowledge_jobs::STALE_SCAN));
-        assert!(jobs.contains(wegent_knowledge_jobs::ORPHAN_CLEANUP));
+        assert!(!jobs.contains(wegent_knowledge_jobs::STALE_SCAN));
+        assert!(!jobs.contains(wegent_knowledge_jobs::ORPHAN_CLEANUP));
     }
 
     #[test]

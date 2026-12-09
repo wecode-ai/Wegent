@@ -27,6 +27,7 @@ from app.core.config import settings
 from app.db.timezone import database_datetime_now
 from app.models.knowledge import (
     INDEX_SUBMISSION_KEY,
+    WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
     DocumentIndexStatus,
     DocumentStatus,
     KnowledgeDocument,
@@ -642,10 +643,11 @@ def mark_document_index_succeeded(
         return False
 
     snapshot = get_external_refresh_snapshot(document, generation)
-    preserve_disabled = (
-        snapshot
-        and snapshot.get("web_auto_update")
-        and document.status != DocumentStatus.ENABLED
+    web_refresh = bool(snapshot and snapshot.get("web_auto_update"))
+    config = document.source_config or {}
+    web_recovery = (
+        document.source_type == "web"
+        and config.get(WEB_INDEX_RECOVERY_ATTACHMENT_KEY) == document.attachment_id
     )
     cleanup_attachment_ids = finalize_external_refresh_snapshot(
         document,
@@ -653,9 +655,13 @@ def mark_document_index_succeeded(
     )
     _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
-    document.is_active = not preserve_disabled
-    if not preserve_disabled:
+    document.is_active = True
+    if not (web_refresh or web_recovery):
         document.status = DocumentStatus.ENABLED
+    if WEB_INDEX_RECOVERY_ATTACHMENT_KEY in config:
+        config = dict(document.source_config or {})
+        config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY)
+        document.source_config = config
     if chunk_storage_enabled:
         document.chunks = chunks
     else:
@@ -677,7 +683,7 @@ def mark_document_index_succeeded(
             db,
             owner_user_id=document.user_id,
             attachment_ids=cleanup_attachment_ids,
-            defer_cleanup=bool(snapshot and snapshot.get("web_auto_update")),
+            defer_cleanup=web_refresh,
         )
     _record_transition(
         "knowledge.index.finalize.success",
@@ -833,7 +839,7 @@ def mark_document_index_failed(
         )
         document.status = document_status
         _clear_index_replacement(document)
-        if replacement_started or document_status != DocumentStatus.ENABLED:
+        if replacement_started:
             document.is_active = False
     elif replacement_started:
         cleanup_attachment_ids = finalize_external_refresh_snapshot(
@@ -909,6 +915,9 @@ def mark_document_index_failed(
         check = dict(config.get("web_auto_update") or {})
         check["last_error"] = persisted_error.code
         config["web_auto_update"] = check
+        if replacement_started:
+            # Keep recovery pending until the retained attachment has an index.
+            config[WEB_INDEX_RECOVERY_ATTACHMENT_KEY] = document.attachment_id
         document.source_config = config
 
     event_kb_id = document.__dict__.get("kind_id")

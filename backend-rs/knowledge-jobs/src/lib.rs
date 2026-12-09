@@ -115,32 +115,11 @@ async fn scan_stale(
     let scanned = documents.len();
     let thresholds = state::StaleThresholds::from_env();
     let mut marked = 0;
-    let mut web_publisher = None;
     for document in documents {
         if context.cancellation.is_cancelled() {
             anyhow::bail!("stale index scan cancelled");
         }
         if !thresholds.expired(&document.index_status, document.age_seconds) {
-            continue;
-        }
-        if document.web_auto_update {
-            let result = async {
-                if web_publisher.is_none() {
-                    web_publisher = Some(sync::web_celery_publisher(state).await?);
-                }
-                sync::publish_web_task(
-                    state,
-                    web_publisher.as_ref().expect("publisher was initialized"),
-                    "app.tasks.web_auto_update_tasks.fail_stale_web_refresh",
-                    document.id,
-                    document.index_generation,
-                )
-                .await
-            }
-            .await;
-            if let Err(error) = result {
-                tracing::warn!(document_id = document.id, %error, "Cannot hand off stale web refresh");
-            }
             continue;
         }
         let error = state::timeout_error(

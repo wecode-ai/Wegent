@@ -2,21 +2,30 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from celery.exceptions import Retry
 
 from app.models.kind import Kind
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
-from app.schemas.knowledge import KnowledgeBaseResponse, KnowledgeBaseUpdate
+from app.schemas.knowledge import (
+    KnowledgeBaseResponse,
+    KnowledgeBaseUpdate,
+    KnowledgeDocumentCreate,
+    KnowledgeDocumentUpdate,
+)
 from app.services.knowledge.index_state_machine import (
     mark_document_index_failed,
     mark_document_index_started,
+    mark_document_index_succeeded,
     update_running_index,
 )
 from app.services.knowledge.knowledge_service import KnowledgeService
+from app.tasks import knowledge_tasks
 from app.tasks import web_auto_update_tasks as tasks
 
 
@@ -27,7 +36,16 @@ def web_document(test_db, test_user):
         kind="KnowledgeBase",
         name="web-refresh",
         namespace="default",
-        json={"spec": {"name": "Web refresh", "webAutoUpdateEnabled": True}},
+        json={
+            "spec": {
+                "name": "Web refresh",
+                "webAutoUpdateEnabled": True,
+                "retrievalConfig": {
+                    "retriever_name": "test-retriever",
+                    "embedding_config": {"model_name": "test-embedding"},
+                },
+            }
+        },
     )
     test_db.add(kb)
     test_db.flush()
@@ -175,3 +193,193 @@ def test_switch_round_trips_through_knowledge_base_update(
     assert kb is not None
     assert kb.json["spec"]["dingtalkAutoSyncEnabled"] is True
     assert KnowledgeBaseResponse.from_kind(kb).web_auto_update_enabled is True
+
+
+@pytest.mark.parametrize("replacement_failed", [False, True])
+def test_web_index_completion_preserves_user_disable(
+    test_db, test_user, web_document, monkeypatch, replacement_failed
+):
+    kb = test_db.get(Kind, web_document.kind_id)
+    monkeypatch.setattr(
+        tasks.context_service,
+        "upload_attachment",
+        Mock(return_value=(SimpleNamespace(id=222), None)),
+    )
+    monkeypatch.setattr(
+        knowledge_tasks.index_document_task, "delay", Mock(return_value=Mock(id="job"))
+    )
+    monkeypatch.setattr(tasks.recover_web_index_task, "delay", Mock())
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: nullcontext(test_db))
+    assert (
+        tasks._stage_and_enqueue(test_db, web_document, kb, test_user, b"new")
+        == "scheduled"
+    )
+    assert mark_document_index_started(test_db, web_document.id, 2).should_execute
+    generation = 2
+    if replacement_failed:
+        assert update_running_index(test_db, web_document.id, 2, "replace") == "active"
+        assert mark_document_index_failed(test_db, web_document.id, 2)
+        generation = 3
+        assert tasks.recover_web_index_task.run(web_document.id, 2) == "scheduled"
+        assert mark_document_index_started(test_db, web_document.id, 3).should_execute
+
+    KnowledgeService.update_document(
+        test_db,
+        web_document.id,
+        test_user.id,
+        KnowledgeDocumentUpdate(status="disabled"),
+    )
+    assert mark_document_index_succeeded(test_db, web_document.id, generation)
+    test_db.refresh(web_document)
+    assert web_document.status == DocumentStatus.DISABLED
+    assert web_document.is_active
+    KnowledgeService.update_document(
+        test_db,
+        web_document.id,
+        test_user.id,
+        KnowledgeDocumentUpdate(status="enabled"),
+    )
+    assert web_document.status == DocumentStatus.ENABLED
+    assert web_document.is_active
+
+
+def test_lost_recovery_publication_is_reconciled(
+    test_db, test_user, web_document, monkeypatch
+):
+    kb = test_db.get(Kind, web_document.kind_id)
+    monkeypatch.setattr(
+        tasks.context_service,
+        "upload_attachment",
+        Mock(return_value=(SimpleNamespace(id=222), None)),
+    )
+    index_delivery = Mock(
+        side_effect=[
+            Mock(id="refresh"),
+            OSError("broker unavailable"),
+            Mock(id="recovery"),
+        ]
+    )
+    monkeypatch.setattr(knowledge_tasks.index_document_task, "delay", index_delivery)
+    deliveries = Mock(side_effect=[OSError("broker unavailable"), None, None])
+    monkeypatch.setattr(tasks.recover_web_index_task, "delay", deliveries)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: nullcontext(test_db))
+    monkeypatch.setattr(knowledge_tasks, "SessionLocal", lambda: nullcontext(test_db))
+    assert (
+        tasks._stage_and_enqueue(test_db, web_document, kb, test_user, b"new")
+        == "scheduled"
+    )
+    assert mark_document_index_started(test_db, web_document.id, 2).should_execute
+    assert update_running_index(test_db, web_document.id, 2, "replace") == "active"
+    assert mark_document_index_failed(test_db, web_document.id, 2)
+    assert web_document.attachment_id == 111
+    assert web_document.index_status == DocumentIndexStatus.FAILED
+    assert deliveries.call_count == 1
+
+    knowledge_tasks.scan_stale_index_tasks.run()
+
+    assert deliveries.call_count == 2
+    deliveries.assert_called_with(web_document.id, 2)
+    with pytest.raises(OSError, match="broker unavailable"):
+        tasks.recover_web_index_task.run(web_document.id, 2)
+    assert web_document.index_status == DocumentIndexStatus.FAILED
+    assert web_document.index_generation == 3
+
+    KnowledgeService.update_document(
+        test_db,
+        web_document.id,
+        test_user.id,
+        KnowledgeDocumentUpdate(status="disabled"),
+    )
+    knowledge_tasks.scan_stale_index_tasks.run()
+    assert deliveries.call_count == 2
+    KnowledgeService.update_document(
+        test_db,
+        web_document.id,
+        test_user.id,
+        KnowledgeDocumentUpdate(status="enabled"),
+    )
+    knowledge_tasks.scan_stale_index_tasks.run()
+    assert deliveries.call_count == 3
+    deliveries.assert_called_with(web_document.id, 3)
+
+    assert tasks.recover_web_index_task.run(web_document.id, 2) == "stale"
+    assert tasks.recover_web_index_task.run(web_document.id, 3) == "scheduled"
+    assert mark_document_index_started(test_db, web_document.id, 4).should_execute
+    assert mark_document_index_succeeded(test_db, web_document.id, 4)
+    assert web_document.attachment_id == 111
+    assert web_document.is_active
+    assert tasks.WEB_INDEX_RECOVERY_ATTACHMENT_KEY not in web_document.source_config
+
+
+def test_document_creation_discards_server_owned_recovery_marker(
+    test_db, test_user, web_document
+):
+    document = KnowledgeService.create_document(
+        test_db,
+        web_document.kind_id,
+        test_user.id,
+        KnowledgeDocumentCreate(
+            name="Uploaded web page",
+            source_type="web",
+            attachment_id=111,
+            file_extension="md",
+            source_config={
+                "url": "https://example.com/import",
+                tasks.WEB_INDEX_RECOVERY_ATTACHMENT_KEY: 111,
+            },
+        ),
+    )
+    assert document.source_config == {"url": "https://example.com/import"}
+
+
+def test_domain_contention_can_defer_after_eight_attempts(
+    test_db, web_document, monkeypatch
+):
+    task = tasks.refresh_web_document_task
+    monkeypatch.setattr(tasks.settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", True)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: nullcontext(test_db))
+    monkeypatch.setattr(tasks, "_fetch", AsyncMock(side_effect=tasks.DomainBusy))
+    read_attachment = Mock(return_value=b"old")
+    monkeypatch.setattr(tasks.context_service, "get_context", Mock())
+    monkeypatch.setattr(
+        tasks.context_service, "get_attachment_binary_data", read_attachment
+    )
+    publish_retry = Mock()
+    monkeypatch.setattr(
+        task, "signature_from_request", Mock(return_value=publish_retry)
+    )
+
+    task.push_request(retries=8, called_directly=False, is_eager=False)
+    try:
+        with pytest.raises(Retry):
+            task.run(web_document.id, 1)
+    finally:
+        task.pop_request()
+
+    publish_retry.apply_async.assert_called_once()
+    read_attachment.assert_not_called()
+    assert web_document.index_generation == 1
+
+
+def test_fetch_releases_crawler_on_its_own_loop(monkeypatch):
+    from app.services.web_scraper import scraper_service
+
+    monkeypatch.setattr(scraper_service, "_service", None)
+    monkeypatch.setattr(tasks.distributed_lock, "owned_lock", Mock())
+    closed_loops = []
+
+    async def scrape(self, url):
+        if not hasattr(self, "owner_loop"):
+            self.owner_loop = asyncio.get_running_loop()
+        assert asyncio.get_running_loop() is self.owner_loop
+        return SimpleNamespace(content=url)
+
+    async def close(self):
+        assert asyncio.get_running_loop() is self.owner_loop
+        closed_loops.append(self.owner_loop)
+
+    monkeypatch.setattr(scraper_service.WebScraperService, "scrape_url", scrape)
+    monkeypatch.setattr(scraper_service.WebScraperService, "close", close)
+    for url in ("https://example.com/a", "https://example.com/b"):
+        assert asyncio.run(tasks._fetch(url)).content == url
+    assert len(closed_loops) == 2

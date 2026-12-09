@@ -156,7 +156,7 @@ class WebScraperService:
             crawler = AsyncWebCrawler(config=browser_config)
             try:
                 await crawler.start()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 close = getattr(crawler, "close", None)
                 if close is not None:
                     close_result = close()

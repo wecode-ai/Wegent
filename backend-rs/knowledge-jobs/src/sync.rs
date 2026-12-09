@@ -157,13 +157,18 @@ pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobSta
         }
     })?;
     registry.max_failures(WEB_SCAN, 1)?;
+    registry.timeout(WEB_SCAN, Some(web_scan_budget() + Duration::from_secs(60)))?;
     if web_auto_update_enabled() {
         registry.cron(WEB_SCAN, "0 4 * * *", "UTC")?;
     }
     Ok(())
 }
 
-pub(super) async fn web_celery_publisher(state: &KnowledgeJobState) -> Result<RedisService> {
+fn web_scan_budget() -> Duration {
+    Duration::from_secs(super::state::seconds("EXTERNAL_DOC_SYNC_TIME_BUDGET_SECONDS", 2700) as u64)
+}
+
+async fn web_celery_publisher(state: &KnowledgeJobState) -> Result<RedisService> {
     let Some(url) =
         crate::config::env_or_dotenv("CELERY_BROKER_URL").filter(|url| !url.trim().is_empty())
     else {
@@ -178,24 +183,22 @@ pub(super) async fn web_celery_publisher(state: &KnowledgeJobState) -> Result<Re
     Ok(RedisService::noshard_with_options(endpoint.clone(), [endpoint], options).await?)
 }
 
-pub(super) async fn publish_web_task(
+async fn publish_web_task(
     state: &KnowledgeJobState,
     redis: &RedisService,
-    name: &str,
+    queue: &str,
     candidate: i64,
     generation: i64,
 ) -> Result<()> {
     let id = wegent_job_runtime::client::random_id()?;
-    let queue = crate::config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
-        .unwrap_or_else(|| "wegent_online".into());
     let value = json!({"document_id": candidate, "expected_generation": generation});
     state
         .celery
         .publish(
             redis,
             &crate::celery_broker::CeleryTask {
-                task_name: name,
-                queue: &queue,
+                task_name: WEB_REFRESH,
+                queue,
                 task_id: &id,
                 kwargs: value.as_object().expect("web task arguments are an object"),
                 expires_at: Some(Utc::now() + chrono::Duration::days(1)),
@@ -216,6 +219,8 @@ async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> 
         .as_ref()
         .context("Web refresh scan requires Redis")?;
     let publisher = web_celery_publisher(state).await?;
+    let queue = crate::config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
+        .unwrap_or_else(|| "wegent_online".into());
     let key = "web-auto-update:scan-cursor:v2";
     let stored: Option<String> = redis.get(key).await?;
     // Keep the lower bound of the KB batch and the last document read within it.
@@ -224,41 +229,59 @@ async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> 
         .and_then(|value| serde_json::from_str(value).ok())
         .unwrap_or_default();
     let maximum = super::state::seconds("EXTERNAL_DOC_SYNC_RUN_MAX_DOCUMENTS", 10000);
-    let budget = Duration::from_secs(super::state::seconds(
-        "EXTERNAL_DOC_SYNC_TIME_BUDGET_SECONDS",
-        2700,
-    ) as u64);
+    let budget = web_scan_budget();
     let start = Instant::now();
     let mut dispatched = 0;
+    let mut kb_batch = None;
     while dispatched < maximum && start.elapsed() < budget {
         if context.cancellation.is_cancelled() {
             bail!("Web refresh scan cancelled");
         }
-        let owners: Vec<EnabledWebKnowledgeBase> = state.mysql.fetch_all(
-            "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true              AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 100",
-            (kb_after,),
-        ).await?;
-        let Some(last) = owners.last() else {
-            kb_after = 0;
-            doc_after = 0;
-            break;
-        };
-        let ids = serde_json::to_string(&owners.iter().map(|kb| kb.id).collect::<Vec<_>>())?;
-        let rows: Vec<Candidate> = state.mysql.fetch_all(
-            "SELECT id, index_generation FROM knowledge_documents              WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]'                COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs)              AND source_type = 'web' AND is_active = true AND status = 'enabled'              AND index_status = 'success' ORDER BY id LIMIT ?",
-            (doc_after, ids, (maximum - dispatched).min(100)),
-        ).await?;
-        if rows.is_empty() {
-            kb_after = last.id;
-            doc_after = 0;
+        if kb_batch.is_none() {
+            let mut owners: Vec<EnabledWebKnowledgeBase> = state.mysql.fetch_all(
+                "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true \
+                 AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 101",
+                (kb_after,),
+            ).await?;
+            let last_batch = owners.len() <= 100;
+            owners.truncate(100);
+            let Some(last) = owners.last() else {
+                kb_after = 0;
+                doc_after = 0;
+                break;
+            };
+            let ids = serde_json::to_string(&owners.iter().map(|kb| kb.id).collect::<Vec<_>>())?;
+            kb_batch = Some((last.id, ids, last_batch));
         }
-        for row in rows {
+        let (last_kb, ids, last_batch) = kb_batch.as_ref().expect("KB batch was loaded");
+        let limit = (maximum - dispatched).min(100);
+        let rows: Vec<Candidate> = state
+            .mysql
+            .fetch_all(
+                "SELECT id, index_generation FROM knowledge_documents \
+             WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
+                COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs) \
+             AND source_type = 'web' AND is_active = true AND status = 'enabled' \
+             AND index_status = 'success' ORDER BY id LIMIT ?",
+                (doc_after, ids.as_str(), limit + 1),
+            )
+            .await?;
+        let page_end = rows.last().map(|row| row.id).unwrap_or(doc_after);
+        for row in rows.into_iter().take(limit as usize) {
             if start.elapsed() >= budget || context.cancellation.is_cancelled() {
                 break;
             }
-            publish_web_task(state, &publisher, WEB_REFRESH, row.id, row.index_generation).await?;
+            publish_web_task(state, &publisher, &queue, row.id, row.index_generation).await?;
             doc_after = row.id;
             dispatched += 1;
+        }
+        if doc_after == page_end {
+            kb_after = if *last_batch { 0 } else { *last_kb };
+            doc_after = 0;
+            if *last_batch {
+                break;
+            }
+            kb_batch = None;
         }
         store_web_cursor(redis, key, (kb_after, doc_after)).await?;
     }

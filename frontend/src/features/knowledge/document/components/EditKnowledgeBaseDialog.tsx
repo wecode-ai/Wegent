@@ -307,7 +307,7 @@ export function EditKnowledgeBaseDialog({
         direct_access_requirement: directAccessRequirement,
         allow_document_download: allowDocumentDownload,
         dingtalk_auto_sync_enabled: dingtalkAutoSyncEnabled,
-        ...(!isCodeWiki ? { web_auto_update_enabled: webAutoUpdateEnabled } : {}),
+        web_auto_update_enabled: webAutoUpdateEnabled,
         summary_enabled: summaryEnabled,
         summary_model_ref: summaryEnabled ? summaryModelRef : null,
         ...multimodalFields,
@@ -565,18 +565,18 @@ export function EditKnowledgeBaseDialog({
                 ) : undefined
               }
               documentSyncSetting={
-                !isCodeWiki && (
-                  <>
+                <>
+                  {!isCodeWiki && (
                     <DingtalkAutoSyncSetting
                       checked={dingtalkAutoSyncEnabled}
                       onCheckedChange={setDingtalkAutoSyncEnabled}
                     />
-                    <WebAutoUpdateSetting
-                      checked={webAutoUpdateEnabled}
-                      onCheckedChange={setWebAutoUpdateEnabled}
-                    />
-                  </>
-                )
+                  )}
+                  <WebAutoUpdateSetting
+                    checked={webAutoUpdateEnabled}
+                    onCheckedChange={setWebAutoUpdateEnabled}
+                  />
+                </>
               }
               name={name}
               description={description}

@@ -20,6 +20,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import ValidationException
 from app.models.kind import Kind
 from app.models.knowledge import (
+    WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
     ContentOrigin,
     DocumentIndexStatus,
     DocumentSourceType,
@@ -1717,6 +1718,7 @@ class KnowledgeService:
         # dialog read. Blank clears the override (inherit KB default); None
         # leaves source_config untouched (no multimodal override requested).
         source_config = dict(data.source_config) if data.source_config else {}
+        source_config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY, None)
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:
             prompt_text = prompt_override.strip()
@@ -2095,6 +2097,20 @@ class KnowledgeService:
         if not kb:
             raise ValueError("Knowledge base not found for document")
         KnowledgeService._assert_can_manage_document(db, kb, doc, user_id)
+
+        restore_web_index = (
+            data.status == DocumentStatus.ENABLED
+            and doc.source_type == DocumentSourceType.WEB.value
+            and doc.index_status == DocumentIndexStatus.SUCCESS
+            and not doc.is_active
+        )
+        if restore_web_index:
+            doc = KnowledgeService._lock_document_row(db, document_id)
+            if doc is None:
+                return None
+            # Earlier web refreshes could leave a finished index inactive.
+            if doc.index_status == DocumentIndexStatus.SUCCESS:
+                doc.is_active = True
 
         if data.name is not None:
             from app.services.knowledge.external_sync_providers import (

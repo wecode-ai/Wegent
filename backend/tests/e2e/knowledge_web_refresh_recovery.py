@@ -19,6 +19,7 @@ from knowledge_remote_index_support import (
     EMBEDDING_MODEL_URL,
     QDRANT_URL,
     _assert_records_reference_document,
+    _auth_headers,
     _check,
     _create_document,
     _create_knowledge_base,
@@ -208,6 +209,45 @@ def _assert_web_refresh_recovers(
     raise AssertionError(f"web document {document_id} did not recover: {last_row}")
 
 
+def _assert_legacy_web_index_can_be_reenabled(
+    client: httpx.Client,
+    token: str,
+    kb_id: int,
+    document_id: int,
+    resource_name: str,
+    owner_user_id: int,
+    marker: str,
+) -> None:
+    from app.db.session import SessionLocal
+    from app.models.knowledge import DocumentStatus, KnowledgeDocument
+
+    before = _load_document_row(document_id)
+    with SessionLocal() as db:
+        document = db.get(KnowledgeDocument, document_id)
+        # Reproduce metadata left by the earlier refresh callback. Qdrant retains
+        # the real index created by the recovery scenario.
+        document.status = DocumentStatus.DISABLED
+        document.is_active = False
+        db.commit()
+
+    response = client.put(
+        f"/api/knowledge-documents/{document_id}",
+        headers=_auth_headers(token),
+        json={"status": "enabled"},
+    )
+    response.raise_for_status()
+    result = _runtime_query(kb_id, document_id, resource_name, owner_user_id, marker)
+    result.raise_for_status()
+    _assert_records_reference_document(
+        result.json()["records"], kb_id, document_id, marker
+    )
+    _check(
+        _load_document_row(document_id)["index_generation"]
+        == before["index_generation"],
+        "Re-enabling an indexed web document must reuse the completed index",
+    )
+
+
 def run_web_refresh_recovery(
     client: httpx.Client, token: str, owner_user_id: int
 ) -> None:
@@ -242,4 +282,7 @@ def run_web_refresh_recovery(
             original_body,
             old_marker,
             failed_marker,
+        )
+        _assert_legacy_web_index_can_be_reenabled(
+            client, token, kb_id, document_id, name, owner_user_id, old_marker
         )

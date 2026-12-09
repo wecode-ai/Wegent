@@ -76,17 +76,18 @@ const knowledgeBase: KnowledgeBase = {
 }
 
 describe('EditKnowledgeBaseDialog direct access requirement', () => {
-  it('saves web auto-update with the knowledge base form', async () => {
+  it.each(['notebook', 'code_wiki'] as const)('saves web auto-update for %s', async kb_type => {
     const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const kb = { ...knowledgeBase, kb_type }
     jest.mocked(getKnowledgeBase).mockResolvedValue({
-      ...knowledgeBase,
+      ...kb,
       dingtalk_auto_sync_enabled: true,
       web_auto_update_enabled: false,
     })
     render(
       <EditKnowledgeBaseDialog
         open
-        knowledgeBase={knowledgeBase}
+        knowledgeBase={kb}
         onOpenChange={jest.fn()}
         onSubmit={onSubmit}
       />

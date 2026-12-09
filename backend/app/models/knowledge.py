@@ -34,6 +34,7 @@ from sqlalchemy.sql import func
 from app.db.base import Base
 
 INDEX_SUBMISSION_KEY = "_index_submission_id"
+WEB_INDEX_RECOVERY_ATTACHMENT_KEY = "_web_index_recovery_attachment_id"
 
 
 class DocumentStatus(str, PyEnum):

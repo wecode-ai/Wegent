@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE kinds (id BIGINT PRIMARY KEY,kind VARCHAR(64) NOT NULL,json JSON NOT NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
-    "CREATE TABLE knowledge_documents (id BIGINT PRIMARY KEY AUTO_INCREMENT,kind_id BIGINT NOT NULL DEFAULT 1,user_id BIGINT NOT NULL DEFAULT 7,attachment_id BIGINT NOT NULL DEFAULT 10,file_extension VARCHAR(32) NOT NULL DEFAULT 'md',file_size BIGINT NOT NULL DEFAULT 42,is_active BOOLEAN NOT NULL DEFAULT TRUE,status VARCHAR(32) NOT NULL DEFAULT 'enabled',index_status VARCHAR(32) NOT NULL DEFAULT 'success',index_generation BIGINT NOT NULL DEFAULT 0,source_config JSON NULL,chunks JSON NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
+    "CREATE TABLE knowledge_documents (id BIGINT PRIMARY KEY AUTO_INCREMENT,kind_id BIGINT NOT NULL DEFAULT 1,user_id BIGINT NOT NULL DEFAULT 7,attachment_id BIGINT NOT NULL DEFAULT 10,file_extension VARCHAR(32) NOT NULL DEFAULT 'md',file_size BIGINT NOT NULL DEFAULT 42,is_active BOOLEAN NOT NULL DEFAULT TRUE,status VARCHAR(32) NOT NULL DEFAULT 'enabled',index_status VARCHAR(32) NOT NULL DEFAULT 'success',index_generation BIGINT NOT NULL DEFAULT 0,source_type VARCHAR(50) NOT NULL DEFAULT 'file',source_config JSON NULL,chunks JSON NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
     "CREATE TABLE knowledge_document_external_sources (document_id BIGINT PRIMARY KEY,kind_id BIGINT NOT NULL DEFAULT 1,external_provider VARCHAR(64) NOT NULL DEFAULT 'wiki',external_resource_id VARCHAR(64) NOT NULL DEFAULT 'page',UNIQUE KEY source_identity (kind_id,external_provider,external_resource_id)) ENGINE=InnoDB",
 ];
 
@@ -58,6 +58,7 @@ async fn generation_claims_and_snapshot_recovery_hold_under_real_row_locks() {
         rollback_and_snapshot_generations(&mysql).await?;
         legacy_failure_and_timeout_recheck(&mysql).await?;
         import_failures_distinguish_unavailable_from_failed_version(&mysql).await?;
+        stale_scan_leaves_web_refresh_and_recovery_to_python(&mysql).await?;
         Ok::<_, anyhow::Error>(())
     })
     .catch_unwind()
@@ -68,6 +69,32 @@ async fn generation_claims_and_snapshot_recovery_hold_under_real_row_locks() {
     result
         .expect("knowledge transaction assertion")
         .expect("knowledge transaction contract");
+}
+
+async fn stale_scan_leaves_web_refresh_and_recovery_to_python(mysql: &MysqlService) -> Result<()> {
+    for (id, source, config) in [
+        (900, "file", json!({})),
+        (901, "web", json!({})),
+        (
+            902,
+            "web",
+            json!({"_pending_external_refresh": {"web_auto_update": true}}),
+        ),
+        (903, "web", json!({"_web_index_recovery_attachment_id": 10})),
+    ] {
+        mysql.execute(
+            "INSERT INTO knowledge_documents (id,source_type,source_config,index_status) VALUES (?,?,?,'indexing')",
+            (id, source, Json(config)),
+        ).await?;
+    }
+    let attempts: BTreeSet<_> = store::active_attempts(mysql)
+        .await?
+        .iter()
+        .map(|attempt| attempt.id)
+        .filter(|id| (900..=903).contains(id))
+        .collect();
+    assert_eq!(attempts, BTreeSet::from([900, 901]));
+    Ok(())
 }
 
 async fn ddl(mysql: &MysqlService, sql: &str) -> brz_mysql::MysqlResult<()> {
