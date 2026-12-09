@@ -44,8 +44,13 @@ impl CodexAppServerClient {
             timeout_seconds,
             &shutdown_requested,
             async {
-                let (request_id, handle, response_rx) = self
-                    .prepare_request_with_process(false, None, "config/batchWrite", &params)
+                let (request_id, handle, response_rx, _config_read_guard) = self
+                    .prepare_request_with_process_and_guard(
+                        false,
+                        None,
+                        "config/batchWrite",
+                        &params,
+                    )
                     .await?;
                 let _pending = PendingCodexRequest::new(request_id, handle.clone());
                 Self::send_request_and_wait_inner(

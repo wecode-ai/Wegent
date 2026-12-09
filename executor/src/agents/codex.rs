@@ -1085,9 +1085,41 @@ impl CodexAppServerClient {
         ),
         String,
     > {
+        let (request_id, handle, rx, _read_guard) = self
+            .prepare_request_with_process_and_guard(start_if_missing, launch_config, method, params)
+            .await?;
+        Ok((request_id, handle, rx))
+    }
+
+    async fn prepare_request_with_process_and_guard(
+        &self,
+        start_if_missing: bool,
+        launch_config: Option<&CodexLaunchConfig>,
+        method: &str,
+        params: &Value,
+    ) -> Result<
+        (
+            u64,
+            CodexAppServerHandle,
+            oneshot::Receiver<Result<Value, String>>,
+            thread_resume::CodexConfigMutationGuard,
+        ),
+        String,
+    > {
         let config_guard = self
             .acquire_config_mutation_guard_for_request(method, params)
             .await;
+        // Write guards must remain attached to PendingCodexResponse until the
+        // child replies or exits so a cancelled/timed-out config mutation does
+        // not race with subsequent readers. Read guards stay caller-scoped so
+        // cancelling a slow read (e.g. remote plugin/list) immediately unblocks
+        // subsequent configuration writes.
+        let (pending_config_guard, caller_read_guard) = match config_guard {
+            guard @ thread_resume::CodexConfigMutationGuard::Write(_) => {
+                (guard, thread_resume::CodexConfigMutationGuard::None)
+            }
+            guard => (thread_resume::CodexConfigMutationGuard::None, guard),
+        };
         ensure_codex_mcp_endpoints().await?;
         let mut state = self
             .state_for_auth_mode(launch_config.and_then(|config| config.auth_mode))
@@ -1152,10 +1184,10 @@ impl CodexAppServerClient {
                     .lock()
                     .expect("Codex native activity registry should not be poisoned")
                     .request_context(request_id, method, params),
-                _config_guard: config_guard,
+                _config_guard: pending_config_guard,
             },
         );
-        Ok((request_id, handle, rx))
+        Ok((request_id, handle, rx, caller_read_guard))
     }
 
     pub async fn fork_thread_at(
