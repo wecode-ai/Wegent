@@ -47,6 +47,10 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
   return {
     ready,
     completed,
+    stop: () => {
+      if (!settled) child.kill('SIGINT')
+      return completed
+    },
     cancel: () => {
       if (!settled) child.kill('SIGTERM')
     },

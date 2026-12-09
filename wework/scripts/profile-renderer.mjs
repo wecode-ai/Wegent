@@ -1013,8 +1013,7 @@ async function measureConcurrentTasks({
   startConcurrent,
   finishConcurrent,
   streamMilestones,
-  captureForegroundProcess,
-  capturePendingProcesses,
+  nativePhaseSampling,
   pendingTrace,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
@@ -1107,7 +1106,7 @@ async function measureConcurrentTasks({
   const foregroundStartMetrics = await readRendererMetrics?.()
   // Start after creating the tasks and before releasing any of the measured streams.
   await pendingTrace?.start()
-  await captureForegroundProcess?.()
+  await nativePhaseSampling?.start('foreground')
   await mark('concurrent-conversation-start')
   const foregroundSamples = concurrentCpuSamples.foreground
   foregroundSamples.push(await sampleCpu())
@@ -1136,7 +1135,9 @@ async function measureConcurrentTasks({
   await observeForegroundText('Streaming item 45')
   foregroundSamples.push(await sampleCpu())
   const foregroundAfter = await windowState()
+  const foregroundNativeCompletion = nativePhaseSampling?.stop()
   await mark('concurrent-conversation-end')
+  await foregroundNativeCompletion
   const foregroundEndMetrics = await readRendererMetrics?.()
   await control.command(
     'clickWhenEnabled',
@@ -1148,8 +1149,8 @@ async function measureConcurrentTasks({
     [...concurrentResponses.values()].every(response => !response.writableEnded),
     'All ten streams must still be running when the pending Issues measurement starts'
   )
+  await nativePhaseSampling?.start('pending')
   await mark('concurrent-pending-start')
-  const pendingProcessSamples = capturePendingProcesses?.()
   const pendingSamples = concurrentCpuSamples.pending
   pendingSamples.push(await sampleCpu())
   const refreshes = []
@@ -1187,11 +1188,12 @@ async function measureConcurrentTasks({
     uiTimeoutMs
   )
   pendingSamples.push(await sampleCpu())
+  const pendingNativeCompletion = nativePhaseSampling?.stop()
   await mark('concurrent-pending-end')
+  await pendingNativeCompletion
   const pendingEndMetrics = await readRendererMetrics?.()
   await pendingTrace?.stop()
   await pendingTrace?.cleanup()
-  await pendingProcessSamples
   return {
     boundRefresh: { databaseIssueCount, refreshes },
     foregroundRendererMetrics: { start: foregroundStartMetrics, end: foregroundEndMetrics },
@@ -1715,7 +1717,7 @@ export function createDesktopScenario({
       let verificationFailed = false
       let reportWritten = false
       let rendererNativeSample
-      let foregroundNativeSample
+      let concurrentNativeSamples = []
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -2002,19 +2004,37 @@ export function createDesktopScenario({
         )
         await sampleHeap('settled')
         if (measureProcesses) await sampleProcesses('settled')
-        // Stack sampling runs only in the separate post-failure capture.
-        const capturePendingProcesses = threadTiming
-          ? () =>
-              Promise.all([
-                sampleNativeProcess(executorPid, 18, resultDir, 'executor-pending').completed,
-                (foregroundNativeSample?.completed ?? Promise.resolve()).then(() =>
-                  verificationFailed
-                    ? undefined
-                    : sampleNativeProcess(rendererTarget.pid, 18, resultDir, 'renderer-pending')
-                        .completed
-                ),
-              ])
-          : undefined
+        // Native stack samples are separate from the process CPU budget checks.
+        const nativePhaseSampling =
+          capture && threadTiming
+            ? {
+                async start(phase) {
+                  const duration = phase === 'foreground' ? 30 : 18
+                  concurrentNativeSamples = [
+                    sampleNativeProcess(
+                      rendererTarget.pid,
+                      duration,
+                      resultDir,
+                      `renderer-${phase}`
+                    ),
+                  ]
+                  if (phase === 'pending') {
+                    concurrentNativeSamples.push(
+                      sampleNativeProcess(executorPid, duration, resultDir, 'executor-pending')
+                    )
+                  }
+                  const ready = await Promise.all(
+                    concurrentNativeSamples.map(sample => sample.ready)
+                  )
+                  if (ready.includes(false))
+                    console.warn('[renderer-profile] Native phase sampling was not ready:', phase)
+                },
+                async stop() {
+                  await Promise.all(concurrentNativeSamples.map(sample => sample.stop()))
+                  concurrentNativeSamples = []
+                },
+              }
+            : undefined
         const {
           boundRefresh,
           foregroundWindow,
@@ -2043,22 +2063,7 @@ export function createDesktopScenario({
           startConcurrent,
           finishConcurrent,
           streamMilestones,
-          captureForegroundProcess:
-            capture && threadTiming
-              ? async () => {
-                  foregroundNativeSample = sampleNativeProcess(
-                    rendererTarget.pid,
-                    30,
-                    resultDir,
-                    'renderer-foreground'
-                  )
-                  if (!(await foregroundNativeSample.ready))
-                    console.warn(
-                      '[renderer-profile] Foreground renderer native sample was not ready'
-                    )
-                }
-              : undefined,
-          capturePendingProcesses,
+          nativePhaseSampling,
           pendingTrace,
         })
         await sampleHeap('ten-tasks')
@@ -2221,6 +2226,9 @@ export function createDesktopScenario({
         verificationFailed = true
         throw error
       } finally {
+        const concurrentNativeCompletion = Promise.all(
+          concurrentNativeSamples.map(sample => sample.stop())
+        )
         try {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
@@ -2263,11 +2271,7 @@ export function createDesktopScenario({
               } finally {
                 try {
                   rendererNativeSample?.cancel()
-                  if (verificationFailed) foregroundNativeSample?.cancel()
-                  await Promise.all([
-                    rendererNativeSample?.completed,
-                    foregroundNativeSample?.completed,
-                  ])
+                  await Promise.all([rendererNativeSample?.completed, concurrentNativeCompletion])
                 } finally {
                   await client({ action: 'detach', target })
                 }
