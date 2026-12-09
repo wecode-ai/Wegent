@@ -478,6 +478,7 @@ export function createDirectRecoveryVerification(options) {
           root,
           userId: USER,
           providerId: PROVIDER,
+          timeoutMs: options.modelResponseTimeoutMs,
         })
         await rpc(control, 'runtime.tasks.archive', { taskId: direct.taskId })
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')

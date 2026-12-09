@@ -61,11 +61,21 @@ export function useCommentChildIssue({
       })
       progress.current.set(key, { child, submittedTitle: resolvedTitle })
     } else if (input.title?.trim() && resolvedTitle !== retained.submittedTitle) {
-      child = await port.issues.update(retained.child.id, {
-        version: retained.child.version,
-        title: resolvedTitle,
-      })
-      progress.current.set(key, { child, submittedTitle: resolvedTitle })
+      try {
+        child = await port.issues.update(retained.child.id, {
+          version: retained.child.version,
+          title: resolvedTitle,
+        })
+        progress.current.set(key, { child, submittedTitle: resolvedTitle })
+      } catch (error) {
+        try {
+          const latest = await port.issues.get(retained.child.id)
+          progress.current.set(key, { child: latest, submittedTitle: latest.title })
+        } catch {
+          // Preserve the original update error if the refresh also fails.
+        }
+        throw error
+      }
     } else {
       child = await port.issues.get(retained.child.id)
       progress.current.set(key, { child, submittedTitle: retained.submittedTitle })

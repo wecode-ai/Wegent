@@ -79,7 +79,14 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
 }
 
 /** Protocol integration: only the external DingTalk search index and the model are simulated. */
-export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId, providerId }) {
+export async function verifyAllDirectDelayedIndex({
+  database,
+  rpc,
+  root,
+  userId,
+  providerId,
+  timeoutMs = 30_000,
+}) {
   const original = await rpc('runtime.stand_in.personal.get', { userId })
   const path = join(root, 'all-direct-index.tsv')
   const now = Date.now()
@@ -141,6 +148,25 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
       value => Date.parse(value) > Date.parse(before),
       20_000,
       'The overlapping search checkpoint must advance'
+    )
+    const reportTaskId = `stand-in-chat-${userId}-role-${ROLE}`
+    await storyUntil(
+      async () => {
+        const [task, transcript] = await Promise.all([
+          rpc('runtime.tasks.get', { taskId: reportTaskId }),
+          rpc('runtime.tasks.transcript', { taskId: reportTaskId, limit: 20 }),
+        ])
+        return { task: task.task, messages: transcript.messages }
+      },
+      value =>
+        value.task?.status === 'done' &&
+        value.messages?.some(
+          item =>
+            item.role === 'assistant' &&
+            item.content?.includes(`任务 ${work.taskId}（done）：Handled ${REQUEST}`)
+        ),
+      timeoutMs,
+      'Delayed-index intake must report its completed task before removing the assistant'
     )
   } finally {
     await rm(path, { force: true })
