@@ -197,7 +197,10 @@ def check_startup(mode: str) -> None:
             CODEX_HOME=str(root / "app/data/codex"),
             BACKEND_PORT="8000",
             FRONTEND_PORT="3002",
+            **({"STANDALONE_REDIS_MAXMEMORY": "1gb"} if mode == "runtime-exit" else {}),
         )
+        if mode != "runtime-exit":
+            env.pop("STANDALONE_REDIS_MAXMEMORY", None)
         output_path = root / "output.log"
         with output_path.open("w") as output:
             process = subprocess.Popen(
@@ -218,6 +221,9 @@ def check_startup(mode: str) -> None:
                         break
                     time.sleep(0.02)
                 process.wait(timeout=5)
+                redis_conf = (root / "redis.conf").read_text()
+                expected_maxmemory = "1gb" if mode == "runtime-exit" else "256mb"
+                assert f"maxmemory {expected_maxmemory}\n" in redis_conf, redis_conf
                 events = [
                     json.loads(line) for line in events_path.read_text().splitlines()
                 ]

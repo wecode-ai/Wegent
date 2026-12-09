@@ -282,7 +282,7 @@ Standalone 镜像包含内嵌 Redis：
 
 - 数据持久化到 `/app/data/redis/`
 - 使用 AOF（Append Only File）保证数据持久性
-- 内存限制为 256MB，使用 LRU 淘汰策略
+- 内存限制默认为 256MB，使用 LRU 淘汰策略（可通过 `STANDALONE_REDIS_MAXMEMORY` 覆盖）
 
 ### 知识库检索能力
 

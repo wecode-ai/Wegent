@@ -38,6 +38,8 @@ BACKEND_PORT=${BACKEND_PORT:-8000}
 FRONTEND_PORT=${FRONTEND_PORT:-3002}
 STANDALONE_EXECUTOR_ENABLED="${STANDALONE_EXECUTOR_ENABLED:-true}"
 STANDALONE_EXECUTOR_DEVICE_ID="${STANDALONE_EXECUTOR_DEVICE_ID:-standalone-admin-device}"
+# Default: 256mb embedded Redis memory limit, can be overridden via STANDALONE_REDIS_MAXMEMORY.
+STANDALONE_REDIS_MAXMEMORY="${STANDALONE_REDIS_MAXMEMORY:-256mb}"
 
 # Internal services share the standalone database and authentication environment.
 export KNOWLEDGE_RUNTIME_URL=http://127.0.0.1:8200
@@ -281,7 +283,7 @@ dbfilename dump.rdb
 appendonly yes
 appendfilename "appendonly.aof"
 # Memory management
-maxmemory 256mb
+maxmemory ${STANDALONE_REDIS_MAXMEMORY}
 maxmemory-policy allkeys-lru
 # Logging
 loglevel notice

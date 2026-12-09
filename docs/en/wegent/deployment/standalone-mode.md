@@ -282,7 +282,7 @@ The standalone image includes embedded Redis:
 
 - Data is persisted to `/app/data/redis/`
 - Uses AOF (Append Only File) for durability
-- Memory is limited to 256MB with LRU eviction
+- Memory is limited to 256MB by default with LRU eviction (set `STANDALONE_REDIS_MAXMEMORY` to override)
 
 ### Knowledge Retrieval Capability
 
