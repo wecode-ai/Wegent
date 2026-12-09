@@ -21,7 +21,7 @@ Architecture:
 
 import base64
 import logging
-from typing import Any, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import ObjectDeletedError
@@ -88,6 +88,9 @@ from shared.knowledge_module import (
 )
 from shared.models import SearchHints
 from shared.telemetry.decorators import trace_async
+
+if TYPE_CHECKING:
+    from app.services.knowledge.index_state_machine import IndexEnqueueDecision
 
 logger = logging.getLogger(__name__)
 
@@ -1107,6 +1110,7 @@ class KnowledgeOrchestrator:
         exempt_calls_before_check: Optional[int] = None,
         multimodal_update_fields: Optional[Dict[str, Any]] = None,
         dingtalk_auto_sync_enabled: Optional[bool] = None,
+        web_auto_update_enabled: Optional[bool] = None,
         kb_type: Optional[Literal["notebook", "classic"]] = None,
     ) -> KnowledgeBaseResponse:
         """
@@ -1162,6 +1166,8 @@ class KnowledgeOrchestrator:
             )
         if dingtalk_auto_sync_enabled is not None:
             update_fields["dingtalk_auto_sync_enabled"] = dingtalk_auto_sync_enabled
+        if web_auto_update_enabled is not None:
+            update_fields["web_auto_update_enabled"] = web_auto_update_enabled
         if summary_enabled is not None:
             update_fields["summary_enabled"] = summary_enabled
         if summary_model_ref is not None:
@@ -2406,6 +2412,7 @@ class KnowledgeOrchestrator:
         force_reconvert: bool = False,
         caller_user_id: int | None = None,
         trigger: str = "upload",
+        prepared_index: Optional["IndexEnqueueDecision"] = None,
     ) -> Dict[str, Any]:
         """
         Schedule RAG indexing for a document via Celery.
@@ -2424,6 +2431,7 @@ class KnowledgeOrchestrator:
             allow_if_success: Whether to re-queue a document that already succeeded
             replace_active: Whether to supersede an in-flight indexing generation
             expected_generation: Reject a stale handoff from an earlier import
+            prepared_index: Reservation committed together with a staged refresh attachment
             multimodal_dispatch_ctx: Pre-resolved multimodal dispatch context
                 produced by resolve_dispatch_for_document_or_none before dispatch.
                 Required when the document is video/image.
@@ -2527,7 +2535,8 @@ class KnowledgeOrchestrator:
 
         event_kb_id = knowledge_base.id
         event_document_id = document.id
-        enqueue_decision = prepare_document_index_enqueue(
+
+        enqueue_decision = prepared_index or prepare_document_index_enqueue(
             db=db,
             document_id=document.id,
             allow_if_success=allow_if_success,

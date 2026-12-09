@@ -997,6 +997,8 @@ class KnowledgeService:
 
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
+        if data.web_auto_update_enabled is not None:
+            spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
         # Update summary_enabled if provided
         if data.summary_enabled is not None:

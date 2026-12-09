@@ -15,7 +15,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
-use brz_redis::{Redis, cmd};
+use brz_redis::{Redis, RedisService, RedisServiceOptions, cmd};
 use brz_schedule::{HandlerOptions, JobContext};
 use chrono::Utc;
 use serde_json::{Map, Value, json};
@@ -27,6 +27,13 @@ use std::{
 pub const DAILY: &str = "app.tasks.external_document_sync_tasks.sync_external_documents";
 pub const DINGTALK_SCAN: &str = "app.tasks.dingtalk_auto_sync_tasks.scan_dingtalk_copies";
 pub const DINGTALK_REFRESH: &str = "app.tasks.dingtalk_auto_sync_tasks.refresh_dingtalk_copy";
+pub const WEB_SCAN: &str = "app.tasks.web_auto_update_tasks.scan_web_documents";
+const WEB_REFRESH: &str = "app.tasks.web_auto_update_tasks.refresh_web_document";
+
+pub fn web_auto_update_enabled() -> bool {
+    enabled("WEB_AUTO_UPDATE_SCHEDULE_ENABLED", false)
+}
+
 pub const XIAOXIN: &str = "app.tasks.xiaoxin_knowledge_tasks.sync_xiaoxin_hr_knowledge";
 
 pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobState>) -> Result<()> {
@@ -108,8 +115,9 @@ pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobSta
         }
     })?;
     registry.max_failures(DINGTALK_REFRESH, 1)?;
+    let xiaoxin = state.clone();
     registry.register(XIAOXIN, move |context, _| {
-        let state = state.clone();
+        let state = xiaoxin.clone();
         async move {
             if let Some(reason) = xiaoxin_skip() {
                 return Ok(json!({"status":"skipped","reason":reason}));
@@ -126,7 +134,147 @@ pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobSta
         }
     })?;
     registry.max_failures(XIAOXIN, 1)?;
-    registry.cron(XIAOXIN, "0 3 * * *", "Asia/Shanghai")
+    registry.cron(XIAOXIN, "0 3 * * *", "Asia/Shanghai")?;
+
+    registry.register(WEB_SCAN, move |context, _| {
+        let state = state.clone();
+        async move {
+            if !web_auto_update_enabled() {
+                return Ok(json!({"status": "disabled"}));
+            }
+            Ok(with_lock_watchdog(
+                &state.background_jobs,
+                &context,
+                "wegent:lock:scan_web_documents",
+                Duration::from_secs(super::state::seconds(
+                    "EXTERNAL_DOC_SYNC_LOCK_TTL_SECONDS",
+                    3600,
+                ) as u64),
+                scan_web_documents(&state, &context),
+            )
+            .await?
+            .unwrap_or(json!({"status": "locked"})))
+        }
+    })?;
+    registry.max_failures(WEB_SCAN, 1)?;
+    if web_auto_update_enabled() {
+        registry.cron(WEB_SCAN, "0 4 * * *", "UTC")?;
+    }
+    Ok(())
+}
+
+pub(super) async fn web_celery_publisher(state: &KnowledgeJobState) -> Result<RedisService> {
+    let Some(url) =
+        crate::config::env_or_dotenv("CELERY_BROKER_URL").filter(|url| !url.trim().is_empty())
+    else {
+        return state.redis.clone().context("Web refresh requires Redis");
+    };
+    let config = crate::config::RedisConfig::from_urls(&url, None)?;
+    let endpoint = config.endpoint();
+    let options = RedisServiceOptions::default()
+        .with_resource_name("knowledge-web-celery")
+        .with_password(config.password)
+        .with_timeout(Duration::from_secs(5));
+    Ok(RedisService::noshard_with_options(endpoint.clone(), [endpoint], options).await?)
+}
+
+pub(super) async fn publish_web_task(
+    state: &KnowledgeJobState,
+    redis: &RedisService,
+    name: &str,
+    candidate: i64,
+    generation: i64,
+) -> Result<()> {
+    let id = wegent_job_runtime::client::random_id()?;
+    let queue = crate::config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
+        .unwrap_or_else(|| "wegent_online".into());
+    let value = json!({"document_id": candidate, "expected_generation": generation});
+    state
+        .celery
+        .publish(
+            redis,
+            &crate::celery_broker::CeleryTask {
+                task_name: name,
+                queue: &queue,
+                task_id: &id,
+                kwargs: value.as_object().expect("web task arguments are an object"),
+                expires_at: Some(Utc::now() + chrono::Duration::days(1)),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+#[derive(FromMysqlRow)]
+struct EnabledWebKnowledgeBase {
+    id: i64,
+}
+
+async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> Result<Value> {
+    let redis = state
+        .redis
+        .as_ref()
+        .context("Web refresh scan requires Redis")?;
+    let publisher = web_celery_publisher(state).await?;
+    let key = "web-auto-update:scan-cursor:v2";
+    let stored: Option<String> = redis.get(key).await?;
+    // Keep the lower bound of the KB batch and the last document read within it.
+    let (mut kb_after, mut doc_after): (i64, i64) = stored
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    let maximum = super::state::seconds("EXTERNAL_DOC_SYNC_RUN_MAX_DOCUMENTS", 10000);
+    let budget = Duration::from_secs(super::state::seconds(
+        "EXTERNAL_DOC_SYNC_TIME_BUDGET_SECONDS",
+        2700,
+    ) as u64);
+    let start = Instant::now();
+    let mut dispatched = 0;
+    while dispatched < maximum && start.elapsed() < budget {
+        if context.cancellation.is_cancelled() {
+            bail!("Web refresh scan cancelled");
+        }
+        let owners: Vec<EnabledWebKnowledgeBase> = state.mysql.fetch_all(
+            "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true              AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 100",
+            (kb_after,),
+        ).await?;
+        let Some(last) = owners.last() else {
+            kb_after = 0;
+            doc_after = 0;
+            break;
+        };
+        let ids = serde_json::to_string(&owners.iter().map(|kb| kb.id).collect::<Vec<_>>())?;
+        let rows: Vec<Candidate> = state.mysql.fetch_all(
+            "SELECT id, index_generation FROM knowledge_documents              WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]'                COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs)              AND source_type = 'web' AND is_active = true AND status = 'enabled'              AND index_status = 'success' ORDER BY id LIMIT ?",
+            (doc_after, ids, (maximum - dispatched).min(100)),
+        ).await?;
+        if rows.is_empty() {
+            kb_after = last.id;
+            doc_after = 0;
+        }
+        for row in rows {
+            if start.elapsed() >= budget || context.cancellation.is_cancelled() {
+                break;
+            }
+            publish_web_task(state, &publisher, WEB_REFRESH, row.id, row.index_generation).await?;
+            doc_after = row.id;
+            dispatched += 1;
+        }
+        store_web_cursor(redis, key, (kb_after, doc_after)).await?;
+    }
+    store_web_cursor(redis, key, (kb_after, doc_after)).await?;
+    Ok(json!({"status": "completed", "dispatched": dispatched}))
+}
+
+async fn store_web_cursor(redis: &RedisService, key: &str, cursor: (i64, i64)) -> Result<()> {
+    let mut command = cmd("SET");
+    command
+        .arg(key)
+        .arg(serde_json::to_string(&cursor)?)
+        .arg("EX")
+        .arg(8 * 86400);
+    let _: String = redis.command(command).await?;
+    Ok(())
 }
 
 #[derive(FromMysqlRow)]

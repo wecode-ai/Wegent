@@ -697,6 +697,7 @@ def update_knowledge_base(
             allow_document_download=data.allow_document_download,
             retrieval_config=_dump_retrieval_config_for_api(data.retrieval_config),
             dingtalk_auto_sync_enabled=data.dingtalk_auto_sync_enabled,
+            web_auto_update_enabled=data.web_auto_update_enabled,
             summary_enabled=data.summary_enabled,
             summary_model_ref=data.summary_model_ref,
             execution_model_ref=data.execution_model_ref,

@@ -443,6 +443,7 @@ class KnowledgeBaseUpdate(MultimodalAnalysisFieldsMixin):
         None,
         description="Retrieval configuration update (excludes retriever and embedding model)",
     )
+    web_auto_update_enabled: Optional[bool] = None
     dingtalk_auto_sync_enabled: Optional[bool] = Field(
         default=None, description="Refresh imported DingTalk copies once a day"
     )
@@ -1000,6 +1001,7 @@ class KnowledgeBaseResponse(MultimodalAnalysisResponseFieldsMixin):
         description="Safe derived retrieval and query-hint capabilities",
     )
     dingtalk_auto_sync_enabled: bool = Field(default=False)
+    web_auto_update_enabled: bool = False
     summary_enabled: bool = Field(
         default=False,
         description="Enable automatic summary generation for documents",
@@ -1109,6 +1111,7 @@ class KnowledgeBaseResponse(MultimodalAnalysisResponseFieldsMixin):
                 spec.get("retrievalConfig")
             ),
             dingtalk_auto_sync_enabled=spec.get("dingtalkAutoSyncEnabled", False),
+            web_auto_update_enabled=spec.get("webAutoUpdateEnabled", False),
             summary_enabled=spec.get("summaryEnabled", False),
             summary_model_ref=summary_model_ref,
             execution_model_ref=execution_model_ref,

@@ -76,6 +76,38 @@ const knowledgeBase: KnowledgeBase = {
 }
 
 describe('EditKnowledgeBaseDialog direct access requirement', () => {
+  it('saves web auto-update with the knowledge base form', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    jest.mocked(getKnowledgeBase).mockResolvedValue({
+      ...knowledgeBase,
+      dingtalk_auto_sync_enabled: true,
+      web_auto_update_enabled: false,
+    })
+    render(
+      <EditKnowledgeBaseDialog
+        open
+        knowledgeBase={knowledgeBase}
+        onOpenChange={jest.fn()}
+        onSubmit={onSubmit}
+      />
+    )
+
+    const toggle = await screen.findByTestId('knowledge-web-auto-update')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'common:actions.save' }))
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dingtalk_auto_sync_enabled: true,
+          web_auto_update_enabled: true,
+        })
+      )
+    )
+  })
+
   it('preserves saved multimodal prompts when the global pipeline is off', async () => {
     const onSubmit = jest.fn().mockResolvedValue(undefined)
     const savedConfig = {

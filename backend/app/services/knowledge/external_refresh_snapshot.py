@@ -75,6 +75,7 @@ def stage_external_refresh_attachment(
     *,
     generation: int,
     attachment_id: int,
+    web_auto_update: bool = False,
 ) -> bool:
     """Record the candidate body in a source-config copy before guarded landing."""
     value = source_config.get(EXTERNAL_REFRESH_SNAPSHOT_KEY)
@@ -82,6 +83,8 @@ def stage_external_refresh_attachment(
         return False
     snapshot = dict(value)
     snapshot["staged_attachment_id"] = attachment_id
+    if web_auto_update:
+        snapshot["web_auto_update"] = True
     source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY] = snapshot
     return True
 
@@ -131,7 +134,8 @@ def restore_external_refresh_snapshot(
         external["source_update_time"] = snapshot.get("previous_source_update_time")
     else:
         external.pop("source_update_time", None)
-    source_config["external"] = external
+    if external or "external" in source_config:
+        source_config["external"] = external
 
     document.source_config = source_config
     document.attachment_id = previous_attachment_id

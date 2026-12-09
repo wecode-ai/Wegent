@@ -8,17 +8,26 @@ pub(crate) fn client_from_env() -> anyhow::Result<BackgroundJobsClient> {
     Ok(BackgroundJobsClient::new(application_defaults(
         configuration,
         explicit_allowlist,
+        wegent_knowledge_jobs::web_auto_update_enabled(),
     )))
 }
 
 fn application_defaults(
     mut configuration: BackgroundJobsConfig,
     explicit_allowlist: bool,
+    web_auto_update: bool,
 ) -> BackgroundJobsConfig {
     if !explicit_allowlist {
         configuration
             .job_allowlist
             .insert(super::device::RETENTION_JOB.to_owned());
+        if web_auto_update {
+            configuration.job_allowlist.extend([
+                wegent_knowledge_jobs::WEB_SCAN.to_owned(),
+                wegent_knowledge_jobs::STALE_SCAN.to_owned(),
+                wegent_knowledge_jobs::ORPHAN_CLEANUP.to_owned(),
+            ]);
+        }
         configuration.job_allowlist.extend([
             super::maintenance::COMMENT_RETENTION.to_owned(),
             super::cleanup::COMPLETION_CLEANUP.to_owned(),
@@ -44,9 +53,17 @@ mod tests {
         }
     }
     #[test]
+    fn enables_web_refresh_and_its_maintenance_jobs() {
+        let jobs = application_defaults(configuration(), false, true).job_allowlist;
+        assert!(jobs.contains(wegent_knowledge_jobs::WEB_SCAN));
+        assert!(jobs.contains(wegent_knowledge_jobs::STALE_SCAN));
+        assert!(jobs.contains(wegent_knowledge_jobs::ORPHAN_CLEANUP));
+    }
+
+    #[test]
     fn enables_native_jobs_by_default_and_preserves_explicit_deployment_controls() {
         assert_eq!(
-            application_defaults(configuration(), false).job_allowlist,
+            application_defaults(configuration(), false, false).job_allowlist,
             [
                 super::super::cleanup::COMPLETION_CLEANUP.to_owned(),
                 super::super::device::RETENTION_JOB.to_owned(),
@@ -59,7 +76,7 @@ mod tests {
             .into()
         );
         assert!(
-            application_defaults(configuration(), true)
+            application_defaults(configuration(), true, true)
                 .job_allowlist
                 .is_empty()
         );
@@ -68,11 +85,11 @@ mod tests {
             .job_allowlist
             .insert("device_heartbeat_monitor".to_owned());
         assert_eq!(
-            application_defaults(explicit.clone(), true).job_allowlist,
+            application_defaults(explicit.clone(), true, true).job_allowlist,
             explicit.job_allowlist
         );
         explicit.scheduler_enabled = false;
         explicit.worker_enabled = false;
-        assert!(!application_defaults(explicit, false).enabled());
+        assert!(!application_defaults(explicit, false, false).enabled());
     }
 }

@@ -14,11 +14,13 @@ This module owns the business-level idempotency rules for document indexing:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.config import settings
@@ -34,6 +36,7 @@ from app.services.knowledge.external_refresh_snapshot import (
     advance_external_refresh_snapshot,
     capture_external_refresh_snapshot,
     finalize_external_refresh_snapshot,
+    get_external_refresh_snapshot,
     restore_external_refresh_snapshot,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
@@ -48,6 +51,8 @@ from shared.knowledge_module.index_state import (
     ACTIVE_INDEX_STATUSES as ACTIVE_INDEX_STATUS_VALUES,
 )
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
+
+logger = logging.getLogger(__name__)
 
 _INDEX_REPLACEMENT_GENERATION = "_index_replacement_generation"
 
@@ -264,6 +269,7 @@ def _prepare_document_index_enqueue(
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
     capture_refresh_snapshot: bool = False,
+    commit: bool = True,
 ) -> IndexEnqueueDecision:
     """
     Implement the atomic transition into a new indexing generation.
@@ -330,6 +336,10 @@ def _prepare_document_index_enqueue(
     document.index_generation = decision.generation
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.clear_processing_error_payload()
+    if not commit:
+        return IndexEnqueueDecision(
+            True, decision.generation, decision.reason, current_status
+        )
     db.commit()
     if superseded_attachment_ids:
         _cleanup_external_refresh_attachments(
@@ -384,6 +394,20 @@ def prepare_external_refresh_enqueue(
         allow_if_success=True,
         expected_generation=expected_generation,
         capture_refresh_snapshot=True,
+    )
+
+
+def prepare_web_refresh_enqueue(
+    db: Session, document_id: int, expected_generation: int
+) -> IndexEnqueueDecision:
+    """Reserve an already-validated, currently indexed web document."""
+    return _prepare_document_index_enqueue(
+        db,
+        document_id,
+        allow_if_success=True,
+        expected_generation=expected_generation,
+        capture_refresh_snapshot=True,
+        commit=False,
     )
 
 
@@ -548,11 +572,24 @@ def _cleanup_external_refresh_attachments(
     *,
     owner_user_id: int,
     attachment_ids: set[int],
+    defer_cleanup: bool = False,
 ) -> None:
     """Best-effort cleanup after a refresh snapshot reaches a terminal state."""
     from app.services.knowledge.attachment_cleanup import (
         delete_attachment_best_effort,
+        mark_attachments_for_orphan_cleanup,
     )
+
+    if defer_cleanup:
+        # Other documents may still reference the old web body. Let the
+        # existing orphan reaper check those references before deleting it.
+        try:
+            mark_attachments_for_orphan_cleanup(db, attachment_ids)
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            logger.exception("Cannot mark obsolete web refresh attachments for cleanup")
+        return
 
     for attachment_id in attachment_ids:
         delete_attachment_best_effort(
@@ -604,14 +641,21 @@ def mark_document_index_succeeded(
         )
         return False
 
+    snapshot = get_external_refresh_snapshot(document, generation)
+    preserve_disabled = (
+        snapshot
+        and snapshot.get("web_auto_update")
+        and document.status != DocumentStatus.ENABLED
+    )
     cleanup_attachment_ids = finalize_external_refresh_snapshot(
         document,
         generation=generation,
     )
     _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
-    document.is_active = True
-    document.status = DocumentStatus.ENABLED
+    document.is_active = not preserve_disabled
+    if not preserve_disabled:
+        document.status = DocumentStatus.ENABLED
     if chunk_storage_enabled:
         document.chunks = chunks
     else:
@@ -633,6 +677,7 @@ def mark_document_index_succeeded(
             db,
             owner_user_id=document.user_id,
             attachment_ids=cleanup_attachment_ids,
+            defer_cleanup=bool(snapshot and snapshot.get("web_auto_update")),
         )
     _record_transition(
         "knowledge.index.finalize.success",
@@ -777,7 +822,20 @@ def mark_document_index_failed(
         stage=DocumentProcessingStage.SYSTEM,
     )
     replacement_started = _index_replacement_started(document, generation)
-    if replacement_started:
+    snapshot = get_external_refresh_snapshot(document, generation)
+    restore_web = (
+        document.source_type == "web" and snapshot and snapshot.get("web_auto_update")
+    )
+    if restore_web:
+        document_status = document.status
+        cleanup_attachment_ids = restore_external_refresh_snapshot(
+            document, generation=generation
+        )
+        document.status = document_status
+        _clear_index_replacement(document)
+        if replacement_started or document_status != DocumentStatus.ENABLED:
+            document.is_active = False
+    elif replacement_started:
         cleanup_attachment_ids = finalize_external_refresh_snapshot(
             document, generation=generation
         )
@@ -846,6 +904,13 @@ def mark_document_index_failed(
             updates["sync"] = sync
         document.update_external_source_config(**updates)
 
+    if restore_web:
+        config = dict(document.source_config or {})
+        check = dict(config.get("web_auto_update") or {})
+        check["last_error"] = persisted_error.code
+        config["web_auto_update"] = check
+        document.source_config = config
+
     event_kb_id = document.__dict__.get("kind_id")
     db.commit()
     if cleanup_attachment_ids:
@@ -853,7 +918,16 @@ def mark_document_index_failed(
             db,
             owner_user_id=document.user_id,
             attachment_ids=cleanup_attachment_ids,
+            defer_cleanup=bool(restore_web),
         )
+    if (
+        restore_web
+        and replacement_started
+        and document_status == DocumentStatus.ENABLED
+    ):
+        from app.tasks.web_auto_update_tasks import enqueue_web_index_recovery
+
+        enqueue_web_index_recovery(document_id, generation)
     if snapshot_restored:
         reason = "external_refresh_snapshot_restored"
     elif keeps_served_body:
