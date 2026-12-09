@@ -32,9 +32,9 @@ impl RuntimeWorkRpcHandler {
             return;
         }
         let index = transcript
-            .items
-            .iter()
-            .position(|existing| existing["id"].as_str() == Some(item_id.as_str()))
+            .item_indexes
+            .get(&item_id)
+            .copied()
             .unwrap_or(transcript.items.len());
         let existing = transcript.items.get_mut(index);
         if existing
@@ -56,6 +56,7 @@ impl RuntimeWorkRpcHandler {
             }
             return;
         }
+        transcript.item_indexes.insert(item_id.clone(), index);
         transcript.items.push(json!({
             "id": item_id,
             "type": text_item_type,

@@ -177,6 +177,7 @@ impl RuntimeWorkRpcHandler {
                 turn_id: turn_id.to_owned(),
                 private_discussion,
                 items: Vec::new(),
+                item_indexes: HashMap::new(),
                 unfinished_response_index: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
@@ -407,7 +408,19 @@ impl RuntimeWorkRpcHandler {
                 {
                     if let Some(index) = active.unfinished_response_index.take() {
                         if active.items[index]["lifecycleCompleted"] != true {
-                            active.items.remove(index);
+                            let removed = active.items.remove(index);
+                            let id = removed["id"]
+                                .as_str()
+                                .expect("active item has an ID")
+                                .trim();
+                            active.item_indexes.remove(id);
+                            for item in &active.items[index..] {
+                                let id = item["id"].as_str().expect("active item has an ID").trim();
+                                *active
+                                    .item_indexes
+                                    .get_mut(id)
+                                    .expect("active item is indexed") -= 1;
+                            }
                         }
                     }
                 }
@@ -467,11 +480,8 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
+        if let Some(&index) = transcript.item_indexes.get(&item_id) {
+            let existing = &mut transcript.items[index];
             let created_at = existing
                 .get("createdAt")
                 .or_else(|| existing.get("created_at"))
@@ -490,6 +500,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
+            transcript
+                .item_indexes
+                .insert(item_id, transcript.items.len());
             transcript.items.push(item);
         }
         let progress = (notification.method == "item/completed").then(|| {

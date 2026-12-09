@@ -543,12 +543,18 @@ export function reduceRuntimeConversationTurns(
         }
         return next;
       });
-    case "assistant_items_discarded":
-      return updateTurn(turns, action.subtaskId, (turn) => {
-        const discarded = new Set(action.itemIds);
-        const items = turn.items.filter((item) => !discarded.has(item.id));
-        return items.length === turn.items.length ? turn : { ...turn, items };
-      });
+    case "assistant_items_discarded": {
+      const discarded = new Set(action.itemIds);
+      return updateTurn(
+        turns,
+        action.subtaskId,
+        (turn) => {
+          const items = turn.items.filter((item) => !discarded.has(item.id));
+          return items.length === turn.items.length ? turn : { ...turn, items };
+        },
+        true,
+      );
+    }
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn) => {
         const items = applyCompletedAssistantContent(

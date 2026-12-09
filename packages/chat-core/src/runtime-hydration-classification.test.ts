@@ -124,3 +124,16 @@ it.each([false, true])('keeps a stale read from restoring discarded output (atta
 
   expect(result[0].items).toEqual([progress])
 })
+
+it('removes discarded output after Stop without changing the cancelled turn', () => {
+  const cancelled = reduceRuntimeConversationTurns(snapshot, {
+    type: 'assistant_cancelled',
+    subtaskId: 'turn',
+  })
+  const discarded = reduceRuntimeConversationTurns(cancelled, {
+    type: 'assistant_items_discarded',
+    subtaskId: 'turn',
+    itemIds: ['message'],
+  })
+  expect(discarded[0]).toMatchObject({ status: 'cancelled', items: [] })
+})

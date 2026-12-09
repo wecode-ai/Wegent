@@ -426,7 +426,6 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
-      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
       if (payload.discardedItemIds?.length) {
         handlers.onMessageAction({
           type: "assistant_items_discarded",
@@ -435,6 +434,7 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
+      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
       const blocks = getResultBlocks(identity.subtaskId, payload.result);
       if (
         !payload.content &&

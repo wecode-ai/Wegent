@@ -738,6 +738,7 @@ struct ActiveCodexTranscriptItems {
     turn_id: String,
     private_discussion: bool,
     items: Vec<Value>,
+    item_indexes: HashMap<String, usize>,
     unfinished_response_index: Option<usize>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
