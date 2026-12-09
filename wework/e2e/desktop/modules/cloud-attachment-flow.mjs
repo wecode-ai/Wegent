@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { verifySideChatImageSubmission } from './path-attachment-flows.mjs'
 import { verifyTemporaryChatCacheRecovery } from './temporary-chat-cache-recovery.mjs'
+import { withProjectRenderer } from './project-create-test-utils.mjs'
 import {
   waitForElementInsideScroller,
   waitForOverflowMetrics,
@@ -318,7 +319,21 @@ async function verifyOverflowingWorkspaceMentions({ composerSelector, control, w
     const readGeometry = () =>
       control.command('getElementMetrics', `${popupSelector}, ${menuSelector}, ${target}`)
     const beforeScroll = await readGeometry()
-    await control.command('scrollIntoViewAsUser', target)
+    assert.ok(popup.hitTestVisible, 'The mention popup must receive wheel input')
+    await withProjectRenderer((client, renderer) =>
+      client({
+        action: 'command',
+        target: renderer,
+        method: 'Input.dispatchMouseEvent',
+        params: {
+          type: 'mouseWheel',
+          x: (popup.left + popup.right) / 2,
+          y: (popup.top + popup.bottom) / 2,
+          deltaX: 0,
+          deltaY: popup.scrollHeight,
+        },
+      })
+    )
     const afterScroll = await readGeometry()
     const { scroller } = await waitForElementInsideScroller(
       control,

@@ -107,6 +107,22 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
     value.messages?.some(
       item => item.role === 'assistant' && item.content?.includes(`Handled ${id}`)
     )
+  const waitForReport = (taskId, id) =>
+    storyUntil(
+      () =>
+        rpc('runtime.tasks.transcript', {
+          taskId: `stand-in-chat-${userId}-role-${ROLE}`,
+          limit: 20,
+        }),
+      value =>
+        value.messages?.some(
+          item =>
+            item.role === 'assistant' &&
+            item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
+        ),
+      30_000,
+      `The role must report completion for ${id}`
+    )
 
   try {
     await publishIndex(path, [thanks])
@@ -122,6 +138,7 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
     assert.ok(Date.parse(before) - Date.parse(request.createTime) > 60_000)
     assert.ok(first.task.runtimeHandle.threadId)
 
+    await waitForReport(work.taskId, THANKS)
     await publishIndex(path, [thanks, request])
     const second = await storyUntil(
       () => readTask(work.taskId),
@@ -142,6 +159,8 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
       20_000,
       'The overlapping search checkpoint must advance'
     )
+    // Restoring the settings revokes this role's access to the source conversation.
+    await waitForReport(work.taskId, REQUEST)
   } finally {
     await rm(path, { force: true })
     const current = await rpc('runtime.stand_in.personal.get', { userId })
