@@ -23,6 +23,8 @@ fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
     let codex_home = home.path().join("codex");
     let _codex_home =
         crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _startup_diagnostics =
+        crate::test_env::ScalarEnv::set("WEWORK_PROJECT_INDEX_DIAGNOSTICS", "1");
     let config = DeviceConfig {
         executor_home,
         local_workspace_root: home.path().join("workspace"),

@@ -1309,6 +1309,10 @@ impl AppIpcServer {
                     .map_err(|error| format!("failed to accept app IPC named pipe: {error}"))?,
             }
             let connected = pipe;
+            #[cfg(test)]
+            let auth_schedule = wegent_runtime_logging::project_index_diagnostics::Stage::start(
+                "app_ipc.auth_schedule",
+            );
             first_instance = false;
             pipe = create_named_pipe_server(endpoint, first_instance)?;
             let server = self.clone();
@@ -1316,6 +1320,8 @@ impl AppIpcServer {
             let owner_token = owner_token.to_owned();
             let owner_closed_tx = owner_closed_tx.clone();
             tokio::spawn(async move {
+                #[cfg(test)]
+                drop(auth_schedule);
                 match server
                     .serve_authenticated_stream(connected, &token, &owner_token)
                     .await
@@ -2105,12 +2111,17 @@ async fn authenticate_local_endpoint<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    #[cfg(all(test, windows))]
+    let auth_read =
+        wegent_runtime_logging::project_index_diagnostics::Stage::start("app_ipc.auth_read");
     let frame = tokio::time::timeout(
         Duration::from_secs(APP_IPC_AUTH_TIMEOUT_SECONDS),
         read_auth_frame(stream),
     )
     .await
     .map_err(|_| "app IPC local endpoint authentication timed out".to_owned())??;
+    #[cfg(all(test, windows))]
+    drop(auth_read);
     let request = parse_auth_request(&frame);
     let role = request.as_ref().and_then(|request| {
         if constant_time_equal(request.token.as_bytes(), expected_owner_token.as_bytes()) {
@@ -2137,6 +2148,9 @@ where
             },
         })
     };
+    #[cfg(all(test, windows))]
+    let _auth_write =
+        wegent_runtime_logging::project_index_diagnostics::Stage::start("app_ipc.auth_write");
     write_message(stream, &response)
         .await
         .map_err(|error| format!("failed to write app IPC authentication response: {error}"))?;
