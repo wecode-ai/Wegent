@@ -1,15 +1,47 @@
 //! Stop intake before cancelling every identity conversation and delegated task.
-use super::stand_in::settings_error;
 use super::*;
+use super::{
+    personal_stand_in::{cloud_account_primary_device, cloud_account_role},
+    stand_in::settings_error,
+};
+
+use crate::runtime_work::store::assistant_task_owner;
+
+#[cfg(test)]
+pub(super) fn fixture_execution_placement_relay(
+    handler: &RuntimeWorkRpcHandler,
+    backend: String,
+    user: i64,
+    device: &'static str,
+    roles: &'static [&'static str],
+    recorded: bool,
+) -> Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> {
+    let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> =
+        Arc::new(move |request, _| {
+            assert_eq!(request["method"], "runtime.stand_in.execution_placement");
+            assert_eq!(request["device_id"], device);
+            assert_eq!(request["params"]["userId"], user);
+            assert!(roles.contains(&request["params"]["roleId"].as_str().unwrap()));
+            Box::pin(async move {
+                Ok(json!({"id":request["id"],"ok":true,"result":{"recorded":recorded}}))
+            })
+        });
+    *handler.device_role_relay.lock().unwrap() =
+        Some(crate::runtime_work::reader::DeviceRoleConnection {
+            backend,
+            relay: Arc::downgrade(&relay),
+        });
+    relay
+}
+
+#[derive(Default)]
+pub(super) struct ExecutionPlacements {
+    scope: Option<(String, i64, String)>,
+    roles: std::collections::BTreeSet<String>,
+}
 
 pub(super) fn stand_in_owner(origin: &Value) -> Option<i64> {
-    (origin["initiatedBy"] == "stand_in"
-        || matches!(
-            origin["type"].as_str(),
-            Some("stand_in_identity" | "stand_in_coordinator")
-        ))
-    .then(|| origin["userId"].as_i64())
-    .flatten()
+    assistant_task_owner(origin).map(|(user, _)| user)
 }
 
 impl RuntimeWorkRpcHandler {
@@ -36,19 +68,12 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         task_id: &str,
     ) -> Result<(), AppIpcError> {
-        let user = request
-            .extra
-            .get("origin")
-            .and_then(stand_in_owner)
-            .or_else(|| {
-                self.local_task_link(task_id)
-                    .and_then(|link| stand_in_owner(&link.runtime_handle["origin"]))
-            });
-        let Some(user) = user else {
+        let Some((user, role)) = self.assistant_turn_owner(request, task_id) else {
             return Ok(());
         };
-        let settings = LocalTaskStore::open(self.task_store_path.as_ref())
-            .map_err(settings_error)?
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        Self::check_assistant_role_fence(&store, user, &role)?;
+        let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         if settings["lifecycle"]["status"].is_null() {
@@ -59,6 +84,168 @@ impl RuntimeWorkRpcHandler {
                 "The entire stand-in is stopped; bind it again before starting work",
             ))
         }
+    }
+
+    fn assistant_turn_owner(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Option<(i64, String)> {
+        let project = |origin: &Value| {
+            assistant_task_owner(origin).map(|(user, role)| (user, role.to_owned()))
+        };
+        self.store
+            .read_loaded_task(task_id, |task| project(&task.runtime_handle["origin"]))
+            .flatten()
+            .or_else(|| request.extra.get("origin").and_then(project))
+    }
+
+    pub(super) async fn record_assistant_execution_placement(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<(), AppIpcError> {
+        let Some((user, role)) = self.assistant_turn_owner(request, task_id) else {
+            return Ok(());
+        };
+        let Some(connection) = self
+            .backend_connection_snapshot()?
+            .filter(|connection| user > 0 && connection.authenticated_user_id == Some(user))
+        else {
+            return Ok(());
+        };
+        let relay = self
+            .device_role_relay
+            .lock()
+            .expect("device role relay lock")
+            .clone()
+            .filter(|relay| {
+                relay.backend == connection.backend_url && relay.relay.strong_count() > 0
+            });
+        let (device, relay) = match (self.cloud_device_id(), relay) {
+            (Ok(device), Some(relay)) => (device, relay),
+            (device, _) => {
+                return self
+                    .verify_assistant_placement_before_device_registration(
+                        &connection,
+                        &role,
+                        device.ok().as_deref(),
+                    )
+                    .await;
+            }
+        };
+        let scope = (connection.backend_url.clone(), user, device.clone());
+        {
+            let mut cache = self.assistant_execution_placements.lock().unwrap();
+            if cache.scope.as_ref() != Some(&scope) {
+                cache.scope = Some(scope.clone());
+                cache.roles.clear();
+            } else if cache.roles.contains(&role) {
+                return Ok(());
+            }
+        }
+        let budget =
+            crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(10));
+        let placement = crate::runtime_work::reader::RuntimeReader::on_device(relay, budget)
+            .record_assistant_placement(&device, user, &role)
+            .await?;
+        let recorded = placement["recorded"].as_bool().ok_or_else(|| {
+            AppIpcError::new(
+                "cloud_response_invalid",
+                "Assistant placement receipt is missing",
+            )
+        })?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+            || self.cloud_device_id()? != device
+        {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Assistant execution account or device changed",
+            ));
+        }
+        // Local-only roles may be imported later and need to be registered at that point.
+        if recorded {
+            let mut cache = self.assistant_execution_placements.lock().unwrap();
+            if cache.scope.as_ref() == Some(&scope) {
+                cache.roles.insert(role);
+            }
+        }
+        Ok(())
+    }
+
+    async fn verify_assistant_placement_before_device_registration(
+        &self,
+        connection: &ConnectionConfig,
+        role: &str,
+        device: Option<&str>,
+    ) -> Result<(), AppIpcError> {
+        let account = Self::cloud_assistant_account_on(connection, true).await?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Assistant execution account changed",
+            ));
+        }
+        let Some(account) = account else {
+            return Ok(());
+        };
+        let definition = cloud_account_role(&account, role);
+        if definition.is_some_and(|definition| definition["stopped"] == true)
+            || account["retiredRoleIds"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == role))
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
+        let Some(definition) = definition else {
+            return Ok(());
+        };
+        let runs_here = |id: &str| id == self.device_id || device == Some(id);
+        let assigned = definition["bot"]["spec"]["execution_policy"]["environment_id"]
+            .as_str()
+            .or_else(|| cloud_account_primary_device(&account));
+        let recorded = definition["executionDeviceHistory"]
+            .as_array()
+            .is_some_and(|history| history.iter().filter_map(Value::as_str).any(runs_here));
+        if assigned.is_some_and(runs_here) || recorded {
+            return Ok(());
+        }
+        Err(AppIpcError::new(
+            "cloud_unavailable",
+            "Wait for this Runtime to register its assistant execution device",
+        ))
+    }
+
+    pub(super) fn validate_assistant_role_lifecycle(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<(), AppIpcError> {
+        let Some((user, role)) = self.assistant_turn_owner(request, task_id) else {
+            return Ok(());
+        };
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        Self::check_assistant_role_fence(&store, user, &role)
+    }
+
+    fn check_assistant_role_fence(
+        store: &LocalTaskStore,
+        user: i64,
+        role: &str,
+    ) -> Result<(), AppIpcError> {
+        if store
+            .assistant_is_stopped(user, role)
+            .map_err(settings_error)?
+        {
+            return Err(AppIpcError::new(
+                "stand_in_role_stopped",
+                "This assistant is stopped",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) async fn personal_stand_in_lifecycle(
@@ -76,6 +263,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let requested_operation = payload["operation"].as_str().unwrap_or_default();
+        if matches!(requested_operation, "stopAssistant" | "startAssistant") {
+            return self
+                .change_assistant_lifecycle(payload, user, stop_timeout)
+                .await;
+        }
         let (operation, expected_version) = match requested_operation {
             // A separate operation makes older Executors reject a conditional
             // stop rather than ignore its version and stop a newer instance.
@@ -149,6 +341,87 @@ impl RuntimeWorkRpcHandler {
         // A cancelled tool may need the processing gate to finish cleanup. The
         // durable stopping state already rejects intake, edits and new turns.
         drop(_processing);
+        self.cancel_assistant_tasks(tasks, stop_timeout).await?;
+        store
+            .transition_personal_stand_in(user, &self.device_id, "stopped")
+            .map_err(settings_error)
+    }
+
+    async fn change_assistant_lifecycle(
+        &self,
+        payload: Value,
+        user: i64,
+        stop_timeout: Duration,
+    ) -> Result<Value, AppIpcError> {
+        let role = payload["roleId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 64)
+            .ok_or_else(|| AppIpcError::new("bad_request", "Assistant ID is required"))?;
+        let revision = payload["accountRevision"].as_str().ok_or_else(|| {
+            AppIpcError::new("bad_request", "Assistant account revision is required")
+        })?;
+        let stopping = payload["operation"] == "stopAssistant";
+        let lifecycle = self.task_send_gate(&format!("stand-in-lifecycle:{user}"));
+        let _lifecycle = lifecycle.lock().await;
+        let connection = self.require_runtime_connection()?;
+        if self.connected_runtime_user(&connection).await? != user {
+            return Err(super::stand_in_role_delegation::denied());
+        }
+        let account = Self::cloud_assistant_account_on(&connection, false)
+            .await?
+            .ok_or_else(|| AppIpcError::new("not_found", "Assistant account is unavailable"))?;
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+            return Err(super::stand_in_role_delegation::denied());
+        }
+        let definition = account["definitions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|definition| definition["roleId"] == role);
+        if account["revision"] != revision
+            || !definition.is_some_and(|definition| {
+                if stopping {
+                    definition["stopped"] == true
+                } else {
+                    definition["startPending"] == true
+                }
+            })
+        {
+            return Err(AppIpcError::new(
+                "version_conflict",
+                "Assistant lifecycle changed",
+            ));
+        }
+        let processing = self.task_send_gate(&format!("stand-in-processing:{user}"));
+        let _processing = processing.lock().await;
+        let queue = self.turn_queue_operation.lock().await;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let tasks = {
+            let _guard = self
+                .stand_in_lifecycle_gate
+                .lock()
+                .expect("stand-in lifecycle gate poisoned");
+            store
+                .set_assistant_stopped(user, role, stopping)
+                .map_err(settings_error)?;
+            if !stopping {
+                return Ok(json!({"roleId":role,"stopped":false}));
+            }
+            self.store
+                .active_assistant_tasks(user, role)
+                .map_err(|message| AppIpcError::new("stand_in_stop_incomplete", message))?
+        };
+        drop(queue);
+        drop(_processing);
+        self.cancel_assistant_tasks(tasks, stop_timeout).await?;
+        Ok(json!({"roleId":role,"stopped":true}))
+    }
+
+    async fn cancel_assistant_tasks(
+        &self,
+        tasks: Vec<String>,
+        stop_timeout: Duration,
+    ) -> Result<(), AppIpcError> {
         // Cancellation uses the normal Runtime path, including queued turns and approvals.
         let results = stream::iter(tasks.into_iter().map(|task| async move {
             let result = self
@@ -168,9 +441,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         }
-        store
-            .transition_personal_stand_in(user, &self.device_id, "stopped")
-            .map_err(settings_error)
+        Ok(())
     }
 }
 

@@ -2020,6 +2020,14 @@ mod tests {
             super::super::runtime_owner::connection_owner_key(&other_entry),
             other_entry.authenticated_user_id,
         ));
+        let _placement = super::super::stand_in_lifecycle::fixture_execution_placement_relay(
+            &handler,
+            other_entry.backend_url.clone(),
+            7,
+            "mac",
+            &["review"],
+            true,
+        );
         *handler.backend_connection.lock().unwrap() = Some(other_entry);
         assert!(handler
             .validate_saved_task_grant_account(&turn.local_task_id, &turn.request)

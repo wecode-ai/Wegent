@@ -365,12 +365,13 @@ export function PersonalAssistantAccountSetup({
     }
   }
 
+  const showingImport = Boolean(data?.local && !data.recoveryDevice && !failure)
   return (
     <>
       <section
         className={
-          data?.local && !failure
-            ? 'flex flex-wrap items-center gap-2 border-b border-border px-5 py-2'
+          showingImport
+            ? 'flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-8'
             : failure
               ? 'flex min-h-0 flex-1'
               : 'space-y-3 p-5'
@@ -401,20 +402,20 @@ export function PersonalAssistantAccountSetup({
             </Button>
           </>
         ) : data?.local ? (
-          <>
-            <span className="text-sm text-text-secondary">
+          <div className="m-auto flex w-full max-w-md flex-col items-center gap-3 text-center">
+            <h2 className="heading-lg text-balance">{t('standIn.account.import_title')}</h2>
+            <p className="text-pretty text-sm text-text-secondary">
               {t('standIn.account.local_profile')}
-            </span>
+            </p>
             <Button
-              size="sm"
-              variant="outline"
+              className="mt-2 min-h-11 md:min-h-8"
               data-testid="personal-assistant-account-initialize"
               disabled={pending}
               onClick={() => setConfirmation(true)}
             >
               {t('standIn.account.migrate')}
             </Button>
-          </>
+          </div>
         ) : (
           <p role="status" className="text-sm">
             {t('standIn.loading')}
