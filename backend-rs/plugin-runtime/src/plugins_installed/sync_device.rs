@@ -29,7 +29,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::PluginState;
-use crate::device_identity::plugin_device_id_on;
+use crate::device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
 use crate::http_compat::FastApiError;
 use crate::user_reader::UserRecord;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
@@ -502,7 +502,7 @@ pub(super) async fn ensure_pending_for_device<Q>(
 where
     Q: MysqlQuery,
 {
-    ensure_pending_for_installs(session, user_id, device_id, guard, None).await
+    ensure_pending_for_installs(session, user_id, device_id, guard, None, None).await
 }
 
 pub(super) async fn ensure_pending_for_installs<Q>(
@@ -511,16 +511,21 @@ pub(super) async fn ensure_pending_for_installs<Q>(
     device_id: &str,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<usize>
 where
     Q: MysqlQuery,
 {
-    let identity_map = wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<
-        _,
-        PluginDeviceInstallationRow,
-    >(session, user_id, guard, installed_ids)
-    .await?;
-    let normalized_device_id = plugin_device_id_on(session, user_id, device_id).await?;
+    let identity_map =
+        wegent_plugin_store::reconcile_plugin_device_rows_for_installs_with_snapshot_on::<
+            _,
+            PluginDeviceInstallationRow,
+        >(session, user_id, guard, installed_ids, devices)
+        .await?;
+    let normalized_device_id = match devices {
+        Some(snapshot) => snapshot.resolve_shared(user_id, device_id),
+        None => plugin_device_id_on(session, user_id, device_id).await?,
+    };
     if normalized_device_id.is_empty() {
         return Ok(0);
     }

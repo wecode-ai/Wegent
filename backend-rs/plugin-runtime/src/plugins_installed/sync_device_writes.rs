@@ -8,17 +8,20 @@
 //! commits in a short READ COMMITTED transaction so a contended or row-locked
 //! installation never holds unrelated plugins' leases or shared account state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use brz_mysql::{FromMysqlRow, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::PluginState;
+use crate::device_identity::DeviceIdentitySnapshot;
 
 use super::super::catalog_reconcile::reconcile_installed_catalog_refs;
 use super::super::plugin_sync_protocol::retry_plugin_receipt;
-use super::super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
+use super::super::record_sync_result::{
+    SyncResult, record_device_sync_result_for_installs_with_devices,
+};
 use super::super::write_coordination::{PluginWriteLease, coordination_error};
 use super::DesiredInstalledKind;
 use super::ensure_pending_for_installs;
@@ -48,15 +51,57 @@ fn parse_int(value: &Value) -> Option<i64> {
         .or_else(|| value.as_str().and_then(|raw| raw.trim().parse().ok()))
 }
 
+struct DisjointSets {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+}
+
+impl DisjointSets {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+            rank: vec![0; len],
+        }
+    }
+
+    fn find(&mut self, mut node: usize) -> usize {
+        let mut root = node;
+        while self.parent[root] != root {
+            root = self.parent[root];
+        }
+        while self.parent[node] != root {
+            let next = self.parent[node];
+            self.parent[node] = root;
+            node = next;
+        }
+        root
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let mut root_a = self.find(a);
+        let mut root_b = self.find(b);
+        if root_a == root_b {
+            return;
+        }
+        if self.rank[root_a] < self.rank[root_b] {
+            std::mem::swap(&mut root_a, &mut root_b);
+        }
+        self.parent[root_b] = root_a;
+        if self.rank[root_a] == self.rank[root_b] {
+            self.rank[root_a] += 1;
+        }
+    }
+}
+
 /// Group installations that share a marketplace catalog identity so stale
 /// duplicate rows still deduplicate atomically while unrelated plugins stay
 /// isolated to independent write leases.
 pub(super) fn group_preparation_installations(rows: Vec<DesiredInstalledKind>) -> Vec<Vec<i64>> {
-    let mut groups: Vec<Vec<i64>> = Vec::new();
+    let mut sets = DisjointSets::new(rows.len());
     let mut by_plugin_id: HashMap<i64, usize> = HashMap::new();
     let mut by_catalog_key: HashMap<(String, String), usize> = HashMap::new();
 
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let source = row.json.pointer("/spec/source");
         let is_marketplace =
             source.and_then(|s| s.get("type")).and_then(Value::as_str) == Some("marketplace");
@@ -79,41 +124,28 @@ pub(super) fn group_preparation_installations(rows: Vec<DesiredInstalledKind>) -
             .then(|| row.json.pointer("/spec/pluginId").and_then(parse_int))
             .flatten();
 
-        let matched_by_id = plugin_id.and_then(|id| by_plugin_id.get(&id).copied());
-        let matched_by_key = catalog_key
-            .as_ref()
-            .and_then(|key| by_catalog_key.get(key).copied());
-
-        let target = match (matched_by_id, matched_by_key) {
-            (Some(a), Some(b)) if a != b => {
-                let (keep, merge) = if a < b { (a, b) } else { (b, a) };
-                let moved = std::mem::take(&mut groups[merge]);
-                groups[keep].extend(moved);
-                for idx in by_plugin_id.values_mut() {
-                    if *idx == merge {
-                        *idx = keep;
-                    }
-                }
-                for idx in by_catalog_key.values_mut() {
-                    if *idx == merge {
-                        *idx = keep;
-                    }
-                }
-                keep
-            }
-            (Some(idx), _) | (_, Some(idx)) => idx,
-            (None, None) => {
-                groups.push(Vec::new());
-                groups.len() - 1
-            }
-        };
-        groups[target].push(row.id);
         if let Some(id) = plugin_id {
-            by_plugin_id.insert(id, target);
+            match by_plugin_id.entry(id) {
+                Entry::Occupied(entry) => sets.union(*entry.get(), index),
+                Entry::Vacant(entry) => {
+                    entry.insert(index);
+                }
+            }
         }
         if let Some(key) = catalog_key {
-            by_catalog_key.insert(key, target);
+            match by_catalog_key.entry(key) {
+                Entry::Occupied(entry) => sets.union(*entry.get(), index),
+                Entry::Vacant(entry) => {
+                    entry.insert(index);
+                }
+            }
         }
+    }
+
+    let mut groups: Vec<Vec<i64>> = vec![Vec::new(); rows.len()];
+    for (index, row) in rows.into_iter().enumerate() {
+        let root = sets.find(index);
+        groups[root].push(row.id);
     }
 
     let mut result: Vec<Vec<i64>> = groups
@@ -170,14 +202,21 @@ pub(in crate::plugins_installed) async fn prepare_device_plugins_until(
     if groups.is_empty() {
         return Ok(0);
     }
+    let devices = timeout_at(
+        deadline,
+        DeviceIdentitySnapshot::load_for_user(&state.mysql, user_id),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
+    let devices = &devices;
     let writes = groups.iter().map(|group| async move {
         if retry_busy {
             retry_plugin_receipt(deadline, || {
-                prepare_installation_group(state, user_id, device_id, group, deadline)
+                prepare_installation_group(state, user_id, device_id, group, devices, deadline)
             })
             .await
         } else {
-            prepare_installation_group(state, user_id, device_id, group, deadline).await
+            prepare_installation_group(state, user_id, device_id, group, devices, deadline).await
         }
     });
     let mut pending_count = 0usize;
@@ -199,6 +238,7 @@ async fn prepare_installation_group(
     user_id: i64,
     device_id: &str,
     group_ids: &[i64],
+    devices: &DeviceIdentitySnapshot,
     deadline: Instant,
 ) -> MysqlResult<usize> {
     let mut lease = PluginWriteLease::acquire_installed_until(
@@ -234,6 +274,7 @@ async fn prepare_installation_group(
                     device_id,
                     Some(&lease),
                     lease.installation_ids(),
+                    Some(devices),
                 )
                 .await?;
                 // Lock this installation's row before touching shared PluginSyncState.
@@ -284,12 +325,29 @@ pub(in crate::plugins_installed) async fn record_sync_result_until(
             installations.into_iter().map(|row| row.id).collect()
         }
     };
+    if target_ids.is_empty() {
+        return Ok(());
+    }
+    let devices = timeout_at(
+        deadline,
+        DeviceIdentitySnapshot::load_for_user(&state.mysql, user_id),
+    )
+    .await
+    .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
+    let devices = &devices;
     // The MySQL pool bounds transaction concurrency; lease waits own no pool
     // slot. Poll all receipts so a contended plugin cannot consume its peers'
     // shared budget. join_all also drains cleanup after individual failures.
     let writes = target_ids.iter().map(|&installed_id| async move {
         let outcome = retry_plugin_receipt(deadline, || {
-            persist_installation_sync_result(state, user_id, result, installed_id, deadline)
+            persist_installation_sync_result(
+                state,
+                user_id,
+                result,
+                installed_id,
+                devices,
+                deadline,
+            )
         })
         .await;
         (installed_id, outcome)
@@ -315,6 +373,7 @@ async fn persist_installation_sync_result(
     user_id: i64,
     result: &SyncResult,
     installed_id: i64,
+    devices: &DeviceIdentitySnapshot,
     deadline: Instant,
 ) -> MysqlResult<()> {
     // A complete ACK still commits one installation at a time. Other plugins
@@ -342,12 +401,13 @@ async fn persist_installation_sync_result(
                 lease
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await?;
-                record_device_sync_result_for_installs(
+                record_device_sync_result_for_installs_with_devices(
                     &mut session,
                     user_id,
                     result,
                     Some(&lease),
                     lease.installation_ids(),
+                    Some(devices),
                 )
                 .await?;
                 lease.verify_owned().await
