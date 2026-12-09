@@ -500,9 +500,201 @@ def _extract_mcp_app_routes(
         for stmt in fn.body:
             _visit_builder(stmt, False)
 
+    _SPEC_MOUNT_PATH = object()
+    _CUSTOM_MOUNT_PATH = object()
+    _EXTERNAL_MOUNT_PATH = object()
+
+    def _is_transport_root_guard(test_node: ast.AST) -> bool:
+        if (
+            isinstance(test_node, ast.Compare)
+            and len(test_node.ops) == 1
+            and isinstance(test_node.ops[0], ast.Eq)
+            and len(test_node.comparators) == 1
+        ):
+            left, right = test_node.left, test_node.comparators[0]
+            if (
+                _is_spec_attr(left, "transport_path")
+                and isinstance(right, ast.Constant)
+                and right.value == "/"
+            ):
+                return True
+            if (
+                _is_spec_attr(right, "transport_path")
+                and isinstance(left, ast.Constant)
+                and left.value == "/"
+            ):
+                return True
+        return False
+
+    def _resolve_register_path_template(expr: ast.AST | None) -> object:
+        if expr is None:
+            return f"<dynamic:{server_mod}:missing-path>"
+        if _is_spec_attr(expr, "mount_path"):
+            return _SPEC_MOUNT_PATH
+        if isinstance(expr, ast.Name):
+            if expr.id == "custom_mount_path":
+                return _CUSTOM_MOUNT_PATH
+            if expr.id == "external_mount_path":
+                return _EXTERNAL_MOUNT_PATH
+        if isinstance(expr, ast.JoinedStr):
+            parts: list[object] = []
+            for value in expr.values:
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    parts.append(value.value)
+                elif isinstance(value, ast.FormattedValue):
+                    inner = value.value
+                    if isinstance(inner, ast.Name) and inner.id in {
+                        "normalized_prefix",
+                        "mount_prefix",
+                    }:
+                        parts.append(("prefix",))
+                    elif _is_spec_attr(inner, "mount_path"):
+                        parts.append(("spec_mount",))
+                    else:
+                        resolved = _eval_str(inner, local_consts)
+                        if resolved is None:
+                            return (
+                                f"<dynamic:{server_mod}:L{getattr(expr, 'lineno', 0)}>"
+                            )
+                        parts.append(resolved)
+                else:
+                    return f"<dynamic:{server_mod}:L{getattr(expr, 'lineno', 0)}>"
+            return ("fstr", tuple(parts))
+        return _path_from_expr(expr, local_consts, server_mod)
+
+    def _materialize_register_path(
+        template: object, prefix: str, spec_mount: str | None = None
+    ) -> str:
+        if template is _SPEC_MOUNT_PATH:
+            if spec_mount is None:
+                return f"<dynamic:{server_mod}:out-of-scope-spec-mount-path>"
+            return spec_mount
+        if template is _CUSTOM_MOUNT_PATH or template is _EXTERNAL_MOUNT_PATH:
+            return f"<dynamic:{server_mod}:out-of-scope-mount-path>"
+        if isinstance(template, tuple) and len(template) == 2 and template[0] == "fstr":
+            out = ""
+            for part in template[1]:
+                if part == ("prefix",):
+                    out += prefix
+                elif part == ("spec_mount",):
+                    if spec_mount is None:
+                        return f"<dynamic:{server_mod}:out-of-scope-spec-mount-path>"
+                    out += spec_mount
+                else:
+                    out += str(part)
+            return _normalize_path(out)
+        return _normalize_path(str(template))
+
+    # Extract actual top-level FastAPI registrations from register_mcp_apps().
+    # Each entry: (scope, kind, path_template, methods_template, transport_root_guarded)
+    # scope is one of: "spec", "custom", "top"
+    # kind is one of: "mount", "route"
+    register_calls: list[tuple[str, str, object, object, bool]] = []
+    found_register_fn = False
+    for fn in server_tree.body:
+        if not (isinstance(fn, ast.FunctionDef) and fn.name == "register_mcp_apps"):
+            continue
+        found_register_fn = True
+
+        def _visit_register(
+            node: ast.AST, scope: str, transport_root_guarded: bool
+        ) -> None:
+            if isinstance(node, ast.For):
+                next_scope = scope
+                iter_chain = _attr_chain(node.iter)
+                if iter_chain == ["MCP_APP_SPECS"]:
+                    next_scope = "spec"
+                elif (
+                    isinstance(node.iter, ast.Call)
+                    and isinstance(node.iter.func, ast.Attribute)
+                    and isinstance(node.iter.func.value, ast.Name)
+                    and node.iter.func.value.id == "_custom_mcp_app_specs"
+                ):
+                    next_scope = "custom"
+                for child in node.body:
+                    _visit_register(child, next_scope, transport_root_guarded)
+                for child in node.orelse:
+                    _visit_register(child, scope, transport_root_guarded)
+                return
+            if isinstance(node, ast.If):
+                guarded = transport_root_guarded or _is_transport_root_guard(node.test)
+                for child in node.body:
+                    _visit_register(child, scope, guarded)
+                for child in node.orelse:
+                    _visit_register(child, scope, transport_root_guarded)
+                return
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if attr in {"mount", "add_route", "add_api_route"}:
+                    path_expr = (
+                        node.args[0]
+                        if node.args
+                        else next(
+                            (kw.value for kw in node.keywords if kw.arg == "path"),
+                            None,
+                        )
+                    )
+                    path_template = _resolve_register_path_template(path_expr)
+                    if attr == "mount":
+                        register_calls.append(
+                            (
+                                scope,
+                                "mount",
+                                path_template,
+                                ["MOUNT"],
+                                transport_root_guarded,
+                            )
+                        )
+                    else:
+                        methods_expr = next(
+                            (kw.value for kw in node.keywords if kw.arg == "methods"),
+                            None,
+                        )
+                        if scope == "spec" and _is_spec_attr(
+                            methods_expr, "transport_methods"
+                        ):
+                            methods_template: object = _SPEC_TRANSPORT_METHODS
+                        else:
+                            method_kind = (
+                                "add_route" if attr == "add_route" else "api_route"
+                            )
+                            methods_template = _extract_methods_from_call(
+                                method_kind,
+                                node,
+                                local_consts,
+                                server_list_consts,
+                                server_mod,
+                            )
+                        register_calls.append(
+                            (
+                                scope,
+                                "route",
+                                path_template,
+                                methods_template,
+                                transport_root_guarded,
+                            )
+                        )
+            for child in ast.iter_child_nodes(node):
+                _visit_register(child, scope, transport_root_guarded)
+
+        for stmt in fn.body:
+            _visit_register(stmt, "top", False)
+
     mcp_routes: set[str] = set()
     if specs_list and not builder_route_templates:
         mcp_routes.add(f"DYNAMIC <dynamic:{server_mod}:missing-_build_mcp_app>")
+    if specs_list and (
+        not found_register_fn
+        or not any(scope == "spec" for scope, *_ in register_calls)
+    ):
+        mcp_routes.add(f"DYNAMIC <dynamic:{server_mod}:missing-register_mcp_apps>")
+    if custom_specs and (
+        not found_register_fn
+        or not any(scope == "custom" for scope, *_ in register_calls)
+    ):
+        mcp_routes.add(
+            f"DYNAMIC <dynamic:{server_mod}:missing-custom-mcp-specs-registration>"
+        )
     for prefix in mount_prefixes:
         for spec in specs_list:
             if prefix and spec["rust_owned_public_path"]:
@@ -512,40 +704,99 @@ def _extract_mcp_app_routes(
             methods = mount_method_overrides.get(
                 mount_path, list(spec["transport_methods"])  # type: ignore[arg-type]
             )
-            mcp_routes.add(f"MOUNT {mount_path}")
             for (
+                scope,
+                kind,
                 path_template,
                 methods_template,
-                root_metadata_guarded,
-            ) in builder_route_templates:
-                if root_metadata_guarded and not (
-                    spec["include_root_metadata"] and transport_path != "/"
-                ):
+                transport_root_guarded,
+            ) in register_calls:
+                if scope != "spec":
                     continue
-                local_path = (
-                    transport_path
-                    if path_template is _SPEC_TRANSPORT_PATH
-                    else str(path_template)
+                if transport_root_guarded and transport_path != "/":
+                    continue
+                resolved_path = _materialize_register_path(
+                    path_template, prefix, mount_path
                 )
-                route_methods = (
-                    methods
-                    if methods_template is _SPEC_TRANSPORT_METHODS
-                    else list(methods_template)  # type: ignore[arg-type]
-                )
-                full_path = _normalize_path(mount_path, local_path)
-                for method in route_methods:
-                    mcp_routes.add(f"{method} {full_path}")
+                if kind == "mount":
+                    mcp_routes.add(f"MOUNT {resolved_path}")
+                    for (
+                        builder_path_template,
+                        builder_methods_template,
+                        root_metadata_guarded,
+                    ) in builder_route_templates:
+                        if root_metadata_guarded and not (
+                            spec["include_root_metadata"] and transport_path != "/"
+                        ):
+                            continue
+                        local_path = (
+                            transport_path
+                            if builder_path_template is _SPEC_TRANSPORT_PATH
+                            else str(builder_path_template)
+                        )
+                        route_methods = (
+                            methods
+                            if builder_methods_template is _SPEC_TRANSPORT_METHODS
+                            else list(builder_methods_template)  # type: ignore[arg-type]
+                        )
+                        full_path = _normalize_path(resolved_path, local_path)
+                        for method in route_methods:
+                            mcp_routes.add(f"{method} {full_path}")
+                else:
+                    route_methods = (
+                        methods
+                        if methods_template is _SPEC_TRANSPORT_METHODS
+                        else list(methods_template)  # type: ignore[arg-type]
+                    )
+                    for method in route_methods:
+                        mcp_routes.add(f"{method} {resolved_path}")
 
         for custom_spec in custom_specs:
-            mount_path = _normalize_path(prefix, str(custom_spec["mount_path"]))
-            mcp_routes.add(f"MOUNT {mount_path}")
+            custom_mount = _normalize_path(prefix, str(custom_spec["mount_path"]))
+            for (
+                scope,
+                kind,
+                path_template,
+                methods_template,
+                _guarded,
+            ) in register_calls:
+                if scope != "custom":
+                    continue
+                resolved_path = (
+                    custom_mount
+                    if path_template is _CUSTOM_MOUNT_PATH
+                    else _materialize_register_path(path_template, prefix)
+                )
+                if kind == "mount":
+                    mcp_routes.add(f"MOUNT {resolved_path}")
+                else:
+                    for method in list(methods_template):  # type: ignore[arg-type]
+                        mcp_routes.add(f"{method} {resolved_path}")
 
         ext_mount = mod_str_consts[server_mod].get("EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH")
-        if ext_mount:
-            full_ext = _normalize_path(prefix, ext_mount)
-            mcp_routes.add(f"MOUNT {full_ext}")
-            for method, local_path in ext_starlette_routes:
-                mcp_routes.add(f"{method} {_normalize_path(full_ext, local_path)}")
+        for scope, kind, path_template, methods_template, _guarded in register_calls:
+            if scope != "top":
+                continue
+            if path_template is _EXTERNAL_MOUNT_PATH:
+                if not ext_mount:
+                    continue
+                full_ext = _normalize_path(prefix, ext_mount)
+                if kind == "mount":
+                    mcp_routes.add(f"MOUNT {full_ext}")
+                    for method, local_path in ext_starlette_routes:
+                        mcp_routes.add(
+                            f"{method} {_normalize_path(full_ext, local_path)}"
+                        )
+                else:
+                    for method in list(methods_template):  # type: ignore[arg-type]
+                        mcp_routes.add(f"{method} {full_ext}")
+            else:
+                resolved_path = _materialize_register_path(path_template, prefix)
+                if kind == "mount":
+                    mcp_routes.add(f"MOUNT {resolved_path}")
+                else:
+                    for method in list(methods_template):  # type: ignore[arg-type]
+                        mcp_routes.add(f"{method} {resolved_path}")
 
     return mcp_routes
 
@@ -780,7 +1031,7 @@ def extract_python_routes(repo_root: Path) -> list[str]:
                 if (
                     mod_name == "app.mcp_server.server"
                     and enclosing_fns.get(id(node)) == "register_mcp_apps"
-                    and attr in {"add_route", "mount"}
+                    and attr in {"add_route", "add_api_route", "mount"}
                 ):
                     continue
                 if attr in {"add_api_route", "add_route"}:

@@ -1,3 +1,7 @@
+import {
+  commitLocalStorageValue,
+  readCommittedLocalStorageValue,
+} from '@/desktop/localStoragePersistence'
 import type { User } from '@/types/api'
 
 const CLOUD_CONNECTION_STORAGE_KEY = 'wework.cloudConnection'
@@ -199,29 +203,53 @@ export function clearStoredCloudConnection(): void {
 
 const CLOUD_CONNECTION_INVALIDATED_AT_KEY = 'wework.cloudConnection.invalidatedAt'
 
-export function markCloudConnectionPreferenceInvalidated(
-  referenceConnectedAt?: string | null
-): void {
-  let existingMs = 0
+function readBrowserInvalidatedAtMs(): number {
   try {
     const raw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
     const parsed = raw ? Number(raw) : Number.NaN
-    if (Number.isFinite(parsed)) {
-      existingMs = parsed
-    }
+    return Number.isFinite(parsed) ? parsed : 0
   } catch {
-    // Ignore browser storage availability failures; caller still attempts desktop clear.
+    return 0
   }
+}
+
+function computeCloudConnectionInvalidatedAt(referenceConnectedAt?: string | null): number {
+  const existingMs = readBrowserInvalidatedAtMs()
   const referenceMs = referenceConnectedAt ? Date.parse(referenceConnectedAt) : Number.NaN
-  const invalidatedAt = Math.max(
-    existingMs,
-    Date.now(),
-    Number.isFinite(referenceMs) ? referenceMs : 0
-  )
+  return Math.max(existingMs, Date.now(), Number.isFinite(referenceMs) ? referenceMs : 0)
+}
+
+export function nextCloudConnectionTimestamp(): string {
+  const existingInvalidatedAt = readBrowserInvalidatedAtMs()
+  return new Date(Math.max(Date.now(), existingInvalidatedAt + 1)).toISOString()
+}
+
+export function markCloudConnectionPreferenceInvalidated(
+  referenceConnectedAt?: string | null
+): number {
+  const invalidatedAt = computeCloudConnectionInvalidatedAt(referenceConnectedAt)
   try {
     localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
   } catch {
     // Ignore browser storage quota/availability failures; caller still attempts desktop clear.
+  }
+  return invalidatedAt
+}
+
+export async function persistCloudConnectionPreferenceInvalidated(
+  referenceConnectedAt?: string | null
+): Promise<void> {
+  const invalidatedAt = computeCloudConnectionInvalidatedAt(referenceConnectedAt)
+  try {
+    await commitLocalStorageValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
+  } catch (error) {
+    // Fall back to in-memory browser storage so the active process still blocks restoring stale preferences.
+    try {
+      localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
+    } catch {
+      // Ignore browser storage quota/availability failures.
+    }
+    console.warn('[CloudConnection] Failed to persist cloud preference invalidation marker', error)
   }
 }
 
@@ -233,18 +261,28 @@ export function clearCloudConnectionPreferenceInvalidated(): void {
   }
 }
 
+export function readCommittedCloudConnectionPreferenceInvalidated(): Promise<string | null> {
+  return readCommittedLocalStorageValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+}
+
 export function isCloudConnectionPreferenceInvalidated(
-  stored: Pick<StoredCloudConnection, 'connectedAt'>
+  stored: Pick<StoredCloudConnection, 'connectedAt'>,
+  committedRaw?: string | null
 ): boolean {
-  let raw: string | null
+  let browserRaw: string | null
   try {
-    raw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+    browserRaw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
   } catch {
-    return false
+    browserRaw = null
   }
-  if (!raw) return false
-  const invalidatedAt = Number(raw)
-  if (!Number.isFinite(invalidatedAt)) return true
+  const raws = [browserRaw, committedRaw ?? null].filter((value): value is string => Boolean(value))
+  if (raws.length === 0) return false
+  let invalidatedAt = Number.NEGATIVE_INFINITY
+  for (const raw of raws) {
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) return true
+    if (parsed > invalidatedAt) invalidatedAt = parsed
+  }
   const connectedAtMs = Date.parse(stored.connectedAt)
   // Fail closed when a stored record has an unparseable timestamp or predates invalidation.
   return !Number.isFinite(connectedAtMs) || connectedAtMs <= invalidatedAt

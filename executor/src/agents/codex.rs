@@ -731,6 +731,44 @@ impl CodexAppServerClient {
         }
     }
 
+    async fn send_request_and_wait_inner(
+        method: &str,
+        params: Value,
+        request_id: u64,
+        handle: CodexAppServerHandle,
+        response_rx: oneshot::Receiver<Result<Value, String>>,
+        admission: Option<&CodexScopedInputAdmission>,
+    ) -> Result<Value, String> {
+        let shutdown_requested = handle.notifications.shutdown_flag();
+        let mut pending_guard = PendingCodexRequest::new(request_id, handle.clone());
+        let disarm_on_dispatch = !auth_mode::request_is_read_only(method);
+        let message = json!({
+            "method": method,
+            "id": request_id,
+            "params": params,
+        });
+        let write_result = handle
+            .write_admitted_message_with_guard(
+                message,
+                admission,
+                disarm_on_dispatch.then_some(&mut pending_guard),
+            )
+            .await;
+        if let Err(error) = write_result {
+            pending_guard.disarm();
+            handle.remove_pending(request_id).await;
+            return Err(error);
+        }
+
+        response_rx.await.map_err(|_| {
+            if shutdown_requested.load(Ordering::Acquire) {
+                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+            } else {
+                "codex app-server response channel closed".to_owned()
+            }
+        })?
+    }
+
     async fn send_request_and_wait(
         method: &str,
         params: Value,
@@ -741,29 +779,19 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
-        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        });
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_admitted_message(message, admission).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
-
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
+        with_rpc_timeout_or_shutdown(
+            method,
+            timeout_seconds,
+            &shutdown_requested,
+            Self::send_request_and_wait_inner(
+                method,
+                params,
+                request_id,
+                handle,
+                response_rx,
+                admission,
+            ),
+        )
         .await
     }
 
@@ -1057,6 +1085,9 @@ impl CodexAppServerClient {
         ),
         String,
     > {
+        let config_guard = self
+            .acquire_config_mutation_guard_for_request(method, params)
+            .await;
         ensure_codex_mcp_endpoints().await?;
         let mut state = self
             .state_for_auth_mode(launch_config.and_then(|config| config.auth_mode))
@@ -1121,6 +1152,7 @@ impl CodexAppServerClient {
                     .lock()
                     .expect("Codex native activity registry should not be poisoned")
                     .request_context(request_id, method, params),
+                _config_guard: config_guard,
             },
         );
         Ok((request_id, handle, rx))
@@ -1877,6 +1909,7 @@ struct PendingCodexResponse {
     method: String,
     sender: oneshot::Sender<Result<Value, String>>,
     native_request: Option<CodexNativeRequest>,
+    _config_guard: thread_resume::CodexConfigMutationGuard,
 }
 
 struct PendingServerInteraction {
@@ -2107,12 +2140,31 @@ impl Drop for CodexAppServerProcess {
 struct PendingCodexRequest {
     request_id: u64,
     handle: CodexAppServerHandle,
+    armed: bool,
+}
+
+impl PendingCodexRequest {
+    fn new(request_id: u64, handle: CodexAppServerHandle) -> Self {
+        Self {
+            request_id,
+            handle,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        // A cancelled read or configuration reload has no receiver. Its pending entry
-        // would indefinitely defer recovery of the invalidated process.
+        if !self.armed {
+            return;
+        }
+        // A cancelled read, configuration reload, or pre-dispatch write has no
+        // in-flight child request; leaving its pending entry would leak guards
+        // and indefinitely defer recovery of the invalidated process.
         if let Ok(mut pending) = self.handle.pending.try_lock() {
             if pending.remove(&self.request_id).is_some() {
                 self.handle
@@ -2137,17 +2189,23 @@ struct CodexAppServerHandle {
 
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message(message, None).await
+        self.write_admitted_message_with_guard(message, None, None)
+            .await
     }
 
-    async fn write_admitted_message(
+    async fn write_admitted_message_with_guard(
         &self,
         message: Value,
         admission: Option<&CodexScopedInputAdmission>,
+        mut pre_dispatch_guard: Option<&mut PendingCodexRequest>,
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
         let Some(admission) = admission else {
-            return self.write_line(&mut *self.stdin.lock().await, &line).await;
+            let mut writer = self.stdin.lock().await;
+            if let Some(guard) = pre_dispatch_guard.as_deref_mut() {
+                guard.disarm();
+            }
+            return self.write_line(&mut writer, &line).await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
@@ -2155,6 +2213,9 @@ impl CodexAppServerHandle {
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
+                if let Some(guard) = pre_dispatch_guard.as_deref_mut() {
+                    guard.disarm();
+                }
                 return self.write_line(&mut writer, &line).await;
             }
         }

@@ -250,7 +250,20 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "    ]\n"
                 "    if spec.include_root_metadata and spec.transport_path != '/':\n"
                 "        routes.append(Route('/', meta, methods=['GET']))\n"
-                "    return Starlette(routes=routes)\n",
+                "    return Starlette(routes=routes)\n"
+                "def register_mcp_apps(app, mount_prefix=''):\n"
+                "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
+                "    for spec in MCP_APP_SPECS:\n"
+                "        if normalized_prefix and spec.rust_owned_public_path:\n"
+                "            continue\n"
+                "        effective_spec = _apply_mount_prefix(spec, normalized_prefix)\n"
+                "        mcp_app = _build_mcp_app(effective_spec)\n"
+                "        if effective_spec.transport_path == '/':\n"
+                "            app.add_route(effective_spec.mount_path, adapter, methods=list(effective_spec.transport_methods))\n"
+                "        app.mount(effective_spec.mount_path, mcp_app)\n"
+                "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
+                "        external_mount_path = f'{normalized_prefix}{EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH}' if normalized_prefix else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
+                "        app.mount(external_mount_path, build_external())\n",
             )
             _write(
                 root,
@@ -329,7 +342,18 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "    effective_spec = replace(spec, mount_path=f'{prefix}{spec.mount_path}')\n"
                 "    if effective_spec.mount_path == f'/api{SUBSCRIPTION_MCP_MOUNT_PATH}':\n"
                 "        return replace(effective_spec, transport_methods=('HEAD', 'POST', 'DELETE', 'OPTIONS'))\n"
-                "    return effective_spec\n",
+                "    return effective_spec\n"
+                "def register_mcp_apps(app, mount_prefix=''):\n"
+                "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
+                "    for spec in MCP_APP_SPECS:\n"
+                "        effective_spec = _apply_mount_prefix(spec, normalized_prefix)\n"
+                "        mcp_app = _build_mcp_app(effective_spec)\n"
+                "        if effective_spec.transport_path == '/':\n"
+                "            app.add_route(effective_spec.mount_path, adapter, methods=list(effective_spec.transport_methods))\n"
+                "        app.mount(effective_spec.mount_path, mcp_app)\n"
+                "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
+                "        external_mount_path = f'{normalized_prefix}{EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH}' if normalized_prefix else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
+                "        app.mount(external_mount_path, build_external())\n",
             )
             _write(
                 root,
@@ -527,7 +551,15 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "    ]\n"
                 "    if spec.include_root_metadata and spec.transport_path != '/':\n"
                 "        routes.insert(0, Route('/', root_metadata, methods=['GET']))\n"
-                "    return Starlette(routes=routes)\n",
+                "    return Starlette(routes=routes)\n"
+                "def register_mcp_apps(app, mount_prefix=''):\n"
+                "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
+                "    for spec in MCP_APP_SPECS:\n"
+                "        effective_spec = _apply_mount_prefix(spec, normalized_prefix)\n"
+                "        mcp_app = _build_mcp_app(effective_spec)\n"
+                "        if effective_spec.transport_path == '/':\n"
+                "            app.add_route(effective_spec.mount_path, adapter, methods=list(effective_spec.transport_methods))\n"
+                "        app.mount(effective_spec.mount_path, mcp_app)\n",
             )
             routes = set(MOD.extract_python_routes(root))
             self.assertIn("GET /mcp/demo/metrics", routes)
@@ -536,6 +568,77 @@ class TestBackendRouteOwnership(unittest.TestCase):
             self.assertIn("GET /mcp/demo/http", routes)
             self.assertIn("POST /mcp/demo/http", routes)
             self.assertIn("GET /mcp/demo", routes)
+
+    def test_mcp_register_app_bare_path_method_and_top_level_route_changes_are_detected(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "backend/app/main.py",
+                "from fastapi import FastAPI\n"
+                "from app.mcp_server.server import register_mcp_apps\n"
+                "app = FastAPI()\n"
+                "register_mcp_apps(app)\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/server.py",
+                "from starlette.routing import Route\n"
+                "MCP_TRANSPORT_METHODS = ['GET', 'POST']\n"
+                "_SPEC = McpAppSpec(mount_path='/mcp/root', transport_path='/', include_root_metadata=False)\n"
+                "MCP_APP_SPECS = (_SPEC,)\n"
+                "def _build_mcp_app(spec):\n"
+                "    return Starlette(routes=[Route('/health', health, methods=['GET'])])\n"
+                "def register_mcp_apps(app, mount_prefix=''):\n"
+                "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
+                "    for spec in MCP_APP_SPECS:\n"
+                "        effective_spec = _apply_mount_prefix(spec, normalized_prefix)\n"
+                "        mcp_app = _build_mcp_app(effective_spec)\n"
+                "        if effective_spec.transport_path == '/':\n"
+                "            app.add_route(effective_spec.mount_path, adapter, methods=['GET', 'POST', 'PUT'])\n"
+                "        app.mount(effective_spec.mount_path, mcp_app)\n"
+                "    app.add_route(f'{normalized_prefix}/mcp/extra', extra_handler, methods=['PATCH'])\n"
+                "    app.add_api_route(f'{normalized_prefix}/mcp/api-extra', api_extra_handler, methods=['DELETE'])\n",
+            )
+            routes = set(MOD.extract_python_routes(root))
+            self.assertIn("PUT /mcp/root", routes)
+            self.assertIn("PATCH /mcp/extra", routes)
+            self.assertIn("DELETE /mcp/api-extra", routes)
+            self.assertIn("GET /mcp/root/health", routes)
+            self.assertFalse(any("<dynamic:" in r for r in routes), routes)
+
+            # Refactoring `for spec in list(MCP_APP_SPECS):` must fail closed without crashing.
+            _write(
+                root,
+                "backend/app/mcp_server/server.py",
+                "from starlette.routing import Route\n"
+                "MCP_TRANSPORT_METHODS = ['GET', 'POST']\n"
+                "EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH = '/mcp/knowledge-external'\n"
+                "_SPEC = McpAppSpec(mount_path='/mcp/root', transport_path='/', include_root_metadata=False)\n"
+                "MCP_APP_SPECS = (_SPEC,)\n"
+                "def _build_mcp_app(spec):\n"
+                "    return Starlette(routes=[Route('/health', health, methods=['GET'])])\n"
+                "def register_mcp_apps(app, mount_prefix=''):\n"
+                "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
+                "    for spec in list(MCP_APP_SPECS):\n"
+                "        effective_spec = _apply_mount_prefix(spec, normalized_prefix)\n"
+                "        app.add_route(effective_spec.mount_path, adapter, methods=list(effective_spec.transport_methods))\n"
+                "        app.mount(effective_spec.mount_path, _build_mcp_app(effective_spec))\n"
+                "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
+                "        external_mount_path = EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
+                "        app.mount(external_mount_path, build_external())\n",
+            )
+            refactored_routes = set(MOD.extract_python_routes(root))
+            self.assertIn(
+                "DYNAMIC <dynamic:app.mcp_server.server:missing-register_mcp_apps>",
+                refactored_routes,
+            )
+            self.assertFalse(
+                any("object object at" in r for r in refactored_routes),
+                refactored_routes,
+            )
 
 
 if __name__ == "__main__":

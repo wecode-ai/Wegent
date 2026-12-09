@@ -75,6 +75,7 @@ export class CloudCredentialError extends Error {
 export class CloudCredentialService {
   private operation = Promise.resolve()
   private candidate: CloudAuthorizationCandidate | null = null
+  private committedAuthorizationId: string | null = null
   private activeRevision = 0
 
   constructor(
@@ -181,11 +182,13 @@ export class CloudCredentialService {
             // Issuing the atomic rename is the commit point. A later prepare
             // belongs to the next transaction and cannot revoke this owner.
             this.candidate = null
+            this.committedAuthorizationId = candidate.id
             this.activeRevision += 1
           }
         )
       } else {
         this.candidate = null
+        this.committedAuthorizationId = candidate.id
         this.activeRevision += 1
         await this.removeCredential()
       }
@@ -254,12 +257,29 @@ export class CloudCredentialService {
     })
   }
 
+  clearCommittedAuthorization(authorizationId: string): Promise<boolean> {
+    const scopedAuthorizationId = authorizationId.trim()
+    if (!scopedAuthorizationId) {
+      return Promise.resolve(false)
+    }
+    // Scoped rollback clears only the credential committed by this exact
+    // authorization, leaving any newer polling candidate intact.
+    return this.serial(async () => {
+      if (this.committedAuthorizationId !== scopedAuthorizationId) {
+        return false
+      }
+      this.activeRevision += 1
+      await this.removeCredential()
+      this.committedAuthorizationId = null
+      return true
+    })
+  }
+
   clear(): Promise<void> {
     this.candidate = null
+    this.committedAuthorizationId = null
     this.activeRevision += 1
-    return this.serial(async () => {
-      await this.removeCredential()
-    })
+    return this.serial(() => this.removeCredential())
   }
 
   /** Native-only result: pass directly to Executor, never to a renderer. */

@@ -25,7 +25,8 @@ Read only when working in the matching area:
 
 ## Verification and security
 
-- Run E2E and `ai:verify` only when explicitly requested (except desktop update, rollback, migration, or packaging changes).
+- Run E2E and `ai:verify` only when explicitly requested, except for changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates: those changes require focused real packaged-Electron upgrade and rollback E2E verification (never replaced by unit tests, skips, weakened assertions, or retries).
+- Desktop update eligibility uses interval compatibility (`A <= B < D` in the same platform/architecture/channel catalog, preserving revocations, target minimum versions, and required intermediate packages, backed only by real CI upgrade/rollback hash evidence; macOS x64 adopts matching-revision arm64 paths under the architecture-equivalence exception while retaining x64 hashes, and Windows x64 remains independently verified). Follow the maintenance contract in `wework/AGENTS.md#upgrade-rollback--desktop-verification`.
 - E2E tests may mock only model services; every other component and integration must be real, except explicit protocol integration tests (DingTalk group/document flows and the `builtin-web-search` desktop checkpoint, which must be labeled as protocol tests with unverified external compatibility noted).
 - Modify existing E2E tests only when a complete chain of log evidence proves the original test logic is wrong. Never weaken assertions, skip scenarios, or use retries or fixed sleeps to hide failures; synchronize waits on observable state.
 - Keep unit tests minimal and focused on core logic, state transitions, and failure boundaries.

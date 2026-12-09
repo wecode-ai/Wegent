@@ -29,8 +29,9 @@ import {
   clearStoredCloudConnection,
   getJwtExpiry,
   isCloudConnectionPreferenceInvalidated,
-  markCloudConnectionPreferenceInvalidated,
   normalizeStoredCloudConnection,
+  persistCloudConnectionPreferenceInvalidated,
+  readCommittedCloudConnectionPreferenceInvalidated,
   readStoredCloudConnection,
   saveStoredCloudConnection,
   type CloudConnectionSnapshot,
@@ -331,7 +332,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             await enqueueNativeCredentialOperation(async () => {
               if (nativeCredentialOwnerRevision === commitRevision) {
                 try {
-                  await clearDesktopCloudCredentials()
+                  await clearDesktopCloudCredentials(authorizationId)
                 } catch (clearError) {
                   console.error(
                     '[CloudConnection] Failed to roll back cancelled desktop cloud credentials',
@@ -383,9 +384,9 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
                 }
                 persistenceFailed = true
                 clearStoredCloudConnection()
-                markCloudConnectionPreferenceInvalidated(previousConnectedAt)
+                await persistCloudConnectionPreferenceInvalidated(previousConnectedAt)
                 try {
-                  await clearDesktopCloudCredentials()
+                  await clearDesktopCloudCredentials(authorizationId)
                 } catch (clearError) {
                   console.error(
                     '[CloudConnection] Failed to roll back desktop cloud credentials',
@@ -574,7 +575,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       disconnectEpoch = currentDisconnectEpoch
       inFlightRefresh = null
       clearStoredCloudConnection()
-      markCloudConnectionPreferenceInvalidated(previousConnectedAt)
+      void persistCloudConnectionPreferenceInvalidated(previousConnectedAt)
       setAuthorization(null)
       setSnapshot(DISCONNECTED_STATE)
       void enqueueDesktopPreferenceWrite(null)
@@ -599,8 +600,10 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     const restoreGeneration = ownerGeneration
     const restoreAuthorizationGeneration = candidateGeneration
     void Promise.resolve()
-      .then(() => getAppPreferences())
-      .then(preferences => {
+      .then(() =>
+        Promise.all([getAppPreferences(), readCommittedCloudConnectionPreferenceInvalidated()])
+      )
+      .then(([preferences, committedInvalidatedAt]) => {
         if (
           restoreLifetime !== lifetime ||
           disconnectRequested ||
@@ -614,7 +617,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           clearCloudConnectionPreferenceInvalidated()
           return
         }
-        if (isCloudConnectionPreferenceInvalidated(stored)) {
+        if (isCloudConnectionPreferenceInvalidated(stored, committedInvalidatedAt)) {
           clearStoredCloudConnection()
           void enqueueDesktopPreferenceWrite(null)
           return

@@ -558,4 +558,144 @@ describe('committed localStorage commands', () => {
     expect(durable['k-149']).toBe('v-149')
     expect(localStorage.getItem('k-149')).toBe('v-149')
   })
+
+  it('seals open batches at call time and reads the host snapshot at its exact FIFO boundary', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const thirdWrite = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    const events: string[] = []
+    let updateCount = 0
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') {
+        events.push(`read:${durable.target ?? 'null'}`)
+        return { ...durable }
+      }
+      updateCount += 1
+      events.push(`update#${updateCount}:${JSON.stringify(params.changes)}`)
+      if (updateCount === 1) await firstWrite.promise
+      if (updateCount === 3) await thirdWrite.promise
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const persistence = await loadPersistence()
+    await persistence.initializeDesktopLocalStoragePersistence()
+    events.length = 0
+
+    localStorage.setItem('inflight', '0')
+    await vi.waitFor(() => expect(updateCount).toBe(1))
+
+    // Queue an unsealed batch, capture flush + read barriers, then write to the same key afterward.
+    localStorage.setItem('target', 'v1')
+    const flushPromise = persistence.flushDesktopLocalStoragePersistence()
+    const readPromise = persistence.readCommittedLocalStorageValue('target')
+    localStorage.setItem('target', 'v2')
+
+    // Releasing only the first write must flush v1 and serve read('target') === 'v1'
+    // BEFORE the later update('target', 'v2') even resolves.
+    firstWrite.resolve()
+    await expect(flushPromise).resolves.toBeUndefined()
+    await expect(readPromise).resolves.toBe('v1')
+    expect(events.slice(0, 3)).toEqual([
+      'update#1:{"inflight":"0"}',
+      'update#2:{"target":"v1"}',
+      'read:v1',
+    ])
+
+    thirdWrite.resolve()
+    await persistence.flushDesktopLocalStoragePersistence()
+    expect(durable).toEqual({ inflight: '0', target: 'v2' })
+  })
+
+  it('does not re-send the backlog for every failing interleaved commit during persistent host errors', async () => {
+    const firstWrite = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    let failWrites = true
+    let updateCalls = 0
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      updateCalls += 1
+      if (updateCalls === 1) await firstWrite.promise
+      if (failWrites) throw new Error('disk full')
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const persistence = await loadPersistence()
+      await persistence.initializeDesktopLocalStoragePersistence()
+
+      localStorage.setItem('b-0', '0')
+      await vi.waitFor(() => expect(updateCalls).toBe(1))
+
+      // Queue 50 interleaved batches + commits behind the failing in-flight write.
+      const commits: Promise<void>[] = []
+      for (let i = 1; i <= 50; i += 1) {
+        localStorage.setItem(`b-${i}`, String(i))
+        commits.push(persistence.commitLocalStorageValue(`c-${i}`, `v-${i}`))
+      }
+
+      firstWrite.resolve()
+      const results = await Promise.allSettled(commits)
+      expect(results.every(result => result.status === 'rejected')).toBe(true)
+      // At most the initial failing batch + 1 retry commit probe; never 50+ backlog resends.
+      expect(updateCalls).toBeLessThanOrEqual(2)
+
+      // Once the host recovers, a subsequent flush persists the full folded batch backlog in one write.
+      failWrites = false
+      await expect(persistence.flushDesktopLocalStoragePersistence()).resolves.toBeUndefined()
+      expect(durable['b-0']).toBe('0')
+      expect(durable['b-50']).toBe('50')
+      expect(durable['c-1']).toBeUndefined()
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('waits for an in-flight read-triggered retry instead of rejecting flush with stale failure', async () => {
+    const retryGate = Promise.withResolvers<void>()
+    const durable: Record<string, string> = {}
+    let updateCalls = 0
+    mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      updateCalls += 1
+      if (updateCalls === 1) throw new Error('disk temporarily unavailable')
+      if (updateCalls === 2) await retryGate.promise
+      for (const [key, value] of Object.entries(params.changes)) {
+        if (value === null) delete durable[key]
+        else durable[key] = value as string
+      }
+      return { persisted: true }
+    })
+
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const persistence = await loadPersistence()
+      await persistence.initializeDesktopLocalStoragePersistence()
+
+      localStorage.setItem('recovered', 'yes')
+      await expect(persistence.flushDesktopLocalStoragePersistence()).rejects.toThrow(
+        'disk temporarily unavailable'
+      )
+
+      // Host has recovered: a committed read triggers retrying the retained update.
+      const readPromise = persistence.readCommittedLocalStorageValue('recovered')
+      await vi.waitFor(() => expect(updateCalls).toBe(2))
+
+      // A concurrent flush arriving while the retry is in flight must wait for it and resolve.
+      const flushPromise = persistence.flushDesktopLocalStoragePersistence()
+      retryGate.resolve()
+      await expect(flushPromise).resolves.toBeUndefined()
+      await expect(readPromise).resolves.toBe('yes')
+    } finally {
+      log.mockRestore()
+    }
+  })
 })

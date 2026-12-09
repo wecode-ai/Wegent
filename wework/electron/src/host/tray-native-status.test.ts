@@ -200,10 +200,10 @@ describe('tray native status', () => {
     })
   })
 
-  test('coalesces concurrent executor completion bursts and cancels pending refreshes on stop', async () => {
+  test('preserves immediate running-task feedback for short tasks while coalescing quota queries', async () => {
     vi.useFakeTimers()
     try {
-      let runningCount = 10
+      let runningCount = 0
       const apply = vi.fn()
       const requestExecutor = vi.fn(async (method: string) => {
         if (method === 'runtime.tasks.running_count') return { runningCount }
@@ -227,31 +227,44 @@ describe('tray native status', () => {
         codexSubscriptionActiveAtStartup: true,
       })
 
-      // First completion refreshes immediately (leading edge).
-      runningCount = 9
+      // Initial startup refresh populates cached quota.
+      await controller.refresh()
+      const quotaCalls = () =>
+        requestExecutor.mock.calls.filter(
+          ([method]) =>
+            method === 'executor.backend.quota' || method === 'runtime.codex.rate_limits.read'
+        ).length
+      expect(quotaCalls()).toBe(2)
+
+      // A short task starts and finishes 50ms later within the quota cooldown window:
+      // tray must still observe runningCount=1 and then runningCount=0 immediately,
+      // while coalescing repeated quota queries into a single trailing refresh.
+      runningCount = 1
+      await vi.advanceTimersByTimeAsync(50)
+      controller.handleExecutorEvent('response.created')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apply).toHaveBeenLastCalledWith(
+        expect.objectContaining({ runningCount: 1, usageTitle: 'Codex  90%\nQuota 100' })
+      )
+
+      runningCount = 0
+      await vi.advanceTimersByTimeAsync(50)
       controller.handleExecutorEvent('response.completed')
       await vi.advanceTimersByTimeAsync(0)
-      expect(apply).toHaveBeenCalledTimes(1)
-      expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 9 }))
-
-      // Rapid burst of 9 more completions within cooldown must coalesce into one trailing refresh.
-      for (let i = 8; i >= 0; i -= 1) {
-        runningCount = i
-        await vi.advanceTimersByTimeAsync(80)
-        controller.handleExecutorEvent('response.completed')
-      }
-      expect(apply).toHaveBeenCalledTimes(1)
-
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(apply).toHaveBeenCalledTimes(2)
       expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 0 }))
+      expect(quotaCalls()).toBe(2)
 
-      // Scheduling another refresh during cooldown and stopping must cancel the trailing timer.
+      // Trailing quota refresh runs once cooldown elapses.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(quotaCalls()).toBe(4)
+
+      // Stopping cancels any scheduled trailing quota refresh.
       runningCount = 1
       controller.handleExecutorEvent('response.created')
+      await vi.advanceTimersByTimeAsync(0)
       controller.stop()
       await vi.advanceTimersByTimeAsync(2_000)
-      expect(apply).toHaveBeenCalledTimes(2)
+      expect(quotaCalls()).toBe(4)
     } finally {
       vi.useRealTimers()
     }

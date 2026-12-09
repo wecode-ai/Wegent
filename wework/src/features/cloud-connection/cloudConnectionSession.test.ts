@@ -1,7 +1,13 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TFunction } from 'i18next'
 import type { User } from '@/types/api'
+import { RendererStorageStore } from '../../../electron/src/host/renderer-storage-store'
 
+const invokeDesktopHostMock = vi.fn()
+const isElectronRuntimeMock = vi.fn(() => false)
 const updateAppPreferencesMock = vi.fn()
 const getAppPreferencesMock = vi.fn()
 const prepareDesktopCloudAuthorizationMock = vi.fn()
@@ -13,6 +19,14 @@ const fetchCloudConfigMock = vi.fn()
 const createWeworkAuthSessionMock = vi.fn()
 const pollWeworkAuthSessionMock = vi.fn()
 const fetchCloudUserMock = vi.fn()
+
+vi.mock('@/api/dsh/desktopHost', () => ({
+  invokeDesktopHost: (...args: unknown[]) => invokeDesktopHostMock(...args),
+}))
+
+vi.mock('@/lib/runtime-environment', () => ({
+  isElectronRuntime: () => isElectronRuntimeMock(),
+}))
 
 vi.mock('@/desktop/appPreferences', () => ({
   getAppPreferences: (...args: unknown[]) => getAppPreferencesMock(...args),
@@ -84,6 +98,8 @@ describe('createCloudConnectionSession', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.clearAllMocks()
+    isElectronRuntimeMock.mockReturnValue(false)
+    invokeDesktopHostMock.mockReset()
     getAppPreferencesMock.mockResolvedValue({ cloudConnection: null })
     updateAppPreferencesMock.mockResolvedValue({})
     prepareDesktopCloudAuthorizationMock.mockResolvedValue({
@@ -535,6 +551,20 @@ describe('createCloudConnectionSession', () => {
   })
 
   it('does not restore a stale legacy account on restart when switching fails to persist or clear disk preferences', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-cloud-restart-'))
+    let hostStore = new RendererStorageStore(root)
+    isElectronRuntimeMock.mockReturnValue(true)
+    invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
+      if (method === 'rendererStorage.initialize') {
+        const { entries } = params as { entries: Record<string, string> }
+        return hostStore.initialize(entries)
+      }
+      if (method === 'rendererStorage.update') {
+        await hostStore.update(params as { clear: boolean; changes: Record<string, string | null> })
+        return { persisted: true }
+      }
+      throw new Error(`Unexpected desktop host method: ${method}`)
+    })
     const legacyExpiry = Date.now() + 3_600_000
     const staleLegacyPreference = {
       backendUrl: 'http://127.0.0.1:8000',
@@ -569,42 +599,58 @@ describe('createCloudConnectionSession', () => {
       }
     )
     fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+    prepareDesktopCloudAuthorizationMock.mockResolvedValueOnce({
+      authorizationId: 'auth-failed-switch',
+      publicKey: { kty: 'OKP', crv: 'Ed25519', x: 'test-key' },
+    })
 
-    // Start from the existing legacy account on disk.
-    const firstSession = createCloudConnectionSession(translate)
-    const unsubscribeFirst = firstSession.subscribe(() => {}, translate)
     try {
-      await vi.waitFor(() => {
-        expect(firstSession.getSnapshot().isConnected).toBe(true)
-      })
-      expect(firstSession.getSnapshot().user).toEqual(TEST_USER)
+      await hostStore.initialize({})
+      // Start from the existing legacy account on disk.
+      const firstSession = createCloudConnectionSession(translate)
+      const unsubscribeFirst = firstSession.subscribe(() => {}, translate)
+      try {
+        await vi.waitFor(() => {
+          expect(firstSession.getSnapshot().isConnected).toBe(true)
+        })
+        expect(firstSession.getSnapshot().user).toEqual(TEST_USER)
 
-      // Account switch fails both persisting Account B and clearing app-preferences.json.
-      await expect(
-        firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8007')
-      ).rejects.toThrow('disk read-only')
-      expect(firstSession.getSnapshot().isConnected).toBe(false)
-      expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
-      expect(diskPreference).toEqual(staleLegacyPreference)
-    } finally {
-      unsubscribeFirst()
-    }
+        // Account switch fails both persisting Account B and clearing app-preferences.json.
+        await expect(
+          firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8007')
+        ).rejects.toThrow('disk read-only')
+        expect(firstSession.getSnapshot().isConnected).toBe(false)
+        expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+        expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledWith('auth-failed-switch')
+        expect(diskPreference).toEqual(staleLegacyPreference)
+      } finally {
+        unsubscribeFirst()
+      }
 
-    // Simulated restart while stale legacy preference is still on disk: must stay disconnected
-    // and heal disk preferences once writable instead of reconnecting as the old user.
-    diskWritable = true
-    const restartedSession = createCloudConnectionSession(translate)
-    const unsubscribeRestarted = restartedSession.subscribe(() => {}, translate)
-    try {
-      await vi.waitFor(() => {
-        expect(diskPreference).toBeNull()
-      })
-      expect(restartedSession.getSnapshot().isConnected).toBe(false)
-      expect(restartedSession.getSnapshot().status).toBe('disconnected')
-      expect(restartedSession.getSnapshot().user).toBeNull()
-      expect(readStoredCloudConnection()).toBeNull()
+      // Close host store, clear browser localStorage, and re-open a fresh RendererStorageStore
+      // from disk to simulate a real Electron restart with stale app-preferences.json still on disk.
+      await hostStore.close()
+      localStorage.clear()
+      hostStore = new RendererStorageStore(root)
+      expect(await hostStore.read()).toHaveProperty('wework.cloudConnection.invalidatedAt')
+
+      diskWritable = true
+      const restartedSession = createCloudConnectionSession(translate)
+      const unsubscribeRestarted = restartedSession.subscribe(() => {}, translate)
+      try {
+        await vi.waitFor(() => {
+          expect(diskPreference).toBeNull()
+        })
+        expect(restartedSession.getSnapshot().isConnected).toBe(false)
+        expect(restartedSession.getSnapshot().status).toBe('disconnected')
+        expect(restartedSession.getSnapshot().user).toBeNull()
+        expect(readStoredCloudConnection()).toBeNull()
+      } finally {
+        unsubscribeRestarted()
+      }
     } finally {
-      unsubscribeRestarted()
+      await hostStore.close()
+      await rm(root, { recursive: true, force: true })
     }
   })
 

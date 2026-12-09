@@ -13,6 +13,7 @@ import { rawErrorMessage } from './cloudConnectionRequests'
 import {
   clearStoredCloudConnection,
   getJwtExpiry,
+  nextCloudConnectionTimestamp,
   normalizeCloudBackendUrl,
   readStoredCloudConnection,
   saveStoredCloudConnection,
@@ -229,7 +230,7 @@ export function connectionSnapshot(
     token,
     tokenExpiresAt: getJwtExpiry(token),
     user,
-    connectedAt: new Date().toISOString(),
+    connectedAt: nextCloudConnectionTimestamp(),
     error: null,
   }
 }

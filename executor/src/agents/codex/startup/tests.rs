@@ -57,6 +57,7 @@ async fn process_fixture() -> (
             method: "test/pending".to_owned(),
             sender: release_tx,
             native_request: None,
+            _config_guard: thread_resume::CodexConfigMutationGuard::None,
         },
     )])));
     let notifications = CodexNotificationHub::new();

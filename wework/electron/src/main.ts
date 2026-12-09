@@ -2508,7 +2508,16 @@ function installIpc(): void {
       }
     }
   )
-  ipcMain.handle('cloud-credentials:clear', async () => {
+  ipcMain.handle('cloud-credentials:clear', async (_event, authorizationId?: unknown) => {
+    if (authorizationId !== undefined) {
+      const scopedAuthorizationId =
+        typeof authorizationId === 'string' ? authorizationId.trim() : ''
+      if (!scopedAuthorizationId) return
+      const cleared =
+        await requiredCloudCredentials().clearCommittedAuthorization(scopedAuthorizationId)
+      if (cleared) await pluginNativeAuthorization.clear()
+      return
+    }
     const clear = requiredCloudCredentials().clear()
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })

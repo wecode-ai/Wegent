@@ -36,25 +36,28 @@ impl CodexAppServerClient {
     }
 
     pub(crate) async fn reload_user_skills(&self) -> Result<(), String> {
-        let _config_guard = self
-            .acquire_config_mutation_guard("config/batchWrite")
-            .await;
+        let timeout_seconds = codex_rpc_timeout_seconds();
+        let shutdown_requested = self.state.shutdown_flag();
         let params = json!({"edits": [], "reloadUserConfig": true});
-        let (request_id, handle, response_rx) = self
-            .prepare_request_with_process(false, None, "config/batchWrite", &params)
-            .await?;
-        let _pending = PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        };
-        Self::send_request_and_wait(
+        with_rpc_timeout_or_shutdown(
             "config/batchWrite",
-            params,
-            codex_rpc_timeout_seconds(),
-            request_id,
-            handle,
-            response_rx,
-            None,
+            timeout_seconds,
+            &shutdown_requested,
+            async {
+                let (request_id, handle, response_rx) = self
+                    .prepare_request_with_process(false, None, "config/batchWrite", &params)
+                    .await?;
+                let _pending = PendingCodexRequest::new(request_id, handle.clone());
+                Self::send_request_and_wait_inner(
+                    "config/batchWrite",
+                    params,
+                    request_id,
+                    handle,
+                    response_rx,
+                    None,
+                )
+                .await
+            },
         )
         .await?;
         Ok(())
