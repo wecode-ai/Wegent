@@ -313,6 +313,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         const commitRevision = ++commitSequence
         const previousConnectedAt = snapshot.connectedAt ?? readStoredCloudConnection()?.connectedAt
         credentialCommits.add(commit)
+        const committedAuthorizationId = authorizationId!
         ownerGeneration += 1
         refreshAttemptSequence += 1
         inFlightRefresh = null
@@ -321,7 +322,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             if (disconnectEpoch !== disconnectRevision) {
               throw new Error('Cloud connection was cancelled')
             }
-            await commitDesktopCloudAuthorization(authorizationId!, user.id)
+            await commitDesktopCloudAuthorization(committedAuthorizationId, user.id)
             activeCommitRevision = commitRevision
             if (commitRevision > committedRevision) {
               committedRevision = commitRevision
@@ -332,7 +333,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
             await enqueueNativeCredentialOperation(async () => {
               if (nativeCredentialOwnerRevision === commitRevision) {
                 try {
-                  await clearDesktopCloudCredentials(authorizationId)
+                  await clearDesktopCloudCredentials(committedAuthorizationId)
                 } catch (clearError) {
                   console.error(
                     '[CloudConnection] Failed to roll back cancelled desktop cloud credentials',
@@ -386,7 +387,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
                 clearStoredCloudConnection()
                 await persistCloudConnectionPreferenceInvalidated(previousConnectedAt)
                 try {
-                  await clearDesktopCloudCredentials(authorizationId)
+                  await clearDesktopCloudCredentials(committedAuthorizationId)
                 } catch (clearError) {
                   console.error(
                     '[CloudConnection] Failed to roll back desktop cloud credentials',
