@@ -118,7 +118,11 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
             )
 
     async def delete_executor_task_async(
-        self, executor_name: str, executor_namespace: str
+        self,
+        executor_name: str,
+        executor_namespace: str | None,
+        *,
+        allow_missing: bool = False,
     ) -> Dict:
         """
         Asynchronous version of delete_executor_task
@@ -145,7 +149,9 @@ class ExecutorKindsService(BaseService[Kind, None, None]):
                     headers={"Content-Type": "application/json"},
                 )
                 response.raise_for_status()
-                return self._validate_delete_response(response.json())
+                return self._validate_delete_response(
+                    response.json(), allow_missing=allow_missing
+                )
         except httpx.HTTPError as e:
             raise HTTPException(
                 status_code=500, detail=f"Error deleting executor task: {str(e)}"

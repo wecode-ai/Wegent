@@ -96,7 +96,7 @@ export const projectApis = {
   getTaskDeletionCount: async (
     projectId: number,
     signal: AbortSignal
-  ): Promise<{ count: number }> => {
+  ): Promise<{ count: number; has_pending_cleanup?: boolean }> => {
     return apiClient.get(`/projects/${projectId}/tasks?deletion_scope=count`, {
       signal,
       cache: 'no-store',

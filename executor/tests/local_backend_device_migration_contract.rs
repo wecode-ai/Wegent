@@ -747,6 +747,13 @@ async fn close_session_and_cancel_events_call_task_controller_and_refresh_heartb
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].event, "device:heartbeat");
     assert_eq!(calls[0].payload["running_task_ids"], json!([]));
+
+    let confirmed = transport.handler("task:close-session").unwrap()(json!({
+        "task_id": 11, "require_close_confirmation": true
+    }))
+    .await;
+    assert_eq!(confirmed, Some(json!({"success": true, "closed": true})));
+    assert_eq!(controller.closed(), vec!["10".to_owned(), "11".to_owned()]);
 }
 
 #[tokio::test]

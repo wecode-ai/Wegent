@@ -170,7 +170,24 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         remember: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
     ) -> wegent_execution_contracts::ipc::BoxFuture<'a, bool> {
-        Box::pin(self.stop_platform_turn(session, subtask, remember, suspended))
+        Box::pin(async move {
+            if !self
+                .stop_platform_turn(session.clone(), subtask, remember, suspended)
+                .await
+            {
+                return false;
+            }
+            if remember {
+                return true;
+            }
+            let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
+            !scheduler
+                .platform_turns
+                .range((session.clone(), String::new())..)
+                .next()
+                .is_some_and(|((task, _), _)| task == &session)
+                && !scheduler.has_queued_platform_task(&session)
+        })
     }
 
     fn connection_service_owner<'a>(

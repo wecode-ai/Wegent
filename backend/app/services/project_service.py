@@ -1568,7 +1568,14 @@ def project_task_deletion_scope(
                 user_id=user_id,
                 client_origin=client_origin,
                 limit=limit,
-            )
+            ),
+            has_pending_cleanup=store.project_has_tasks_for_deletion(
+                db,
+                project_id=project.id,
+                user_id=user_id,
+                client_origin=client_origin,
+                pending_only=True,
+            ),
         )
     try:
         with closing(

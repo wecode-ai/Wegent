@@ -757,7 +757,7 @@ impl RuntimeWorkRpcHandler {
                 let claimed = needs_delivery && {
                     let mut scheduler =
                         self.turn_scheduler.lock().expect("turn scheduler poisoned");
-                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
                         scheduler.platform_turns.entry(key.clone())
                     {
                         entry.insert(binding.clone());

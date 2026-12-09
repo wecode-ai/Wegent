@@ -142,6 +142,13 @@ where
                 let Some(task_id) = id_field(&payload, "task_id") else {
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
+                if payload["require_close_confirmation"] == true {
+                    let closed = match task_controller {
+                        Some(controller) => controller.close_task_session(task_id).await,
+                        None => false,
+                    };
+                    return Some(json!({"success": closed, "closed": closed}));
+                }
                 if let Some(controller) = task_controller {
                     let _ = controller.close_task_session(task_id).await;
                 }

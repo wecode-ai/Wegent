@@ -1,0 +1,23 @@
+{
+  "revision": "f21c8d307a62",
+  "parents": ["d91c4a7e2b50"],
+  "source": "20261209_f21c8d307a62_index_subtask_runtime_lookup.py",
+  "upgrade": [
+    {
+      "sql": ["CREATE INDEX ix_subtasks_task_cleanup_task_id ON subtasks (task_id)"],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='subtasks' AND COLUMN_NAME='task_id' AND SEQ_IN_INDEX=1 AND SUB_PART IS NULL AND IS_VISIBLE='YES' AND INDEX_TYPE='BTREE'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": ["DROP INDEX ix_subtasks_task_cleanup_task_id ON subtasks"],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='subtasks' AND INDEX_NAME='ix_subtasks_task_cleanup_task_id'",
+        "nonzero": true
+      }
+    }
+  ]
+}

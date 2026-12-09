@@ -671,6 +671,28 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('shows the retry path when reopening a folder with pending cleanup', async () => {
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({
+      count: 1,
+      has_pending_cleanup: true,
+    })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({ count: 1, task_ids: ['1'] })
+    const bulkDelete = jest.spyOn(taskApis, 'bulkDeleteProjectTasks').mockResolvedValue({
+      deleted_task_ids: ['1'],
+      failed_task_ids: [],
+    })
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      await screen.findByText('delete.pendingCleanup')
+      fireEvent.click(screen.getByTestId('project-delete-confirm'))
+      await waitFor(() => expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true))
+      expect(bulkDelete).toHaveBeenCalledWith(pathlessProject.id, ['1'])
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
   test('retries the task count without changing the delete option', async () => {
     jest
       .spyOn(projectApis, 'getTaskDeletionCount')

@@ -8,7 +8,7 @@ from datetime import datetime
 
 from sqlalchemy import JSON, Boolean, Column, DateTime
 from sqlalchemy import Enum as SQLEnum
-from sqlalchemy import Integer, String, Text
+from sqlalchemy import Index, Integer, String, Text
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -21,6 +21,7 @@ class Subtask(Base):
     """Subtask model representing a message in a task conversation."""
 
     __tablename__ = "subtasks"
+    __table_args__ = (Index("ix_subtasks_task_cleanup_task_id", "task_id"),)
 
     id = Column(big_integer_id_type(), primary_key=True, autoincrement=True, index=True)
     user_id = Column(Integer, nullable=False)

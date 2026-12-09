@@ -61,6 +61,7 @@ function ProjectDeleteConfirmation({
   const [deleteTasks, setDeleteTasks] = useState(false)
   const [taskCount, setTaskCount] = useState<number | null>(null)
   const [previewError, setPreviewError] = useState(false)
+  const [hasPendingCleanup, setHasPendingCleanup] = useState(false)
   const [previewAttempt, setPreviewAttempt] = useState(0)
   const [isDeleting, setIsDeleting] = useState(false)
   const [deletedCount, setDeletedCount] = useState(0)
@@ -84,7 +85,10 @@ function ProjectDeleteConfirmation({
     const controller = new AbortController()
     void projectApis.getTaskDeletionCount(project.id, controller.signal).then(
       result => {
-        if (!controller.signal.aborted) setTaskCount(result.count)
+        if (!controller.signal.aborted) {
+          setTaskCount(result.count)
+          setHasPendingCleanup(result.has_pending_cleanup === true)
+        }
       },
       () => {
         if (!controller.signal.aborted) setPreviewError(true)
@@ -176,7 +180,11 @@ function ProjectDeleteConfirmation({
     } catch (error) {
       if (!isCurrent()) return
       if (error instanceof ApiError && error.status === 409) {
-        setHasNewTasks(true)
+        if (deleteTasks) setHasNewTasks(true)
+        else {
+          setHasPendingCleanup(true)
+          setDeleteTasks(true)
+        }
       } else {
         setDeletionError(true)
       }
@@ -226,6 +234,7 @@ function ProjectDeleteConfirmation({
         {deleteTasks && (
           <div role="status" className="text-sm text-text-muted">
             {isDeleting && t('delete.progress', { count: deletedCount })}
+            {!isDeleting && hasPendingCleanup && !remaining && t('delete.pendingCleanup')}
             {!isDeleting && hasNewTasks && t('delete.newTasks', { count: deletedCount })}
             {!isDeleting && !hasNewTasks && remaining?.ids.length
               ? t('delete.partial', { count: deletedCount, remaining: remaining.ids.length })

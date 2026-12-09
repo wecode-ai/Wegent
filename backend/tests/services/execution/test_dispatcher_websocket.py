@@ -10,7 +10,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.execution.device_socketio import publish_device_execution
+from app.services.execution.device_socketio import (
+    close_device_task_session,
+    publish_device_execution,
+)
 from app.services.execution.dispatcher import ExecutionDispatcher
 from app.services.execution.router import (
     CommunicationMode,
@@ -22,6 +25,39 @@ from shared.models.execution import (
     GIT_AUTH_TRANSPORT_DEVICE_LOCAL,
     GIT_AUTH_TRANSPORT_ENCRYPTED_REQUEST_TOKEN,
 )
+
+
+@pytest.mark.parametrize(
+    ("reply", "closed"),
+    [
+        ({"success": True}, False),
+        ({"success": False, "closed": False}, False),
+        ({"success": True, "closed": True}, True),
+    ],
+)
+async def test_device_close_requires_target_confirmation(reply, closed):
+    with (
+        patch(
+            "app.services.device_service.device_service.get_device_online_info",
+            new_callable=AsyncMock,
+            return_value={"socket_id": "target"},
+        ) as online,
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", new_callable=AsyncMock
+        ) as fence,
+        patch("app.core.socketio.get_sio") as get_sio,
+    ):
+        call = get_sio.return_value.call = AsyncMock(return_value=reply)
+        assert await close_device_task_session(9, "device", 123, 5.0) is closed
+    online.assert_awaited_once_with(9, "device")
+    fence.assert_awaited_once_with("task:delete-fence:123", 1, expire=900)
+    call.assert_awaited_once_with(
+        "task:close-session",
+        {"task_id": "123", "require_close_confirmation": True},
+        to="target",
+        namespace="/local-executor",
+        timeout=5.0,
+    )
 
 
 @pytest.mark.asyncio

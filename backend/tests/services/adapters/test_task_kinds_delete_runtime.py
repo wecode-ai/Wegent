@@ -12,6 +12,7 @@ from app.models.subtask import Subtask
 from app.models.task import TaskResource
 from app.services import project_service
 from app.services.adapters.task_kinds import TaskKindsService
+from app.services.adapters.task_kinds.operations import ProjectCleanupUnavailable
 from app.services.execution import inprocess_chat
 
 
@@ -44,6 +45,28 @@ def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
         },
     }
     return task
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_project_cleanup_reports_unprocessed_tasks_as_retryable(exhausted):
+    service = TaskKindsService(Kind)
+    db = Mock(spec=Session)
+    with (
+        patch.object(
+            service,
+            "_delete_scoped_project_task",
+            side_effect=ProjectCleanupUnavailable("Shared dependency unavailable"),
+        ) as cleanup,
+        patch(
+            "app.services.adapters.task_kinds.operations.monotonic",
+            side_effect=[0, 21 if exhausted else 0],
+        ),
+    ):
+        result = service.bulk_delete_project_tasks(
+            db, project_id=7, task_ids=[10, 11, 12], user_id=1, client_origin="frontend"
+        )
+    assert result == ([], ["10", "11", "12"])
+    assert cleanup.call_count == (0 if exhausted else 1)
 
 
 @pytest.mark.asyncio
@@ -363,7 +386,7 @@ def test_project_delete_requires_confirmed_executor_cleanup(
         ),
         patch(
             "app.services.adapters.task_kinds.operations.executor_kinds_service"
-            ".delete_executor_task_sync",
+            ".delete_executor_task_async",
             side_effect=RuntimeError("Executor unavailable"),
         ),
         patch(
@@ -397,7 +420,7 @@ def test_project_delete_requires_confirmed_executor_cleanup(
     assert result == ((["100"], []) if deleted else ([], ["100"]))
     assert runtime_client_factory.called is manager_expected
     if any(name == "device-local" for _, name in refs):
-        close_device.assert_called_once_with(1, "local", 100)
+        close_device.assert_called_once_with(1, "local", 100, 5.0)
     assert mark_deleted.called is deleted
     assert db.commit.call_count == 2
     assert "_project_deletion_claim" not in task.json

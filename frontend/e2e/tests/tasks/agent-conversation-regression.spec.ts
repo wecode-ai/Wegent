@@ -1937,6 +1937,41 @@ with SessionLocal() as db:
     })
   })
 
+  test('folder cleanup receives confirmation from the device executor', async ({
+    page,
+    request,
+  }) => {
+    await waitForWeworkDeviceOnline(request)
+    const prompt = makeContextToken('folder_cleanup_device')
+    const project = await seedMentionProject(request, prompt)
+    await configureTaskPagePreferences(page, deviceTeam.id, 'task')
+    await page.goto('/devices', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId(`start-device-chat-${DEVICE_ID}`).click()
+    await dismissOnboardingTour(page)
+    await ensureMessageInputReady(page)
+    await selectModel(page, DEVICE_CLAUDE_MODEL_NAME)
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+    await waitForBackendTerminal(request, taskId)
+
+    const linked = await request.post(`${API_BASE_URL}/api/projects/${project.id}/tasks`, {
+      headers: authHeaders(),
+      data: { task_id: taskId },
+    })
+    expect(linked.status(), await linked.text()).toBe(201)
+    const deleted = await request.delete(`${API_BASE_URL}/api/tasks/bulk`, {
+      headers: authHeaders(),
+      data: { project_id: project.id, task_ids: [String(taskId)] },
+    })
+    expect(deleted.status(), await deleted.text()).toBe(200)
+    expect(await deleted.json()).toMatchObject({
+      deleted_task_ids: [String(taskId)],
+      failed_task_ids: [],
+    })
+    createdTaskIds.delete(taskId)
+  })
+
   test('Wework app device supports ClaudeCode dialogue and follow-up', async ({
     page,
     request,

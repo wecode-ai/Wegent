@@ -76,6 +76,7 @@ class ProjectTaskDeletionScope(BaseModel):
 
 class ProjectTaskDeletionCount(BaseModel):
     count: int
+    has_pending_cleanup: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ProjectExecutionConfig(BaseModel):

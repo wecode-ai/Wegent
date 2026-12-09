@@ -608,6 +608,19 @@ impl SocketEmitters {
             .await
     }
 
+    pub async fn call_close_task_session(
+        &self,
+        socket_id: &str,
+        payload: &Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, EmitterError> {
+        self.close_session
+            .clone()
+            .to(socket_id.to_owned())
+            .request(payload, timeout)
+            .await
+    }
+
     pub async fn call_start_session(
         &self,
         event: RuntimeCallEvent,

@@ -52,7 +52,7 @@ impl Delivery {
     }
 }
 
-pub(super) type DeliveryBindings = HashMap<Key, Arc<Delivery>>;
+pub(super) type DeliveryBindings = BTreeMap<Key, Arc<Delivery>>;
 
 fn submission(session: &str, subtask: &str, mut request: ExecutionRequest) -> SpawnTurnRequest {
     request
@@ -555,18 +555,24 @@ impl RuntimeWorkRpcHandler {
                     .platform_turns
                     .get_key_value(&(session.clone(), id.clone())),
                 None => {
-                    let active = scheduler
-                        .platform_turns
-                        .iter()
-                        .find(|((task, _), binding)| {
-                            task == &session
-                                && self.is_current_local_task_execution(
-                                    binding.local_session.as_deref().unwrap_or(task),
-                                    binding.generation.load(Ordering::Acquire),
-                                )
-                        });
+                    let bindings = || {
+                        scheduler
+                            .platform_turns
+                            .range((session.clone(), String::new())..)
+                            .take_while(|((task, _), _)| task == &session)
+                    };
+                    let active = bindings().find(|((task, _), binding)| {
+                        task == &session
+                            && self.is_current_local_task_execution(
+                                binding.local_session.as_deref().unwrap_or(task),
+                                binding.generation.load(Ordering::Acquire),
+                            )
+                    });
                     active
                         .or_else(|| {
+                            if !scheduler.has_queued_platform_task(&session) {
+                                return None;
+                            }
                             scheduler.queued_turns.iter().find_map(|turn| {
                                 (turn.local_task_id == session)
                                     .then(|| {
@@ -579,13 +585,9 @@ impl RuntimeWorkRpcHandler {
                             })
                         })
                         .or_else(|| {
-                            scheduler
-                                .platform_turns
-                                .iter()
-                                .find(|((task, _), binding)| {
-                                    task == &session
-                                        && binding.generation.load(Ordering::Acquire) == 0
-                                })
+                            bindings().find(|((task, _), binding)| {
+                                task == &session && binding.generation.load(Ordering::Acquire) == 0
+                            })
                         })
                 }
             }
@@ -620,7 +622,19 @@ impl RuntimeWorkRpcHandler {
                 return deliver.await;
             }
             if !remember {
-                return false;
+                if !self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .has_queued_platform_task(&session)
+                {
+                    return true;
+                }
+                return matches!(
+                    self.remove_queued_command_locked(&session, None, false)
+                        .await,
+                    Ok(None)
+                );
             }
             let id = subtask.as_deref().unwrap_or(CANCEL_NEXT);
             let key = command_journal::key(&session, id);

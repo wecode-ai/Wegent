@@ -20,10 +20,42 @@ if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 redis.call('PUBLISH', 'socketio', ARGV[1])
 return 1
 """
-_PUBLISH_DELETION = """
-redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
-return redis.call('PUBLISH', 'socketio', ARGV[1])
-"""
+
+
+async def close_device_task_session(
+    user_id: int, device_id: str, task_id: int, timeout: float
+) -> bool:
+    """Fence new execution and wait for the registered target to confirm closure."""
+    from app.core.cache import cache_manager
+    from app.core.socketio import get_sio
+    from app.core.socketio_redis import ObservedRedisManager
+    from app.services.device_service import device_service
+
+    if not await cache_manager.set_or_raise(
+        f"task:delete-fence:{task_id}", 1, expire=_TASK_DELETE_FENCE_SECONDS
+    ):
+        raise ConnectionError("Device cleanup fence unavailable")
+    info = await device_service.get_device_online_info(user_id, device_id)
+    socket_id = info and info.get("socket_id")
+    if not socket_id:
+        return False
+    payload = {"task_id": str(task_id), "require_close_confirmation": True}
+    sio = get_sio()
+    if isinstance(sio.manager, ObservedRedisManager):
+        result = await sio.manager.call_task_close(socket_id, payload, timeout)
+    else:
+        result = await sio.call(
+            "task:close-session",
+            payload,
+            to=socket_id,
+            namespace="/local-executor",
+            timeout=timeout,
+        )
+    return (
+        isinstance(result, dict)
+        and result.get("success") is True
+        and result.get("closed") is True
+    )
 
 
 async def publish_device_execution(
@@ -32,7 +64,6 @@ async def publish_device_execution(
     namespace: str,
     room: str,
     payload: dict[str, Any],
-    deletion_fence: bool = False,
 ) -> None:
     """Publish without blocking the application's event loop on Redis I/O."""
 
@@ -54,19 +85,7 @@ async def publish_device_execution(
             }
             wire = json.dumps(message)
             task_id = payload.get("task_id")
-            if deletion_fence:
-                receivers = client.eval(
-                    _PUBLISH_DELETION,
-                    1,
-                    f"task:delete-fence:{task_id}",
-                    wire,
-                    _TASK_DELETE_FENCE_SECONDS,
-                )
-                if not receivers:
-                    raise RuntimeError(
-                        "No Socket.IO listener accepted device session cleanup"
-                    )
-            elif event == "task:execute":
+            if event == "task:execute":
                 accepted = client.eval(
                     _PUBLISH_EXECUTION, 1, f"task:delete-fence:{task_id}", wire
                 )

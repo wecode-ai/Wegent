@@ -341,7 +341,7 @@ export function ProjectProvider({ children }: { children: React.ReactNode }) {
         return true
       } catch (err) {
         if (accountRef.current !== requestAccount) return false
-        if (requireEmpty && err instanceof ApiError && err.status === 409) throw err
+        if (err instanceof ApiError && err.status === 409) throw err
         const message = err instanceof Error ? err.message : 'Failed to delete project'
         toast({
           title: t('toast.deleteFailed'),

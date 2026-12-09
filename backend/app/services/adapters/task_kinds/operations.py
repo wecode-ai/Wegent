@@ -12,7 +12,7 @@ import asyncio
 import json as json_lib
 import logging
 from datetime import datetime
-from time import time
+from time import monotonic, time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
@@ -56,6 +56,20 @@ logger = logging.getLogger(__name__)
 
 PROJECT_DELETION_CLAIM = "_project_deletion_claim"
 PROJECT_DELETION_LEASE_SECONDS = 600
+PROJECT_DELETION_BATCH_SECONDS = 20.0
+
+
+class ProjectCleanupUnavailable(RuntimeError):
+    """Stop the current batch and return unprocessed IDs as retryable."""
+
+
+def _cleanup_timeout(deadline: float | None, maximum: float) -> float:
+    if deadline is None:
+        return maximum
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise ProjectCleanupUnavailable("Project deletion time budget exhausted")
+    return min(remaining, maximum)
 
 
 class TaskOperationsMixin:
@@ -651,7 +665,7 @@ class TaskOperationsMixin:
             )
 
     def _cleanup_executor_runtime_by_task_id(
-        self, runtime_client: Any, task_id: int
+        self, runtime_client: Any, task_id: int, deadline: float | None = None
     ) -> bool:
         """Delete executor runtime by task_id when binding is missing."""
         from app.core.async_utils import execute_async_safely
@@ -660,8 +674,16 @@ class TaskOperationsMixin:
             runtime_client.cleanup_sandbox_by_task_id,
             task_id=task_id,
             archive_before_delete=False,
-            timeout=180.0,
+            timeout=_cleanup_timeout(deadline, 180.0),
         )
+        if deadline is not None and (
+            cleanup_result is None
+            or (
+                isinstance(cleanup_result, dict)
+                and cleanup_result.get("reason") == "executor_manager_error"
+            )
+        ):
+            raise ProjectCleanupUnavailable("Runtime cleanup service unavailable")
         if cleanup_result is None:
             logger.info(
                 "[delete_task] Runtime cleanup by task_id timed out or failed task_id=%s",
@@ -701,6 +723,7 @@ class TaskOperationsMixin:
                 user_id=user_id,
                 project_id=project_id,
                 client_origin=client_origin,
+                deadline=monotonic() + PROJECT_DELETION_BATCH_SECONDS,
             )
         # Preserve the existing OpenAPI delete response contract: deletion is
         # keyed by task id, while archived tasks are also accepted.
@@ -737,6 +760,7 @@ class TaskOperationsMixin:
         executor_refs: list[tuple[str | None, str]],
         *,
         require_complete: bool,
+        deadline: float | None = None,
     ) -> bool:
         device_ids = {
             name[7:] for _, name in executor_refs if name.startswith("device-")
@@ -752,6 +776,7 @@ class TaskOperationsMixin:
             executor_keys,
             device_ids,
             require_complete=require_complete,
+            deadline=deadline,
         )
 
     def _delete_scoped_project_task(
@@ -762,6 +787,7 @@ class TaskOperationsMixin:
         user_id: int,
         project_id: int,
         client_origin: str | None,
+        deadline: float,
     ) -> bool:
         task = task_stores.task_store.get_by_id_for_update(
             db, task_id=task_id, owner_user_id=user_id
@@ -815,7 +841,7 @@ class TaskOperationsMixin:
         db.commit()
         try:
             cleaned = self._cleanup_task_runtime_for_refs(
-                task_id, user_id, refs, require_complete=True
+                task_id, user_id, refs, require_complete=True, deadline=deadline
             )
         except Exception:
             self._finish_scoped_project_task_delete(db, task_id, user_id, token, False)
@@ -895,6 +921,7 @@ class TaskOperationsMixin:
         device_ids: set[str],
         *,
         require_complete: bool,
+        deadline: float | None = None,
     ) -> bool:
         from app.core.async_utils import execute_async_safely
         from app.services.execution import get_executor_runtime_client
@@ -903,7 +930,9 @@ class TaskOperationsMixin:
             from app.services.execution.inprocess_chat import stop_inprocess_chat
             from app.services.execution.stalled_tasks import LOCAL_EXECUTOR_NAMES
 
-            if not stop_inprocess_chat(task_id):
+            if not stop_inprocess_chat(
+                task_id, timeout=_cleanup_timeout(deadline, 5.0)
+            ):
                 return False
             unique_executor_keys = {
                 (namespace, name)
@@ -912,7 +941,11 @@ class TaskOperationsMixin:
             }
             if not unique_executor_keys:
                 return self._close_deleted_task_devices(
-                    task_id, user_id, device_ids, require_complete=True
+                    task_id,
+                    user_id,
+                    device_ids,
+                    require_complete=True,
+                    deadline=deadline,
                 )
 
         logger.info(
@@ -925,7 +958,7 @@ class TaskOperationsMixin:
         sandbox_lookup = execute_async_safely(
             runtime_client.get_sandbox,
             str(task_id),
-            timeout=30.0,
+            timeout=_cleanup_timeout(deadline, 3.0 if require_complete else 30.0),
         )
         sandbox_payload = None
         sandbox_lookup_error = None
@@ -933,6 +966,8 @@ class TaskOperationsMixin:
             sandbox_lookup_error = "sandbox lookup failed"
         else:
             sandbox_payload, sandbox_lookup_error = sandbox_lookup
+        if require_complete and sandbox_lookup_error:
+            raise ProjectCleanupUnavailable("Sandbox lookup service unavailable")
 
         cleanup_mode = "sandbox" if sandbox_payload is not None else "executor"
         if sandbox_lookup_error:
@@ -949,7 +984,7 @@ class TaskOperationsMixin:
             sandbox_delete_result = execute_async_safely(
                 runtime_client.delete_sandbox,
                 str(task_id),
-                timeout=180.0,
+                timeout=_cleanup_timeout(deadline, 180.0),
             )
             sandbox_delete_error = "sandbox delete failed"
             if sandbox_delete_result is not None:
@@ -983,14 +1018,24 @@ class TaskOperationsMixin:
                         f"deleting task - delete_executor_task ns={executor_namespace} name={executor_name}"
                     )
                     if require_complete:
-                        executor_kinds_service.delete_executor_task_sync(
-                            executor_name, executor_namespace, allow_missing=True
+                        result = execute_async_safely(
+                            executor_kinds_service.delete_executor_task_async,
+                            executor_name,
+                            executor_namespace,
+                            allow_missing=True,
+                            timeout=_cleanup_timeout(deadline, 5.0),
                         )
+                        if result is None:
+                            raise ProjectCleanupUnavailable(
+                                "Executor cleanup unavailable"
+                            )
                     else:
                         executor_kinds_service.delete_executor_task_sync(
                             executor_name, executor_namespace
                         )
                     executor_cleanup_succeeded = True
+                except ProjectCleanupUnavailable:
+                    raise
                 except Exception as e:
                     executor_cleanup_failed = True
                     logger.warning(
@@ -1011,11 +1056,17 @@ class TaskOperationsMixin:
             )
         cleanup_by_id_ok = (
             not needs_lookup
-            or self._cleanup_executor_runtime_by_task_id(runtime_client, task_id)
+            or self._cleanup_executor_runtime_by_task_id(
+                runtime_client, task_id, deadline
+            )
         )
 
         devices_closed = self._close_deleted_task_devices(
-            task_id, user_id, device_ids, require_complete=require_complete
+            task_id,
+            user_id,
+            device_ids,
+            require_complete=require_complete,
+            deadline=deadline,
         )
         return cleanup_by_id_ok and not executor_cleanup_failed and devices_closed
 
@@ -1026,6 +1077,7 @@ class TaskOperationsMixin:
         device_ids: set[str],
         *,
         require_complete: bool,
+        deadline: float | None = None,
     ) -> bool:
         scheduled = True
         for device_id in device_ids:
@@ -1035,13 +1087,19 @@ class TaskOperationsMixin:
                 )
                 # Send close-session event to device via WebSocket
                 # Use the same pattern as memory cleanup to handle async operation
-                close = (
-                    self._publish_deleted_device_session_close
+                closed = (
+                    self._publish_deleted_device_session_close(
+                        user_id, device_id, task_id, _cleanup_timeout(deadline, 5.0)
+                    )
                     if require_complete
-                    else self._schedule_close_session_to_device
+                    else self._schedule_close_session_to_device(
+                        user_id, device_id, task_id
+                    )
                 )
-                if not close(user_id, device_id, task_id):
+                if not closed:
                     scheduled = False
+            except ProjectCleanupUnavailable:
+                raise
             except Exception as e:
                 scheduled = False
                 logger.warning(
@@ -1051,22 +1109,26 @@ class TaskOperationsMixin:
 
     @staticmethod
     def _publish_deleted_device_session_close(
-        user_id: int, device_id: str, task_id: int
+        user_id: int, device_id: str, task_id: int, timeout: float
     ) -> bool:
-        from app.core.async_utils import execute_async_safely
-        from app.services.execution.device_socketio import publish_device_execution
+        from redis.exceptions import RedisError
 
-        async def publish() -> bool:
-            await publish_device_execution(
-                event="task:close-session",
-                namespace="/local-executor",
-                room=f"device:{user_id}:{device_id}",
-                payload={"task_id": task_id},
-                deletion_fence=True,
-            )
-            return True
+        from app.core.async_utils import get_main_event_loop
+        from app.services.execution.device_socketio import close_device_task_session
 
-        return execute_async_safely(publish, timeout=3.0) is True
+        loop = get_main_event_loop()
+        if loop is None or not loop.is_running():
+            raise ProjectCleanupUnavailable("Device session cleanup loop unavailable")
+        future = asyncio.run_coroutine_threadsafe(
+            close_device_task_session(user_id, device_id, task_id, timeout), loop
+        )
+        try:
+            return future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            return False
+        except (RedisError, ConnectionError) as exc:
+            raise ProjectCleanupUnavailable("Device cleanup Redis unavailable") from exc
 
     def list_archived_tasks(
         self,
@@ -1240,16 +1302,26 @@ class TaskOperationsMixin:
         client_origin: str,
     ) -> tuple[list[str], list[str]]:
         deleted, failed = [], []
-        for task_id in dict.fromkeys(task_ids):
+        deadline = monotonic() + PROJECT_DELETION_BATCH_SECONDS
+        pending = iter(dict.fromkeys(task_ids))
+        for task_id in pending:
             try:
-                if self.delete_task(
+                _cleanup_timeout(deadline, PROJECT_DELETION_BATCH_SECONDS)
+                if self._delete_scoped_project_task(
                     db,
                     task_id=task_id,
                     user_id=user_id,
                     client_origin=client_origin,
                     project_id=project_id,
+                    deadline=deadline,
                 ):
                     deleted.append(str(task_id))
+            except ProjectCleanupUnavailable as exc:
+                db.rollback()
+                logger.warning("Project deletion paused task_id=%s: %s", task_id, exc)
+                failed.append(str(task_id))
+                failed.extend(str(task_id) for task_id in pending)
+                break
             except Exception:
                 db.rollback()
                 logger.exception("Failed to delete project task task_id=%s", task_id)

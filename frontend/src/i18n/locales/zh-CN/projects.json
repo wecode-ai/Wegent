@@ -113,6 +113,7 @@
     "confirmLimited": "本次删除 {{count}} 个任务",
     "limitedComplete": "已删除 {{count}} 个任务，文件夹已保留。需要继续时，请重新打开对话框发起删除。",
     "requestFailed": "任务删除请求失败，请重试。",
+    "pendingCleanup": "部分任务仍待清理。请确认删除以重试这些任务。",
     "previewChanged": "删除范围已变化，请核对更新后的删除操作再确认。",
     "progress": "已删除 {{count}} 个任务",
     "partial": "已删除 {{count}} 个任务，还有 {{remaining}} 个任务待删除。文件夹已保留。",
