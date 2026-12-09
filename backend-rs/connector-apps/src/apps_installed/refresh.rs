@@ -427,11 +427,7 @@ where
     );
     if rows_affected == 0 {
         let current = reload(mysql, app.slug.as_str(), user_id).await?;
-        return if super::connection::is_usable(
-            &app.slug,
-            Some(&current),
-            app.has_legacy_refresh_client,
-        ) {
+        return if super::connection::is_usable(Some(&current)) {
             Ok(RefreshOutcome {
                 connection: current,
                 disposition: RefreshDisposition::Superseded,

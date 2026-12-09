@@ -34,6 +34,7 @@ from app.services.connector_connections import (
     connector_connection_service,
 )
 from app.services.connector_oauth import ConnectorOAuthService
+from app.services.connector_oauth_registrations import freeze_legacy_client
 from app.services.connector_runtime import ConnectorDiscovery, ConnectorRuntimeService
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 
@@ -843,17 +844,25 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         auth_type="oauth2",
         tool_allowlist=[],
     )
-    app.row.json["spec"]["oauthClientEncrypted"] = encrypt_sensitive_data(
+    redirect = "https://backend.example.test/api/connector-apps/oauth/callback"
+    encrypted = encrypt_sensitive_data(
         json.dumps(
             {
                 "issuer": "https://oauth.example.test",
-                "resource": "https://mcp.example.test",
+                "resource": app.mcp_url,
                 "token_endpoint": "https://oauth.example.test/token",
                 "client_id": "client-id",
+                "redirect_uri": redirect,
             }
         )
     )
+    app.row.json = {
+        **app.row.json,
+        "spec": {**app.row.json["spec"], "oauthClientEncrypted": encrypted},
+    }
     test_db.commit()
+    frozen = freeze_legacy_client(test_db, app, redirect)
+    assert frozen is not None
     connection = connector_connection_service.save_oauth_connection(
         test_db,
         slug=app.slug,
@@ -920,6 +929,7 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         ConnectorOAuthService.refresh_connection(test_db, connection)
     )
     assert refreshed is not None
+    assert refreshed.oauth_registration_id == frozen["registration_id"]
     assert connector_connection_service.response(refreshed).status == "connected"
 
 

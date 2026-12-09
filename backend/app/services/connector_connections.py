@@ -77,14 +77,7 @@ class ConnectorConnection:
 
     @property
     def can_refresh(self) -> bool:
-        return self.can_refresh_with_legacy(False)
-
-    def can_refresh_with_legacy(self, legacy_client: bool) -> bool:
-        return bool(self.refresh_token_encrypted) and (
-            self.slug == "github"
-            or self.oauth_registration_id is not None
-            or legacy_client
-        )
+        return bool(self.refresh_token_encrypted)
 
     @property
     def oauth_disconnect_id(self) -> str:
@@ -184,7 +177,6 @@ class ConnectorConnectionService:
         expected_access_token_encrypted: str | None = None,
         expected_oauth_disconnect_id: str | None = None,
         preserve_usable_connection: bool = True,
-        legacy_client: bool = False,
         oauth_registration_id: int | None = None,
     ) -> ConnectorConnection | None:
         """Persist a grant for ``slug``.
@@ -214,9 +206,7 @@ class ConnectorConnectionService:
                 raise ConnectorAuthorizationSuperseded()
             if preserve_usable_connection and row is not None and row.is_active:
                 connection = ConnectorConnectionService._row_to_connection(row)
-                if ConnectorConnectionService.is_usable(
-                    connection, legacy_client=legacy_client
-                ):
+                if ConnectorConnectionService.is_usable(connection):
                     db.commit()
                     return None
         spec = {
@@ -380,9 +370,7 @@ class ConnectorConnectionService:
         return ConnectorConnectionService._save_spec(db, row=row, spec=spec)
 
     @staticmethod
-    def is_usable(
-        connection: ConnectorConnection | None, *, legacy_client: bool = False
-    ) -> bool:
+    def is_usable(connection: ConnectorConnection | None) -> bool:
         """Whether the caller can use this connection right now.
 
         An expired grant still works while a refresh token can renew it: the
@@ -397,7 +385,7 @@ class ConnectorConnectionService:
             return True
         # Decryption readiness is checked by session setup. A stored grant
         # that cannot be read is a configuration fault, not missing consent.
-        return status == "expired" and connection.can_refresh_with_legacy(legacy_client)
+        return status == "expired" and connection.can_refresh
 
     @staticmethod
     def _lock_row(db: Session, *, slug: str, user_id: int) -> Kind | None:

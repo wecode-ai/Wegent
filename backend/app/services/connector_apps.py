@@ -103,10 +103,6 @@ class ConnectorApp:
         value = ((self.row.json or {}).get("spec") or {}).get("legacyDcrRegistrationId")
         return value if type(value) is int and value > 0 else None
 
-    @property
-    def has_legacy_refresh_client(self) -> bool:
-        return bool(self.legacy_dcr_registration_id and self.oauth_client_encrypted)
-
 
 def _encrypt_json(value: dict[str, str]) -> str | None:
     return encrypt_sensitive_data(json.dumps(value)) if value else None
@@ -397,9 +393,7 @@ class ConnectorAppService:
         for app in visible_apps:
             if app.auth_type == "none":
                 available.append(app)
-            elif connector_connection_service.is_usable(
-                connections.get(app.slug), legacy_client=app.has_legacy_refresh_client
-            ):
+            elif connector_connection_service.is_usable(connections.get(app.slug)):
                 # An expired grant with a refresh token is still usable; the
                 # runtime renews it on the next upstream call.
                 available.append(app)
@@ -471,9 +465,7 @@ class ConnectorAppService:
             connection=connection,
             can_refresh=app.auth_type == "oauth2"
             and stored_connection is not None
-            and stored_connection.can_refresh_with_legacy(
-                app.has_legacy_refresh_client
-            ),
+            and stored_connection.can_refresh,
         )
 
     @staticmethod

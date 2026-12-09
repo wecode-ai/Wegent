@@ -286,11 +286,7 @@ pub(crate) fn default_input_schema() -> Value {
 
 /// `ConnectorConnectionService.is_usable`: a connected grant, or an expired one
 /// whose stored refresh token can still renew it.
-pub(crate) fn is_usable(
-    slug: &str,
-    connection: Option<&ConnectorConnection>,
-    has_legacy_refresh_client: bool,
-) -> bool {
+pub(crate) fn is_usable(connection: Option<&ConnectorConnection>) -> bool {
     let Some(connection) = connection else {
         return false;
     };
@@ -299,12 +295,7 @@ pub(crate) fn is_usable(
         // Stored authorization and decryption readiness are different states.
         // Let session setup report an unreadable credential as a configuration
         // fault rather than silently turning it into missing authorization.
-        "expired" => {
-            connection.refresh_token_encrypted.is_some()
-                && (slug == "github"
-                    || connection.oauth_registration_id.is_some()
-                    || has_legacy_refresh_client)
-        }
+        "expired" => connection.refresh_token_encrypted.is_some(),
         _ => false,
     }
 }
@@ -611,17 +602,15 @@ mod tests {
             "refreshTokenEncrypted": encrypt_sensitive_data("refresh").unwrap(),
         })));
         assert_eq!(response(Some(&expired)).status, "expired");
-        assert!(is_usable("github", Some(&expired), false));
-        assert!(!is_usable("dingtalk_docs", Some(&expired), false));
-        assert!(is_usable("dingtalk_docs", Some(&expired), true));
+        assert!(is_usable(Some(&expired)));
 
         let without_refresh = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
             "expiresAt": "2020-01-01T00:00:00",
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
         })));
-        assert!(!is_usable("github", Some(&without_refresh), false));
-        assert!(!is_usable("github", None, false));
+        assert!(!is_usable(Some(&without_refresh)));
+        assert!(!is_usable(None));
 
         let unreadable = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
@@ -629,7 +618,7 @@ mod tests {
             "accessTokenEncrypted": encrypt_sensitive_data("access").unwrap(),
             "refreshTokenEncrypted": "unreadable",
         })));
-        assert!(is_usable("github", Some(&unreadable), false));
+        assert!(is_usable(Some(&unreadable)));
         assert!(unreadable.refresh_token().is_none());
     }
 

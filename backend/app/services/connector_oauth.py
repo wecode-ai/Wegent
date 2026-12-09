@@ -194,9 +194,7 @@ class ConnectorOAuthService:
             if (
                 connection
                 and connection.row.is_active
-                and connector_connection_service.is_usable(
-                    connection, legacy_client=app.has_legacy_refresh_client
-                )
+                and connector_connection_service.is_usable(connection)
             ):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -460,7 +458,7 @@ class ConnectorOAuthService:
                 if expires_in
                 else None
             )
-            app = ConnectorOAuthService._lock_callback_app(db, session)
+            ConnectorOAuthService._lock_callback_app(db, session)
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=str(session["slug"]),
@@ -474,7 +472,6 @@ class ConnectorOAuthService:
                 oauth_registration_id=session.get("oauth_registration_id"),
                 expected_oauth_disconnect_id=session.get("oauth_disconnect_id"),
                 preserve_usable_connection=session.get("external") is True,
-                legacy_client=app.has_legacy_refresh_client,
             )
             if saved is not None and str(session.get("oauth")) == "dynamic":
                 logger.info(
@@ -518,7 +515,7 @@ class ConnectorOAuthService:
         return "success"
 
     @staticmethod
-    def _lock_callback_app(db: Session, session: dict) -> ConnectorApp:
+    def _lock_callback_app(db: Session, session: dict) -> None:
         """Consent for a removed/reconfigured app must not create a connection."""
         row = (
             db.query(Kind)
@@ -565,7 +562,6 @@ class ConnectorOAuthService:
                     status.HTTP_409_CONFLICT, "Connector OAuth registration changed"
                 )
             session["oauth_registration_id"] = client["registration_id"]
-        return app
 
     @staticmethod
     async def _cache_authorized_tools(db: Session, session: dict) -> None:

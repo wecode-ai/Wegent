@@ -548,9 +548,7 @@ class ConnectorRuntimeService:
                 connected.append(app)
                 continue
             connection = connections.get(app.slug)
-            if connector_connection_service.is_usable(
-                connection, legacy_client=app.has_legacy_refresh_client
-            ):
+            if connector_connection_service.is_usable(connection):
                 # `_server_config` refreshes an expired grant before use.
                 connected.append(app)
         return connected, connections
@@ -899,9 +897,7 @@ class ConnectorRuntimeService:
                     current = connector_connection_service.get(
                         db, slug=app.slug, user_id=user.id
                     )
-                    if current and current.can_refresh_with_legacy(
-                        app.has_legacy_refresh_client
-                    ):
+                    if current and current.can_refresh:
                         raise HTTPException(
                             status.HTTP_503_SERVICE_UNAVAILABLE,
                             f"Connector '{app.slug}' token refresh is unavailable",

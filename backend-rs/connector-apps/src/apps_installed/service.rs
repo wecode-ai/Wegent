@@ -36,7 +36,6 @@ pub struct ConnectorApp {
     pub(crate) visibility: String,
     pub(crate) allowed_roles: Vec<String>,
     pub(crate) auth_type: String,
-    pub(crate) has_legacy_refresh_client: bool,
     pub(crate) transport: String,
     pub(crate) mcp_url: String,
     pub tool_loading_mode: String,
@@ -78,11 +77,6 @@ struct AppSpec {
         deserialize_with = "brz_json::adapters::null_as_default"
     )]
     auth_type: String,
-    #[serde(rename = "legacyDcrRegistrationId")]
-    legacy_dcr_registration_id: Option<i64>,
-    #[serde(rename = "oauthClientEncrypted")]
-    #[json(presence, lenient)]
-    oauth_client_encrypted: String,
     #[serde(deserialize_with = "brz_json::adapters::null_as_default")]
     transport: String,
     #[serde(
@@ -174,11 +168,6 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         } else {
             spec.auth_type
         },
-        has_legacy_refresh_client: spec.legacy_dcr_registration_id.is_some_and(|id| id > 0)
-            && spec
-                .oauth_client_encrypted
-                .into_value()
-                .is_some_and(|value| !value.is_empty()),
         // `str(spec.get("transport") or "streamable-http")`.
         transport: if spec.transport.is_empty() {
             "streamable-http".to_string()
@@ -287,11 +276,7 @@ where
     let connection = row.as_ref().map(ConnectorConnection::from_row);
     // `is_usable` keeps an expired grant visible while its refresh token can
     // still renew it; discovery refreshes it before the upstream call.
-    Ok(connection::is_usable(
-        &app.slug,
-        connection.as_ref(),
-        app.has_legacy_refresh_client,
-    ))
+    Ok(connection::is_usable(connection.as_ref()))
 }
 
 /// `_connected_apps`: the visible apps whose connection view is `connected`.
@@ -724,8 +709,7 @@ fn installed_app_projection(
     }
     let deferred = compact && app.tool_loading_mode == "lazy";
     let callable = if deferred {
-        app.auth_type == "none"
-            || connection::is_usable(&app.slug, stored, app.has_legacy_refresh_client)
+        app.auth_type == "none" || connection::is_usable(stored)
     } else {
         connected && !app_tools.is_empty()
     };
