@@ -120,8 +120,8 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
             item.role === 'assistant' &&
             item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
         ),
-      30_000,
-      `The role must report completion for ${id}`
+      20_000,
+      `The assistant must report ${id} while the source grant is still active`
     )
 
   try {
@@ -137,8 +137,8 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
     const before = checkpoint()
     assert.ok(Date.parse(before) - Date.parse(request.createTime) > 60_000)
     assert.ok(first.task.runtimeHandle.threadId)
-
     await waitForReport(work.taskId, THANKS)
+
     await publishIndex(path, [thanks, request])
     const second = await storyUntil(
       () => readTask(work.taskId),
@@ -159,7 +159,6 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
       20_000,
       'The overlapping search checkpoint must advance'
     )
-    // Restoring the settings revokes this role's access to the source conversation.
     await waitForReport(work.taskId, REQUEST)
   } finally {
     await rm(path, { force: true })
