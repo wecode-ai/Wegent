@@ -182,9 +182,9 @@ executor 将 Codex 子代理的 `agent_message` 规范为 `developer` 消息。C
 
 ### Code Mode 工具输出契约
 
-Wework 的 Codex 执行固定使用 Code Mode，嵌套工具通过 `exec` 中的 `tools.*` 调用。Code Mode 只把 `text(...)` 和 `notify(...)` 显式追加的内容写入工具结果；仅执行 `await tools.exec_command(...)` 或 `await tools.apply_patch(...)` 而不调用 `text(...)` 时，模型只会收到 `Script completed` 状态头，看不到命令或补丁的返回值。
+Wework 的 Codex 执行固定使用 Code Mode，嵌套工具通过 `exec` 中的 `tools.*` 调用。Code Mode 只把 `text(...)`、`notify(...)`、`image(...)`、`audio(...)`、`generatedImage(...)` 等辅助函数显式输出的内容写入工具结果；仅执行 `await tools.exec_command(...)` 或 `await tools.apply_patch(...)` 而不调用 `text(...)` 时，模型只会收到 `Script completed` 状态头，看不到命令或补丁的返回值。
 
-转换 Chat Completions 和 Anthropic Messages 请求时，代理在 `exec` 工具说明中加入输出契约，要求模型在需要嵌套结果时调用 `text(...)`，并说明遗漏输出时命令仍会执行、但模型不会收到结果。开发指令中重复同一契约，避免模型把“没有输出”误判为“命令没有执行”。
+转换 Chat Completions 和 Anthropic Messages 请求时，代理在 `exec` 工具说明中加入输出契约，要求模型在需要文本形式的嵌套结果时调用 `text(...)`、需要媒体结果时调用图像或音频辅助函数，并说明遗漏输出时命令仍会执行、但模型不会收到结果。开发指令中重复同一契约，避免模型把“没有输出”误判为“命令没有执行”。
 
 若 `exec` 已结束但 `Output:` 之后为空，代理会在工具结果末尾追加 `Wework Code Mode notice`，提示模型用 `text(...)` 打印嵌套结果，而不是重复执行同一命令；同时记录 `local model proxy empty code mode output` 事件，便于统计静默输出率。
 

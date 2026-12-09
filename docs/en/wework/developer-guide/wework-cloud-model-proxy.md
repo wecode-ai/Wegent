@@ -195,9 +195,9 @@ The executor normalizes Codex subagent `agent_message` items to `developer` mess
 
 ### Code Mode Tool Output Contract
 
-Wework's Codex executions always use Code Mode, where nested tools are called through `tools.*` inside `exec`. Code Mode only writes content explicitly appended by `text(...)` or `notify(...)` into the tool result. Executing `await tools.exec_command(...)` or `await tools.apply_patch(...)` without `text(...)` leaves the model with only the `Script completed` status header and no command or patch output.
+Wework's Codex executions always use Code Mode, where nested tools are called through `tools.*` inside `exec`. Code Mode only writes content explicitly emitted by helpers such as `text(...)`, `notify(...)`, `image(...)`, `audio(...)`, or `generatedImage(...)` into the tool result. Executing `await tools.exec_command(...)` or `await tools.apply_patch(...)` without `text(...)` leaves the model with only the `Script completed` status header and no command or patch output.
 
-When adapting Chat Completions and Anthropic Messages requests, the proxy adds an output contract to the `exec` tool description. It tells the model to call `text(...)` for nested results it needs, and that omitting the call still executes the command while hiding its output. The developer instructions repeat the same contract so the model does not interpret missing output as a command that never ran.
+When adapting Chat Completions and Anthropic Messages requests, the proxy adds an output contract to the `exec` tool description. It tells the model to call `text(...)` for textual nested results it needs, to use the image and audio helpers for media results, and that omitting the call still executes the command while hiding its output. The developer instructions repeat the same contract so the model does not interpret missing output as a command that never ran.
 
 When `exec` finishes with an empty `Output:` section, the proxy appends a `Wework Code Mode notice` to the tool result. The notice asks the model to print the nested result with `text(...)` instead of repeating the command, and the proxy records a `local model proxy empty code mode output` event for silent-output monitoring.
 
