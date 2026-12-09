@@ -786,51 +786,73 @@ impl RuntimeWorkRpcHandler {
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn reconcile_command_recovery(&self) {
-        let mut commands = self
-            .command_journal
-            .lock()
-            .expect("command journal poisoned");
-        for command in commands.values_mut() {
-            if command.state != CommandState::RecoveryRequired || command.is_owner_abandoned() {
-                continue;
-            }
-            let link = self.local_task_link(&command.turn.local_task_id);
-            let native = command
-                .native
-                .as_ref()
-                .map(|(_, thread, turn)| (thread.clone(), turn.clone()))
-                .or_else(|| {
-                    link.as_ref()
-                        .filter(|link| {
-                            link.runtime_handle["executionRequest"]["runtime_command_id"]
+        let mut unconfirmed_event_admissions = Vec::new();
+        {
+            let mut commands = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            for command in commands.values_mut() {
+                if command.state != CommandState::RecoveryRequired || command.is_owner_abandoned() {
+                    continue;
+                }
+                let link = self.local_task_link(&command.turn.local_task_id);
+                let native = command
+                    .native
+                    .as_ref()
+                    .map(|(_, thread, turn)| (thread.clone(), turn.clone()))
+                    .or_else(|| {
+                        link.as_ref()
+                            .filter(|link| {
+                                link.runtime_handle["executionRequest"]["runtime_command_id"]
+                                    == command.id
+                            })
+                            .and_then(|link| {
+                                let turn = link
+                                    .runtime_handle
+                                    .get("turnIdsBySubtask")?
+                                    .get(&command.turn.request.subtask_id)?
+                                    .as_str()?;
+                                Some((link.thread_id.clone()?, turn.to_owned()))
+                            })
+                    });
+                if let Some((thread, turn)) = native {
+                    // Binding proves acceptance, not the terminal outcome. Verify the
+                    // exact native turn asynchronously when its receipt is requested.
+                    command.native = Some((0, thread, turn));
+                } else {
+                    if command
+                        .turn
+                        .request
+                        .extra
+                        .get("resource_event_keys")
+                        .and_then(Value::as_array)
+                        .is_some_and(|keys| !keys.is_empty())
+                    {
+                        unconfirmed_event_admissions.push((
+                            command.turn.local_task_id.clone(),
+                            command.turn.request.clone(),
+                        ));
+                    }
+                    if link.as_ref().is_some_and(|link| {
+                        link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                            && super::super::conversation_sessions::is_identity_conversation(link)
+                            && link.thread_id.is_none()
+                            && link.interaction_status.is_none()
+                            && link.status == "active"
+                            && link.runtime_handle["executionRequest"]["runtime_command_id"]
                                 == command.id
-                        })
-                        .and_then(|link| {
-                            let turn = link
-                                .runtime_handle
-                                .get("turnIdsBySubtask")?
-                                .get(&command.turn.request.subtask_id)?
-                                .as_str()?;
-                            Some((link.thread_id.clone()?, turn.to_owned()))
-                        })
-                });
-            if let Some((thread, turn)) = native {
-                // Binding proves acceptance, not the terminal outcome. Verify the
-                // exact native turn asynchronously when its receipt is requested.
-                command.native = Some((0, thread, turn));
-            } else if link.as_ref().is_some_and(|link| {
-                link.runtime_handle["origin"]["type"] == "issue_dispatch"
-                    && super::super::conversation_sessions::is_identity_conversation(link)
-                    && link.thread_id.is_none()
-                    && link.interaction_status.is_none()
-                    && link.status == "active"
-                    && link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
-                    && !self.is_busy_local_task(&command.turn.local_task_id)
-            }) {
-                if let Err(error) = command.require_confirmed_delivery() {
-                    self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
+                            && !self.is_busy_local_task(&command.turn.local_task_id)
+                    }) {
+                        if let Err(error) = command.require_confirmed_delivery() {
+                            self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
+                        }
+                    }
                 }
             }
+        }
+        for (task_id, request) in unconfirmed_event_admissions {
+            self.event_goal_admission_failed(&task_id, &request);
         }
     }
 }

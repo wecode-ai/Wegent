@@ -3045,7 +3045,10 @@ impl RuntimeWorkRpcHandler {
                         .refresh_shared_conversation_request(&mut request)
                         .await
                     {
-                        if handler.codex_app_server.executor_shutdown_requested() {
+                        handler.event_goal_admission_failed(&turn_local_task_id, &request);
+                        if error.code != "permission_denied"
+                            && handler.codex_app_server.executor_shutdown_requested()
+                        {
                             completion.settle(command_journal::CommandState::RecoveryRequired);
                             return;
                         }
@@ -3434,19 +3437,10 @@ impl RuntimeWorkRpcHandler {
                             Err(error) => result = Err(error.message),
                         }
                     }
-                    if matches!(
-                        &result,
-                        Err(error)
-                            if error != CODEX_APP_SERVER_TURN_CANCELLED
-                                && error != crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
-                    ) && handler.codex_app_server.executor_shutdown_requested()
-                    {
-                        result = Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
-                    }
-                    let runtime_was_stopped = interrupted_by_runtime_stop(&result);
-                    if result.is_err() && !runtime_was_stopped {
+                    if result.is_err() {
                         handler.event_goal_admission_failed(&turn_local_task_id, &request);
                     }
+                    let runtime_was_stopped = interrupted_by_runtime_stop(&result);
                     completion.settle(match result.as_ref() {
                         Ok(turn) => command_journal::CommandState::from_execution(&turn.outcome),
                         Err(_) if runtime_was_stopped => {

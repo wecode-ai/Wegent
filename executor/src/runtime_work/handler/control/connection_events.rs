@@ -902,6 +902,12 @@ impl RuntimeWorkRpcHandler {
     async fn read_event_goal(&self, task: &str) -> Result<Value, AppIpcError> {
         let result = self.get_task_goal(json!({"taskId":task})).await?;
         if result["accepted"] != true {
+            if result["error"].as_str() == Some(crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN) {
+                return Err(AppIpcError::new(
+                    "executor_shutdown",
+                    crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
+                ));
+            }
             return Err(invalid("Cannot read the waiting Goal"));
         }
         Ok(result["goal"].clone())

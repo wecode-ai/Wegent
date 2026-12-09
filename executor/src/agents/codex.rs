@@ -8,7 +8,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{atomic::AtomicBool, Arc, Mutex as StdMutex, OnceLock, Weak},
+    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex as StdMutex, OnceLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -740,6 +740,7 @@ impl CodexAppServerClient {
         response_rx: oneshot::Receiver<Result<Value, String>>,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
+        let shutdown_requested = handle.notifications.shutdown_flag();
         let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
             request_id,
             handle: handle.clone(),
@@ -754,10 +755,14 @@ impl CodexAppServerClient {
             return Err(error);
         }
 
-        with_rpc_timeout(method, timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+            response_rx.await.map_err(|_| {
+                if shutdown_requested.load(Ordering::Acquire) {
+                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                } else {
+                    "codex app-server response channel closed".to_owned()
+                }
+            })?
         })
         .await
     }
@@ -818,22 +823,19 @@ impl CodexAppServerClient {
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self
-            .start_existing_request(method, params)
-            .await
-            .map_err(|error| {
-                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-            })?;
+        let response_rx = self.start_existing_request(method, params).await?;
+        let shutdown_requested = self.state.shutdown_flag();
 
-        with_rpc_timeout(method, timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
+        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+            response_rx.await.map_err(|_| {
+                if shutdown_requested.load(Ordering::Acquire) {
+                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                } else {
+                    "codex app-server response channel closed".to_owned()
+                }
+            })?
         })
         .await
-        .map_err(|error| {
-            normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-        })
     }
 
     async fn start_existing_request(
@@ -1091,19 +1093,9 @@ impl CodexAppServerClient {
             }
             let mut process_launch_config = launch_config.cloned().unwrap_or_default();
             process_launch_config.env = process_environment.clone();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &process_launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await
-            .map_err(|error| {
-                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-            })?;
+            let (process, next_id) =
+                start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
+                    .await?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1167,9 +1159,6 @@ impl CodexAppServerClient {
                 "result": result,
             }))
             .await
-            .map_err(|error| {
-                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-            })
     }
 
     pub(crate) fn answer_routed_command_approval(
@@ -1432,14 +1421,25 @@ impl CodexAppServerClient {
             return Err("Native thread/unsubscribe returned no valid unload status; MCP authority was not reloaded".into());
         }
         if let Some(notifications) = closed.as_mut() {
-            with_rpc_timeout(
+            let shutdown_requested = self.state.shutdown_flag();
+            with_rpc_timeout_or_shutdown(
                 "thread/closed after MCP configuration change",
                 codex_rpc_timeout_seconds(),
+                &shutdown_requested,
                 async {
                     loop {
                         let message = notifications.recv().await.map_err(|error| {
-                            format!("Thread close notification unavailable: {error}")
+                            if shutdown_requested.load(Ordering::Acquire) {
+                                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                            } else {
+                                format!("Thread close notification unavailable: {error}")
+                            }
                         })?;
+                        if message["method"] == "codex/app-server/exited"
+                            && shutdown_requested.load(Ordering::Acquire)
+                        {
+                            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                        }
                         if message["method"] == "thread/closed"
                             && message["params"]["threadId"] == thread_id
                         {
@@ -1490,11 +1490,21 @@ impl CodexAppServerClient {
             }
         }
 
-        let result = with_rpc_timeout("thread/unsubscribe", timeout_seconds, async {
-            response_rx
-                .await
-                .map_err(|_| "codex app-server response channel closed".to_owned())?
-        })
+        let shutdown_requested = self.state.shutdown_flag();
+        let result = with_rpc_timeout_or_shutdown(
+            "thread/unsubscribe",
+            timeout_seconds,
+            &shutdown_requested,
+            async {
+                response_rx.await.map_err(|_| {
+                    if shutdown_requested.load(Ordering::Acquire) {
+                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                    } else {
+                        "codex app-server response channel closed".to_owned()
+                    }
+                })?
+            },
+        )
         .await;
         match result {
             Ok(_) => Ok(true),
@@ -1595,19 +1605,8 @@ impl CodexAppServerClient {
                 ..CodexLaunchConfig::default()
             };
             let initialize_started_at = Instant::now();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await
-            .map_err(|error| {
-                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-            })?;
+            let (process, next_id) =
+                start_persistent_codex_app_server(&self.binary, &state, &launch_config).await?;
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1651,19 +1650,9 @@ impl CodexAppServerClient {
         if state.process.is_none() {
             let mut process_launch_config = launch_config.clone();
             process_launch_config.env = process_environment.clone();
-            let (process, next_id) = start_persistent_codex_app_server(
-                &self.binary,
-                state.next_id,
-                state.private_turn.as_ref(),
-                &process_launch_config,
-                Arc::clone(&state.runtime_notifications),
-                state.auth_mode,
-                Arc::clone(&state.thread_activity_changed),
-            )
-            .await
-            .map_err(|error| {
-                normalize_executor_shutdown_error(error, self.executor_shutdown_requested())
-            })?;
+            let (process, next_id) =
+                start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
+                    .await?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1810,6 +1799,7 @@ async fn stop_codex_app_server_process(
     state.process_environment.clear();
     state.thread_context_configurations.clear();
     let Some(mut process) = state.process.take() else {
+        state.thread_activity_changed.notify_waiters();
         return false;
     };
     process.child.track_exit(&state.pending_process_exits);
@@ -1830,7 +1820,13 @@ async fn stop_codex_app_server_process(
         );
     };
     checkpoint("started");
-    if let Some(error) = pending_error {
+    let effective_pending_error = pending_error.or_else(|| {
+        state
+            .executor_shutdown_requested
+            .load(Ordering::Acquire)
+            .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
+    });
+    if let Some(error) = effective_pending_error {
         fail_all_pending(&process.pending, error.to_owned()).await;
     }
     process.reader_task.abort();
@@ -1897,6 +1893,7 @@ struct CodexNotificationHub {
     mcp_recovery: Arc<mcp_recovery::McpRecovery>,
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
+    executor_shutdown_requested: Arc<AtomicBool>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -1906,12 +1903,14 @@ impl CodexNotificationHub {
         Self::for_runtime(
             Arc::new(StdMutex::new(Vec::new())),
             Arc::new(tokio::sync::Notify::new()),
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
     fn for_runtime(
         runtime: RuntimeNotificationSubscribers,
         thread_activity_changed: Arc<tokio::sync::Notify>,
+        executor_shutdown_requested: Arc<AtomicBool>,
     ) -> Self {
         static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let (all, _) = broadcast::channel(CODEX_GLOBAL_NOTIFICATION_CAPACITY);
@@ -1925,8 +1924,17 @@ impl CodexNotificationHub {
             mcp_recovery: Arc::new(mcp_recovery::McpRecovery::default()),
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
+            executor_shutdown_requested,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn shutdown_requested(&self) -> bool {
+        self.executor_shutdown_requested.load(Ordering::Acquire)
+    }
+
+    fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.executor_shutdown_requested)
     }
 
     fn is_closed(&self) -> bool {
@@ -2135,7 +2143,7 @@ impl CodexAppServerHandle {
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
         let Some(admission) = admission else {
-            return Self::write_line(&mut *self.stdin.lock().await, &line).await;
+            return self.write_line(&mut *self.stdin.lock().await, &line).await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
@@ -2143,7 +2151,7 @@ impl CodexAppServerHandle {
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
-                return Self::write_line(&mut writer, &line).await;
+                return self.write_line(&mut writer, &line).await;
             }
         }
         Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
@@ -2156,15 +2164,25 @@ impl CodexAppServerHandle {
         Ok(line)
     }
 
-    async fn write_line(stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
-        stdin
-            .write_all(line)
-            .await
-            .map_err(|error| format!("failed to write codex JSON-RPC message: {error}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|error| format!("failed to flush codex JSON-RPC message: {error}"))
+    fn shutdown_requested(&self) -> bool {
+        self.notifications.shutdown_requested()
+    }
+
+    fn transport_error(&self, error: String) -> String {
+        if self.shutdown_requested() {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            error
+        }
+    }
+
+    async fn write_line(&self, stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
+        stdin.write_all(line).await.map_err(|error| {
+            self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
+        })?;
+        stdin.flush().await.map_err(|error| {
+            self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
+        })
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -2274,20 +2292,29 @@ impl CodexAppServerHandle {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        Self::write_line(&mut stdin, &line).await?;
+        self.write_line(&mut stdin, &line).await?;
         Ok(true)
     }
 }
 
 async fn start_persistent_codex_app_server(
     binary: &str,
-    next_id: u64,
-    private_turn: Option<&(String, String)>,
+    state: &CodexAppServerSharedState,
     request_launch_config: &CodexLaunchConfig,
-    runtime_notifications: RuntimeNotificationSubscribers,
-    auth_mode: CodexAuthMode,
-    thread_activity_changed: Arc<tokio::sync::Notify>,
 ) -> Result<(CodexAppServerProcess, u64), String> {
+    let next_id = state.next_id;
+    let private_turn = state.private_turn.as_ref();
+    let runtime_notifications = Arc::clone(&state.runtime_notifications);
+    let auth_mode = state.auth_mode;
+    let thread_activity_changed = Arc::clone(&state.thread_activity_changed);
+    let executor_shutdown_requested = Arc::clone(&state.executor_shutdown_requested);
+    let map_startup_transport_error = |error: String| {
+        if executor_shutdown_requested.load(Ordering::Acquire) {
+            CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        } else {
+            error
+        }
+    };
     let mut launch_config = if private_turn.is_some() {
         request_launch_config.clone()
     } else {
@@ -2310,7 +2337,9 @@ async fn start_persistent_codex_app_server(
     let catalog = if private_turn.is_some() {
         None
     } else {
-        codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home).await?
+        codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home)
+            .await
+            .map_err(&map_startup_transport_error)?
     };
     if let Some(catalog) = &catalog {
         launch_config.config_overrides.push(format!(
@@ -2318,8 +2347,9 @@ async fn start_persistent_codex_app_server(
             toml_json_value(&json!(catalog.path()))
         ));
     }
-    let mut child =
-        spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease).await?;
+    let mut child = spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease)
+        .await
+        .map_err(&map_startup_transport_error)?;
     child.hold_catalog(catalog);
     let process_id = child.id().map(|id| id.to_string()).unwrap_or_default();
     log_executor_event(
@@ -2328,14 +2358,12 @@ async fn start_persistent_codex_app_server(
     );
     let result: Result<(ChildStdin, CodexStdout, u64), String> = async {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "codex app-server stdin was not captured".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "codex app-server stdout was not captured".to_owned())?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            map_startup_transport_error("codex app-server stdin was not captured".to_owned())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            map_startup_transport_error("codex app-server stdout was not captured".to_owned())
+        })?;
         let mut rpc = JsonRpcConnection::new(
             stdin,
             CodexStdout::new(
@@ -2343,17 +2371,20 @@ async fn start_persistent_codex_app_server(
                 private_turn.map(|(task, subtask)| (task.as_str(), subtask.as_str())),
             ),
             next_id,
+            Arc::clone(&executor_shutdown_requested),
         );
-        with_rpc_timeout(
+        with_rpc_timeout_or_shutdown(
             "initialize",
             timeout_seconds,
+            &executor_shutdown_requested,
             rpc.request_ignoring_notifications("initialize", initialize_params()),
         )
         .await?;
         configure_codex_log_db_filter(wework_codex_home()).await;
-        with_rpc_timeout(
+        with_rpc_timeout_or_shutdown(
             "initialized",
             timeout_seconds,
+            &executor_shutdown_requested,
             rpc.notify("initialized", json!({})),
         )
         .await?;
@@ -2373,8 +2404,11 @@ async fn start_persistent_codex_app_server(
                 );
             }
             let pending = Arc::new(Mutex::new(HashMap::new()));
-            let notifications =
-                CodexNotificationHub::for_runtime(runtime_notifications, thread_activity_changed);
+            let notifications = CodexNotificationHub::for_runtime(
+                runtime_notifications,
+                thread_activity_changed,
+                executor_shutdown_requested,
+            );
             let stdin = Arc::new(Mutex::new(stdin));
             let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
                 stdout,
@@ -2493,45 +2527,24 @@ async fn read_persistent_codex_app_server_stdout(
         let mut line = String::new();
         let message = match stdout.read_line(&mut line).await {
             Ok(0) => {
-                notify_shared_process_closed(
-                    notifications,
-                    "codex app-server exited while shared process was running",
-                )
-                .await;
-                fail_all_pending(
-                    pending,
-                    "codex app-server exited while shared process was running".to_owned(),
-                )
-                .await;
+                let reason = "codex app-server exited while shared process was running";
+                notify_shared_process_closed(notifications, reason).await;
+                fail_all_pending(pending, transport.transport_error(reason.to_owned())).await;
                 break;
             }
             Ok(_) => match serde_json::from_str::<Value>(&line) {
                 Ok(message) => message,
                 Err(error) => {
-                    notify_shared_process_closed(
-                        notifications,
-                        &format!("failed to parse codex JSON-RPC message: {error}"),
-                    )
-                    .await;
-                    fail_all_pending(
-                        pending,
-                        format!("failed to parse codex JSON-RPC message: {error}"),
-                    )
-                    .await;
+                    let reason = format!("failed to parse codex JSON-RPC message: {error}");
+                    notify_shared_process_closed(notifications, &reason).await;
+                    fail_all_pending(pending, transport.transport_error(reason)).await;
                     break;
                 }
             },
             Err(error) => {
-                notify_shared_process_closed(
-                    notifications,
-                    &format!("failed to read codex JSON-RPC message: {error}"),
-                )
-                .await;
-                fail_all_pending(
-                    pending,
-                    format!("failed to read codex JSON-RPC message: {error}"),
-                )
-                .await;
+                let reason = format!("failed to read codex JSON-RPC message: {error}");
+                notify_shared_process_closed(notifications, &reason).await;
+                fail_all_pending(pending, transport.transport_error(reason)).await;
                 break;
             }
         };
@@ -2855,35 +2868,7 @@ impl CodexTurnConnection<'_> {
     }
 }
 
-fn normalize_executor_shutdown_error(error: String, executor_shutdown_requested: bool) -> String {
-    if executor_shutdown_requested
-        && error != CODEX_APP_SERVER_TURN_CANCELLED
-        && error != super::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
-    {
-        return CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned();
-    }
-    error
-}
-
 async fn drive_codex_turn(
-    client: &CodexAppServerClient,
-    request: ExecutionRequest,
-    options: CodexAppServerTurnOptions,
-    private_owner: Option<&CodexAppServerClient>,
-    route_command_approvals: bool,
-) -> Result<CodexAppServerTurn, String> {
-    drive_codex_turn_inner(
-        client,
-        request,
-        options,
-        private_owner,
-        route_command_approvals,
-    )
-    .await
-    .map_err(|error| normalize_executor_shutdown_error(error, client.executor_shutdown_requested()))
-}
-
-async fn drive_codex_turn_inner(
     client: &CodexAppServerClient,
     request: ExecutionRequest,
     options: CodexAppServerTurnOptions,
@@ -3358,10 +3343,7 @@ async fn drive_codex_turn_inner(
         Ok(finish_codex_turn(state, thread_id, outcome, turn_fields, if private_owner.is_some() { "codex turn request finished" } else { "codex shared turn request finished" }))
     }
     .await
-    .map_err(|error| {
-        let error = temporary_thread_error(&prepared.request, direct_thread_id.as_deref(), error);
-        normalize_executor_shutdown_error(error, client.executor_shutdown_requested())
-    });
+    .map_err(|error| temporary_thread_error(&prepared.request, direct_thread_id.as_deref(), error));
 
     if private_owner.is_some() {
         client.restart().await;
@@ -3941,12 +3923,25 @@ async fn read_shared_turn_notifications(
                 .as_str()
                 .ok_or("Form has no turn ID")?;
             interrupt_shared_turn(client, thread_id, turn_id).await?;
-            with_rpc_timeout(
+            let shutdown_requested = client.state.shutdown_flag();
+            with_rpc_timeout_or_shutdown(
                 "defer interactive form",
                 codex_rpc_timeout_seconds(),
+                &shutdown_requested,
                 async {
                     loop {
-                        let next = notification_rx.recv().await.map_err(|e| e.to_string())?;
+                        let next = notification_rx.recv().await.map_err(|error| {
+                            if shutdown_requested.load(Ordering::Acquire) {
+                                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                            } else {
+                                error.to_string()
+                            }
+                        })?;
+                        if next["method"] == "codex/app-server/exited"
+                            && shutdown_requested.load(Ordering::Acquire)
+                        {
+                            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                        }
                         if next["method"] == "turn/completed"
                             && next["params"]["threadId"] == thread_id
                             && next["params"]["turn"]["id"] == turn_id
@@ -4924,13 +4919,17 @@ fn signal_codex_app_server_child(child: &mut CodexAppServerChild) {
     let _ = child.start_kill();
 }
 
-async fn with_rpc_timeout<T>(
+async fn with_rpc_timeout_or_shutdown<T>(
     operation: &str,
     timeout_seconds: u64,
+    shutdown_requested: &AtomicBool,
     future: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     match timeout(Duration::from_secs(timeout_seconds), future).await {
         Ok(result) => result,
+        Err(_) if shutdown_requested.load(Ordering::Acquire) => {
+            Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
+        }
         Err(_) => Err(format!(
             "codex app-server {operation} timed out after {timeout_seconds}s"
         )),

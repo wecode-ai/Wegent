@@ -882,3 +882,378 @@ fn executor_shutdown_during_goal_resume_startup_rpc_preserves_auto_recovery() {
         let _ = fs::remove_dir_all(root);
     });
 }
+
+#[test]
+fn executor_shutdown_during_event_goal_admission_marks_needs_attention_and_survives_restart() {
+    run_goal_test(async {
+        use super::control::connection_events::store as event_store;
+
+        let (event_tx, mut event_rx) = broadcast::channel(64);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "codex", event_tx);
+        let root = std::env::temp_dir().join(format!(
+            "wegent-event-goal-shutdown-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let thread = "44444444-4444-4444-8444-444444444444";
+        let task_id = "task-event-goal";
+        let operation_id = "event-op-shutdown";
+        let event_key = "a".repeat(64);
+        let waiting_goal = json!({
+            "objective": "Wait for review before continuing",
+            "createdAt": 1_700_000_000_000_i64,
+            "tokenBudget": 500
+        });
+        let mut link = RuntimeTaskLink::new_pending(
+            task_id.into(),
+            root.to_string_lossy().into_owned(),
+            "Event Goal".into(),
+        );
+        link.thread_id = Some(thread.into());
+        link.goal_status = Some("blocked".into());
+        let model_config = json!({
+            "model_id": "goal-shutdown-model",
+            "base_url": "http://synthetic.invalid/v1",
+            "api_key": "synthetic-key"
+        });
+        let mut saved_request = ExecutionRequest {
+            task_id: task_id.into(),
+            subtask_id: "seed-request".into(),
+            model_config: model_config.clone(),
+            ..Default::default()
+        };
+        saved_request.extra.insert("user_id".into(), json!(7));
+        saved_request.device_id = Some("device".into());
+        store_runtime_execution_request(&mut link.runtime_handle, &saved_request);
+        handler.upsert_local_task(link);
+        handler.retain_runtime_model_config(task_id, &model_config);
+
+        let subscriptions_path = handler
+            .store
+            .index_path()
+            .with_file_name("conversation-event-subscriptions.sqlite");
+        let subscription_record = json!({
+            "subscription_key": "review",
+            "task_id": task_id,
+            "device_id": "device",
+            "status": "pending",
+            "operation_id": operation_id,
+            "session": {"engine": "Codex", "id": thread},
+            "waiting_goal": waiting_goal,
+            "continuation": "Process the review",
+            "resource_event_keys": [event_key],
+            "source": {"name": "Review"},
+            "events": [{"id": "evt-1", "text": "Review approved"}]
+        });
+        event_store::transact(&subscriptions_path, |state| {
+            state["operations"]["review"] = subscription_record.clone();
+            Ok(())
+        })
+        .unwrap();
+
+        install_native_history(&mut handler, &root, vec![], None);
+        handler.codex_app_server.detach_shutdown_state_for_test();
+        fs::write(
+            root.join("thread_goal_get.json"),
+            json!({
+                "goal": {
+                    "objective": "Wait for review before continuing",
+                    "createdAt": 1_700_000_000_000_i64,
+                    "tokenBudget": 500,
+                    "status": "blocked"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(root.join("thread_resume.defer"), "").unwrap();
+
+        let payload = json!({
+            "taskId": task_id,
+            "commandId": operation_id,
+            "clientUserMessageId": operation_id,
+            "message": "Review · Process the review",
+            "resourceEventKeys": [event_key]
+        });
+        let mut request = ExecutionRequest {
+            task_id: task_id.into(),
+            subtask_id: operation_id.into(),
+            prompt: json!("Process the review"),
+            model_config,
+            project_workspace_path: Some(root.to_string_lossy().into_owned()),
+            device_id: Some("device".into()),
+            ..Default::default()
+        };
+        request.extra.insert("user_id".into(), json!(7));
+        request
+            .extra
+            .insert("client_user_message_id".into(), json!(operation_id));
+        apply_runtime_payload_metadata(&mut request, &payload);
+        request.extra.get_mut("runtime_command_input").unwrap()["prompt"] =
+            json!("Process the review");
+
+        let turn = SpawnTurnRequest {
+            scoped_followup: None,
+            platform_command: None,
+            task_kind: None,
+            local_task_id: task_id.into(),
+            runtime: "codex".into(),
+            request,
+            send_payload: Some(payload),
+            direct_thread_id: None,
+            fork_thread_id: None,
+            fork_thread_path: None,
+            resume_thread_id: Some(thread.into()),
+            initial_thread_goal: None,
+        };
+        assert!(handler
+            .schedule_turn(
+                turn,
+                turns::TurnAdmission::Normal,
+                turns::StandInPermissionSource::SourcePolicy,
+            )
+            .await
+            .unwrap());
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if fs::read_to_string(root.join("requests.jsonl"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|entry| entry["method"] == "thread/resume")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("event Goal turn should persist resuming_goal and reach thread/resume");
+
+        let inflight = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(
+            inflight["status"], "resuming_goal",
+            "claim_event_goal must have persisted resuming_goal before shutdown"
+        );
+        assert!(
+            inflight["native_event_phase"].is_null(),
+            "native input must not yet have been injected or activated"
+        );
+
+        handler
+            .codex_app_server
+            .simulate_executor_shutdown_for_test()
+            .await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .contains_key(task_id)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("event Goal turn should settle promptly after executor shutdown");
+        let _operation = handler.turn_queue_operation.lock().await;
+        drop(_operation);
+
+        let after_shutdown = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(
+            after_shutdown["status"], "needs_attention",
+            "interrupted unaccepted resuming_goal must expose needs_attention instead of stranding"
+        );
+        assert_eq!(after_shutdown["error_code"], "event_admission_failed");
+        let projected = &handler.local_task_link(task_id).unwrap().runtime_handle
+            ["connectionEventSubscriptions"][0];
+        assert_eq!(projected["status"], "needs_attention");
+        assert_eq!(projected["error_code"], "event_admission_failed");
+
+        let persisted = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        let command = &persisted.commands[&command_journal::key(task_id, operation_id)];
+        assert_eq!(
+            command.state,
+            command_journal::CommandState::RecoveryRequired
+        );
+        assert!(command.native.is_none());
+
+        let mut emitted = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            emitted.push(event);
+        }
+        assert!(
+            !emitted
+                .iter()
+                .any(|event| event["event"] == "response.failed"),
+            "executor shutdown must not emit response.failed: {emitted:?}"
+        );
+
+        // Restart preserves the actionable recovery state without replaying unconfirmed input.
+        let restarted = RuntimeWorkRpcHandler::new("device", "codex");
+        assert!(
+            restarted
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .queued_turns
+                .is_empty(),
+            "unconfirmed event admission must not auto-replay without native receipt"
+        );
+        let receipt = restarted
+            .command_receipt(json!({"taskId": task_id, "commandId": operation_id, "userId": 7}))
+            .await
+            .unwrap();
+        assert_eq!(receipt["state"], "recovery_required");
+        assert_eq!(receipt["requiresUserReview"], true);
+        let after_restart = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(after_restart["status"], "needs_attention");
+        assert_eq!(after_restart["error_code"], "event_admission_failed");
+
+        // Even if the process crashed before turns.rs could run event_goal_admission_failed,
+        // startup command reconciliation must not leave an unconfirmed event row in resuming_goal.
+        event_store::transact(&subscriptions_path, |state| {
+            state["operations"]["review"]["status"] = json!("resuming_goal");
+            state["operations"]["review"]["error_code"] = Value::Null;
+            Ok(())
+        })
+        .unwrap();
+        let crash_restarted = RuntimeWorkRpcHandler::new("device", "codex");
+        let after_crash_reconcile = event_store::transact(&subscriptions_path, |state| {
+            Ok(state["operations"]["review"].clone())
+        })
+        .unwrap();
+        assert_eq!(after_crash_reconcile["status"], "needs_attention");
+        assert_eq!(
+            after_crash_reconcile["error_code"],
+            "event_admission_failed"
+        );
+        assert_eq!(
+            crash_restarted
+                .local_task_link(task_id)
+                .unwrap()
+                .runtime_handle["connectionEventSubscriptions"][0]["status"],
+            "needs_attention"
+        );
+        let _ = fs::remove_dir_all(root);
+    });
+}
+
+#[test]
+fn local_validation_error_is_not_rewritten_to_recovery_required_during_shutdown() {
+    run_goal_test(async {
+        let (event_tx, mut event_rx) = broadcast::channel(64);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("device", "codex", event_tx);
+        let root = std::env::temp_dir().join(format!(
+            "wegent-validation-during-shutdown-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let task_id = "task-validation-shutdown";
+        let command_id = "cmd-validation-shutdown";
+        let link = RuntimeTaskLink::new_pending(
+            task_id.into(),
+            root.to_string_lossy().into_owned(),
+            "Validation".into(),
+        );
+        handler.upsert_local_task(link);
+        install_native_history(&mut handler, &root, vec![], None);
+        handler.codex_app_server.detach_shutdown_state_for_test();
+        // Start the notification router before requesting shutdown so execution reaches
+        // validate_project_coordinator_request instead of failing at process startup.
+        handler.try_ensure_notification_router().await.unwrap();
+        handler
+            .codex_app_server
+            .simulate_executor_shutdown_for_test()
+            .await;
+
+        let payload = json!({
+            "taskId": task_id,
+            "commandId": command_id,
+            "message": "Run invalid coordinator request"
+        });
+        let mut request = ExecutionRequest {
+            task_id: task_id.into(),
+            subtask_id: command_id.into(),
+            prompt: json!("Run invalid coordinator request"),
+            device_id: Some("device".into()),
+            ..Default::default()
+        };
+        request.extra.insert("user_id".into(), json!(7));
+        request.extra.insert(
+            "origin".into(),
+            json!({
+                "projectStore": "local",
+                "project_coordination": {}
+            }),
+        );
+        apply_runtime_payload_metadata(&mut request, &payload);
+        let turn = SpawnTurnRequest {
+            scoped_followup: None,
+            platform_command: None,
+            task_kind: None,
+            local_task_id: task_id.into(),
+            runtime: "codex".into(),
+            request,
+            send_payload: Some(payload),
+            direct_thread_id: None,
+            fork_thread_id: None,
+            fork_thread_path: None,
+            resume_thread_id: None,
+            initial_thread_goal: None,
+        };
+        assert!(handler
+            .schedule_turn(
+                turn,
+                turns::TurnAdmission::Normal,
+                turns::StandInPermissionSource::SourcePolicy,
+            )
+            .await
+            .unwrap());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while handler
+                .turn_scheduler
+                .lock()
+                .unwrap()
+                .active_task_ids
+                .contains_key(task_id)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("validation error should settle promptly");
+        let _operation = handler.turn_queue_operation.lock().await;
+        drop(_operation);
+
+        let persisted = turns::read_runtime_turn_state(&handler.turn_queue_path).unwrap();
+        assert_eq!(
+            persisted.commands[&command_journal::key(task_id, command_id)].state,
+            command_journal::CommandState::Failed,
+            "a local validation error must settle as Failed rather than RecoveryRequired during shutdown"
+        );
+        let mut failed_messages = Vec::new();
+        while let Ok(event) = event_rx.try_recv() {
+            if event["event"] == "response.failed" {
+                failed_messages.push(event["payload"]["data"]["error"]["message"].to_string());
+            }
+        }
+        assert!(
+            failed_messages
+                .iter()
+                .any(|message| message.contains("Project coordination actor is missing")),
+            "response.failed should preserve the original validation error: {failed_messages:?}"
+        );
+        let _ = fs::remove_dir_all(root);
+    });
+}

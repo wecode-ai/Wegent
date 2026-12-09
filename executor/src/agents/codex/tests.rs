@@ -405,6 +405,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let hub = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     let generation = hub.process_generation;
     let mut runtime = hub.subscribe_runtime();
@@ -429,6 +430,7 @@ async fn native_subscription_survives_process_stop_and_replacement() {
     let replacement = CodexNotificationHub::for_runtime(
         Arc::clone(&state.runtime_notifications),
         Arc::clone(&state.thread_activity_changed),
+        Arc::clone(&state.executor_shutdown_requested),
     );
     assert_ne!(replacement.process_generation, generation);
     replacement.send(json!({"method": "turn/started"})).await;
@@ -946,9 +948,13 @@ async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error(
     let mut child = spawn_nonreading_idle_app_server_child();
     let stdin = child.stdin.take().expect("the child should expose stdin");
     let pending = Arc::new(Mutex::new(HashMap::new()));
-    let notifications = CodexNotificationHub::new();
     {
         let mut locked = state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
         locked.process_environment = client.process_environment(&BTreeMap::new(), &BTreeMap::new());
         locked.process = Some(CodexAppServerProcess {
             child,
@@ -1011,21 +1017,96 @@ async fn terminating_shared_app_servers_fails_inflight_rpcs_with_shutdown_error(
         goal_result.unwrap(),
         Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned())
     );
+
+    // A JSON-RPC server rejection that already arrived before shutdown must stay intact,
+    // whereas a dropped response channel during shutdown maps to executor shutdown.
+    let rejection_registry = CodexAppServerStates::default();
+    let rejection_state = rejection_registry.state("shutdown-preserves-server-rejection", None);
+    let rejection_client = CodexAppServerClient {
+        binary: "shutdown-preserves-server-rejection".to_owned(),
+        home: None,
+        state: Arc::clone(&rejection_state),
+    };
+    let mut rejection_child = spawn_nonreading_idle_app_server_child();
+    let rejection_stdin = rejection_child
+        .stdin
+        .take()
+        .expect("the child should expose stdin");
+    let rejection_pending = Arc::new(Mutex::new(HashMap::new()));
+    {
+        let mut locked = rejection_state.lock().await;
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&locked.runtime_notifications),
+            Arc::clone(&locked.thread_activity_changed),
+            Arc::clone(&locked.executor_shutdown_requested),
+        );
+        locked.process_environment =
+            rejection_client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        locked.process = Some(CodexAppServerProcess {
+            child: rejection_child,
+            stdin: Arc::new(Mutex::new(rejection_stdin)),
+            pending: Arc::clone(&rejection_pending),
+            notifications,
+            reader_task: tokio::spawn(std::future::pending()),
+        });
+    }
+    let server_error_client = rejection_client.clone();
+    let server_error_rpc = tokio::spawn(async move {
+        server_error_client
+            .request_existing("thread/goal/get", json!({"threadId": "thread-1"}))
+            .await
+    });
+    let closed_channel_client = rejection_client.clone();
+    let closed_channel_rpc = tokio::spawn(async move {
+        closed_channel_client
+            .request_existing("thread/read", json!({"threadId": "thread-1"}))
+            .await
+    });
+    timeout(Duration::from_secs(2), async {
+        while rejection_pending.lock().await.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both RPCs should register before delivering rejection and shutdown");
+    {
+        let mut locked_pending = rejection_pending.lock().await;
+        let goal_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/goal/get")
+            .map(|(id, _)| *id)
+            .expect("thread/goal/get should be pending");
+        let read_id = locked_pending
+            .iter()
+            .find(|(_, entry)| entry.method == "thread/read")
+            .map(|(id, _)| *id)
+            .expect("thread/read should be pending");
+        let goal_entry = locked_pending.remove(&goal_id).unwrap();
+        let read_entry = locked_pending.remove(&read_id).unwrap();
+        let _ = goal_entry
+            .sender
+            .send(Err("invalid params: thread not found".to_owned()));
+        rejection_state.request_shutdown();
+        drop(read_entry.sender);
+    }
+    let (server_error_result, closed_channel_result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(server_error_rpc, closed_channel_rpc)
+    })
+    .await
+    .expect("both RPCs should resolve promptly");
     assert_eq!(
-        normalize_executor_shutdown_error("codex app-server response channel closed".into(), true),
-        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN
+        server_error_result.unwrap(),
+        Err("invalid params: thread not found".to_owned()),
+        "a server rejection received before shutdown must not be rewritten to executor shutdown"
     );
     assert_eq!(
-        normalize_executor_shutdown_error(CODEX_APP_SERVER_TURN_CANCELLED.into(), true),
-        CODEX_APP_SERVER_TURN_CANCELLED
+        closed_channel_result.unwrap(),
+        Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()),
+        "a closed response channel during shutdown must report executor shutdown"
     );
-    assert_eq!(
-        normalize_executor_shutdown_error(
-            crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN.into(),
-            true
-        ),
-        crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN
-    );
+    let _ = rejection_registry
+        .terminate(std::time::Instant::now() + Duration::from_secs(5))
+        .await;
 }
 
 #[tokio::test]

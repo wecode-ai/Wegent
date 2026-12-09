@@ -41,6 +41,10 @@ impl SharedCodexState {
         self.shutdown_requested.load(Ordering::Acquire)
     }
 
+    pub(super) fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown_requested)
+    }
+
     #[cfg(test)]
     pub(super) fn request_shutdown(&self) {
         self.shutdown_requested.store(true, Ordering::Release);

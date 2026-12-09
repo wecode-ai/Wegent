@@ -175,96 +175,106 @@ impl CodexAppServerClient {
         };
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let changed = Arc::clone(&self.state.lock().await.thread_activity_changed);
-        with_rpc_timeout("thread admission", codex_rpc_timeout_seconds(), async {
-            loop {
-                let notified = changed.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let guard = Arc::clone(&gate).lock_owned().await;
-                // Goal continuation eligibility protects idle restarts, but its
-                // next turn may require this resume before it can start.
-                let active = self.state.lock().await.thread_has_active_turn(thread_id);
-                if active
-                    && matches!(
-                        plan.start,
-                        CodexThreadStart::Request {
-                            operation: "thread/resume",
-                            ..
-                        }
-                    )
-                {
-                    drop(guard);
-                    notified.await;
-                    continue;
-                }
-                let loaded = self
-                    .state
-                    .lock()
-                    .await
-                    .thread_context_configurations
-                    .get(thread_id)
-                    .cloned();
-                if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
-                    let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
-                        || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
-                    if let (true, CodexThreadStart::Request { params, .. }) =
-                        (diagnostics, &plan.start)
+        let shutdown_requested = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(
+            "thread admission",
+            codex_rpc_timeout_seconds(),
+            &shutdown_requested,
+            async {
+                loop {
+                    let notified = changed.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    let guard = Arc::clone(&gate).lock_owned().await;
+                    // Goal continuation eligibility protects idle restarts, but its
+                    // next turn may require this resume before it can start.
+                    let active = {
+                        let state = self.state.lock().await;
+                        state.ensure_process_start_allowed()?;
+                        state.thread_has_active_turn(thread_id)
+                    };
+                    if active
+                        && matches!(
+                            plan.start,
+                            CodexThreadStart::Request {
+                                operation: "thread/resume",
+                                ..
+                            }
+                        )
                     {
-                        let desired = thread_context_configuration(params);
-                        let previous = loaded.as_ref();
-                        let changed = |key: &str| {
-                            previous.and_then(|config| config.get(key)) != desired.get(key)
-                        };
-                        log_executor_event(
-                            "codex thread admission requires unloading",
-                            &[
-                                ("thread_id", thread_id.to_owned()),
-                                (
-                                    "previous_configuration_known",
-                                    previous.is_some().to_string(),
-                                ),
-                                ("mcp_servers_changed", changed("mcp_servers").to_string()),
-                                (
-                                    "mcp_changed_paths",
-                                    changed_mcp_paths(
-                                        previous.and_then(|config| config.get("mcp_servers")),
-                                        desired.get("mcp_servers"),
-                                    )
-                                    .join(","),
-                                ),
-                                (
-                                    "runtime_shell_identity_changed",
-                                    changed("runtimeShellIdentity.sha256").to_string(),
-                                ),
-                                (
-                                    "developer_instructions_changed",
-                                    changed("developerInstructions.sha256").to_string(),
-                                ),
-                                (
-                                    "inference_profile_changed",
-                                    changed("inferenceProfile.sha256").to_string(),
-                                ),
-                            ],
-                        );
+                        drop(guard);
+                        notified.await;
+                        continue;
                     }
-                    if let Err(error) = self
-                        .release_thread_subscription_under_admission(thread_id, true)
+                    let loaded = self
+                        .state
+                        .lock()
                         .await
-                    {
-                        if !super::is_codex_cloud_config_error(&error) {
-                            return Err(error);
+                        .thread_context_configurations
+                        .get(thread_id)
+                        .cloned();
+                    if config_reload_resume_thread_id(plan, request, loaded.as_ref()).is_some() {
+                        let diagnostics = std::env::var_os("VITE_WEWORK_E2E").is_some()
+                            || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some();
+                        if let (true, CodexThreadStart::Request { params, .. }) =
+                            (diagnostics, &plan.start)
+                        {
+                            let desired = thread_context_configuration(params);
+                            let previous = loaded.as_ref();
+                            let changed = |key: &str| {
+                                previous.and_then(|config| config.get(key)) != desired.get(key)
+                            };
+                            log_executor_event(
+                                "codex thread admission requires unloading",
+                                &[
+                                    ("thread_id", thread_id.to_owned()),
+                                    (
+                                        "previous_configuration_known",
+                                        previous.is_some().to_string(),
+                                    ),
+                                    ("mcp_servers_changed", changed("mcp_servers").to_string()),
+                                    (
+                                        "mcp_changed_paths",
+                                        changed_mcp_paths(
+                                            previous.and_then(|config| config.get("mcp_servers")),
+                                            desired.get("mcp_servers"),
+                                        )
+                                        .join(","),
+                                    ),
+                                    (
+                                        "runtime_shell_identity_changed",
+                                        changed("runtimeShellIdentity.sha256").to_string(),
+                                    ),
+                                    (
+                                        "developer_instructions_changed",
+                                        changed("developerInstructions.sha256").to_string(),
+                                    ),
+                                    (
+                                        "inference_profile_changed",
+                                        changed("inferenceProfile.sha256").to_string(),
+                                    ),
+                                ],
+                            );
                         }
-                        // Resume owns recovery when cloud configuration prevented unloading.
-                        log_executor_event(
-                            "codex thread unsubscribe skipped after cloud config failure",
-                            &[("thread_id", thread_id.to_owned()), ("error", error)],
-                        );
+                        if let Err(error) = self
+                            .release_thread_subscription_under_admission(thread_id, true)
+                            .await
+                        {
+                            if !super::is_codex_cloud_config_error(&error) {
+                                return Err(error);
+                            }
+                            // Resume owns recovery when cloud configuration prevented unloading.
+                            log_executor_event(
+                                "codex thread unsubscribe skipped after cloud config failure",
+                                &[("thread_id", thread_id.to_owned()), ("error", error)],
+                            );
+                        }
                     }
+                    self.mark_thread_active_under_admission(thread_id).await;
+                    return Ok(Some(guard));
                 }
-                self.mark_thread_active_under_admission(thread_id).await;
-                return Ok(Some(guard));
-            }
-        })
+            },
+        )
         .await
     }
 }

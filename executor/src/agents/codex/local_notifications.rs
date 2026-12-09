@@ -109,9 +109,11 @@ mod tests {
         client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let runtime = Arc::clone(&client.state.lock().await.runtime_notifications);
         let thread_activity_changed = Arc::new(tokio::sync::Notify::new());
+        let shutdown = client.state.shutdown_flag();
         let first = CodexNotificationHub::for_runtime(
             Arc::clone(&runtime),
             Arc::clone(&thread_activity_changed),
+            Arc::clone(&shutdown),
         );
         let mut receiver = first.subscribe_runtime();
         let mut child = super::super::tests::spawn_idle_app_server_child();
@@ -126,7 +128,7 @@ mod tests {
         let source = LocalNotificationSource::for_shared_client(client.clone(), None);
         for hub in [
             first,
-            CodexNotificationHub::for_runtime(runtime, thread_activity_changed),
+            CodexNotificationHub::for_runtime(runtime, thread_activity_changed, shutdown),
         ] {
             client
                 .state

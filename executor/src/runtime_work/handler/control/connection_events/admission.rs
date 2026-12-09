@@ -333,6 +333,8 @@ impl RuntimeWorkRpcHandler {
                         record["task_id"] == task
                             && record["operation_id"] == operation
                             && record["status"] == "resuming_goal"
+                            && record["native_guidance"] != "accepted"
+                            && !record["reused_operation_id"].is_string()
                     })
                     .map(|(id, record)| (id.clone(), record.clone()))
                     .collect::<Vec<_>>())
