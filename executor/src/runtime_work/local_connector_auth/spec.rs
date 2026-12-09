@@ -1,8 +1,24 @@
 //! Parse connector authorization declarations and validate relative commands.
 
 use super::{parse_tool_spec, AppIpcError, LocalAuthSpec};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Component, Path};
+
+pub(super) fn is_local_auth(payload: &Value) -> bool {
+    payload["purpose"] == "local" || payload["actionScope"] == "local"
+}
+
+pub(super) fn is_managed_auth(payload: &Value) -> bool {
+    !is_local_auth(payload)
+        && (payload["purpose"] == "managed_recovery" || payload["actionScope"] == "managed")
+}
+
+pub(super) fn browser_auth_target(payload: &Value) -> Value {
+    let managed = is_managed_auth(payload);
+    let purpose = if managed { "managed_recovery" } else { "local" };
+    let scope = if managed { "managed" } else { "local" };
+    json!({"purpose":purpose,"actionScope":scope,"accountId":payload["accountId"].as_str(),"connectionId":payload["connectionId"].as_str()})
+}
 
 pub(super) fn parse_local_auth_spec(
     manifest: &Value,

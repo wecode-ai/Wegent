@@ -8,8 +8,8 @@ mod spec;
 pub use health::health;
 use health::{normalize_status_response, read_qr_image};
 use spec::{
-    ensure_wait_seconds_zero, parse_local_auth_connector, parse_local_auth_spec,
-    validate_relative_arg,
+    browser_auth_target, ensure_wait_seconds_zero, is_local_auth, is_managed_auth,
+    parse_local_auth_connector, parse_local_auth_spec, validate_relative_arg,
 };
 
 use std::{
@@ -545,22 +545,6 @@ fn active_browser_auth_state(
     }
 }
 
-fn is_local_auth(payload: &Value) -> bool {
-    payload["purpose"] == "local" || payload["actionScope"] == "local"
-}
-
-fn browser_auth_target(payload: &Value) -> Value {
-    let purpose = payload["purpose"].as_str().unwrap_or("local");
-    let scope = payload["actionScope"]
-        .as_str()
-        .unwrap_or(if purpose == "managed_recovery" {
-            "managed"
-        } else {
-            "local"
-        });
-    json!({"purpose":purpose,"actionScope":scope,"accountId":payload["accountId"].as_str(),"connectionId":payload["connectionId"].as_str()})
-}
-
 async fn start_browser_auth(
     payload: Value,
     plugin_root: PathBuf,
@@ -593,10 +577,7 @@ async fn start_browser_auth(
         drop(sessions);
         return Ok(state.lock().await.clone());
     }
-    let authorization_context = if spec.account_auth
-        && !is_local_auth(&payload)
-        && payload["purpose"] == "managed_recovery"
-    {
+    let authorization_context = if spec.account_auth && is_managed_auth(&payload) {
         spec.managed_recovery_environment
             .as_deref()
             .map(|name| {

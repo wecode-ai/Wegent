@@ -93,7 +93,8 @@ async function verifyScopedQrLogin({ control, slug, homePath }) {
         value: JSON.stringify({
           ...target,
           action,
-          purpose: scope === 'local' ? 'local' : 'managed_recovery',
+          // Explicit managed scope also works without the optional purpose hint.
+          ...(scope === 'local' ? { purpose: 'local' } : {}),
           actionScope: scope,
         }),
       })

@@ -759,10 +759,21 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
         json!({"purpose":"managed_recovery","actionScope":"local"}),
     ] {
         assert!(is_local_auth(&target));
+        assert!(!is_managed_auth(&target));
+        assert_eq!(browser_auth_target(&target)["purpose"], "local");
     }
-    assert!(!is_local_auth(
-        &json!({"purpose":"managed_recovery","actionScope":"managed"})
-    ));
+    for target in [
+        json!({"purpose":"managed_recovery"}),
+        json!({"actionScope":"managed"}),
+        json!({"purpose":"managed_recovery","actionScope":"managed"}),
+    ] {
+        assert!(!is_local_auth(&target));
+        assert!(is_managed_auth(&target));
+        assert_eq!(browser_auth_target(&target)["purpose"], "managed_recovery");
+    }
+    assert!(!is_local_auth(&json!({})));
+    assert!(!is_managed_auth(&json!({})));
+    assert_eq!(browser_auth_target(&json!({}))["purpose"], "local");
     for status in [
         "need_login",
         "recovering",
