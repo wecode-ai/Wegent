@@ -3,7 +3,7 @@ use super::*;
 
 const GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 
-/// Restored stand-in gateway credentials connect directly to the verified
+/// Restored Codex stand-in gateway credentials connect directly to the verified
 /// backend; clear saved transport proxy settings before installing a bearer.
 fn clear_cloud_gateway_proxy(model_config: &mut Value) {
     let Some(object) = model_config.as_object_mut() else {
@@ -25,6 +25,30 @@ fn clear_cloud_gateway_proxy(model_config: &mut Value) {
             }
         }
     }
+}
+
+fn has_saved_proxy(model_config: &Value) -> bool {
+    ["proxy", "proxy_url", "proxyUrl"]
+        .iter()
+        .any(|key| !model_config[*key].is_null())
+}
+
+fn is_claude_cloud_request(request: &ExecutionRequest) -> bool {
+    match request.resolved_agent_kind() {
+        crate::protocol::AgentKind::ClaudeCode => return true,
+        crate::protocol::AgentKind::CodeX => return false,
+        _ => {}
+    }
+    let config = &request.model_config;
+    config
+        .pointer("/runtime_config/codex/configured")
+        .and_then(Value::as_bool)
+        != Some(true)
+        && config
+            .pointer("/runtime_config/codex/use_user_config")
+            .is_none()
+        && config.get("codex_responses_compat_proxy").is_none()
+        && config.get("codex_catalog_model_id").is_none()
 }
 
 pub(super) fn restore_stand_in_gateway_credential(
@@ -109,7 +133,12 @@ pub(super) fn restore_stand_in_gateway_credential(
     if selection["modelName"] != config["model_id"] {
         return;
     }
-    let claude = config.pointer("/runtime_config/codex").is_none();
+    let claude = is_claude_cloud_request(request);
+    if claude && has_saved_proxy(config) {
+        // Claude cloud turns restore gateway credentials in prepare_claude_cloud_model_route
+        // and forward through the local harness proxy using the saved transport proxy.
+        return;
+    }
     let headers = cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
     if rebind_gateway {
         // A saved result profile can carry the backend compiler's gateway address.
@@ -119,7 +148,9 @@ pub(super) fn restore_stand_in_gateway_credential(
             return;
         }
     }
-    clear_cloud_gateway_proxy(&mut request.model_config);
+    if !claude {
+        clear_cloud_gateway_proxy(&mut request.model_config);
+    }
     request.model_config["default_headers"] = headers;
     request.model_config["api_key"] = json!(connection.auth_token);
 }
@@ -548,14 +579,73 @@ mod tests {
             true
         );
 
-        let claude_cloud = ExecutionRequest {
-            model_config: json!({
+        // Valid Claude stand-in cloud profiles (both with desktop proxy flags under
+        // runtime_config.codex and without runtime_config.codex) preserve their saved
+        // proxy across persistence and restore_stand_in_gateway_credential so
+        // prepare_claude_cloud_model_route + local harness proxy continue using it.
+        for (bot, runtime_config) in [
+            (
+                json!([{"id": 1, "shell_type": "ClaudeCode"}]),
+                Some(json!({"codex": {"use_proxy": true, "proxy_configured": true}})),
+            ),
+            (Value::Null, None),
+        ] {
+            let mut claude_model_config = json!({
                 "wework_model_kind":"cloud", "model_id":"claude-cloud-model",
                 "base_url":format!("https://connected.example{GATEWAY_PATH}"),
                 "api_key":"previous-session", "default_headers":{"Authorization":"private"},
                 "proxy":{"url":"http://127.0.0.1:7890"}
+            });
+            if let Some(runtime_config) = runtime_config {
+                claude_model_config["runtime_config"] = runtime_config;
+            }
+            let claude_cloud = ExecutionRequest {
+                bot,
+                model_config: claude_model_config,
+                extra: Map::from_iter([
+                    (
+                        "origin".into(),
+                        json!({"type":"stand_in_identity","userId":7}),
+                    ),
+                    ("user_id".into(), json!(7)),
+                    (
+                        "modelSelection".into(),
+                        json!({
+                            "modelType":"group", "modelName":"claude-cloud-model",
+                            "options":{"weworkCloudModelNamespace":"team","weworkCloudModelResourceUserId":"23"}
+                        }),
+                    ),
+                ]),
+                ..Default::default()
+            };
+            let mut claude_profile = json!({});
+            store_runtime_execution_request(&mut claude_profile, &claude_cloud);
+            let mut claude_cloud = execution_request(&claude_profile).unwrap();
+            assert!(claude_cloud.model_config["api_key"].is_null());
+            assert_eq!(
+                claude_cloud.model_config["proxy"]["url"],
+                "http://127.0.0.1:7890"
+            );
+            restore_stand_in_gateway_credential(&mut claude_cloud, &connection);
+            assert!(claude_cloud.model_config["api_key"].is_null());
+            assert_eq!(
+                claude_cloud.model_config["proxy"]["url"],
+                "http://127.0.0.1:7890"
+            );
+        }
+
+        // Valid Claude stand-in cloud profile without proxy still restores directly.
+        let mut claude_direct = ExecutionRequest {
+            bot: json!([{"id": 1, "shell_type": "ClaudeCode"}]),
+            model_config: json!({
+                "wework_model_kind":"cloud", "model_id":"claude-cloud-model",
+                "base_url":format!("https://connected.example{GATEWAY_PATH}")
             }),
             extra: Map::from_iter([
+                (
+                    "origin".into(),
+                    json!({"type":"stand_in_identity","userId":7}),
+                ),
                 ("user_id".into(), json!(7)),
                 (
                     "modelSelection".into(),
@@ -567,19 +657,12 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let mut claude_profile = json!({});
-        store_runtime_execution_request(&mut claude_profile, &claude_cloud);
-        let mut claude_cloud = execution_request(&claude_profile).unwrap();
-        assert!(claude_cloud.model_config["api_key"].is_null());
+        restore_stand_in_gateway_credential(&mut claude_direct, &connection);
+        assert_eq!(claude_direct.model_config["api_key"], "active-session");
         assert_eq!(
-            claude_cloud.model_config["proxy"]["url"],
-            "http://127.0.0.1:7890"
-        );
-        restore_stand_in_gateway_credential(&mut claude_cloud, &connection);
-        assert!(claude_cloud.model_config["api_key"].is_null());
-        assert_eq!(
-            claude_cloud.model_config["proxy"]["url"],
-            "http://127.0.0.1:7890"
+            claude_direct.model_config["default_headers"]
+                ["X-Wegent-Upstream-Header-wecode-executor"],
+            "claude"
         );
 
         let mut wrong_owner = request.clone();
