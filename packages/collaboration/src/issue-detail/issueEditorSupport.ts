@@ -247,6 +247,15 @@ export const avatarPalette = [
   'bg-zinc-600',
   'bg-rose-500',
 ]
+export function avatarColorIndex(name: string, fallbackIndex = 0): number {
+  const normalized = name.trim().toLowerCase()
+  if (!normalized) return Math.abs(fallbackIndex)
+  let hash = 0
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) | 0
+  }
+  return Math.abs(hash)
+}
 export function scheduleRangeLabel(
   startDate: string,
   dueDate: string,

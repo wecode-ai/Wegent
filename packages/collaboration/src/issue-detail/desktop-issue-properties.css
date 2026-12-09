@@ -104,6 +104,7 @@
 }
 
 .desktop-issue-property-chip .desktop-issue-property-label {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   color: inherit;
@@ -127,13 +128,15 @@
 }
 
 .issue-assignment-receipt-badge,
-.desktop-issue-property-chip .issue-assignment-receipt-icon {
+.desktop-issue-property-chip .issue-assignment-receipt-icon,
+.desktop-issue-property-chip .issue-assignment-receipt-secondary {
   display: none;
 }
 
 .desktop-issue-property-chip .issue-assignment-receipt-badge,
 .desktop-issue-property-chip .desktop-issue-status-duration {
   display: inline-block;
+  flex: none;
   white-space: nowrap;
 }
 

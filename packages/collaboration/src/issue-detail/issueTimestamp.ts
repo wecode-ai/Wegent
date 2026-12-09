@@ -60,6 +60,34 @@ export function formatIssueTimestamp(value: string, timeZone?: string): string {
   return `${values.month}-${values.day} ${values.hour}:${values.minute}`;
 }
 
+export function formatIssueFullTimestamp(
+  value: string,
+  timeZone?: string,
+): string {
+  const date = parseBackendTimestamp(value);
+  if (!date) return "--";
+
+  if (timeZone === undefined) {
+    const twoDigits = (part: number) => String(part).padStart(2, "0");
+    return `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())} ${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}`;
+  }
+
+  const parts = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone,
+  }).formatToParts(date);
+  const values = Object.fromEntries(
+    parts.map((part) => [part.type, part.value]),
+  );
+
+  return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}`;
+}
+
 export function compareIssueTimestamps(left: string, right: string): number {
   const leftTime = parseBackendTimestamp(left)?.getTime();
   const rightTime = parseBackendTimestamp(right)?.getTime();

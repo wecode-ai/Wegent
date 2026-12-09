@@ -6,7 +6,13 @@ import { Popover, PopoverTrigger, PopoverContent } from '../controls/Popover'
 import { Calendar, ChevronDown, File, Trash2 } from 'lucide-react'
 import { IssueDetailAttachments, type IssueDetailAttachment } from './index'
 import { useCollaborationPortalTheme } from '../theme'
-import { cn, scheduleRangeLabel, avatarPalette, type AttachmentRow } from './issueEditorSupport'
+import {
+  cn,
+  scheduleRangeLabel,
+  avatarPalette,
+  avatarColorIndex,
+  type AttachmentRow,
+} from './issueEditorSupport'
 export function IssueTitleField({ className, ...props }: ComponentProps<typeof ControlTextarea>) {
   return (
     <ControlTextarea
@@ -143,14 +149,15 @@ export function AvatarMark({
 }) {
   return (
     <span
+      aria-hidden="true"
       className={cn(
-        'flex shrink-0 items-center justify-center rounded-full font-semibold text-background',
+        'flex shrink-0 items-center justify-center rounded-full font-semibold text-white',
         {
           xs: 'h-[18px] w-[18px] text-[10px] leading-none',
           sm: 'h-5 w-5 text-xs',
           md: 'h-6 w-6 text-xs',
         }[size],
-        avatarPalette[index % avatarPalette.length]
+        avatarPalette[avatarColorIndex(name, index) % avatarPalette.length]
       )}
     >
       {name.slice(0, 1).toUpperCase()}

@@ -11,10 +11,11 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { useFocusRequest } from '../dom-events'
-import { X } from 'lucide-react'
+import { Minus, Signal, SignalHigh, SignalLow, SignalMedium, X } from 'lucide-react'
 
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
+import { AvatarMark } from './IssueEditorControls'
 import type { CollaborationPriority, CollaborationStatus } from '../types'
 
 export function IssueDetailCollaboratorPicker({
@@ -23,6 +24,7 @@ export function IssueDetailCollaboratorPicker({
   busy,
   label,
   addLabel,
+  compact = false,
   className,
   searchUsers,
   outsideLabel,
@@ -67,12 +69,14 @@ export function IssueDetailCollaboratorPicker({
     ...search.users.filter(user => !matchingMembers.some(member => member.user_id === user.id)),
   ].filter(user => !excludedUserIds?.has(user.id))
   return (
-    <div className={`min-w-0 ${className ?? ''}`}>
+    <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${className ?? ''}`}>
       <MemberSearchPicker
         inputRef={inputRef}
         query={query}
         onQueryChange={setQuery}
         users={users}
+        compact={compact}
+        renderLeading={user => <AvatarMark name={user.user_name} size="xs" />}
         onSelect={user =>
           setSelected(current =>
             current.some(entry => entry.id === user.id)
@@ -98,43 +102,51 @@ export function IssueDetailCollaboratorPicker({
             type="button"
             data-testid="cloud-todo-collaborator-retry"
             onClick={search.retry}
-            className="min-h-11 px-2 text-sm underline md:min-h-9"
+            className="min-h-11 self-start px-2 text-xs underline md:min-h-8"
           >
             {retryLabel}
           </ControlButton>
         )}
-        <div className="mt-2 flex flex-wrap gap-1">
-          {selected.map(user => (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              key={user.id}
-              data-testid={`cloud-todo-selected-collaborator-${user.id}`}
-              disabled={busy}
-              aria-label={`${cancelLabel} ${user.user_name}`}
-              className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-muted px-2 text-sm md:min-h-8"
-              onClick={() => setSelected(current => current.filter(entry => entry.id !== user.id))}
-            >
-              {user.user_name}
-              <X className="h-3 w-3" aria-hidden="true" />
-            </ControlButton>
-          ))}
-        </div>
+        {selected.length > 0 && (
+          <div className="mt-1.5 flex shrink-0 flex-wrap gap-1">
+            {selected.map(user => (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                key={user.id}
+                data-testid={`cloud-todo-selected-collaborator-${user.id}`}
+                disabled={busy}
+                aria-label={`${cancelLabel} ${user.user_name}`}
+                className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border/70 bg-muted/70 px-2 text-xs text-text-primary transition-colors hover:bg-muted md:min-h-6"
+                onClick={() => setSelected(current => current.filter(entry => entry.id !== user.id))}
+              >
+                {user.user_name}
+                <X className="h-3 w-3 text-text-muted" aria-hidden="true" />
+              </ControlButton>
+            ))}
+          </div>
+        )}
       </MemberSearchPicker>
-      <ControlButton
-        variant="primary"
-        size="sm"
-        type="button"
-        data-testid="cloud-todo-confirm-collaborator"
-        disabled={!selected.length || busy}
-        className="mt-2 min-h-11 rounded-lg bg-text-primary px-3 text-sm text-background disabled:opacity-40 md:min-h-9"
-        onClick={() => {
-          if (selected.some(user => !memberIds.has(user.id))) setConfirming(true)
-          else void onAdd(selected.map(user => user.id)).catch(() => undefined)
-        }}
-      >
-        {addLabel} {selected.length || ''}
-      </ControlButton>
+      <div className={compact ? 'mt-2 shrink-0 border-t border-border/60 pt-2' : 'mt-2 shrink-0'}>
+        <ControlButton
+          variant="primary"
+          size="sm"
+          type="button"
+          data-testid="cloud-todo-confirm-collaborator"
+          disabled={!selected.length || busy}
+          className={
+            compact
+              ? 'flex min-h-11 w-full items-center justify-center rounded-lg bg-text-primary px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-35 md:min-h-8'
+              : 'min-h-11 rounded-lg bg-text-primary px-3 text-sm text-background disabled:opacity-40 md:min-h-9'
+          }
+          onClick={() => {
+            if (selected.some(user => !memberIds.has(user.id))) setConfirming(true)
+            else void onAdd(selected.map(user => user.id)).catch(() => undefined)
+          }}
+        >
+          {selected.length ? `${addLabel} (${selected.length})` : addLabel}
+        </ControlButton>
+      </div>
       {confirming && (
         <ConfirmationDialog
           title={confirmLabel}
@@ -243,6 +255,37 @@ export function IssueDetailStatusSelect({
   )
 }
 
+export function IssuePriorityIcon({
+  priority,
+  size = 16,
+  menu = false,
+}: {
+  priority: CollaborationPriority
+  size?: number
+  menu?: boolean
+}) {
+  const Icon =
+    priority === 'none'
+      ? menu
+        ? Minus
+        : Signal
+      : priority === 'low'
+        ? SignalLow
+        : priority === 'medium'
+          ? SignalMedium
+          : priority === 'high'
+            ? SignalHigh
+            : Signal
+  return (
+    <Icon
+      size={size}
+      aria-hidden="true"
+      className="issue-priority-icon"
+      data-priority={priority}
+    />
+  )
+}
+
 export function IssueDetailPrioritySelect({
   labels,
   includeNone = true,
@@ -259,6 +302,7 @@ export function IssueDetailPrioritySelect({
         .map(value => ({
           value,
           label: labels[value],
+          icon: <IssuePriorityIcon priority={value} size={15} menu />,
         }))}
     />
   )

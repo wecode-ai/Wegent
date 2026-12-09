@@ -24,16 +24,29 @@ function discussionGroups(): Record<DiscussionMode, Discussion[]> {
   return { all: [], mentions: [], unread: [] }
 }
 
+function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<number, string>) {
+  const ownerId =
+    message.sender.type === 'agent' && message.sender.id.startsWith('stand-in:')
+      ? message.actorUserId
+      : undefined
+  const ownerName = ownerId
+    ? message.actorDisplayName?.trim() || memberNames?.get(ownerId)?.trim() || `#${ownerId}`
+    : undefined
+  return ownerName ? `${ownerName} (${message.sender.name})` : message.sender.name
+}
+
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
-  readSequence: number
+  readSequence: number,
+  memberNames?: ReadonlyMap<number, string>
 ) {
   const groups = discussionGroups()
   const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
   const history: IssueActivity[] = []
   const authors = new Map<string, string>()
   let unreadMessageCount = 0
+  let latestSequence = 0
 
   for (const activity of activities) {
     if (activity.kind !== 'comment') {
@@ -46,9 +59,12 @@ export function indexIssueDiscussion(
     let hasUnread = false
     const inspect = (message: Message) => {
       const metadata = discussionMetadata(message)
-      authors.set(metadata.sender, message.sender.name)
+      authors.set(metadata.sender, discussionAuthorLabel(message, memberNames))
       participants.add(metadata.sender)
       mentionsMe ||= metadata.mentionedUsers.some(id => ownIds.has(id))
+      if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latestSequence) {
+        latestSequence = message.sequenceNumber
+      }
       if (
         message.sequenceNumber > readSequence &&
         !(message.sender.type === 'user' && ownIds.has(String(message.sender.id)))
@@ -77,6 +93,7 @@ export function indexIssueDiscussion(
     authors,
     byAuthor,
     unreadMessageCount,
+    latestSequence,
     history: history.reverse(),
   }
 }

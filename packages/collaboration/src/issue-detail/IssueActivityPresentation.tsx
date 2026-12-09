@@ -3,6 +3,7 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { ComposerSendButton, ComposerSendGroup } from '../composer/ComposerSendButton'
 import { activityClassNames as cn } from './activityClassNames'
+import { avatarColorIndex, avatarPalette } from './issueEditorSupport'
 import { formatIssueTimestamp } from './issueTimestamp'
 
 export function IssueActivityAvatar({
@@ -20,12 +21,12 @@ export function IssueActivityAvatar({
       role={agent ? 'img' : undefined}
       aria-label={agent ? author : undefined}
       className={cn(
-        'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold',
+        'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
         agent
           ? compact
             ? 'bg-text-primary text-background'
             : 'bg-violet-500/10 text-violet-600'
-          : 'bg-muted text-text-secondary'
+          : `${avatarPalette[avatarColorIndex(author) % avatarPalette.length]} text-white`
       )}
     >
       {agent ? <Bot className="h-4 w-4" /> : author.slice(0, 1).toUpperCase()}

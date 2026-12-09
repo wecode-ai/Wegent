@@ -260,54 +260,79 @@ export function IssueDetailMetadata({ model }: { model: IssueDetailViewModel }) 
         >
           {!desktopIssueLayout && tagsProperty}
           {railProps}
-          {desktopIssueLayout && commentActions?.boardName ? (
-            <span
-              className="desktop-issue-board-position desktop-issue-inline-action"
-              data-testid="issue-board-summary"
-            >
-              <Columns2 size={14} aria-hidden="true" />
-              {commentActions.boardName}
-              {' · '}
-              {commentActions.currentColumns.join(' · ') || t('todo.comment_board_unmatched')}
-            </span>
-          ) : null}
+          {desktopIssueLayout && commentActions?.boardName
+            ? (() => {
+                const boardSuffix =
+                  commentActions.currentColumns.length === 0
+                    ? t('todo.comment_board_unmatched')
+                    : commentActions.currentColumns
+                        .filter(column => column !== statusLabel)
+                        .join(' · ')
+                return (
+                  <span
+                    className="desktop-issue-board-position desktop-issue-inline-action"
+                    data-testid="issue-board-summary"
+                  >
+                    <Columns2 size={14} aria-hidden="true" />
+                    {commentActions.boardName}
+                    {boardSuffix ? ` · ${boardSuffix}` : null}
+                  </span>
+                )
+              })()
+            : null}
         </div>
         {workspaceProperties ? (
-          <div className="task-detail-expanded-properties">
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              className={cn(
-                'task-detail-workspace-properties-toggle',
-                desktopIssueLayout && 'desktop-issue-inline-action'
-              )}
-              data-testid="cloud-todo-more-properties"
-              aria-expanded={propertiesExpanded}
-              aria-controls={propertiesId}
-              onClick={() => setPropertiesExpanded(current => !current)}
-            >
-              {t(
-                propertiesExpanded
-                  ? 'todo.collapse_properties'
-                  : desktopIssueLayout
-                    ? 'todo.issue_all_properties'
-                    : 'todo.expand_properties'
-              )}
-              <ChevronDown
-                className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
-                aria-hidden="true"
-              />
-            </ControlButton>
-            <div
-              id={propertiesId}
-              role="region"
-              aria-label={t('todo.more_properties', '更多信息')}
-              data-testid="cloud-todo-more-properties-popover"
-              hidden={!propertiesExpanded}
-            >
-              {workspaceProperties}
+          <>
+            <div className="task-detail-expanded-properties">
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                className={cn(
+                  'task-detail-workspace-properties-toggle',
+                  desktopIssueLayout && 'desktop-issue-inline-action'
+                )}
+                data-testid="cloud-todo-more-properties"
+                aria-expanded={propertiesExpanded}
+                aria-controls={propertiesId}
+                onClick={() => setPropertiesExpanded(current => !current)}
+              >
+                {t(
+                  propertiesExpanded
+                    ? 'todo.collapse_properties'
+                    : desktopIssueLayout
+                      ? 'todo.issue_all_properties'
+                      : 'todo.expand_properties'
+                )}
+                <ChevronDown
+                  className={cn('h-3.5 w-3.5', propertiesExpanded && 'rotate-180')}
+                  aria-hidden="true"
+                />
+              </ControlButton>
+              {!desktopIssueLayout ? (
+                <div
+                  id={propertiesId}
+                  role="region"
+                  aria-label={t('todo.more_properties', '更多信息')}
+                  data-testid="cloud-todo-more-properties-popover"
+                  hidden={!propertiesExpanded}
+                >
+                  {workspaceProperties}
+                </div>
+              ) : null}
             </div>
-          </div>
+            {desktopIssueLayout ? (
+              <div
+                id={propertiesId}
+                role="region"
+                aria-label={t('todo.more_properties', '更多信息')}
+                data-testid="cloud-todo-more-properties-popover"
+                className="desktop-issue-more-properties-panel"
+                hidden={!propertiesExpanded}
+              >
+                {workspaceProperties}
+              </div>
+            ) : null}
+          </>
         ) : null}
         <div className="task-detail-property-secondary">
           {item && project?.project_store === 'backend' && canManageIssueSecurity ? (

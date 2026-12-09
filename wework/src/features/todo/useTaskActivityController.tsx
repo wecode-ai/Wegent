@@ -431,9 +431,28 @@ export function useTaskActivityController({
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
   const visibleContentRevision = task.content_revision ?? task.version
+  const [ackedReadByScope, setAckedReadByScope] = useState<
+    Record<string, { sequence: number; revision: number }>
+  >({})
+  const [explicitReadByScope, setExplicitReadByScope] = useState<Record<string, number>>({})
+  const [markingDiscussionReadScope, setMarkingDiscussionReadScope] = useState<string | null>(null)
+  const markingDiscussionRead = markingDiscussionReadScope === activityScope
   const markActivityRead = useCallback(
-    (sequence: number) => activity.markRead(sequence, visibleContentRevision),
-    [activity, visibleContentRevision]
+    async (sequence: number) => {
+      const scope = activityScope
+      const revision = visibleContentRevision
+      await activity.markRead(sequence, revision)
+      setAckedReadByScope(current => {
+        const existing = current[scope]
+        const nextSeq = Math.max(existing?.sequence ?? 0, sequence)
+        const nextRev = Math.max(existing?.revision ?? -1, revision)
+        if (existing && existing.sequence === nextSeq && existing.revision === nextRev) {
+          return current
+        }
+        return { ...current, [scope]: { sequence: nextSeq, revision: nextRev } }
+      })
+    },
+    [activity, activityScope, visibleContentRevision]
   )
   const ownsNotification =
     notificationEntity?.projectId === project.id &&
@@ -451,25 +470,78 @@ export function useTaskActivityController({
     setFilters({ scope: filterScope, mode, author: discussionAuthor })
   const setDiscussionAuthor = (author: string) =>
     setFilters({ scope: filterScope, mode: discussionFilter, author })
-  const [openedReadSequence] = useState(
-    () => task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity)
+  const [openedReadState, setOpenedReadState] = useState(() => ({
+    scope: activityScope,
+    sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
+  }))
+  if (openedReadState.scope !== activityScope) {
+    setOpenedReadState({
+      scope: activityScope,
+      sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
+    })
+  }
+  const latestThreadSequence = useMemo(() => {
+    let latest = 0
+    for (const message of threadMessages) {
+      if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
+        latest = message.sequenceNumber
+      }
+    }
+    return latest
+  }, [threadMessages])
+  const localAckedReadSequence = ackedReadByScope[activityScope]?.sequence ?? 0
+  const localAckedRevision = ackedReadByScope[activityScope]?.revision ?? -1
+  const explicitReadSequence = explicitReadByScope[activityScope] ?? 0
+  const currentServerReadSequence = Math.max(
+    task.activity_read_sequence ?? 0,
+    localAckedReadSequence
+  )
+  const fullyConsumedByScroll =
+    latestThreadSequence > 0 &&
+    localAckedReadSequence >= latestThreadSequence &&
+    localAckedRevision >= visibleContentRevision
+  // Latch scroll-consumed progress into the session baseline so a newly arriving
+  // comment only marks itself unread instead of reverting already-read comments.
+  if (
+    fullyConsumedByScroll &&
+    openedReadState.scope === activityScope &&
+    localAckedReadSequence > openedReadState.sequence
+  ) {
+    setOpenedReadState({
+      scope: activityScope,
+      sequence: localAckedReadSequence,
+    })
+  }
+  const effectiveReadSequence = Math.max(
+    openedReadState.sequence,
+    explicitReadSequence,
+    fullyConsumedByScroll ? localAckedReadSequence : 0
   )
   const [unreadReveal, setUnreadReveal] = useState<{ id: string; revision: number } | null>(null)
-  const revealedUnreadId = unreadReveal?.id
+  const [unreadJumpPendingScope, setUnreadJumpPendingScope] = useState<string | null>(null)
+  const unreadJumpPending = unreadJumpPendingScope === activityScope
+  const completeUnreadJump = useCallback(() => {
+    setUnreadJumpPendingScope(current => (current === activityScope ? null : current))
+  }, [activityScope])
   const { listRef, followCard, scrollTaskCommentsToBottom, revealCardBottom, checkVisibleRead } =
     useIssueActivityScroll({
       messages: threadMessages,
       loading: loading || !activityLoaded,
       issueId: issueTimeline ? task.id : undefined,
-      readSequence: task.activity_read_sequence ?? 0,
-      unread: Boolean(task.is_unread),
+      readSequence: currentServerReadSequence,
+      unread: localAckedRevision >= visibleContentRevision ? false : Boolean(task.is_unread),
       // Inbox notifications can arrive after the Issue content was already read.
       // A visible visit must still acknowledge them through the shared read API.
-      unreadRevision: visibleContentRevision,
+      unreadRevision:
+        localAckedRevision >= visibleContentRevision ? undefined : visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}`,
+      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
-        issueTimeline && projectDeliveryApi && discussionFilter === 'all' && !discussionAuthor
+        issueTimeline &&
+        projectDeliveryApi &&
+        discussionFilter === 'all' &&
+        !discussionAuthor &&
+        !unreadJumpPending
           ? markActivityRead
           : undefined,
       linear,
@@ -552,16 +624,28 @@ export function useTaskActivityController({
     [activityHistory, commentCards, issueTimeline, task.created_at]
   )
   const separateHistory = linear && issueTimeline
+  const discussionMemberNames = useMemo(
+    () => new Map(projectMembers.map(member => [member.user_id, member.user_name])),
+    [projectMembers]
+  )
   const discussionIndex = useMemo(
     () =>
       separateHistory
         ? indexIssueDiscussion(
             activityEntries,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            openedReadSequence
+            effectiveReadSequence,
+            discussionMemberNames
           )
         : null,
-    [activityEntries, chatCurrentUserId, currentUserId, openedReadSequence, separateHistory]
+    [
+      activityEntries,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      effectiveReadSequence,
+      separateHistory,
+    ]
   )
   const discussionGroups = discussionIndex?.groups
   const selectedDiscussion = discussionAuthor
@@ -585,12 +669,14 @@ export function useTaskActivityController({
       collapsedIssueActivity(
         discussionEntries,
         expandedActivityScope === activityScope ||
+          discussionFilter === 'unread' ||
           Boolean(notificationCommentId ?? focusedCommentId) ||
           Boolean(replyTarget)
       ),
     [
       discussionEntries,
       activityScope,
+      discussionFilter,
       expandedActivityScope,
       notificationCommentId,
       focusedCommentId,
@@ -600,27 +686,45 @@ export function useTaskActivityController({
   const firstUnread = discussionGroups?.unread[0]
   const revealFirstUnread = () => {
     if (!firstUnread) return
+    setExpandedActivityScope(activityScope)
+    setUnreadJumpPendingScope(activityScope)
     const id = firstUnread.card.root.messageId
     setUnreadReveal(previous => ({ id, revision: (previous?.revision ?? 0) + 1 }))
   }
-  const visibleActivity = useMemo(() => {
-    if (
-      !firstUnread ||
-      firstUnread.card.root.messageId !== revealedUnreadId ||
-      discussionFilter !== 'all' ||
-      discussionAuthor ||
-      collapsedActivity.some(row => row.kind === 'activity' && row.activity === firstUnread)
-    )
-      return collapsedActivity
-    return collapsedActivity.flatMap<(typeof collapsedActivity)[number]>(row =>
-      row.kind === 'collapsed'
-        ? [
-            { ...row, count: row.count - 1 },
-            { kind: 'activity' as const, activity: firstUnread },
-          ]
-        : [row]
-    )
-  }, [collapsedActivity, discussionAuthor, discussionFilter, firstUnread, revealedUnreadId])
+  const latestDiscussionSequence = Math.max(
+    latestThreadSequence,
+    discussionIndex?.latestSequence ?? 0
+  )
+  const canMarkDiscussionRead =
+    Boolean(projectDeliveryApi) && !loading && Boolean(activityLoaded) && !markingDiscussionRead
+  const markAllDiscussionRead = useCallback(async () => {
+    if (!projectDeliveryApi || markingDiscussionRead || loading || !activityLoaded) return
+    const scope = activityScope
+    const targetSequence = Math.max(currentServerReadSequence, latestDiscussionSequence)
+    setMarkingDiscussionReadScope(scope)
+    try {
+      await markActivityRead(targetSequence)
+      setExplicitReadByScope(current => {
+        const previous = current[scope] ?? 0
+        const next = Math.max(previous, targetSequence)
+        return previous === next ? current : { ...current, [scope]: next }
+      })
+    } catch {
+      // activity.markRead already surfaces readError and preserves unread count.
+    } finally {
+      setMarkingDiscussionReadScope(current => (current === scope ? null : current))
+    }
+  }, [
+    activityLoaded,
+    activityScope,
+    currentServerReadSequence,
+    latestDiscussionSequence,
+    loading,
+    markActivityRead,
+    markingDiscussionRead,
+    projectDeliveryApi,
+  ])
+  const visibleActivity = collapsedActivity
   const currentReceipts = sameIssueAssignment(
     assignmentReceipts,
     task.id,
@@ -1016,6 +1120,11 @@ export function useTaskActivityController({
     activityEntries,
     discussion,
     revealFirstUnread,
+    unreadJumpPending,
+    completeUnreadJump,
+    canMarkDiscussionRead,
+    markAllDiscussionRead,
+    markingDiscussionRead,
     discussionAuthor,
     discussionFilter,
     setDiscussionAuthor,

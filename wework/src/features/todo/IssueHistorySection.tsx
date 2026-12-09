@@ -54,7 +54,7 @@ export function IssueHistorySection({
         <Button
           variant="unstyled"
           type="button"
-          className="min-h-8 rounded-md px-2 text-xs hover:bg-muted max-md:min-h-11"
+          className="-ml-2 min-h-8 rounded-md px-2 text-xs hover:bg-muted max-md:min-h-11"
           data-testid="issue-history-toggle"
           aria-controls={rowsId}
           aria-expanded={expanded}

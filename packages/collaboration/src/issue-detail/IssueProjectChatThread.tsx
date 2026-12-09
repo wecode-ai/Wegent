@@ -7,7 +7,7 @@ import {
   type RuntimeExecutionTarget,
 } from './runtimeExecutionTarget'
 import { IssueChatMessage } from './IssueChatMessage'
-import type { ComponentProps } from 'react'
+import { useMemo, type ComponentProps } from 'react'
 import { useIssueActivityExecutionStatus } from './useIssueActivityExecutionStatus'
 import { IssueThreadReplyComposer } from './IssueThreadReplyComposer'
 import { useIssueCommentAttachments, issueCommentBody } from './useIssueCommentAttachments'
@@ -87,6 +87,23 @@ export function IssueProjectChatThread({
   const runtimeReplies = useBrowserIssueReplies()
   const attachments = useIssueCommentAttachments(upload, remove, thread.root.messageId)
   const mentionCandidates = useIssueMentionCandidates(members ?? [], agents ?? [], translate)
+  const mentionTargets = useMemo(() => {
+    const seen = new Set<string>()
+    const targets: Array<{ type: 'user' | 'agent'; id: string; label: string }> = []
+    for (const member of members ?? []) {
+      const label = member.user_name?.trim()
+      if (!label || seen.has(label)) continue
+      seen.add(label)
+      targets.push({ type: 'user', id: String(member.user_id), label })
+    }
+    for (const agent of agents ?? []) {
+      const label = agent.name?.trim()
+      if (!label || seen.has(label)) continue
+      seen.add(label)
+      targets.push({ type: 'agent', id: String(agent.id), label })
+    }
+    return targets
+  }, [agents, members])
   const rootId = thread.root.messageId
   const displayReplies = thread.displayReplies ?? thread.replies
   const runs = [thread.root, ...displayReplies].filter(isExecutionMessage)
@@ -107,6 +124,7 @@ export function IssueProjectChatThread({
           key={message.messageId}
           message={target?.activityMessage ?? message}
           memberNames={memberNames}
+          mentionTargets={mentionTargets}
           singleExecution={singleExecution}
           platformTaskBindings={platformTaskBindings}
           persistedStatus={execution?.display_state}

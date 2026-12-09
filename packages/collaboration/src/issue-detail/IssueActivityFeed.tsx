@@ -55,6 +55,8 @@ export function IssueActivityFeed({
   discussion = false,
   discussionTotal = count,
   discussionUnread = 0,
+  onMarkDiscussionRead,
+  markingDiscussionRead = false,
   showWhenEmpty = false,
   beforeComposer,
   composer,
@@ -74,6 +76,8 @@ export function IssueActivityFeed({
   discussion?: boolean;
   discussionTotal?: number;
   discussionUnread?: number;
+  onMarkDiscussionRead?: () => void;
+  markingDiscussionRead?: boolean;
   showWhenEmpty?: boolean;
   beforeComposer?: ReactNode;
   composer: ReactNode;
@@ -143,6 +147,18 @@ export function IssueActivityFeed({
             <span className="shrink-0 text-xs text-focus">
               {t("activity.issue_discussion_unread_count", undefined, { count: discussionUnread })}
             </span>
+          ) : null}
+          {discussion && discussionUnread > 0 && onMarkDiscussionRead ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="issue-discussion-mark-read"
+              disabled={markingDiscussionRead}
+              onClick={onMarkDiscussionRead}
+              className="inline-flex min-h-7 shrink-0 items-center rounded-md px-1.5 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:opacity-50 max-md:min-h-11"
+            >
+              {t("activity.issue_discussion_mark_read")}
+            </ControlButton>
           ) : null}
           <span className="flex-1" />
           {compact && !discussion ? (

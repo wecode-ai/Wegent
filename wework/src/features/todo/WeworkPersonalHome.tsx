@@ -1,5 +1,11 @@
 import { IndependentIssueDialog } from './IndependentIssueDialog'
 import { revealWorkspaceTab } from '@/components/layout/workspace-panels/revealWorkspaceTab'
+import { RightPanelResizeHandle } from '@/components/layout/workspace-panels/RightPanelResizeHandle'
+import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
+  RIGHT_SPLIT_PANEL_MIN_WIDTH,
+  useResizableRightPanel,
+} from '@/components/layout/workspace-panels/useResizableWorkspacePanel'
 import { WorkspaceTitleTab } from '@/components/layout/workspace-panels/WorkspaceTitleTab'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -17,7 +23,7 @@ import {
   pendingIssueHumanRequests,
 } from '@wegent/collaboration'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
-import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, Circle, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
 import {
@@ -27,6 +33,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
@@ -62,6 +69,13 @@ export interface PersonalHomeCollaborationWork {
   pendingIssues: WorkspaceMyWorkItem[]
   onOpenIssue(issue: WorkspaceMyWorkItem): void
 }
+
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY =
+  'wework.desktop.personal-home.sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT = 'wework:personal-home-sidebar-width-ratio'
+const PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH = RIGHT_SPLIT_PANEL_MIN_WIDTH - 80
+const PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR = '--personal-home-sidebar-width'
+const PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR = '--personal-home-sidebar-drag-width'
 
 const issueTabId = (project: CollaborationProject, issue: WorkspaceMyWorkItem) =>
   `${project.project_store}:${project.id}:${issue.id}`
@@ -146,6 +160,18 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
+  const setViewportRef = useCallback(
+    (element: HTMLDivElement | null) => {
+      viewport.current = element
+      const stopMeasuring = measureViewportWidth(element)
+      return () => {
+        stopMeasuring?.()
+        viewport.current = null
+      }
+    },
+    [measureViewportWidth]
+  )
   const [workspaceFocus, setWorkspaceFocus] = useState<{
     target: 'detail' | 'list'
     captureList?: boolean
@@ -155,6 +181,49 @@ export function WeworkPersonalHome({
   const returnFocus = useRef<HTMLElement | null>(null)
   const [detailExpanded, setDetailExpanded] = useState(false)
   const [expandedTabs, setExpandedTabs] = useState<ReadonlySet<string>>(new Set())
+  const sidebarExpanded = detailExpanded || expandedTabs.has(activeTab)
+  const {
+    width: sidebarWidth,
+    resizing: sidebarResizing,
+    minWidth: sidebarMinWidth,
+    maxWidth: sidebarMaxWidth,
+    handleResizeStart: handleSidebarResizeStart,
+    handleKeyDown: handleSidebarResizeKeyDown,
+    handleReset: handleSidebarResizeReset,
+  } = useResizableRightPanel({
+    containerRef: viewport,
+    panelRef: sidebar,
+    containerWidth: viewportWidth,
+    dragCssVarName: PERSONAL_HOME_SIDEBAR_DRAG_WIDTH_CSS_VAR,
+    minPanelWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    minMainWidth: RIGHT_SPLIT_MAIN_MIN_WIDTH,
+    collapsePanelWidth: PERSONAL_HOME_SIDEBAR_COLLAPSE_WIDTH,
+    storageKey: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_STORAGE_KEY,
+    syncEventName: PERSONAL_HOME_SIDEBAR_WIDTH_RATIO_EVENT,
+    expanded: sidebarExpanded,
+    enabled: active && isDesktop && !sidebarCollapsed,
+    onCollapse: () => setSidebarCollapsed(true),
+  })
+  const isXlViewport = (typeof window !== 'undefined' ? window.innerWidth : viewportWidth) >= 1280
+  const defaultSidebarAriaWidth =
+    sidebarMinWidth !== undefined && sidebarMaxWidth !== undefined
+      ? Math.min(
+          sidebarMaxWidth,
+          Math.max(
+            sidebarMinWidth,
+            sidebarExpanded
+              ? Math.round(Math.min(viewportWidth * 0.75, 1152))
+              : activeTab === 'stand-in'
+                ? isXlViewport
+                  ? 384
+                  : 320
+                : isXlViewport
+                  ? 448
+                  : 384
+          )
+        )
+      : undefined
+  const sidebarAriaWidth = sidebarWidth ?? defaultSidebarAriaWidth
   const tabsViewport = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     revealWorkspaceTab(tabsViewport.current)
@@ -296,7 +365,7 @@ export function WeworkPersonalHome({
   return (
     <IssueDetailDraftProvider key={userId} scope={draftScope}>
       <div
-        ref={viewport}
+        ref={setViewportRef}
         className="isolate flex h-full min-h-0 flex-col overflow-auto lg:flex-row lg:overflow-hidden"
         data-testid="personal-home"
       >
@@ -361,11 +430,37 @@ export function WeworkPersonalHome({
                 : undefined,
           }}
         />
+        {isDesktop && !sidebarCollapsed && (
+          <RightPanelResizeHandle
+            testId="personal-home-resize-handle"
+            ariaLabel={t('workbench.resize_right_workspace_panel')}
+            controlsId={`${panelId}-sidebar`}
+            resizing={sidebarResizing}
+            width={sidebarAriaWidth}
+            minWidth={sidebarMinWidth}
+            maxWidth={sidebarMaxWidth}
+            valueText={
+              sidebarAriaWidth !== undefined
+                ? t('workbench.sidebar_width_pixels', { width: sidebarAriaWidth })
+                : undefined
+            }
+            className="hidden lg:block"
+            onPointerDown={handleSidebarResizeStart}
+            onKeyDown={handleSidebarResizeKeyDown}
+            onDoubleClick={handleSidebarResizeReset}
+          />
+        )}
         <aside
           ref={sidebar}
           id={`${panelId}-sidebar`}
           aria-label={t('personalHome.standIn')}
-          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${detailExpanded || expandedTabs.has(activeTab) ? 'lg:w-[min(75%,72rem)]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          data-layout-resizing={sidebarResizing ? 'true' : undefined}
+          className={`flex ${!isDesktop && activeTab !== 'stand-in' ? 'min-h-full' : 'min-h-96'} min-w-0 flex-col border-t border-border lg:h-full lg:shrink-0 lg:border-l lg:border-t-0 ${sidebarCollapsed ? 'lg:hidden' : ''} ${sidebarResizing || sidebarWidth !== null ? 'lg:w-[var(--personal-home-sidebar-drag-width,var(--personal-home-sidebar-width))]' : sidebarExpanded ? 'lg:w-[max(260px,min(75%,calc(100%-360px),72rem))]' : activeTab === 'stand-in' ? 'lg:w-80 xl:w-96' : 'lg:w-96 xl:w-[28rem]'}`}
+          style={
+            sidebarWidth !== null
+              ? ({ [PERSONAL_HOME_SIDEBAR_WIDTH_CSS_VAR]: `${sidebarWidth}px` } as CSSProperties)
+              : undefined
+          }
           data-testid="personal-home-stand-in"
         >
           {!isDesktop && activeTab !== 'stand-in' && (
