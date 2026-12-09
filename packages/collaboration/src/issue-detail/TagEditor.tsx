@@ -65,6 +65,7 @@ export function TagEditor({
   const containerRef = useRef<HTMLSpanElement>(null)
   const composingRef = useRef(false)
   const selectedSet = new Set(tags)
+  const selectedByLowerCase = new Map(tags.map(tag => [tag.toLowerCase(), tag]))
   const trimmedDraft = draft.trim().replace(/,/g, '')
   const normalizedDraft = trimmedDraft.toLowerCase()
   const tooLong = isTagNameTooLong(draft.replace(/,/g, ''))
@@ -111,9 +112,10 @@ export function TagEditor({
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter' || event.key === ',') {
-      if (event.key === 'Enter' && trimmedDraft && selectedSet.has(trimmedDraft)) {
+      const selectedMatch = selectedByLowerCase.get(normalizedDraft)
+      if (event.key === 'Enter' && trimmedDraft && selectedMatch !== undefined) {
         event.preventDefault()
-        commit(draft)
+        commit(selectedMatch)
         return
       }
       if (

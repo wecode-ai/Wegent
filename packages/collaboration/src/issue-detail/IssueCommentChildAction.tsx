@@ -79,7 +79,8 @@ export function IssueCommentChildAction({
       onOpenChange={next => {
         if (busy) return
         if (next) {
-          setTitle(progress.current?.child?.title ?? issueDraftFromText(body).title)
+          if (!progress.current) setTitle(issueDraftFromText(body).title)
+          else if (progress.current.child) setTitle(progress.current.child.title)
           setError('')
         }
         setOpen(next)

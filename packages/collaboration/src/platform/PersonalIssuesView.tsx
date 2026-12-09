@@ -330,7 +330,7 @@ export function PersonalIssuesView({
                     onClick={() => void state.loadMore()}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border bg-background px-4 text-xs font-medium text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:pointer-events-none disabled:opacity-60 md:min-h-8"
                   >
-                    {!state.canLoadMore ? (
+                    {state.loadingMore ? (
                       <CompositedSpinner aria-hidden="true" className="size-3 text-text-muted" />
                     ) : null}
                     <span>{t('personalHome.loadMore')}</span>

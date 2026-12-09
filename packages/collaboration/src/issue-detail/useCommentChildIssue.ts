@@ -25,7 +25,9 @@ export function useCommentChildIssue({
   ): Promise<CollaborationIssue>
   onCreated(issue: CollaborationIssue): void
 }) {
-  const progress = useRef(new Map<string, CollaborationIssue>())
+  const progress = useRef(
+    new Map<string, { child: CollaborationIssue; submittedTitle: string }>()
+  )
   return async (input: CommentChildInput): Promise<CollaborationIssue> => {
     if (!parent || (parent.cloud_project_id && !project) || !input.body.trim())
       throw new Error('Issue context is unavailable')
@@ -40,8 +42,9 @@ export function useCommentChildIssue({
     const resolvedTitle = Array.from(input.title?.trim() || draft.title)
       .slice(0, 255)
       .join('')
-    let child = progress.current.get(key)
-    if (!child) {
+    const retained = progress.current.get(key)
+    let child: CollaborationIssue
+    if (!retained) {
       child = await port.issues.create(projectId, {
         request_id: input.requestId,
         title: resolvedTitle,
@@ -56,20 +59,21 @@ export function useCommentChildIssue({
         ...(!project && target.startsWith('agent:') ? { assignee_agent_id: target.slice(6) } : {}),
         ...(!project && target.startsWith('group:') ? { assignee_group_id: target.slice(6) } : {}),
       })
-      progress.current.set(key, child)
+      progress.current.set(key, { child, submittedTitle: resolvedTitle })
+    } else if (input.title?.trim() && resolvedTitle !== retained.submittedTitle) {
+      child = await port.issues.update(retained.child.id, {
+        version: retained.child.version,
+        title: resolvedTitle,
+      })
+      progress.current.set(key, { child, submittedTitle: resolvedTitle })
     } else {
-      child = await port.issues.get(child.id)
-      if (input.title?.trim() && child.title !== resolvedTitle) {
-        child = await port.issues.update(child.id, {
-          version: child.version,
-          title: resolvedTitle,
-        })
-        progress.current.set(key, child)
-      }
+      child = await port.issues.get(retained.child.id)
+      progress.current.set(key, { child, submittedTitle: retained.submittedTitle })
     }
     if (target && issueAssigneeTarget(child) !== target) {
       child = await assign(child, target, true)
-      progress.current.set(key, child)
+      const submittedTitle = progress.current.get(key)?.submittedTitle ?? resolvedTitle
+      progress.current.set(key, { child, submittedTitle })
     }
     onCreated(child)
     return child

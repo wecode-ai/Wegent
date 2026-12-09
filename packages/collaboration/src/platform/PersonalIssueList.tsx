@@ -131,7 +131,7 @@ export function collectPersonalHomeGroups({
   return groups
 }
 
-const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()]+/gi
+const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()，。；：！？、】」』）]+/gi
 const TRAILING_URL_PUNCTUATION = /[.,;:!?'"\]，。；：！？】」』）]+$/
 const CHANGE_REQUEST_SUBPAGES = new Set(['files', 'commits', 'checks', 'diffs', 'changes'])
 
@@ -139,7 +139,9 @@ type ParsedChangeRequestRef = {
   key: string
   kind: 'PR' | 'MR'
   number: string
+  host: string
   shortRepo: string
+  repoWithOwner: string
 }
 
 function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
@@ -157,33 +159,38 @@ function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
   const number = segments[end - 1]
   if (!/^\d+$/.test(number)) return null
   const marker = segments[end - 2].toLowerCase()
+  const host = url.host.toLowerCase()
   if (marker === 'pull') {
     const repoSegments = segments.slice(0, end - 2)
     if (repoSegments.length < 2) return null
-    const repoPath = `${url.host.toLowerCase()}/${repoSegments.join('/').toLowerCase()}`
+    const repoPath = `${host}/${repoSegments.join('/').toLowerCase()}`
     return {
       key: `${repoPath}:PR:${number}`,
       kind: 'PR',
       number,
+      host,
       shortRepo: repoSegments[repoSegments.length - 1],
+      repoWithOwner: repoSegments.join('/'),
     }
   }
   if (marker === 'merge_requests' && end >= 5 && segments[end - 3] === '-') {
     const repoSegments = segments.slice(0, end - 3)
     if (repoSegments.length < 1) return null
-    const repoPath = `${url.host.toLowerCase()}/${repoSegments.join('/').toLowerCase()}`
+    const repoPath = `${host}/${repoSegments.join('/').toLowerCase()}`
     return {
       key: `${repoPath}:MR:${number}`,
       kind: 'MR',
       number,
+      host,
       shortRepo: repoSegments[repoSegments.length - 1],
+      repoWithOwner: repoSegments.join('/'),
     }
   }
   return null
 }
 
 export function parseSummaryChangeRequests(text: string): {
-  refs: string[]
+  refs: Array<{ key: string; label: string }>
   cleaned: string
 } {
   if (!text) return { refs: [], cleaned: '' }
@@ -202,15 +209,30 @@ export function parseSummaryChangeRequests(text: string): {
   })
   if (!parsedRefs.length) return { refs: [], cleaned: text }
   const numberCounts = new Map<string, number>()
+  const shortRepoCounts = new Map<string, number>()
+  const repoWithOwnerCounts = new Map<string, number>()
   for (const ref of parsedRefs) {
     const id = `${ref.kind}:${ref.number}`
     numberCounts.set(id, (numberCounts.get(id) ?? 0) + 1)
+    const shortKey = `${id}:${ref.shortRepo.toLowerCase()}`
+    shortRepoCounts.set(shortKey, (shortRepoCounts.get(shortKey) ?? 0) + 1)
+    const ownerKey = `${id}:${ref.repoWithOwner.toLowerCase()}`
+    repoWithOwnerCounts.set(ownerKey, (repoWithOwnerCounts.get(ownerKey) ?? 0) + 1)
   }
   const refs = parsedRefs.map(ref => {
     const id = `${ref.kind}:${ref.number}`
     const sigil = ref.kind === 'PR' ? '#' : '!'
-    if ((numberCounts.get(id) ?? 0) > 1) return `${ref.shortRepo}${sigil}${ref.number}`
-    return `${ref.kind} ${sigil}${ref.number}`
+    let label: string
+    if ((numberCounts.get(id) ?? 0) <= 1) {
+      label = `${ref.kind} ${sigil}${ref.number}`
+    } else if ((shortRepoCounts.get(`${id}:${ref.shortRepo.toLowerCase()}`) ?? 0) <= 1) {
+      label = `${ref.shortRepo}${sigil}${ref.number}`
+    } else if ((repoWithOwnerCounts.get(`${id}:${ref.repoWithOwner.toLowerCase()}`) ?? 0) <= 1) {
+      label = `${ref.repoWithOwner}${sigil}${ref.number}`
+    } else {
+      label = `${ref.host}/${ref.repoWithOwner}${sigil}${ref.number}`
+    }
+    return { key: ref.key, label }
   })
   const cleaned = stripped
     .replace(/[（(]\s*[)）]/g, '')
@@ -577,14 +599,14 @@ export function PersonalIssueList({
                       ))}
                       {parsedSummary.refs.map(ref => (
                         <span
-                          key={ref}
+                          key={ref.key}
                           className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
                         >
                           <GitPullRequest
                             aria-hidden="true"
                             className="h-3 w-3 shrink-0 text-text-muted"
                           />
-                          {ref}
+                          {ref.label}
                         </span>
                       ))}
                     </>

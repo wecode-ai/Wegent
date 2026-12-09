@@ -76,7 +76,7 @@ function IssueParticipantRows({
         const roles: string[] = []
         if (isAssignee) roles.push(t('todo.participant_role_assignee', '负责人'))
         if (isCreator) roles.push(t('todo.participant_role_creator', '创建者'))
-        const removable = canEdit && !isCreator
+        const removable = canEdit
         return (
           <div
             key={collaborator.id}

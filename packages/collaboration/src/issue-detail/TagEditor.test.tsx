@@ -132,8 +132,15 @@ it('toggles multiple checkbox suggestions while keeping the menu open and suppor
   await act(async () => render())
   onChange.mockClear()
 
-  // Re-typing an already-selected tag and pressing Enter deduplicates instead of removing it.
+  // Re-typing an already-selected tag (exact or case variant) and pressing Enter deduplicates instead of removing it.
   await type('alpha')
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  expect(onChange).not.toHaveBeenCalled()
+  expect(input.value).toBe('')
+
+  await type('Alpha')
   await act(async () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
