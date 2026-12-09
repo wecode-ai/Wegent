@@ -270,12 +270,10 @@ test.describe('Task member access through Rust routes', () => {
       const scope = await ownerApi.get<{
         task_ids: string[]
         count: number
-        next_cursor: string | null
       }>(scopePath)
       expect(scope.status).toBe(200)
       expect(scope.data?.task_ids.slice().sort()).toEqual([archived, moved].sort())
       expect(scope.data?.count).toBe(2)
-      expect(scope.data?.next_cursor).toBeNull()
 
       expect((await ownerApi.delete(`${projectPath}/tasks/${moved}`)).status).toBe(200)
       const added = await createTaskInProject('Task added after confirmation')
@@ -291,7 +289,6 @@ test.describe('Task member access through Rust routes', () => {
       expect((await ownerApi.get(scopePath)).data).toEqual({
         task_ids: [added],
         count: 1,
-        next_cursor: null,
       })
 
       expect((await deleteBatch([added])).status).toBe(200)

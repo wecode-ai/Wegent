@@ -103,20 +103,18 @@ export const projectApis = {
     })
   },
 
-  getTaskDeletionScope: async (
-    projectId: number,
-    cursor?: string
-  ): Promise<{
-    task_ids: string[]
-    count: number | null
-    next_cursor: string | null
-    has_more_tasks?: boolean
-  }> => {
-    const query = new URLSearchParams({ deletion_scope: 'ids' })
-    if (cursor) query.set('cursor', cursor)
-    return apiClient.get(`/projects/${projectId}/tasks?${query}`, {
+  getTaskDeletionScope: async (projectId: number) => {
+    const scope = await apiClient.get<{
+      task_ids: string[]
+      count: number
+      has_more_tasks?: boolean
+    }>(`/projects/${projectId}/tasks?deletion_scope=ids`, {
       cache: 'no-store',
     })
+    if (scope.task_ids.length !== scope.count) {
+      throw new Error('Incomplete project task deletion scope')
+    }
+    return scope
   },
 
   /**

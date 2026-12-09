@@ -11,6 +11,7 @@ Projects are containers for organizing tasks. Each task can belong to one projec
 import logging
 import posixpath
 import re
+from contextlib import closing
 from typing import Any, Literal, Optional
 
 from fastapi import HTTPException
@@ -18,6 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+import app.stores.tasks as task_stores
 from app.core.constants import CLIENT_ORIGIN_WEWORK
 from app.models.project import Project
 from app.models.task import TaskResource
@@ -44,7 +46,6 @@ from app.schemas.project import (
     ProjectWorktreeTaskRef,
 )
 from app.schemas.task import TaskCreate
-from app.services import project_deletion_snapshot
 from app.services.adapters.task_kinds import task_kinds_service
 from app.services.device.command_service import (
     execute_configured_device_command,
@@ -69,6 +70,7 @@ GIT_CLONE_TIMEOUT_SECONDS = 600
 GIT_WORKTREE_TIMEOUT_SECONDS = 120
 GIT_REPOSITORY_CHECK_TIMEOUT_SECONDS = 30
 FIND_WORKTREES_TIMEOUT_SECONDS = 30
+MAX_TASKS_PER_PROJECT_DELETION = 10_000
 WORKTREE_ROOT_DIR = "worktrees"
 WORKTREE_ID_PATTERN = re.compile(r"^[1-9][0-9]*$")
 logger = logging.getLogger(__name__)
@@ -1554,25 +1556,41 @@ def project_task_deletion_scope(
     client_origin: str,
     *,
     count_only: bool,
-    cursor: str | None = None,
 ) -> ProjectTaskDeletionScope | ProjectTaskDeletionCount:
     project = _get_active_project(db, project_id, user_id, client_origin)
+    store = task_stores.task_store
+    limit = MAX_TASKS_PER_PROJECT_DELETION + 1
     if count_only:
         return ProjectTaskDeletionCount(
-            count=task_store.count_project_tasks_for_deletion(
+            count=store.count_project_tasks_for_deletion(
                 db,
                 project_id=project.id,
                 user_id=user_id,
                 client_origin=client_origin,
-                limit=project_deletion_snapshot.MAX_SNAPSHOT_TASKS + 1,
+                limit=limit,
             )
         )
-    return project_deletion_snapshot.project_deletion_snapshot_page(
-        db,
-        project_id=project.id,
-        user_id=user_id,
-        client_origin=client_origin,
-        cursor=cursor,
+    try:
+        with closing(
+            store.iter_project_task_ids_for_deletion(
+                db,
+                project_id=project.id,
+                user_id=user_id,
+                client_origin=client_origin,
+                limit=limit,
+            )
+        ) as ids:
+            task_ids = list(ids)
+    finally:
+        db.rollback()
+    task_ids.sort()
+    has_more_tasks = len(task_ids) > MAX_TASKS_PER_PROJECT_DELETION
+    if has_more_tasks:
+        task_ids.pop()
+    return ProjectTaskDeletionScope(
+        task_ids=[str(task_id) for task_id in task_ids],
+        count=len(task_ids),
+        has_more_tasks=has_more_tasks,
     )
 
 

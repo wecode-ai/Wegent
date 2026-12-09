@@ -66,11 +66,9 @@ function ProjectDeleteConfirmation({
   const [deletedCount, setDeletedCount] = useState(0)
   const [remaining, setRemaining] = useState<{
     ids: string[]
-    cursor: string | null
     keepFolder: boolean
   } | null>(null)
   const [hasNewTasks, setHasNewTasks] = useState(false)
-  const [scopeExpired, setScopeExpired] = useState(false)
   const [deletionError, setDeletionError] = useState(false)
   const [previewChanged, setPreviewChanged] = useState(false)
 
@@ -96,8 +94,7 @@ function ProjectDeleteConfirmation({
   }, [deleteTasks, previewAttempt, project.id])
 
   const exceedsLimit = (taskCount ?? 0) > MAX_TASKS_PER_DELETION
-  const limitedDeletionComplete =
-    remaining?.keepFolder && !remaining.cursor && !remaining.ids.length
+  const limitedDeletionComplete = remaining?.keepFolder && !remaining.ids.length
 
   const handleDelete = async () => {
     const isSameScope = () => apiClient.getCacheScope() === requestScope
@@ -111,73 +108,64 @@ function ProjectDeleteConfirmation({
     setPreviewChanged(false)
     let folderDeleted = false
     let batchStarted = false
-    let keepFolder = remaining?.keepFolder ?? exceedsLimit
-    let cursor: string | null = null
     const failed: string[] = []
     try {
       if (!deleteTasks) {
         if ((await deleteProject(project.id)) && isCurrent()) onOpenChange(false)
         return
       }
-      const first = remaining ? null : await projectApis.getTaskDeletionScope(project.id)
+      const scope = remaining ? null : await projectApis.getTaskDeletionScope(project.id)
       if (!isCurrent()) return
+      const scopeExceedsLimit = scope?.has_more_tasks === true
       if (
-        first?.count != null &&
+        scope &&
         taskCount !== null &&
-        (first.count > taskCount || (first.has_more_tasks && !exceedsLimit))
+        (scope.count > taskCount || scopeExceedsLimit !== exceedsLimit)
       ) {
-        setTaskCount(first.has_more_tasks ? MAX_TASKS_PER_DELETION + 1 : first.count)
+        setTaskCount(scopeExceedsLimit ? MAX_TASKS_PER_DELETION + 1 : scope.count)
         setPreviewChanged(true)
         return
       }
 
       batchStarted = true
-      keepFolder ||= first?.has_more_tasks === true
-      let targetIds = remaining?.ids ?? first?.task_ids ?? []
-      cursor = remaining?.cursor ?? first?.next_cursor ?? null
+      const keepFolder = remaining?.keepFolder ?? scopeExceedsLimit
+      const targetIds = remaining?.ids ?? scope?.task_ids ?? []
       let removed = deletedCount
-      pages: while (true) {
-        for (let start = 0; start < targetIds.length; start += DELETE_BATCH_SIZE) {
-          const waitMs = Math.ceil(nextBatchAt.current - performance.now())
-          if (waitMs > 0) {
-            await new Promise<void>(resolve => setTimeout(resolve, waitMs))
-            if (!isCurrent()) return
-          }
-          try {
-            const result = await taskApis
-              .bulkDeleteProjectTasks(project.id, targetIds.slice(start, start + DELETE_BATCH_SIZE))
-              .finally(() => {
-                nextBatchAt.current = performance.now() + DELETE_BATCH_INTERVAL_MS
-              })
-            if (!isCurrent()) return
-            removed += result.deleted_task_ids.length
-            setDeletedCount(removed)
-            failed.push(...result.failed_task_ids)
-            const url = new URL(window.location.href)
-            const taskParams = ['taskId', 'task_id', 'taskid']
-            const taskId = getFirstSearchParam(url.searchParams, taskParams)
-            if (taskId && result.deleted_task_ids.includes(taskId)) {
-              selectTask(null)
-              taskParams.forEach(param => url.searchParams.delete(param))
-              router.replace(url.pathname + url.search)
-            }
-          } catch {
-            if (!isCurrent()) return
-            for (const id of targetIds.slice(start)) failed.push(id)
-            setDeletionError(true)
-            break pages
-          }
+      for (let start = 0; start < targetIds.length; start += DELETE_BATCH_SIZE) {
+        const batch = targetIds.slice(start, start + DELETE_BATCH_SIZE)
+        const waitMs = Math.ceil(nextBatchAt.current - performance.now())
+        if (waitMs > 0) {
+          await new Promise<void>(resolve => setTimeout(resolve, waitMs))
+          if (!isCurrent()) return
         }
-        if (!cursor || failed.length > 0) break
-        const page = await projectApis.getTaskDeletionScope(project.id, cursor)
-        if (!isCurrent()) return
-        targetIds = page.task_ids
-        cursor = page.next_cursor
+        try {
+          const result = await taskApis.bulkDeleteProjectTasks(project.id, batch).finally(() => {
+            nextBatchAt.current = performance.now() + DELETE_BATCH_INTERVAL_MS
+          })
+          if (!isCurrent()) return
+          removed += result.deleted_task_ids.length
+          setDeletedCount(removed)
+          failed.push(...result.failed_task_ids)
+          const url = new URL(window.location.href)
+          const taskParams = ['taskId', 'task_id', 'taskid']
+          const taskId = getFirstSearchParam(url.searchParams, taskParams)
+          if (taskId && result.deleted_task_ids.includes(taskId)) {
+            selectTask(null)
+            taskParams.forEach(param => url.searchParams.delete(param))
+            router.replace(url.pathname + url.search)
+          }
+        } catch {
+          if (!isCurrent()) return
+          failed.push(...batch)
+        }
+        if (failed.length > 0) {
+          failed.push(...targetIds.slice(start + batch.length))
+          break
+        }
       }
-      setRemaining({ ids: failed, cursor, keepFolder })
+      setRemaining({ ids: failed, keepFolder })
       if (
         failed.length === 0 &&
-        !cursor &&
         !keepFolder &&
         (await deleteProject(project.id, true)) &&
         isCurrent()
@@ -187,11 +175,8 @@ function ProjectDeleteConfirmation({
       }
     } catch (error) {
       if (!isCurrent()) return
-      if (batchStarted) setRemaining({ ids: failed, cursor, keepFolder })
       if (error instanceof ApiError && error.status === 409) {
         setHasNewTasks(true)
-      } else if (error instanceof ApiError && error.status === 410) {
-        setScopeExpired(true)
       } else {
         setDeletionError(true)
       }
@@ -242,25 +227,15 @@ function ProjectDeleteConfirmation({
           <div role="status" className="text-sm text-text-muted">
             {isDeleting && t('delete.progress', { count: deletedCount })}
             {!isDeleting && hasNewTasks && t('delete.newTasks', { count: deletedCount })}
-            {!isDeleting &&
-            !hasNewTasks &&
-            !scopeExpired &&
-            !remaining?.cursor &&
-            remaining?.ids.length
+            {!isDeleting && !hasNewTasks && remaining?.ids.length
               ? t('delete.partial', { count: deletedCount, remaining: remaining.ids.length })
               : null}
-            {!isDeleting && remaining?.cursor && !scopeExpired
-              ? remaining.ids.length > 0
-                ? t('delete.paused', { count: deletedCount, failed: remaining.ids.length })
-                : t('delete.continuationFailed', { count: deletedCount })
-              : null}
-            {scopeExpired && t('delete.scopeExpired', { count: deletedCount })}
             {!isDeleting && !remaining && exceedsLimit && t('delete.scopeLimited')}
             {!isDeleting &&
               limitedDeletionComplete &&
               t('delete.limitedComplete', { count: deletedCount })}
             {previewError && t('delete.previewFailed')}
-            {deletionError && !remaining?.cursor && t('delete.requestFailed')}
+            {deletionError && !remaining?.ids.length && t('delete.requestFailed')}
             {previewChanged && t('delete.previewChanged')}
             {taskCount === null && !previewError && t('delete.loadingScope')}
           </div>
@@ -280,13 +255,9 @@ function ProjectDeleteConfirmation({
             </Button>
           )}
           <AlertDialogCancel disabled={isDeleting}>
-            {t(
-              hasNewTasks || scopeExpired || limitedDeletionComplete
-                ? 'common:actions.close'
-                : 'delete.cancel'
-            )}
+            {t(hasNewTasks || limitedDeletionComplete ? 'common:actions.close' : 'delete.cancel')}
           </AlertDialogCancel>
-          {!hasNewTasks && !scopeExpired && !limitedDeletionComplete && (
+          {!hasNewTasks && !limitedDeletionComplete && (
             <Button
               data-testid="project-delete-confirm"
               variant="destructive"

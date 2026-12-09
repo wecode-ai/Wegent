@@ -67,11 +67,10 @@ class ProjectTaskListResponse(BaseModel):
 
 
 class ProjectTaskDeletionScope(BaseModel):
-    """One bounded page of the owning user's captured deletion scope."""
+    """The owning user's bounded list of task IDs for one deletion round."""
 
     task_ids: list[str]
-    count: int | None = None
-    next_cursor: str | None = None
+    count: int
     has_more_tasks: bool = Field(default=False, exclude_if=lambda value: not value)
 
 

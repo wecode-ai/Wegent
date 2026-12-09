@@ -10,7 +10,6 @@ import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -27,7 +26,7 @@ from app.models.project import Project
 from app.models.resource_member import ResourceMember
 from app.models.task import TaskResource
 from app.models.user import User
-from app.services import project_deletion_snapshot, project_service
+from app.services import project_service
 from tests.service_results import service_result
 
 
@@ -66,34 +65,13 @@ def _task(db: Session, project: Project, **overrides: object) -> TaskResource:
     return task
 
 
-def test_deletion_scope_paginates_a_single_confirmation(
+def test_deletion_scope_returns_a_bounded_list_for_each_confirmation(
     client: TestClient,
     test_db: Session,
     project: Project,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    cache = {}
-    monkeypatch.setattr(project_deletion_snapshot, "PAGE_SIZE", 2)
-    monkeypatch.setattr(project_deletion_snapshot, "MAX_SNAPSHOT_TASKS", 8)
-    monkeypatch.setattr(
-        project_deletion_snapshot.distributed_lock,
-        "owned_lock",
-        lambda _key: MagicMock(),
-    )
-
-    def store_pages(key: str, pages: dict, *, expire: int) -> None:
-        assert expire > 0
-        assert not test_db.in_transaction()
-        cache[key] = pages
-
-    monkeypatch.setattr(
-        project_deletion_snapshot.cache_manager, "replace_hash_sync", store_pages
-    )
-    monkeypatch.setattr(
-        project_deletion_snapshot.cache_manager,
-        "get_hash_field_sync",
-        lambda key, field: cache.get(key, {}).get(field),
-    )
+    monkeypatch.setattr(project_service, "MAX_TASKS_PER_PROJECT_DELETION", 8)
     existing = {_task(test_db, project).id for _ in range(7)}
     unassigned = _task(test_db, project, project_id=None)
     test_db.commit()
@@ -101,30 +79,21 @@ def test_deletion_scope_paginates_a_single_confirmation(
 
     with _selects(test_db) as statements:
         first = client.get(url, params={"deletion_scope": "ids"}).json()
-    assert first["count"] == len(existing)
-    assert len(first["task_ids"]) == 2
+    assert first == {
+        "count": len(existing),
+        "task_ids": [str(task_id) for task_id in sorted(existing)],
+    }
     assert sum("FROM tasks" in sql for sql in statements) == 1
+    assert not test_db.in_transaction()
 
     unassigned.project_id = project.id
     test_db.commit()
-    seen = first["task_ids"]
-    cursor = first["next_cursor"]
-    while cursor:
-        page = client.get(url, params={"deletion_scope": "ids", "cursor": cursor})
-        assert page.status_code == 200
-        assert len(page.json()["task_ids"]) <= 2
-        seen.extend(page.json()["task_ids"])
-        cursor = page.json()["next_cursor"]
-    assert len(seen) == len(existing)
-    assert set(seen) == {str(task_id) for task_id in existing}
 
     replacement = client.get(url, params={"deletion_scope": "ids"}).json()
     assert replacement["count"] == 8
     assert "has_more_tasks" not in replacement
-    assert len(cache) == 1
-    gone = client.get(
-        url, params={"deletion_scope": "ids", "cursor": first["next_cursor"]}
-    )
+    assert str(unassigned.id) in replacement["task_ids"]
+    gone = client.get(url, params={"deletion_scope": "ids", "cursor": f"{'a' * 32}:50"})
     assert gone.status_code == 410
 
     for _ in range(2):
@@ -134,19 +103,7 @@ def test_deletion_scope_paginates_a_single_confirmation(
     oversized = client.get(url, params={"deletion_scope": "ids"}).json()
     assert oversized["count"] == 8
     assert oversized["has_more_tasks"] is True
-    superseded = client.get(
-        url, params={"deletion_scope": "ids", "cursor": replacement["next_cursor"]}
-    )
-    assert superseded.status_code == 410
-
     seen = oversized["task_ids"]
-    cursor = oversized["next_cursor"]
-    while cursor:
-        page = client.get(
-            url, params={"deletion_scope": "ids", "cursor": cursor}
-        ).json()
-        seen.extend(page["task_ids"])
-        cursor = page["next_cursor"]
     assert len(seen) == 8
     assert len(set(seen)) == 8
     test_db.query(TaskResource).filter(

@@ -376,13 +376,17 @@ def list_project_tasks_endpoint(
 ):
     """List one page of active tasks in an accessible project."""
     if deletion_scope is not None:
+        if deletion_scope == "ids" and cursor is not None:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Task deletion scope expired",
+            )
         return project_service.project_task_deletion_scope(
             db,
             project_id,
             current_user.id,
             client_origin,
             count_only=deletion_scope == "count",
-            cursor=cursor,
         )
     return project_task_queries.list_project_tasks(
         db=db,
