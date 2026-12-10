@@ -520,6 +520,15 @@ async function verifyModifierWheelScroll({
   )
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: modifierKey })
+  const keyPreparedScrollTop = await rendererJson(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+      return scroller ? scroller.scrollTop : null
+    })()`)
+  assert.equal(
+    typeof keyPreparedScrollTop,
+    'number',
+    'The conversation scroll position was unavailable after key preparation'
+  )
   try {
     await rendererJson(`(() => {
         window.__weworkModifierWheelEvent = null
@@ -551,7 +560,7 @@ async function verifyModifierWheelScroll({
             devicePixelRatio: window.devicePixelRatio,
           }
         })()`),
-      value => value?.scrollTop > geometry.scrollTop + 20,
+      value => value?.scrollTop > keyPreparedScrollTop + 20,
       'A modifier-assisted native wheel event did not scroll the conversation',
       DEFAULT_STEP_TIMEOUT_MS
     )
@@ -575,7 +584,12 @@ async function verifyModifierWheelScroll({
       modifierKey === 'Control',
       'The dispatched wheel event did not carry the Control modifier'
     )
-    const evidence = { before: geometry, after, modifierKey, observedWheelEvent }
+    const evidence = {
+      before: geometry,
+      after: { ...after, keyPreparedScrollTop },
+      modifierKey,
+      observedWheelEvent,
+    }
     await writeFile(
       join(resultDir, 'modifier-wheel-scroll.json'),
       `${JSON.stringify(evidence, null, 2)}
