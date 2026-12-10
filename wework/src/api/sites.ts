@@ -150,12 +150,26 @@ export interface SiteUserCandidate {
   email?: string | null
 }
 
+export interface SiteAccessDepartment {
+  id: number
+  name: string
+  display_name?: string | null
+}
+
+export interface SiteDepartmentMember {
+  id: number
+  user_name: string
+}
+
 export interface SiteAccessPolicy {
   id: string
   project_id: string
   target: 'inner'
   audience: SiteAccessAudience
   subjects: string[]
+  department_ids?: string[]
+  department_names?: Record<string, string>
+  department_sharing?: boolean
   revision_number: number
   created_by: string
   created_at: string
@@ -164,6 +178,15 @@ export interface SiteAccessPolicy {
 export interface UpdateSiteAccessInput {
   audience: SiteAccessAudience
   subjects: string[]
+  department_ids?: string[]
+  expected_revision_number?: number
+}
+
+export interface SiteDepartmentCount {
+  id: number
+  total: number
+  selected: number
+  covered: number
 }
 
 export interface SiteAnalyticsRange {
@@ -200,6 +223,29 @@ export interface SitesApi {
     idempotencyKey: string
   ): Promise<SiteCollaborator>
   searchUsers(query: string, signal?: AbortSignal): Promise<SiteUserCandidate[]>
+  searchAccessDepartments(
+    query: string,
+    page: number,
+    signal?: AbortSignal,
+    parent?: string
+  ): Promise<{ items: SiteAccessDepartment[]; total: number }>
+  previewDepartmentSelection(
+    departmentIds: string[],
+    selectedDepartmentIds: string[],
+    subjects: readonly string[],
+    signal?: AbortSignal
+  ): Promise<SiteDepartmentCount[]>
+  listAccessDepartmentMembers(
+    department: string,
+    query: string,
+    after: number,
+    signal?: AbortSignal
+  ): Promise<SiteDepartmentMember[]>
+  listAllAccessDepartmentMembers(
+    department: string,
+    query: string,
+    signal: AbortSignal
+  ): Promise<string[]>
   removeCollaborator(siteid: string, subject: string): Promise<void>
   getSiteAccess(siteid: string): Promise<SiteAccessPolicy>
   updateSiteAccess(
@@ -290,6 +336,48 @@ export function createSitesApi(baseUrl: string, options: SitesApiOptions = {}): 
         `/sites/${encodeURIComponent(siteid)}/collaborators/${encodeURIComponent(subject)}`
       )
     },
+    searchAccessDepartments(query, page, signal, parent) {
+      const params = new URLSearchParams({
+        q: query,
+        limit: '20',
+        page: String(page),
+        include_organization: 'true',
+        include_member_counts: 'false',
+      })
+      if (parent !== undefined) params.set('parent', parent)
+      return client.get('/groups/search?' + params, { signal })
+    },
+    previewDepartmentSelection(departmentIds, selectedDepartmentIds, subjects, signal) {
+      return client.post(
+        '/sites/department-selection-preview',
+        {
+          department_ids: departmentIds,
+          selected_department_ids: selectedDepartmentIds,
+          subjects,
+        },
+        { signal }
+      )
+    },
+    listAccessDepartmentMembers(department, query, after, signal) {
+      const params = new URLSearchParams({ q: query, after: String(after), limit: '21' })
+      return client.get('/groups/' + encodeURIComponent(department) + '/members?' + params, {
+        signal,
+      })
+    },
+    async listAllAccessDepartmentMembers(department, query, signal) {
+      const usernames: string[] = []
+      const path = '/groups/' + encodeURIComponent(department) + '/members?'
+      let after = 0
+      while (usernames.length <= 1000) {
+        const params = new URLSearchParams({ q: query, after: String(after), limit: '100' })
+        const members = await client.get<SiteDepartmentMember[]>(path + params, { signal })
+        usernames.push(...members.map(member => member.user_name))
+        const last = members.at(-1)
+        if (!last || members.length < 100) break
+        after = last.id
+      }
+      return usernames
+    },
     getSiteAccess(siteid) {
       return client.get(`/sites/${encodeURIComponent(siteid)}/access`)
     },
@@ -318,6 +406,10 @@ export function createUnavailableSitesApi(): SitesApi {
     listCollaborators: unavailable,
     addCollaborator: unavailable,
     searchUsers: unavailable,
+    searchAccessDepartments: unavailable,
+    previewDepartmentSelection: unavailable,
+    listAccessDepartmentMembers: unavailable,
+    listAllAccessDepartmentMembers: unavailable,
     removeCollaborator: unavailable,
     getSiteAccess: unavailable,
     updateSiteAccess: unavailable,

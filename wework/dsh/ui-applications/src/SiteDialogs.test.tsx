@@ -95,6 +95,41 @@ test('traps access focus, refuses Escape during save and restores the opener', a
   opener.remove()
 })
 
+test('closing a site cancels an in-flight multi-page roster read', async () => {
+  const f = source()
+  const department = { id: 7, name: 'engineering' }
+  const members = Array.from({ length: 21 }, (_, index) => ({
+    id: index + 1,
+    user_name: 'member-' + (index + 1),
+  }))
+  const close = vi.fn()
+  const pending = deferred<typeof members>()
+  let signal: AbortSignal | undefined
+  f.getSiteAccess.mockResolvedValue({ ...policy, audience: 'custom', department_sharing: true })
+  Object.assign(f.api, {
+    searchAccessDepartments: vi
+      .fn()
+      .mockImplementation((_query, _page, _signal, parent) =>
+        Promise.resolve(parent ? { items: [], total: 0 } : { items: [department], total: 1 })
+      ),
+    previewDepartmentSelection: vi.fn().mockResolvedValue([]),
+    listAccessDepartmentMembers: vi.fn().mockResolvedValue(members),
+    listAllAccessDepartmentMembers: (_name: string, _query: string, request: AbortSignal) => {
+      signal = request
+      return pending.promise
+    },
+  })
+  render(<SiteAccessDialog api={f.api} site={site} onClose={close} />)
+  fireEvent.click(await screen.findByTestId('site-access-department-members-7'))
+  fireEvent.click(await screen.findByTestId('site-access-members-select-page'))
+  expect(screen.getByTestId('site-access-save')).toBeDisabled()
+  fireEvent.click(screen.getByTestId('site-access-cancel'))
+  expect(close).toHaveBeenCalledOnce()
+  expect(signal?.aborted).toBe(true)
+  await act(async () => pending.resolve(members))
+  expect(screen.queryByTestId('site-access-member-remove-member-1')).not.toBeInTheDocument()
+})
+
 test('does not present failed collaborator reads as an empty list and permits retry', async () => {
   const f = source()
   f.listCollaborators.mockRejectedValueOnce(new Error('Members offline'))

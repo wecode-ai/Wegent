@@ -74,6 +74,8 @@ def search_groups_endpoint(
         False,
         description="Include organization-level namespaces accessible to the user",
     ),
+    include_member_counts: bool = Query(True),
+    parent: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -94,6 +96,8 @@ def search_groups_endpoint(
         user_id=current_user.id,
         user_role=current_user.role,
         include_organization=include_organization,
+        include_member_counts=include_member_counts,
+        parent=parent,
     )
     return GroupListResponse(total=total, items=groups)
 
@@ -136,6 +140,9 @@ def list_members(
     ),
     current_user: User = Depends(get_current_user_jwt_apikey_tasktoken),
     db: Session = Depends(get_db),
+    q: str = Query(default="", max_length=100),
+    after: int = Query(default=0, ge=0),
+    limit: int | None = Query(default=None, ge=1, le=100),
 ):
     """
     Get list of all members in the group.
@@ -160,6 +167,9 @@ def list_members(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not a member of this group",
         )
+
+    if limit is not None:
+        return list_direct_members_page(db, group.id, group_name, q, after, limit)
 
     # Get all approved USER members only (entity members have separate endpoint)
     members = (
@@ -205,6 +215,39 @@ def list_members(
         result.append(GroupMemberResponse(**member_dict))
 
     return result
+
+
+def list_direct_members_page(
+    db: Session, group_id: int, group_name: str, q: str, after: int, limit: int
+) -> list[GroupMemberResponse]:
+    rows = (
+        db.query(ResourceMember, User.user_name)
+        .join(User, User.id == ResourceMember.user_id)
+        .filter(
+            ResourceMember.resource_type == "Namespace",
+            ResourceMember.resource_id == group_id,
+            ResourceMember.entity_type == "user",
+            ResourceMember.status == MemberStatus.APPROVED.value,
+            ResourceMember.id > after,
+            User.is_active.is_(True),
+        )
+    )
+    if q.strip():
+        rows = rows.filter(User.user_name.startswith(q.strip(), autoescape=True))
+    return [
+        GroupMemberResponse(
+            id=member.id,
+            group_name=group_name,
+            user_id=member.user_id,
+            user_name=username,
+            role=member.role,
+            invited_by_user_id=member.invited_by_user_id,
+            is_active=True,
+            created_at=member.created_at,
+            updated_at=member.updated_at,
+        )
+        for member, username in rows.order_by(ResourceMember.id).limit(limit).all()
+    ]
 
 
 @router.get(

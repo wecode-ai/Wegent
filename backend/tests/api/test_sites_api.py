@@ -785,7 +785,9 @@ def test_get_site_access_policy_forwards_collaborator_identity(
     assert response.status_code == 200
     assert response.json()["audience"] == "custom"
     assert response.json()["subjects"] == ["member"]
+    assert "department_ids" not in response.json()
     assert httpx_mock.get_requests()[0].headers["x-wegent-username"] == "testuser"
+    assert httpx_mock.get_requests()[0].headers["x-site-access-policy-version"] == "2"
 
 
 def test_update_site_access_policy_forwards_idempotency_and_normalized_subjects(

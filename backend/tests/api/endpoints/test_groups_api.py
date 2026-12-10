@@ -155,6 +155,33 @@ def test_search_groups_admin_can_include_active_organization_without_membership(
     assert response.json()["items"][0]["my_role"] == "Owner"
 
 
+def test_department_roster_paginates_active_direct_search_results(
+    test_client: TestClient, test_db: Session, test_user: User, test_token: str
+):
+    group = _create_group(test_db, test_user, name="roster/direct")
+    _add_member(test_db, group, test_user, "Owner")
+    for username in ("roster-alice", "roster-bob", "roster-inactive", "outside"):
+        user = _create_user(test_db, username, f"{username}@example.com")
+        member = _add_member(test_db, group, user, "Reporter")
+        member.user_id = user.id
+        user.is_active = username != "roster-inactive"
+        test_db.commit()
+
+    url = f"/api/groups/{group.name}/members"
+    first = test_client.get(
+        url, params={"q": "roster-", "limit": 1}, headers=_auth_header(test_token)
+    )
+    assert first.status_code == 200
+    assert [row["user_name"] for row in first.json()] == ["roster-alice"]
+    second = test_client.get(
+        url,
+        params={"q": "roster-", "limit": 2, "after": first.json()[0]["id"]},
+        headers=_auth_header(test_token),
+    )
+    assert second.status_code == 200
+    assert [row["user_name"] for row in second.json()] == ["roster-bob"]
+
+
 def test_batch_update_group_member_roles_success(
     test_client: TestClient, test_db: Session, test_user: User, test_token: str
 ):
