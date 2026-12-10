@@ -32,11 +32,19 @@ interface FlatTurnProjection {
 const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
 
+const tailRevisionKeys = new WeakMap<RuntimeConversationTurn, object>();
+
+export function runtimeTurnTailRevisionKey(turn: RuntimeConversationTurn): object {
+  return tailRevisionKeys.get(turn) ?? turn;
+}
+
 /** Keep the last rendered view across revisions that replace only the last item. */
 export function retainProjectionForTailItem(
   before: RuntimeConversationTurn,
   after: RuntimeConversationTurn,
 ) {
+  const revisionKey = runtimeTurnTailRevisionKey(before);
+  tailRevisionKeys.set(after, revisionKey);
   const projection = flatTurnProjections.get(before) ?? precedingTailProjections.get(before);
   if (projection) precedingTailProjections.set(after, projection);
 }

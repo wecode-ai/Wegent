@@ -1,4 +1,9 @@
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
+import type { ChatInputHandle } from '@/components/chat/ChatInput'
+import {
+  assistantMessageOrigin,
+  createAssistantMessageMotion,
+} from '@/components/layout/workspace-panels/assistantMessageMotion'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
@@ -85,6 +90,7 @@ function AssistantComposerSession({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
+  const editorRef = useRef<ChatInputHandle>(null)
   const pageActive = useRef(active)
   useLayoutEffect(() => {
     pageActive.current = active
@@ -126,6 +132,7 @@ function AssistantComposerSession({
     setError(null)
     let submission: ReturnType<typeof draft.beginSubmission> | undefined
     try {
+      const origin = assistantMessageOrigin(editorRef.current?.element)
       submission = draft.beginSubmission(content)
       const additionalContext = appendConversationMentionContext(content, undefined)
       const address = await services.standInApi!.conversation(
@@ -145,7 +152,10 @@ function AssistantComposerSession({
         settings.userId,
         address,
         content.trim(),
-        role?.id
+        role?.id,
+        origin && pageActive.current
+          ? createAssistantMessageMotion(submission.clientMessageId, origin)
+          : undefined
       )
       submission.clearIfUnchanged()
       attachments.resetAttachments()
@@ -164,6 +174,7 @@ function AssistantComposerSession({
 
   return (
     <BufferedChatInput
+      inputRef={editorRef}
       value={value}
       onChange={next => {
         setValue(next)
