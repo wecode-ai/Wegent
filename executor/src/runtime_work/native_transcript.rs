@@ -409,6 +409,8 @@ pub(crate) fn restore_segments(
     })
 }
 
+pub(super) const SUPERSEDED_TRANSCRIPT_RESTORES: &str = "supersededTranscriptRestores";
+
 pub(crate) fn remove_restored_transcript(
     workspace_path: &Path,
     thread_id: &str,
@@ -421,18 +423,36 @@ pub(crate) fn remove_restored_transcript(
     let state_path = codex_state_home(&codex_home).join(STATE_DB_FILENAME);
     let mut connection = Connection::open(&state_path)
         .map_err(|error| format!("failed to open Codex state database: {error}"))?;
-    let rollout_path = connection
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("failed to begin restored Codex thread cleanup: {error}"))?;
+    let restore = transaction
         .query_row(
-            "SELECT rollout_path FROM threads WHERE id = ?",
+            "SELECT cwd, rollout_path FROM threads WHERE id = ?",
             params![thread_id],
-            |row| row.get::<_, String>(0),
+            |row| {
+                Ok((
+                    PathBuf::from(row.get::<_, String>(0)?),
+                    PathBuf::from(row.get::<_, String>(1)?),
+                ))
+            },
         )
         .optional()
-        .map_err(|error| format!("failed to read restored Codex thread: {error}"))?
-        .map(PathBuf::from);
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("failed to begin restored Codex thread cleanup: {error}"))?;
+        .map_err(|error| format!("failed to read restored Codex thread: {error}"))?;
+    let Some((_, rollout_path)) = restore.filter(|(cwd, _)| cwd == workspace_path) else {
+        // A previous cleanup may have succeeded before acknowledging its marker.
+        return Ok(true);
+    };
+    if !rollout_path.starts_with(codex_home.join("sessions"))
+        || rollout_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(&format!("-{thread_id}.jsonl")))
+    {
+        return Err("Restored Codex rollout is outside its managed session path".into());
+    }
+    remove_restore_path(fs::remove_file(&rollout_path))?;
+    remove_restore_path(fs::remove_dir_all(workspace_path))?;
     transaction
         .execute(
             "DELETE FROM thread_dynamic_tools WHERE thread_id = ?",
@@ -445,17 +465,15 @@ pub(crate) fn remove_restored_transcript(
     transaction
         .commit()
         .map_err(|error| format!("failed to commit restored Codex thread cleanup: {error}"))?;
-    if let Some(rollout_path) = rollout_path.filter(|path| {
-        path.starts_with(codex_home.join("sessions"))
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with(&format!("-{thread_id}.jsonl")))
-    }) {
-        cleanup(&rollout_path);
-    }
-    cleanup(workspace_path);
     Ok(true)
+}
+
+fn remove_restore_path(result: std::io::Result<()>) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 fn encryption_aad(transcript_id: &str, sequence: u64, format: &str) -> Vec<u8> {
@@ -1236,10 +1254,6 @@ fn unused_workspace_path(transcript_id: &str) -> PathBuf {
         })
         .collect::<String>();
     let root = super::restored_workspaces::root();
-    let preferred = root.join(&safe_id);
-    if !preferred.exists() {
-        return preferred;
-    }
     root.join(format!("{safe_id}-{}", Uuid::new_v4()))
 }
 
@@ -1649,6 +1663,37 @@ mod tests {
         })
         .expect("restored rollout cursor should permit the next delta");
         cleanup(&continued.path);
+        connection
+            .execute(
+                "UPDATE threads SET cwd = ? WHERE id = ?",
+                params![workspace.to_string_lossy(), restored.thread_id],
+            )
+            .unwrap();
+        assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).unwrap());
+        assert!(restored.workspace_path.exists());
+        assert!(rollout_path.exists());
+        connection
+            .execute(
+                "UPDATE threads SET cwd = ? WHERE id = ?",
+                params![
+                    restored.workspace_path.to_string_lossy(),
+                    restored.thread_id
+                ],
+            )
+            .unwrap();
+        fs::remove_file(&rollout_path).unwrap();
+        fs::create_dir(&rollout_path).unwrap();
+        assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).is_err());
+        assert!(restored.workspace_path.exists());
+        let retry_path: String = connection
+            .query_row(
+                "SELECT rollout_path FROM threads WHERE id = ?",
+                params![restored.thread_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(Path::new(&retry_path), rollout_path);
+        fs::remove_dir(&rollout_path).unwrap();
         assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).unwrap());
         assert!(!restored.workspace_path.exists());
         assert!(!rollout_path.exists());

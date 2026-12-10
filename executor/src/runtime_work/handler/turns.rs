@@ -4324,6 +4324,13 @@ impl RuntimeWorkRpcHandler {
                     );
                     return;
                 }
+                if let Some(turn) = active_turn {
+                    self.observe_conversation_rollout(
+                        local_task_id,
+                        &turn.thread_id,
+                        &event_request,
+                    );
+                }
                 self.mark_thread_event_routes_idle_for_local_task(local_task_id);
                 let failure_info = error_info(None, Some(&error));
                 self.persist_failed_assistant_message(local_task_id, &event_request, &error);

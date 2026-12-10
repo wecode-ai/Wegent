@@ -6,6 +6,7 @@ use super::*;
 use crate::runtime_work::native_transcript::{
     export_segment, prepare_workspace_paths, remove_restored_transcript, restore_segments,
     ExportRequest, RestoreSegment, RestoredTranscript, WorkspaceSnapshot,
+    SUPERSEDED_TRANSCRIPT_RESTORES,
 };
 
 use super::super::conversation_sessions::HISTORY_PRUNED_THROUGH;
@@ -192,9 +193,13 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("bad_request", "transcript encryptionKey is required")
             })?;
         let mut superseded_restore = None;
+        let mut pending_cleanup = None;
         let mut minimum_history_watermark = None;
         let mut expected_link = None;
         if let Some(link) = self.local_task_link(&task_id) {
+            pending_cleanup = link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES]
+                .as_object()
+                .cloned();
             minimum_history_watermark = link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64();
             expected_link = Some((
                 link.thread_id.clone(),
@@ -210,6 +215,13 @@ impl RuntimeWorkRpcHandler {
                 && transcript_matches(&link, &transcript_id)
                 && imported_through(&link) >= requested
             {
+                if let Some(pending) = pending_cleanup.filter(|pending| !pending.is_empty()) {
+                    let store = self.store.clone();
+                    let cleanup_task = task_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        cleanup_superseded_restores(&store, &cleanup_task, &pending);
+                    });
+                }
                 return Ok(status(
                     &task_id,
                     &transcript_id,
@@ -255,7 +267,14 @@ impl RuntimeWorkRpcHandler {
                             .to_owned(),
                     );
                 }
-                let link = restored_task_link(&task_id, &transcript_id, &restored);
+                let mut link = restored_task_link(&task_id, &transcript_id, &restored);
+                let mut pending = pending_cleanup.unwrap_or_default();
+                if let Some((workspace_path, thread_id)) = &superseded_restore {
+                    pending.insert(thread_id.clone(), json!(workspace_path));
+                }
+                if !pending.is_empty() {
+                    link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES] = Value::Object(pending);
+                }
                 store
                     .try_upsert_task_if_source_matches(link, Some(&task_id), None, |current| {
                         current.map(|link| {
@@ -277,15 +296,8 @@ impl RuntimeWorkRpcHandler {
                     return Err(error);
                 }
             };
-            if let Some((workspace_path, thread_id)) = superseded_restore {
-                if let Err(error) =
-                    remove_restored_transcript(std::path::Path::new(&workspace_path), &thread_id)
-                {
-                    log_executor_event(
-                        "superseded transcript cleanup failed",
-                        &[("task_id", task_id.clone()), ("error", error)],
-                    );
-                }
+            if let Some(pending) = link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES].as_object() {
+                cleanup_superseded_restores(&store, &task_id, pending);
             }
             Ok::<_, String>((restored, link))
         })
@@ -364,6 +376,70 @@ impl RuntimeWorkRpcHandler {
             imported_through(&link),
             "acknowledged",
         ))
+    }
+}
+
+fn cleanup_superseded_restores(
+    store: &RuntimeWorkStore,
+    task: &str,
+    pending: &serde_json::Map<String, Value>,
+) {
+    let mut completed = BTreeMap::new();
+    for (thread, workspace) in pending {
+        let Some(path) = workspace.as_str() else {
+            continue;
+        };
+        let owns_cleanup = |link: &RuntimeTaskLink| {
+            link.thread_id.as_deref() != Some(thread.as_str())
+                && link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES][thread] == *workspace
+        };
+        if store.read_task(task, owns_cleanup) != Some(true) {
+            continue;
+        }
+        let error = match remove_restored_transcript(Path::new(path), thread) {
+            Ok(true) => {
+                completed.insert(thread.as_str(), workspace);
+                continue;
+            }
+            Ok(false) => "Superseded transcript is outside the managed restore directory".into(),
+            Err(error) => error,
+        };
+        log_executor_event(
+            "superseded transcript cleanup failed",
+            &[
+                ("task_id", task.to_owned()),
+                ("thread_id", thread.clone()),
+                ("error", error),
+            ],
+        );
+    }
+    if completed.is_empty() {
+        return;
+    }
+    let result = store.try_update_task_when(
+        task,
+        |link| {
+            completed.iter().any(|(thread, path)| {
+                link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES][*thread] == **path
+            })
+        },
+        |link| {
+            if let Some(pending) =
+                link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES].as_object_mut()
+            {
+                pending.retain(|thread, path| {
+                    completed
+                        .get(thread.as_str())
+                        .is_none_or(|done| *done != path)
+                });
+            }
+        },
+    );
+    if let Err(error) = result {
+        log_executor_event(
+            "superseded transcript cleanup acknowledgement failed",
+            &[("task_id", task.to_owned()), ("error", error.to_string())],
+        );
     }
 }
 

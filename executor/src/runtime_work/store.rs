@@ -70,6 +70,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "quotaWait",
     "runtime",
     "supersededTranscriptTurnIds",
+    super::native_transcript::SUPERSEDED_TRANSCRIPT_RESTORES,
     "threadPath",
     "wegentTeam",
     "turnIdsBySubtask",

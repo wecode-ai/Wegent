@@ -92,6 +92,7 @@ impl RuntimeWorkRpcHandler {
             let client = handler.conversation_history_client_at(Path::new(&home))?;
             let retired = segment.retired_at.is_some();
             if !retired {
+                let mut did_retire = false;
                 let updated = store
                     .try_update_task_when(
                         &target.task_id,
@@ -102,7 +103,7 @@ impl RuntimeWorkRpcHandler {
                             })
                         },
                         |link| {
-                            retire_closed_session(
+                            did_retire = retire_closed_session(
                                 link,
                                 &target.thread_id,
                                 target.closed_at,
@@ -121,6 +122,9 @@ impl RuntimeWorkRpcHandler {
                         })
                         .unwrap_or(false);
                     return Ok(pending.then_some((client, false)));
+                }
+                if !did_retire {
+                    return Err("Failed to retire the conversation segment".to_owned());
                 }
             }
             Ok(Some((client, !retired)))

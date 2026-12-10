@@ -133,10 +133,11 @@ pub(crate) fn bind_thread(
             return false;
         }
         if let Some(previous) = link.thread_id.as_ref() {
-            if link
-                .interaction_status
-                .as_deref()
-                .is_some_and(|value| !value.is_empty())
+            if link.goal_status.as_deref() == Some("active")
+                || link
+                    .interaction_status
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
             {
                 return false;
             }
@@ -322,6 +323,11 @@ mod tests {
     fn conversation_sessions_do_not_move_pending_approvals_or_modify_ordinary_tasks() {
         let mut link = conversation();
         link.interaction_status = Some("waitingForUserInput".into());
+        let before = serde_json::to_value(&link).unwrap();
+        assert!(!bind_thread(&mut link, "second", 200, None));
+        assert_eq!(serde_json::to_value(&link).unwrap(), before);
+        link.interaction_status = None;
+        link.goal_status = Some("active".into());
         let before = serde_json::to_value(&link).unwrap();
         assert!(!bind_thread(&mut link, "second", 200, None));
         assert_eq!(serde_json::to_value(&link).unwrap(), before);
