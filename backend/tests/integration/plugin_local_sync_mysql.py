@@ -6,9 +6,10 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, inspect
-from sqlalchemy.engine import make_url
+from sqlalchemy import Column, MetaData, Table, create_engine, inspect
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from alembic import command
 from alembic.config import Config
@@ -23,6 +24,41 @@ from app.services.plugin_local_sync import _guard_intent_order
 from app.services.plugin_local_sync import _lookup_operation as lookup_operation
 from app.services.plugin_write_coordination import configure_plugin_session
 from tests.integration.secure_share_tokens_mysql import create_legacy_share_links
+
+
+def create_legacy_kinds(engine: Engine) -> None:
+    # The stamped revision predates the authentication lookup key. Keep its
+    # columns and indexes in separate metadata without changing the ORM table.
+    columns = (
+        "id",
+        "user_id",
+        "kind",
+        "name",
+        "namespace",
+        "json",
+        "is_active",
+        "created_at",
+        "updated_at",
+    )
+    legacy = Table(
+        Kind.__tablename__,
+        MetaData(),
+        *(
+            Column(
+                name,
+                Kind.__table__.c[name].type,
+                nullable=Kind.__table__.c[name].nullable,
+                primary_key=Kind.__table__.c[name].primary_key,
+            )
+            for name in columns
+        ),
+        **Kind.__table__.kwargs,
+    )
+    with engine.begin() as connection:
+        connection.execute(CreateTable(legacy))
+        for index in Kind.__table__.indexes:
+            if set(index.columns.keys()).issubset(columns):
+                connection.execute(CreateIndex(index))
 
 
 def verify_ordering(engine):
@@ -82,7 +118,7 @@ def verify(engine, url):
     ):
         # Provide the tables consumed by migrations after the fixture's revision.
         User.__table__.create(engine)
-        Kind.__table__.create(engine)
+        create_legacy_kinds(engine)
         create_legacy_share_links(engine)
         with engine.begin() as db:
             db.exec_driver_sql(
@@ -101,9 +137,15 @@ def verify(engine, url):
                 "user_id INTEGER,"
                 "loop_item_id VARCHAR(64))"
             )
+        assert "plugin_auth_target_hash" not in {
+            column["name"] for column in inspect(engine).get_columns("kinds")
+        }
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
+        assert "plugin_auth_target_hash" in {
+            column["name"] for column in inspect(engine).get_columns("kinds")
+        }
         assert set(inspect(engine).get_table_names()) == tables
         assert "plugin_local_sync_operations" not in tables
         assert "plugin_sync_outbox" not in tables
@@ -132,9 +174,7 @@ def verify(engine, url):
             )
             assert db.query(Kind).filter_by(namespace="plugin-local-sync").count() == 0
         assert set(inspect(engine).get_table_names()) == tables
-    print(
-        "MySQL: unchanged schema/head, existing account marker recovery and identity isolation passed"
-    )
+    print("MySQL: schema upgrade preserves Kind-based recovery and identity isolation")
 
 
 def main():
