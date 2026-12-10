@@ -118,6 +118,7 @@ impl RuntimeWorkRpcHandler {
                 full_content: false,
                 bounded_items: false,
                 prefer_rollout_history: false,
+                include_context_usage: false,
             },
         );
         #[cfg(test)]
@@ -987,6 +988,7 @@ impl RuntimeWorkRpcHandler {
                 full_content: include_full_content,
                 bounded_items: payload["transcriptProtocolVersion"] == 2,
                 prefer_rollout_history: local_link.as_ref().is_some_and(uses_rollout_history),
+                include_context_usage: payload["interactionHistoryOnly"] != true,
             },
         )
         .await;

@@ -14,13 +14,7 @@ use serde_json::{json, value::RawValue, Value};
 use super::util::{codex_wrapped_item_payload, integer_field, item_type, string_field};
 
 pub(crate) fn rollout_context_usage(thread: &Value) -> Option<Value> {
-    normalize_thread_token_usage(
-        thread
-            .get("tokenUsage")
-            .or_else(|| thread.get("token_usage"))
-            .unwrap_or(thread),
-    )
-    .or_else(|| {
+    thread_context_usage(thread).or_else(|| {
         if thread["rolloutContextIndexed"] == true {
             None
         } else {
@@ -28,6 +22,15 @@ pub(crate) fn rollout_context_usage(thread: &Value) -> Option<Value> {
                 .and_then(|path| rollout_path_context_usage(Path::new(&path)))
         }
     })
+}
+
+pub(super) fn thread_context_usage(thread: &Value) -> Option<Value> {
+    normalize_thread_token_usage(
+        thread
+            .get("tokenUsage")
+            .or_else(|| thread.get("token_usage"))
+            .unwrap_or(thread),
+    )
 }
 
 pub(super) fn record_context_usage(item: &Value) -> Option<Value> {
