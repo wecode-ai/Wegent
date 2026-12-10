@@ -1,6 +1,7 @@
 import { canUseForRemoteProjectCreation, filterClaudeCodeDevices } from '@/lib/device-capabilities'
 import { raceWithTimeout } from '@/lib/promise-timeout'
-import { mergeDeviceLists } from '@/lib/workbench-device'
+import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
+import { getWorkbenchDeviceIds, mergeDeviceLists } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 import type {
   DeviceInfo,
@@ -232,9 +233,37 @@ export function updateCloudRuntimeDevices(
   const lastGood = state.lastGood ?? createBaseCloudSnapshot(revision)
   return {
     ...state,
+    devicesAuthoritative: true,
     current: { ...state.current, devices },
     lastGood: { ...lastGood, devices },
   }
+}
+
+export function hasAuthoritativeCloudDevices(state: CloudRuntimeState): boolean {
+  return Boolean(state.devicesAuthoritative)
+}
+
+export function canPruneUnknownRemoteHosts(state: CloudRuntimeState): boolean {
+  return hasAuthoritativeCloudDevices(state) && state.current?.checks.devices.status !== 'failed'
+}
+
+export function getRetainedRemoteHostIds(devices: DeviceInfo[]): string[] {
+  return sortStringsAscii([...collectKnownRemoteDeviceIds(devices)])
+}
+
+export function getPrunableRetainedRemoteHostIds(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): string[] | undefined {
+  const knownDeviceIds = collectKnownRemoteDeviceIds(devices)
+  if (!hasUnknownRemoteRuntimeWorkWithKnownIds(runtimeWork, knownDeviceIds)) {
+    return undefined
+  }
+  return sortStringsAscii([...knownDeviceIds])
+}
+
+function sortStringsAscii(values: string[]): string[] {
+  return values.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
 }
 
 export function applyCloudDeviceInventory(
@@ -254,6 +283,7 @@ export function applyCloudDeviceInventory(
   }
   return {
     ...state,
+    devicesAuthoritative: result.status === 'fulfilled' ? true : state.devicesAuthoritative,
     availability: cloudRuntimeAvailability(checks, state.inFlightRevision, lastGood),
     current: { ...current, devices, checks },
     lastGood,
@@ -315,6 +345,8 @@ export function finishCloudRuntimeSync(
 
   return {
     ...state,
+    devicesAuthoritative:
+      result.devices?.status === 'fulfilled' ? true : state.devicesAuthoritative,
     availability: cloudRuntimeAvailability(checks, null, lastGood),
     current,
     lastGood,
@@ -390,6 +422,158 @@ function isRemoteRuntimeProject(project: RuntimeProjectWork): boolean {
     (project.deviceWorkspaces.length > 0 &&
       project.deviceWorkspaces.every(isRemoteRuntimeWorkspace))
   )
+}
+
+function collectKnownRemoteDeviceIds(devices: DeviceInfo[]): Set<string> {
+  const knownIds = new Set<string>()
+  for (const device of devices) {
+    if (device.device_type === 'local') continue
+    for (const id of getWorkbenchDeviceIds(device)) {
+      const normalized = id.trim()
+      if (normalized) knownIds.add(normalized)
+    }
+  }
+  return knownIds
+}
+
+function isKnownRemoteRuntimeWorkspace(
+  workspace: RuntimeDeviceWorkspace,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  if (!isRemoteRuntimeWorkspace(workspace)) return true
+  const remoteHostId = workspace.remoteHostId?.trim()
+  const deviceId = workspace.deviceId?.trim()
+  return Boolean(
+    (remoteHostId && knownDeviceIds.has(remoteHostId)) || (deviceId && knownDeviceIds.has(deviceId))
+  )
+}
+
+function isKnownRemoteRuntimeProjectWithoutWorkspaces(
+  project: RuntimeProjectWork,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  if (!isRemoteRuntimeProject(project)) return true
+  const ownerDeviceId = project.project.ownerDeviceId?.trim()
+  const sidebarHostId = parseRuntimeRemoteProjectStateId(
+    project.project.sidebarStateKey || project.project.key || ''
+  )?.hostId
+  return Boolean(
+    (ownerDeviceId && knownDeviceIds.has(ownerDeviceId)) ||
+    (sidebarHostId && knownDeviceIds.has(sidebarHostId))
+  )
+}
+
+function hasUnknownRemoteRuntimeWorkWithKnownIds(
+  runtimeWork: RuntimeWorkListResponse,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  for (const project of runtimeWork.projects) {
+    if (project.deviceWorkspaces.length === 0) {
+      if (!isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds)) return true
+      continue
+    }
+    if (
+      project.deviceWorkspaces.some(
+        workspace => !isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+      )
+    ) {
+      return true
+    }
+  }
+  return runtimeWork.chats.some(
+    workspace => !isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+  )
+}
+
+export function hasUnknownRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): boolean {
+  return hasUnknownRemoteRuntimeWorkWithKnownIds(runtimeWork, collectKnownRemoteDeviceIds(devices))
+}
+
+function filterUnknownRemoteRuntimeWorkWithKnownIds(
+  runtimeWork: RuntimeWorkListResponse,
+  knownDeviceIds: ReadonlySet<string>
+): RuntimeWorkListResponse {
+  if (!hasUnknownRemoteRuntimeWorkWithKnownIds(runtimeWork, knownDeviceIds)) {
+    return runtimeWork
+  }
+  const projects = runtimeWork.projects.flatMap(project => {
+    if (project.deviceWorkspaces.length === 0) {
+      return isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds) ? [project] : []
+    }
+
+    const deviceWorkspaces = project.deviceWorkspaces.filter(workspace =>
+      isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+    )
+    if (deviceWorkspaces.length === project.deviceWorkspaces.length) {
+      return [project]
+    }
+    if (deviceWorkspaces.length === 0) return []
+    return [
+      {
+        ...project,
+        deviceWorkspaces,
+        totalTasks: countWorkspaceTasks(deviceWorkspaces),
+      },
+    ]
+  })
+  const chats = runtimeWork.chats.filter(workspace =>
+    isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+  )
+
+  return {
+    ...runtimeWork,
+    projects,
+    chats,
+    totalTasks:
+      projects.reduce(
+        (total, project) => total + countWorkspaceTasks(project.deviceWorkspaces),
+        0
+      ) + countWorkspaceTasks(chats),
+  }
+}
+
+export function filterUnknownRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): RuntimeWorkListResponse {
+  return filterUnknownRemoteRuntimeWorkWithKnownIds(
+    runtimeWork,
+    collectKnownRemoteDeviceIds(devices)
+  )
+}
+
+export function filterUnknownCloudStateRuntimeWork(
+  state: CloudRuntimeState,
+  devices: DeviceInfo[]
+): CloudRuntimeState {
+  if (!state.current && !state.lastGood) return state
+  const knownDeviceIds = collectKnownRemoteDeviceIds(devices)
+  const currentWork = state.current
+    ? filterUnknownRemoteRuntimeWorkWithKnownIds(state.current.runtimeWork, knownDeviceIds)
+    : null
+  const lastGoodWork = state.lastGood
+    ? state.lastGood.runtimeWork === state.current?.runtimeWork
+      ? currentWork
+      : filterUnknownRemoteRuntimeWorkWithKnownIds(state.lastGood.runtimeWork, knownDeviceIds)
+    : null
+  if (
+    (!state.current || currentWork === state.current.runtimeWork) &&
+    (!state.lastGood || lastGoodWork === state.lastGood.runtimeWork)
+  ) {
+    return state
+  }
+  return {
+    ...state,
+    current:
+      state.current && currentWork ? { ...state.current, runtimeWork: currentWork } : state.current,
+    lastGood:
+      state.lastGood && lastGoodWork
+        ? { ...state.lastGood, runtimeWork: lastGoodWork }
+        : state.lastGood,
+  }
 }
 
 export function filterDisconnectedRemoteRuntimeWork(

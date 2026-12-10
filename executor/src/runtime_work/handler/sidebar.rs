@@ -117,7 +117,26 @@ impl RuntimeWorkRpcHandler {
                 })
             })
             .collect::<Result<Vec<_>, AppIpcError>>()?;
-        sync_codex_global_remote_projects(&projects)
+        let retained_host_ids = payload
+            .get("retainedHostIds")
+            .or_else(|| payload.get("retained_host_ids"))
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                value
+                    .as_array()
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "retainedHostIds must be an array")
+                    })
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+            })
+            .transpose()?;
+        sync_codex_global_remote_projects(&projects, retained_host_ids.as_deref())
             .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
         Ok(sidebar_mutation_response(&self.device_id))
     }

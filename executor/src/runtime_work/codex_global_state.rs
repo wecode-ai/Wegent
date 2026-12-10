@@ -160,6 +160,12 @@ struct CodexGlobalStateOplogRecord {
         skip_serializing_if = "Vec::is_empty"
     )]
     remote_projects: Vec<CodexGlobalRemoteProject>,
+    #[serde(
+        rename = "retainedHostIds",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    retained_host_ids: Option<Vec<String>>,
     #[serde(rename = "updatedAt")]
     updated_at: i64,
 }
@@ -184,6 +190,7 @@ impl Default for CodexGlobalStateOplogRecord {
             label: None,
             roots: Vec::new(),
             remote_projects: Vec::new(),
+            retained_host_ids: None,
             updated_at: 0,
         }
     }
@@ -385,6 +392,7 @@ pub(crate) fn set_codex_global_project_appearance(
 
 pub(crate) fn sync_codex_global_remote_projects(
     projects: &[CodexGlobalRemoteProject],
+    retained_host_ids: Option<&[String]>,
 ) -> Result<(), String> {
     let remote_projects = projects
         .iter()
@@ -411,17 +419,25 @@ pub(crate) fn sync_codex_global_remote_projects(
             })
         })
         .collect::<Vec<_>>();
-    if remote_projects.is_empty() {
+    let retained_host_ids = retained_host_ids.map(|host_ids| {
+        host_ids
+            .iter()
+            .filter_map(|host_id| clean_text(host_id))
+            .collect::<Vec<_>>()
+    });
+    if remote_projects.is_empty() && retained_host_ids.is_none() {
         return Ok(());
     }
     append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
         remote_projects,
+        retained_host_ids,
         updated_at: now_ms(),
         ..Default::default()
     })?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
+    if !flush_or_watch_codex_global_state_oplog() {
+        refresh_codex_global_project_cache();
+    }
     Ok(())
 }
 
@@ -495,8 +511,9 @@ fn record_sidebar_op(record: CodexGlobalStateOplogRecord) -> Result<(), String> 
         return Err("projectKey or threadId is required".to_owned());
     }
     append_codex_global_state_op_record(&record)?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
+    if !flush_or_watch_codex_global_state_oplog() {
+        refresh_codex_global_project_cache();
+    }
     Ok(())
 }
 
@@ -685,8 +702,9 @@ fn record_codex_global_state_op(
     label: Option<&str>,
 ) -> Result<(), String> {
     let _record = append_codex_global_state_op(kind, workspace_path, label)?;
-    flush_or_watch_codex_global_state_oplog();
-    refresh_codex_global_project_cache();
+    if !flush_or_watch_codex_global_state_oplog() {
+        refresh_codex_global_project_cache();
+    }
     Ok(())
 }
 
@@ -760,17 +778,19 @@ fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
     Ok(true)
 }
 
-fn flush_or_watch_codex_global_state_oplog() {
+fn flush_or_watch_codex_global_state_oplog() -> bool {
     let _stage = diagnostics::Stage::start("flush_or_watch");
     if !codex_global_state_oplog_has_content() {
-        return;
+        return false;
     }
     match flush_codex_global_state_oplog_if_idle() {
         Ok(true) => {
             refresh_codex_global_project_cache();
+            true
         }
         Ok(false) | Err(_) => {
             start_codex_global_state_oplog_flush_watcher();
+            false
         }
     }
 }
@@ -902,19 +922,46 @@ fn apply_codex_global_state_ops(
                     .iter()
                     .map(|project| project.id.as_str())
                     .collect::<HashSet<_>>();
-                let removed_projects = remote_project_items(payload.get(REMOTE_PROJECTS_KEY))
+                let retained_hosts = op
+                    .retained_host_ids
+                    .as_ref()
+                    .map(|host_ids| host_ids.iter().map(String::as_str).collect::<HashSet<_>>());
+                let removed_keys = payload
+                    .get(REMOTE_PROJECTS_KEY)
+                    .and_then(Value::as_array)
                     .into_iter()
-                    .filter(|project| {
-                        synchronized_hosts.contains(project.host_id.as_str())
-                            && !synchronized_project_ids.contains(project.key.as_str())
+                    .flatten()
+                    .filter_map(|item| {
+                        let key = item.get("id")?.as_str()?.trim();
+                        let host_id = item
+                            .get("hostId")
+                            .or_else(|| item.get("host_id"))?
+                            .as_str()?
+                            .trim();
+                        if key.is_empty() || host_id.is_empty() {
+                            return None;
+                        }
+                        let pruned_host = retained_hosts
+                            .as_ref()
+                            .is_some_and(|hosts| !hosts.contains(host_id));
+                        let removed_from_host = synchronized_hosts.contains(host_id)
+                            && !synchronized_project_ids.contains(key);
+                        (pruned_host || removed_from_host).then(|| key.to_owned())
                     })
-                    .collect::<Vec<_>>();
-                for project in removed_projects {
-                    remove_codex_global_project_payload(
-                        payload,
-                        &project.key,
-                        &project.remote_path,
-                    );
+                    .collect::<HashSet<_>>();
+                if !removed_keys.is_empty() {
+                    remove_codex_global_remote_projects_payload(payload, &removed_keys);
+                }
+                if let Some(retained_hosts) = retained_hosts {
+                    if payload
+                        .get(SELECTED_REMOTE_HOST_ID_KEY)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|host_id| !host_id.is_empty())
+                        .is_some_and(|host_id| !retained_hosts.contains(host_id))
+                    {
+                        payload.remove(SELECTED_REMOTE_HOST_ID_KEY);
+                    }
                 }
                 for project in &op.remote_projects {
                     upsert_remote_project_payload(payload, project);
@@ -1578,6 +1625,65 @@ fn rename_codex_global_project_payload(
     set_workspace_root_label(payload, &workspace_path, Some(label));
 }
 
+fn remove_codex_global_remote_projects_payload(
+    payload: &mut Map<String, Value>,
+    removed_keys: &HashSet<String>,
+) {
+    if let Some(projects) = payload
+        .get_mut(REMOTE_PROJECTS_KEY)
+        .and_then(Value::as_array_mut)
+    {
+        projects.retain(|project| {
+            !project
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|id| removed_keys.contains(id))
+        });
+    }
+    for list_key in [PROJECT_ORDER_KEY, PINNED_PROJECT_IDS_KEY] {
+        if let Some(items) = payload.get_mut(list_key).and_then(Value::as_array_mut) {
+            items.retain(|item| {
+                !item
+                    .as_str()
+                    .map(str::trim)
+                    .is_some_and(|id| removed_keys.contains(id))
+            });
+        }
+    }
+    if payload
+        .get(ACTIVE_REMOTE_PROJECT_ID_KEY)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|id| removed_keys.contains(id))
+    {
+        payload.remove(ACTIVE_REMOTE_PROJECT_ID_KEY);
+    }
+    for map_key in [
+        WORKSPACE_ROOT_LABELS_KEY,
+        PROJECT_APPEARANCES_KEY,
+        SIDEBAR_PROJECT_THREAD_ORDERS_KEY,
+    ] {
+        if let Some(items) = payload.get_mut(map_key).and_then(Value::as_object_mut) {
+            for key in removed_keys {
+                items.remove(key);
+            }
+        }
+    }
+    if let Some(assignments) = payload
+        .get_mut(THREAD_PROJECT_ASSIGNMENTS_KEY)
+        .and_then(Value::as_object_mut)
+    {
+        assignments.retain(|_, assignment| {
+            !assignment
+                .get("projectId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|id| removed_keys.contains(id))
+        });
+    }
+}
+
 fn remove_codex_global_project_payload(
     payload: &mut Map<String, Value>,
     project_ref: &str,
@@ -2165,6 +2271,108 @@ mod tests {
         assert!(payload["project-appearances"]["stale"].is_null());
         assert!(payload["sidebar-project-thread-orders"]["stale"].is_null());
         assert!(payload["thread-project-assignments"]["t1"].is_null());
+    }
+
+    #[test]
+    fn remote_project_batch_prunes_hosts_missing_from_retained_hosts_without_touching_local_roots()
+    {
+        let shared_root = normalize_workspace_path("/repo/shared");
+        let mut payload = payload(json!({
+            "electron-saved-workspace-roots": [shared_root],
+            "active-workspace-roots": [shared_root],
+            "thread-workspace-root-hints": {"local-thread": shared_root},
+            "local-projects": {"local": {"id": "local", "name": "Local"}},
+            "project-writable-roots": {"local": [{"kind": "local", "path": shared_root}]},
+            "remote-projects": [
+                {"id": "deleted-shared", "hostId": "deleted-host", "remotePath": shared_root},
+                {"id": "offline-kept", "hostId": "offline-host", "remotePath": "/srv/offline"},
+                {"id": "online-kept", "hostId": "online-host", "remotePath": "/srv/online", "label": "Old"}
+            ],
+            "project-order": ["local", shared_root, "deleted-shared", "offline-kept", "online-kept"],
+            "pinned-project-ids": ["deleted-shared", "offline-kept"],
+            "active-remote-project-id": "deleted-shared",
+            "selected-remote-host-id": "deleted-host",
+            "project-appearances": {"deleted-shared": {"color": "red"}},
+            "sidebar-project-thread-orders": {"deleted-shared": {"threadIds": ["t1"]}},
+            "thread-project-assignments": {"t1": {"projectId": "deleted-shared"}}
+        }));
+        let operation = CodexGlobalStateOplogRecord {
+            kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
+            remote_projects: vec![CodexGlobalRemoteProject {
+                id: "online-kept".to_owned(),
+                host_id: "online-host".to_owned(),
+                remote_path: "/srv/online".to_owned(),
+                label: Some("Online".to_owned()),
+                project_key: None,
+                roots: Vec::new(),
+                default_project_space: None,
+                ai_settings: None,
+            }],
+            retained_host_ids: Some(vec!["online-host".to_owned(), "offline-host".to_owned()]),
+            ..Default::default()
+        };
+
+        apply_codex_global_state_ops(&mut payload, &[operation]);
+
+        assert_eq!(
+            payload["remote-projects"],
+            json!([
+                {"id": "offline-kept", "hostId": "offline-host", "remotePath": "/srv/offline"},
+                {
+                    "id": "online-kept",
+                    "hostId": "online-host",
+                    "remotePath": "/srv/online",
+                    "label": "Online",
+                    "projectKey": null,
+                    "roots": [],
+                    "defaultProjectSpace": null,
+                    "aiSettings": null
+                }
+            ])
+        );
+        assert_eq!(
+            payload["project-order"],
+            json!(["online-kept", "local", shared_root, "offline-kept"])
+        );
+        assert_eq!(payload["pinned-project-ids"], json!(["offline-kept"]));
+        assert!(payload.get("active-remote-project-id").is_none());
+        assert!(payload.get("selected-remote-host-id").is_none());
+        assert!(payload["project-appearances"]["deleted-shared"].is_null());
+        assert!(payload["sidebar-project-thread-orders"]["deleted-shared"].is_null());
+        assert!(payload["thread-project-assignments"]["t1"].is_null());
+        assert_eq!(
+            payload["electron-saved-workspace-roots"],
+            json!([shared_root])
+        );
+        assert_eq!(payload["active-workspace-roots"], json!([shared_root]));
+        assert_eq!(
+            payload["thread-workspace-root-hints"]["local-thread"],
+            json!(shared_root)
+        );
+    }
+
+    #[test]
+    fn remote_project_batch_with_empty_retained_hosts_prunes_all_remote_projects() {
+        let mut payload = payload(json!({
+            "remote-projects": [
+                {"id": "deleted-a", "hostId": "host-a", "remotePath": "/srv/a"},
+                {"id": "deleted-b", "hostId": "host-b", "remotePath": "/srv/b"}
+            ],
+            "project-order": ["local", "deleted-a", "deleted-b"],
+            "selected-remote-host-id": "host-a"
+        }));
+        let operation = CodexGlobalStateOplogRecord {
+            kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
+            remote_projects: Vec::new(),
+            retained_host_ids: Some(Vec::new()),
+            ..Default::default()
+        };
+
+        apply_codex_global_state_ops(&mut payload, &[operation]);
+
+        assert_eq!(payload["remote-projects"], json!([]));
+        assert_eq!(payload["project-order"], json!(["local"]));
+        assert!(payload.get("selected-remote-host-id").is_none());
     }
 }
 

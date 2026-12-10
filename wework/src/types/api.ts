@@ -548,6 +548,7 @@ export interface RuntimeRemoteProjectRegistration {
 export interface RuntimeRemoteProjectsSyncRequest {
   deviceId: string
   projects: RuntimeRemoteProjectRegistration[]
+  retainedHostIds?: string[]
 }
 
 export interface RuntimeProjectActivateRequest {

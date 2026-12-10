@@ -25,6 +25,8 @@ export function createWorkbenchSessionProjects(owner: Owner) {
   let previousState: ReturnType<WorkbenchSessionState['getSnapshot']>['state'] | null = null
   let previousInput: WorkbenchSessionInput | null = null
   let previousRemote = false
+  let previousRetainedHostIds: string[] | undefined = undefined
+  let lastPrunedSignature = ''
   let remoteRead = 0
   let activationRead = 0
   function restore() {
@@ -62,6 +64,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
     const read = ++remoteRead
     if (!owner.canSyncRemote() || !readIdentity || !state.runtimeWork) return
     let signature = ''
+    let pruneSignature = ''
     let attempt: typeof refs.remoteProjectSyncAttemptRef.current = null
     void (async () => {
       const identity = await readIdentity()
@@ -69,12 +72,20 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       const projects = input
         .getRemoteProjectRegistrations(identity)
         .sort((a, b) => a.id.localeCompare(b.id))
-      if (!projects.length) {
+      const retainedHostIds = input.getRetainedRemoteHostIds?.()
+      if (!projects.length && !retainedHostIds) {
         refs.remoteProjectSyncSignatureRef.current = ''
         return
       }
-      signature = JSON.stringify({ identity, projects })
-      if (refs.remoteProjectSyncSignatureRef.current === signature) return
+      const projectsSignature = JSON.stringify({ identity, projects })
+      if (retainedHostIds) {
+        pruneSignature = `${projectsSignature}\0${retainedHostIds.join('\0')}`
+        signature = pruneSignature
+        if (lastPrunedSignature === pruneSignature) return
+      } else {
+        signature = projectsSignature
+        if (refs.remoteProjectSyncSignatureRef.current === signature) return
+      }
       refs.remoteProjectSyncSignatureRef.current = signature
       const revision = refs.remoteProjectSyncRevisionRef.current
       attempt = {
@@ -100,14 +111,28 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         assertLocalRuntimeSidebarIdentity(identity, await readIdentity())
         if (!current() || !attempt) return
         attempt.queued = false
+        const currentProjects = input.getRemoteProjectRegistrations(identity)
+        const currentRetainedHostIds = input.getRetainedRemoteHostIds?.()
         const response = await input.executorClient.runtime.syncRuntimeRemoteProjects(
-          { deviceId: identity.deviceId, projects: input.getRemoteProjectRegistrations(identity) },
+          {
+            deviceId: identity.deviceId,
+            projects: currentProjects,
+            ...(currentRetainedHostIds ? { retainedHostIds: currentRetainedHostIds } : {}),
+          },
           { localSidebarIdentity: identity }
         )
         if (!response.accepted) throw new Error(response.error || 'Failed to sync remote projects')
         return true
       })
-      if (synced && owner.isHeld()) await owner.operations.stableRefreshWorkLists()
+      if (synced && owner.isHeld()) {
+        if (pruneSignature) {
+          lastPrunedSignature = pruneSignature
+          if (refs.remoteProjectSyncSignatureRef.current === signature) {
+            refs.remoteProjectSyncSignatureRef.current = projects.length ? projectsSignature : ''
+          }
+        }
+        await owner.operations.stableRefreshWorkLists({ refreshDevices: false, syncCloud: false })
+      }
     })().catch(error => {
       if (!owner.isHeld()) return
       if (
@@ -115,6 +140,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         refs.remoteProjectSyncAttemptRef.current === attempt &&
         refs.remoteProjectSyncSignatureRef.current === signature
       ) {
+        if (pruneSignature && lastPrunedSignature === pruneSignature) lastPrunedSignature = ''
         refs.remoteProjectSyncSignatureRef.current = ''
         refs.remoteProjectSyncAttemptRef.current = null
         if (
@@ -187,6 +213,8 @@ export function createWorkbenchSessionProjects(owner: Owner) {
           refs.remoteProjectSyncAttemptRef.current = null
         }
       }
+      const retainedHostIds = input.getRetainedRemoteHostIds?.()
+      const retentionChanged = retainedHostIds !== previousRetainedHostIds
       const dataChanged =
         !previousState ||
         previousState.runtimeWork !== state.runtimeWork ||
@@ -202,8 +230,9 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       previousState = state
       previousInput = input
       previousRemote = active
+      previousRetainedHostIds = retainedHostIds
       if (owner.canNavigate()) restore()
-      if (dataChanged || activationChanged || serviceChanged) syncRemote()
+      if (dataChanged || activationChanged || serviceChanged || retentionChanged) syncRemote()
       if (dataChanged || activationChanged || serviceChanged || selectionChanged) activateProject()
     },
     suspend() {
@@ -212,6 +241,8 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       previousState = null
       previousInput = null
       previousRemote = false
+      previousRetainedHostIds = undefined
+      lastPrunedSignature = ''
     },
   }
 }

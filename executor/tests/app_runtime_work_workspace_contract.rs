@@ -271,6 +271,23 @@ async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
     );
     assert_eq!(state["pinned-thread-ids"], json!(["t2", "t1"]));
     assert_eq!(state["unknown-codex-setting"], json!({"keep": true}));
+
+    let prune_response = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": []
+            }
+        }))
+        .await
+        .expect("remote host pruning should succeed");
+    assert_eq!(prune_response["accepted"], true);
+    let pruned_state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    assert_eq!(pruned_state["remote-projects"], json!([]));
+    assert_eq!(pruned_state["project-order"], json!(["p2", "p1"]));
+    assert!(pruned_state.get("active-remote-project-id").is_none());
+    assert!(pruned_state.get("selected-remote-host-id").is_none());
 }
 
 #[tokio::test]

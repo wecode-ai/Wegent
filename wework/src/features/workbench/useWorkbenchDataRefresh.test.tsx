@@ -1377,7 +1377,9 @@ describe('useWorkbenchDataRefresh', () => {
       listDevices: vi
         .fn()
         .mockResolvedValueOnce([remoteDevice('remote-a')])
-        .mockResolvedValue([remoteDevice('remote-b')]),
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockRejectedValue(new Error('Cloud unavailable')),
       listRuntimeWork: vi
         .fn()
         .mockResolvedValueOnce(workA)

@@ -57,6 +57,7 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   telemetry: Omit<AiGenerationTelemetryInput, 'contextUsageByRuntimeTask'>
   executorClient: ExecutorClient
   getRemoteProjectRegistrations: ReturnType<typeof useGetRemoteProjectRegistrations>
+  getRetainedRemoteHostIds?: () => string[] | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
   syncRuntimeTaskLifecycle: boolean

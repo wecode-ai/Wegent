@@ -22,9 +22,15 @@ import {
   EMPTY_RUNTIME_WORK,
   abandonCloudRuntimeSync,
   applyCloudDeviceInventory,
+  canPruneUnknownRemoteHosts,
   clearCloudRuntimeSync,
   filterDisconnectedRemoteRuntimeWork,
+  filterUnknownCloudStateRuntimeWork,
+  filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
+  getPrunableRetainedRemoteHostIds,
+  hasAuthoritativeCloudDevices,
+  hasUnknownRemoteRuntimeWork,
   nowMs,
   resolveDeviceListWithCache,
   selectCloudWorkStatus,
@@ -218,9 +224,11 @@ export function createWorkbenchDataRefreshSource(
     devices?: DeviceInfo[]
   ) => {
     const runtimeWork = selectRuntimeWorkView(localRuntimeWork, nextCloudState, devices)
-    const visibleRuntimeWork = transport.cloudBackgroundApi
-      ? runtimeWork
-      : filterDisconnectedRemoteRuntimeWork(runtimeWork)
+    const visibleRuntimeWork = !transport.cloudBackgroundApi
+      ? filterDisconnectedRemoteRuntimeWork(runtimeWork)
+      : hasAuthoritativeCloudDevices(nextCloudState)
+        ? filterUnknownRemoteRuntimeWork(runtimeWork, devices ?? [])
+        : runtimeWork
     return removeRuntimeTasks(visibleRuntimeWork, archivedRuntimeTaskAddresses)
   }
 
@@ -328,6 +336,13 @@ export function createWorkbenchDataRefreshSource(
           devices,
           standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
         })
+        const currentWork = readState().runtimeWork
+        if (localRuntimeWork && currentWork && hasUnknownRemoteRuntimeWork(currentWork, devices)) {
+          dispatch({
+            type: 'runtime_work_refreshed',
+            runtimeWork: selectVisibleRuntimeWork(localRuntimeWork, cloudRuntimeState, devices),
+          })
+        }
       }
 
       const [teamsResult, runtimeWorkResult] = await Promise.all([teamsRequest, runtimeWorkRequest])
@@ -694,11 +709,25 @@ export function createWorkbenchDataRefreshSource(
     if (cloudDeviceRefresh === controller) cloudDeviceRefresh = null
     if (!isCurrent() || revision !== cloudDeviceRevision) return
     settleDeviceInventory(result)
-    updateCloudRuntimeState(applyCloudDeviceInventory(cloudRuntimeState, result))
+    let nextCloudState = applyCloudDeviceInventory(cloudRuntimeState, result)
+    if (result.status === 'fulfilled') {
+      const prunedCache = filterUnknownRemoteRuntimeWork(
+        cachedRemoteRuntimeWork.runtimeWork,
+        result.value
+      )
+      if (prunedCache !== cachedRemoteRuntimeWork.runtimeWork) {
+        cachedRemoteRuntimeWork = {
+          ownershipKey: cacheScope,
+          runtimeWork: writeCachedRemoteRuntimeWork(cacheScope, prunedCache, result.value),
+        }
+      }
+      nextCloudState = filterUnknownCloudStateRuntimeWork(nextCloudState, result.value)
+    }
+    updateCloudRuntimeState(nextCloudState)
     if (result.status === 'rejected') return
     const devices = resolveDeviceListWithCache(
       cacheScope,
-      selectVisibleDevices(localDeviceSnapshot(readState().devices), cloudRuntimeState),
+      selectVisibleDevices(localDeviceSnapshot(readState().devices), nextCloudState),
       { useCacheFallback: false }
     )
     dispatch({
@@ -707,6 +736,12 @@ export function createWorkbenchDataRefreshSource(
       devices,
       standaloneDeviceId: resolveCurrentStandaloneDeviceId(devices),
     })
+    if (localRuntimeWork) {
+      dispatch({
+        type: 'runtime_work_refreshed',
+        runtimeWork: selectVisibleRuntimeWork(localRuntimeWork, nextCloudState, devices),
+      })
+    }
   }
 
   const refreshDevices = async (options?: { useCacheFallback?: boolean; cloudOnly?: boolean }) => {
@@ -914,8 +949,41 @@ export function createWorkbenchDataRefreshSource(
   }
 
   const getRuntimeWorkSnapshot = () => (isActive() ? readState().runtimeWork : null)
+  let retainedRemoteHostIdsCache: {
+    localRuntimeWork: RuntimeWorkListResponse | null
+    devices: DeviceInfo[]
+    canPrune: boolean
+    result: string[] | undefined
+  } | null = null
+  const getRetainedRemoteHostIds = (): string[] | undefined => {
+    const canPrune =
+      isActive() &&
+      Boolean(transport.cloudBackgroundApi) &&
+      canPruneUnknownRemoteHosts(cloudRuntimeState)
+    if (!canPrune || !localRuntimeWork) {
+      return undefined
+    }
+    const visibleDevices = readState().devices
+    if (
+      retainedRemoteHostIdsCache &&
+      retainedRemoteHostIdsCache.canPrune === canPrune &&
+      retainedRemoteHostIdsCache.localRuntimeWork === localRuntimeWork &&
+      retainedRemoteHostIdsCache.devices === visibleDevices
+    ) {
+      return retainedRemoteHostIdsCache.result
+    }
+    const result = getPrunableRetainedRemoteHostIds(localRuntimeWork, visibleDevices)
+    retainedRemoteHostIdsCache = {
+      localRuntimeWork,
+      devices: visibleDevices,
+      canPrune,
+      result,
+    }
+    return result
+  }
   const commands = {
     getRuntimeWorkSnapshot,
+    getRetainedRemoteHostIds,
     updateRuntimeProject,
     markRuntimeTasksArchived,
     markRuntimeProjectRemoved,

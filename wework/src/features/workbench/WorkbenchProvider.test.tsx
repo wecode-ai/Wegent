@@ -11669,7 +11669,14 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
       cloudBackgroundApi: {
         listTeams: vi.fn().mockResolvedValue([]),
-        listDevices: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockResolvedValue([
+          createDevice({
+            device_id: 'remote-device',
+            device_type: 'remote',
+            is_default: false,
+            status: 'offline',
+          }),
+        ]),
         listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
       },
     })
@@ -12571,6 +12578,276 @@ describe('WorkbenchProvider runtime tasks', () => {
         },
       }
     )
+  })
+
+  test('hides and prunes remote projects from deleted cloud devices while keeping offline registered devices', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const localProject = {
+      project: {
+        id: 1,
+        key: 'local-proj',
+        name: 'Local Project',
+        source: 'local_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 10,
+          projectId: 1,
+          deviceId: 'local-device',
+          deviceName: 'Local',
+          deviceStatus: 'online',
+          workspacePath: '/Users/dev/local',
+          workspaceSource: 'local',
+          available: true,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    const offlineCloudProject = {
+      project: {
+        id: 2,
+        key: '/home/ubuntu/kept',
+        sidebarStateKey: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
+        name: 'Offline Cloud Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 20,
+          projectId: 2,
+          deviceId: 'cloud-offline',
+          remoteHostId: 'cloud-offline',
+          deviceName: 'cloud-offline',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/kept',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    const deletedCloudProject = {
+      project: {
+        id: 3,
+        key: '/home/ubuntu/deleted',
+        sidebarStateKey: 'wegent-remote:cloud-deleted:%2Fhome%2Fubuntu%2Fdeleted',
+        name: 'Deleted Cloud Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 30,
+          projectId: 3,
+          deviceId: 'cloud-deleted',
+          remoteHostId: 'cloud-deleted',
+          deviceName: 'cloud-deleted',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/deleted',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+
+    let localStoredProjects = [localProject, offlineCloudProject, deletedCloudProject]
+    let cloudDevices: DeviceInfo[] = [
+      createDevice({
+        id: 2,
+        device_id: 'cloud-offline',
+        device_type: 'cloud',
+        status: 'offline',
+        name: 'Offline Cloud',
+        is_default: false,
+      }),
+    ]
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () =>
+          qualifyLocalRuntimeWork(
+            createRuntimeWork({ projects: localStoredProjects, totalTasks: 0 }),
+            localIdentity
+          )
+        ),
+      syncRuntimeRemoteProjects: vi.fn().mockImplementation(async request => {
+        if (request.retainedHostIds) {
+          const retained = new Set(request.retainedHostIds)
+          localStoredProjects = localStoredProjects.filter(projectWork => {
+            const ws = projectWork.deviceWorkspaces[0]
+            return ws?.workspaceSource !== 'remote' || retained.has(ws.remoteHostId ?? ws.deviceId)
+          })
+        }
+        return { accepted: true, deviceId: 'local-device' }
+      }),
+    })
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockImplementation(async () => cloudDevices),
+        listRuntimeWork: vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] })),
+      },
+    })
+
+    function DeletedCloudDeviceProbe() {
+      const { state, refreshDevices } = useWorkbench()
+      return (
+        <div>
+          <span data-testid="visible-projects">
+            {(state.runtimeWork?.projects ?? []).map(item => item.project.name).join(',')}
+          </span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <DeletedCloudDeviceProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(
+        'Local Project,Offline Cloud Project'
+      )
+    )
+    expect(screen.getByTestId('visible-projects')).not.toHaveTextContent('Deleted Cloud Project')
+    await waitFor(() =>
+      expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+        {
+          deviceId: 'local-device',
+          projects: [
+            expect.objectContaining({
+              id: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
+              hostId: 'cloud-offline',
+            }),
+          ],
+          retainedHostIds: ['cloud-offline'],
+        },
+        { localSidebarIdentity: localIdentity }
+      )
+    )
+    const callsAfterInitialPrune = runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls.length
+
+    cloudDevices = []
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(/^Local Project$/)
+    )
+    await waitFor(() =>
+      expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(
+        callsAfterInitialPrune + 1
+      )
+    )
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        projects: [],
+        retainedHostIds: [],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+  })
+
+  test('does not hide or prune remote projects when cloud device discovery fails', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const remoteMirror = qualifyLocalRuntimeWork(
+      createRuntimeWork({
+        projects: [
+          {
+            project: {
+              id: 2,
+              key: '/home/ubuntu/kept',
+              sidebarStateKey: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
+              name: 'Offline Cloud Project',
+              kind: 'remote',
+              source: 'remote_project',
+              stateDeviceId: 'local-device',
+            },
+            deviceWorkspaces: [
+              {
+                id: 20,
+                projectId: 2,
+                deviceId: 'cloud-offline',
+                remoteHostId: 'cloud-offline',
+                deviceName: 'cloud-offline',
+                deviceStatus: 'offline',
+                workspacePath: '/home/ubuntu/kept',
+                workspaceSource: 'remote',
+                available: false,
+                mapped: true,
+                tasks: [],
+              },
+            ],
+            totalTasks: 0,
+          },
+        ],
+        totalTasks: 0,
+      }),
+      localIdentity
+    )
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi.fn().mockResolvedValue(remoteMirror),
+    })
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockRejectedValue(new Error('Cloud unavailable')),
+        listRuntimeWork: vi.fn().mockRejectedValue(new Error('Cloud unavailable')),
+      },
+    })
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <RuntimeProjectMutationProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(
+        'Offline Cloud Project'
+      )
+    )
+    for (const [payload] of runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls) {
+      expect(payload).not.toHaveProperty('retainedHostIds')
+    }
   })
 
   test('archives a worktree task with executor-owned snapshot cleanup', async () => {

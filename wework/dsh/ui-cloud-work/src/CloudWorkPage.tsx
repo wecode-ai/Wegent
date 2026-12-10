@@ -246,11 +246,14 @@ export function CloudWorkPage() {
                         title={t('workbench.cloud_work_registered_computers')}
                         devices={registeredComputers}
                         currentRuntimeInstanceId={currentRuntimeInstanceId}
-                        onChanged={deletedRegistrationId =>
-                          deletedRegistrationId === undefined
-                            ? computerCollection.reload()
-                            : computerCollection.removeRegistration(deletedRegistrationId)
-                        }
+                        onChanged={async deletedRegistrationId => {
+                          if (deletedRegistrationId === undefined) {
+                            await Promise.all([computerCollection.reload(), refreshCloudDevices()])
+                            return
+                          }
+                          computerCollection.removeRegistration(deletedRegistrationId)
+                          await refreshCloudDevices()
+                        }}
                         icon={Monitor}
                       />
                     </div>
