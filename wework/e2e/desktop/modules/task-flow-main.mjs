@@ -4128,6 +4128,10 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         value: 'start',
       })
       await new Promise(resolvePromise => setTimeout(resolvePromise, 500))
+      await control.command('scrollIntoViewAsUser', filePanelAnchorScopeSelector, {
+        text: FILE_PANEL_ANCHOR_MARKER,
+        value: 'start',
+      })
       await control.command('markElementWithText', filePanelAnchorScopeSelector, {
         text: FILE_PANEL_ANCHOR_MARKER,
         value: 'file-panel-anchor',
