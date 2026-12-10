@@ -17,12 +17,17 @@ const ROLE = 'participating-issue-scope'
 
 export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
   let modelTurns = 0
+  const reportedTasks = new Set()
   return {
     async handleHttp(req, res, url) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
-      const resultEvents = delegatedTaskResultEvents(body)
+      const resultEvents = delegatedTaskResultEvents(body, {
+        onReadResult({ taskId, status, answer }) {
+          if (status === 'done' && answer === MARKER) reportedTasks.add(taskId)
+        },
+      })
       if (resultEvents) {
         const resultId = `participating-issues-result-${Date.now()}`
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
@@ -171,13 +176,14 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
           modelResponseTimeoutMs,
           `Assistant task for ${issue.id} must finish`
         )
+        return binding.task_id
       }
 
       await request(`/v1/loop-items/${outsider.id}/collaborators/${user.id}`, 'DELETE')
       await rpc('runtime.stand_in.assignment', await mention(outsider))
       assert.deepEqual(await tasks(outsider), [], 'An issue outside both scopes must be ignored')
       await rpc('runtime.stand_in.assignment', await mention(member))
-      await waitForProcessed(member)
+      const memberTaskId = await waitForProcessed(member)
       assert.equal(modelTurns, 1, 'A mention in a participating Issue must run once')
 
       await save(role, [{ id: String(project.id), store: 'cloud' }])
@@ -186,7 +192,7 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
         rpc('runtime.stand_in.assignment', event),
         rpc('runtime.stand_in.assignment', event),
       ])
-      await waitForProcessed(overlapping)
+      const overlappingTaskId = await waitForProcessed(overlapping)
       assert.equal(modelTurns, 2, 'The two scopes and repeated delivery must share one execution')
 
       const assignmentPath = `/v1/loop-items/${assigned.id}`
@@ -207,8 +213,15 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
         recipientUserId: user.id,
         assignmentId: current.human_task_binding.assignmentId,
       })
-      await waitForProcessed(assigned)
+      const assignedTaskId = await waitForProcessed(assigned)
       assert.equal(modelTurns, 3, 'An assignment matching both scopes must run once')
+      await storyUntil(
+        () =>
+          [memberTaskId, overlappingTaskId, assignedTaskId].filter(id => !reportedTasks.has(id)),
+        pending => pending.length === 0,
+        modelResponseTimeoutMs,
+        'Completion reports must read all three Issue tasks before role cleanup'
+      )
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {
