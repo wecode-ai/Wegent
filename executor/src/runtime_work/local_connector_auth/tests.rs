@@ -353,6 +353,45 @@ fn powershell_command_uses_process_scoped_execution_policy_bypass() {
 }
 
 #[test]
+fn powershell_command_strips_windows_verbatim_prefix() {
+    let drive = powershell_command(
+        Path::new(r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1"),
+        &["login".to_owned()],
+        Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+    );
+    assert_eq!(
+        drive.as_std().get_args().collect::<Vec<_>>(),
+        [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            r"C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1",
+            "login",
+        ]
+    );
+
+    let unc = powershell_command(
+        Path::new(r"\\?\UNC\server\share\plugins\sina-email\scripts\local-auth.ps1"),
+        &["health".to_owned()],
+        Path::new("pwsh"),
+    );
+    assert_eq!(
+        unc.as_std().get_args().collect::<Vec<_>>(),
+        [
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            r"\\server\share\plugins\sina-email\scripts\local-auth.ps1",
+            "health",
+        ]
+    );
+}
+
+#[test]
 fn windows_powershell_prefers_pwsh_from_path() {
     let temp = tempfile::tempdir().unwrap();
     let tools = temp.path().join("tools");
@@ -428,28 +467,47 @@ async fn windows_system_powershell_runs_local_auth_lifecycle_without_pwsh() {
     let executor_home = temp.path().join("executor-home");
     fs::create_dir_all(&scripts).unwrap();
     fs::create_dir_all(&executor_home).unwrap();
+    let plugin_root = canonical_plugin_root(&plugin_root).unwrap();
+    write_plugin_manifest(&plugin_root);
     fs::write(scripts.join("local-auth.sh"), "#!/bin/sh\n").unwrap();
     fs::write(
-        scripts.join("local-auth.ps1"),
-        r#"param([string]$Action = 'health')
-$marker = Join-Path $env:WEGENT_EXECUTOR_HOME 'windows-powershell-51-auth'
+        scripts.join("helper.ps1"),
+        r#"param([string]$Marker, [string]$Action)
 switch ($Action) {
   'health' {
-    if (Test-Path -LiteralPath $marker -PathType Leaf) {
+    if (Test-Path -LiteralPath $Marker -PathType Leaf) {
       Write-Output '{"status":"ok"}'
     } else {
       Write-Output '{"status":"need_login"}'
     }
   }
   'login' {
-    Set-Content -LiteralPath $marker -Value 'ready'
+    Set-Content -LiteralPath $Marker -Value 'ready'
     Write-Output '{"status":"ok"}'
   }
   'logout' {
-    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Marker -Force -ErrorAction SilentlyContinue
     Write-Output '{"status":"ok"}'
   }
+  'probe' {
+    $expected = Join-Path (Get-Location).Path 'scripts\helper.ps1'
+    if (Test-Path -LiteralPath $expected -PathType Leaf) {
+      Write-Output '{"status":"ok"}'
+    } else {
+      Write-Output '{"status":"missing"}'
+    }
+  }
 }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        scripts.join("local-auth.ps1"),
+        r#"param([string]$Action = 'health')
+$ErrorActionPreference = 'Stop'
+$runner = Join-Path $PSScriptRoot 'helper.ps1'
+$marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_HOME 'windows-powershell-51-auth' }
+& $runner -Marker $marker -Action $Action
 "#,
     )
     .unwrap();
@@ -484,7 +542,9 @@ switch ($Action) {
                 .join("powershell.exe")
         );
         let output = command
-            .current_dir(&plugin_root)
+            .current_dir(crate::path_compat::strip_windows_verbatim_prefix(
+                &plugin_root,
+            ))
             .env("WEGENT_EXECUTOR_HOME", &executor_home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -503,6 +563,16 @@ switch ($Action) {
             Some(expected_status)
         );
     }
+
+    let prepared = run_plugin_command(
+        &plugin_root,
+        &["scripts/local-auth.sh".to_owned(), "probe".to_owned()],
+        None,
+        15,
+    )
+    .await
+    .unwrap();
+    assert_eq!(prepared.get("status").and_then(Value::as_str), Some("ok"));
 }
 
 #[test]
