@@ -92,11 +92,10 @@ fn prepare_package_command(
             "Command arguments are required",
         ));
     }
-    let plugin_root = crate::path_compat::strip_windows_verbatim_prefix(plugin_root);
     let program = if options.configuration {
-        resolve_package_program(&plugin_root, &args[0], cfg!(windows))?
+        resolve_package_program(plugin_root, &args[0], cfg!(windows))?
     } else {
-        resolve_program(&plugin_root, &args[0])?
+        resolve_program(plugin_root, &args[0])?
     };
     let rest = &args[1..];
     let direct = crate::python_runtime::is_python_program(&args[0]);
@@ -117,7 +116,7 @@ fn prepare_package_command(
         plugin_command(&program, rest)?
     };
     command
-        .current_dir(&plugin_root)
+        .current_dir(plugin_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,10 +149,7 @@ fn prepare_package_command(
         result.map_err(|message| AppIpcError::new("python_runtime_unavailable", message))?;
     }
     if let Some(tool) = options.tool {
-        command.env(
-            "WEGENT_LOCAL_AUTH_TOOL",
-            crate::path_compat::strip_windows_verbatim_prefix(tool),
-        );
+        command.env("WEGENT_LOCAL_AUTH_TOOL", tool);
     }
     Ok(command)
 }
@@ -378,7 +374,7 @@ pub(super) fn plugin_command_for_platform(
 ) -> Result<Command, AppIpcError> {
     if looks_like_shell_script(program) {
         let mut cmd = Command::new("sh");
-        cmd.arg(crate::path_compat::strip_windows_verbatim_prefix(program));
+        cmd.arg(interpreter_script_path(program));
         for arg in rest {
             cmd.arg(arg);
         }
@@ -416,11 +412,46 @@ pub(super) fn powershell_command(
         "Bypass",
         "-File",
     ]);
-    cmd.arg(crate::path_compat::strip_windows_verbatim_prefix(program));
+    cmd.arg(interpreter_script_path(program));
     for arg in rest {
         cmd.arg(arg);
     }
     cmd
+}
+
+fn interpreter_script_path(program: &Path) -> PathBuf {
+    interpreter_script_path_with(program, same_canonical_file)
+}
+
+pub(super) fn interpreter_script_path_with(
+    program: &Path,
+    same_file: impl Fn(&Path, &Path) -> bool,
+) -> PathBuf {
+    let stripped = crate::path_compat::strip_windows_verbatim_prefix(program);
+    if stripped == program || has_windows_normalized_segment(&stripped) {
+        return program.to_path_buf();
+    }
+    if same_file(program, &stripped) {
+        stripped
+    } else {
+        program.to_path_buf()
+    }
+}
+
+pub(super) fn same_canonical_file(original: &Path, candidate: &Path) -> bool {
+    match (fs::canonicalize(original), fs::canonicalize(candidate)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn has_windows_normalized_segment(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split(['\\', '/'])
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            segment == "." || segment == ".." || segment.ends_with('.') || segment.ends_with(' ')
+        })
 }
 
 pub(super) fn resolve_windows_powershell_program(

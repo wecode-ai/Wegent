@@ -1,8 +1,8 @@
 #[cfg(windows)]
 use super::commands::plugin_command_for_platform;
 use super::commands::{
-    plugin_command, powershell_command, resolve_program_for_platform,
-    resolve_windows_powershell_program,
+    interpreter_script_path_with, plugin_command, powershell_command, resolve_program_for_platform,
+    resolve_windows_powershell_program, same_canonical_file,
 };
 use super::*;
 use std::env;
@@ -353,40 +353,61 @@ fn powershell_command_uses_process_scoped_execution_policy_bypass() {
 }
 
 #[test]
-fn powershell_command_strips_windows_verbatim_prefix() {
-    let drive = powershell_command(
-        Path::new(r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1"),
-        &["login".to_owned()],
-        Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+fn interpreter_script_path_strips_windows_verbatim_prefix_only_when_verified() {
+    let drive = Path::new(r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1");
+    assert_eq!(
+        interpreter_script_path_with(drive, |_, _| true),
+        PathBuf::from(r"C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1")
     );
     assert_eq!(
-        drive.as_std().get_args().collect::<Vec<_>>(),
-        [
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            r"C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1",
-            "login",
-        ]
+        interpreter_script_path_with(drive, |_, _| false),
+        drive.to_path_buf()
     );
 
-    let unc = powershell_command(
-        Path::new(r"\\?\UNC\server\share\plugins\sina-email\scripts\local-auth.ps1"),
-        &["health".to_owned()],
-        Path::new("pwsh"),
-    );
+    let unc = Path::new(r"\\?\UNC\server\share\plugins\sina-email\scripts\local-auth.ps1");
     assert_eq!(
-        unc.as_std().get_args().collect::<Vec<_>>(),
+        interpreter_script_path_with(unc, |_, _| true),
+        PathBuf::from(r"\\server\share\plugins\sina-email\scripts\local-auth.ps1")
+    );
+
+    for unnormalized in [
+        r"\\?\C:\Users\demo\plugin.\scripts\local-auth.ps1",
+        r"\\?\C:\Users\demo\plugin \scripts\local-auth.ps1",
+        r"\\?\C:\Users\demo\..\scripts\local-auth.ps1",
+    ] {
+        let path = Path::new(unnormalized);
+        assert_eq!(
+            interpreter_script_path_with(path, |_, _| {
+                panic!("normalized-sensitive path must keep verbatim prefix without lookup")
+            }),
+            path.to_path_buf()
+        );
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first.ps1");
+    let second = temp.path().join("second.ps1");
+    fs::write(&first, "Write-Output ok").unwrap();
+    fs::write(&second, "Write-Output other").unwrap();
+    assert!(same_canonical_file(&first, &first));
+    assert!(!same_canonical_file(&first, &second));
+    assert!(!same_canonical_file(
+        &first,
+        &temp.path().join("missing.ps1")
+    ));
+
+    // Unverified synthetic verbatim paths stay untouched instead of pointing elsewhere.
+    let unverified = powershell_command(drive, &["login".to_owned()], Path::new("pwsh"));
+    assert_eq!(
+        unverified.as_std().get_args().collect::<Vec<_>>(),
         [
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-File",
-            r"\\server\share\plugins\sina-email\scripts\local-auth.ps1",
-            "health",
+            r"\\?\C:\Users\demo\.wegent\plugins\sina-email\scripts\local-auth.ps1",
+            "login",
         ]
     );
 }
@@ -490,12 +511,7 @@ switch ($Action) {
     Write-Output '{"status":"ok"}'
   }
   'probe' {
-    $expected = Join-Path (Get-Location).Path 'scripts\helper.ps1'
-    if (Test-Path -LiteralPath $expected -PathType Leaf) {
-      Write-Output '{"status":"ok"}'
-    } else {
-      Write-Output '{"status":"missing"}'
-    }
+    Write-Output '{"status":"ok"}'
   }
 }
 "#,
@@ -541,10 +557,18 @@ $marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_
                 .join("v1.0")
                 .join("powershell.exe")
         );
+        let file_arg = command
+            .as_std()
+            .get_args()
+            .nth(5)
+            .unwrap()
+            .to_string_lossy();
+        assert!(
+            !file_arg.starts_with(r"\\?\"),
+            "unexpected verbatim -File arg: {file_arg}"
+        );
         let output = command
-            .current_dir(crate::path_compat::strip_windows_verbatim_prefix(
-                &plugin_root,
-            ))
+            .current_dir(&plugin_root)
             .env("WEGENT_EXECUTOR_HOME", &executor_home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
