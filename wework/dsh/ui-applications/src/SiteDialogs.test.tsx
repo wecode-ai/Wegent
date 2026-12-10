@@ -31,6 +31,10 @@ function source() {
     updateSiteAccess: vi.fn().mockResolvedValue(policy),
     listCollaborators: vi.fn().mockResolvedValue({ items: [member] }),
     addCollaborator: vi.fn().mockResolvedValue({ ...member, subject: 'new-member' }),
+    searchUsers: vi.fn().mockResolvedValue([
+      { id: 1, user_name: 'new-member' },
+      { id: 2, user_name: 'another-member' },
+    ]),
     removeCollaborator: vi.fn().mockResolvedValue(undefined),
   }
   return { ...methods, api: methods as unknown as SitesApi }
@@ -110,12 +114,89 @@ test('preserves an accepted addition when an older initial list arrives', async 
   fireEvent.change(screen.getByTestId('site-collaborator-subject-input'), {
     target: { value: 'new-member' },
   })
+  fireEvent.click(await screen.findByTestId('site-collaborator-option-new-member'))
   fireEvent.click(screen.getByTestId('site-collaborator-add'))
   await waitFor(() => expect(screen.getByTestId('site-collaborator-subject-input')).toHaveValue(''))
   await act(async () => pending.resolve({ items: [member] }))
   expect(screen.getByTestId('site-collaborator-remove-member')).toBeInTheDocument()
   expect(screen.getByTestId('site-collaborator-remove-new-member')).toBeInTheDocument()
   expect(f.listCollaborators).toHaveBeenCalledOnce()
+})
+
+test('adds only an account selected from search results', async () => {
+  const f = source()
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  const input = screen.getByTestId('site-collaborator-subject-input')
+  const add = screen.getByTestId('site-collaborator-add')
+
+  fireEvent.change(input, { target: { value: 'new-member' } })
+  const option = await screen.findByTestId('site-collaborator-option-new-member')
+  expect(add).toBeDisabled()
+  expect(screen.getByTestId('site-collaborator-search-hint')).toBeInTheDocument()
+
+  fireEvent.click(option)
+  expect(input).toHaveValue('new-member')
+  expect(add).toBeEnabled()
+  fireEvent.click(add)
+  await waitFor(() => expect(input).toHaveValue(''))
+  expect(f.addCollaborator).toHaveBeenCalledWith('site-a', 'new-member', expect.any(String))
+})
+
+test('rejects an arbitrary username without a search selection', async () => {
+  const f = source()
+  f.searchUsers.mockResolvedValue([])
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  const input = screen.getByTestId('site-collaborator-subject-input')
+
+  fireEvent.change(input, { target: { value: 'not-a-real-user' } })
+  expect(await screen.findByTestId('site-collaborator-search-empty')).toBeInTheDocument()
+  expect(screen.getByTestId('site-collaborator-add')).toBeDisabled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(f.addCollaborator).not.toHaveBeenCalled()
+})
+
+test('filters existing collaborators with the same search query', async () => {
+  const f = source()
+  f.listCollaborators.mockResolvedValue({
+    items: [member, { ...member, subject: 'other-member' }],
+  })
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  await screen.findByTestId('site-collaborator-remove-other-member')
+
+  fireEvent.change(screen.getByTestId('site-collaborator-subject-input'), {
+    target: { value: 'other' },
+  })
+
+  expect(screen.getByTestId('site-collaborator-remove-other-member')).toBeInTheDocument()
+  expect(screen.queryByTestId('site-collaborator-remove-member')).not.toBeInTheDocument()
+})
+
+test('supports keyboard selection and submission', async () => {
+  const f = source()
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  const input = screen.getByTestId('site-collaborator-subject-input')
+
+  fireEvent.change(input, { target: { value: 'new' } })
+  await screen.findByTestId('site-collaborator-option-new-member')
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(input).toHaveValue('another-member')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  await waitFor(() =>
+    expect(f.addCollaborator).toHaveBeenCalledWith('site-a', 'another-member', expect.any(String))
+  )
+})
+
+test('reports a failed member search and retries it', async () => {
+  const f = source()
+  f.searchUsers.mockRejectedValueOnce(new Error('Search offline'))
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  fireEvent.change(screen.getByTestId('site-collaborator-subject-input'), {
+    target: { value: 'new' },
+  })
+  expect(await screen.findByTestId('site-collaborator-search-error')).toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('site-collaborator-search-retry'))
+  await screen.findByTestId('site-collaborator-option-new-member')
 })
 
 test('rejects old-owner member data and resets the unsent subject on site change', async () => {

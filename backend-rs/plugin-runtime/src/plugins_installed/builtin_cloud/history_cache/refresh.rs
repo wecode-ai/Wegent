@@ -36,13 +36,9 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
         .chain(keys.iter().cloned().map(Str))
         .chain(plugin_ids.iter().copied().map(Int))
         .collect::<Vec<_>>();
-    args.push(Int(user_id));
     let active_filter = match active {
-        Some(value) => {
-            args.push(Int(value));
-            "is_active=?"
-        }
-        None => "is_active IS NULL",
+        Some(value) => format!("is_active={value}"),
+        None => "is_active IS NULL".to_owned(),
     };
     args.push(Int(cursor));
     let names = vec!["?"; names.len()].join(",");
@@ -52,10 +48,12 @@ pub(in crate::plugins_installed::builtin_cloud) fn page_statement(
     } else {
         vec!["?"; plugin_ids.len()].join(",")
     };
+    // MySQL 8.0.25 sorts the full range for parameterized equality prefixes.
+    // Only typed i64 index-prefix values are literals; the cursor stays bound.
     // Candidate tests are projections, never residual filters before LIMIT.
     (
         format!(
-            "SELECT id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' AND {active_filter} AND id>? ORDER BY id LIMIT {PAGE_SIZE}"
+            "SELECT id,COALESCE(name IN ({names}) OR JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.source.pluginKey')) IN ({keys}) OR CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.pluginId')) AS SIGNED) IN ({plugins}),false) AS candidate FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {active_filter} AND id>? ORDER BY id LIMIT {PAGE_SIZE}"
         ),
         args,
     )
@@ -118,11 +116,11 @@ pub(in crate::plugins_installed::builtin_cloud) async fn scan<Q: MysqlQuery, R: 
             );
         }
         let (filter, args) = match active {
-            Some(value) => ("is_active>?", vec![Int(user_id), Int(value)]),
-            None => ("is_active IS NOT NULL", vec![Int(user_id)]),
+            Some(value) => ("is_active>?", vec![Int(value)]),
+            None => ("is_active IS NOT NULL", Vec::new()),
         };
         let partitions: Vec<ActivePartition> = bounded(query, lease, (format!(
-            "SELECT CAST(is_active AS SIGNED) AS value FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' AND {filter} ORDER BY is_active LIMIT 1"
+            "SELECT CAST(is_active AS SIGNED) AS value FROM kinds FORCE INDEX(ix_kinds_user_kind_ns_active) WHERE user_id={user_id} AND kind='InstalledPlugin' AND namespace='default' AND {filter} ORDER BY is_active LIMIT 1"
         ),args)).await?;
         let Some(next) = partitions.first() else {
             break;

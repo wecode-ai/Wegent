@@ -6,6 +6,9 @@
 use crate::{config, state::AppState};
 use std::sync::Arc;
 
+#[path = "../tests/support/engineio_poll_client.rs"]
+pub(crate) mod engineio_poll_client;
+
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
     let routes = rules

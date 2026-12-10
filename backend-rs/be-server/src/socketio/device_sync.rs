@@ -10,9 +10,10 @@
 //! this module runs it on one long-lived bounded worker started with the
 //! Socket.IO service, so a registration never spawns detached work.
 //!
-//! The dispatch half mirrors `AsyncPubSubManager.emit`: the adapter message is
-//! published for the other workers while the local `EventEmitter` delivers to
-//! the socket and waits for the executor's ACK.
+//! Registration dispatch mirrors `AsyncPubSubManager.emit`: the adapter message
+//! is published while the local `EventEmitter` waits for the executor's ACK.
+//! Deferred history jobs can originate on any Backend process and use the
+//! process-owned Redis RPC waiter to receive the socket owner's remote ACK.
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
@@ -263,11 +264,6 @@ async fn reconcile_device_capabilities(
         }
         PluginPreparation::Failed => return,
     };
-    let dispatch = LocalDispatch {
-        state,
-        emitters,
-        callbacks,
-    };
     let result = match binding.as_ref() {
         Some(binding) => {
             sync_registration_capabilities_bound(
@@ -275,7 +271,7 @@ async fn reconcile_device_capabilities(
                 user_id,
                 binding,
                 include_plugins,
-                &dispatch,
+                &BoundDispatch { state, user_id },
             )
             .await
         }
@@ -285,7 +281,11 @@ async fn reconcile_device_capabilities(
                 user_id,
                 &device_id,
                 include_plugins,
-                &dispatch,
+                &LocalDispatch {
+                    state,
+                    emitters,
+                    callbacks,
+                },
             )
             .await
         }
@@ -303,6 +303,62 @@ async fn reconcile_device_capabilities(
     }
     if include_plugins {
         record_registration_sync_result(&plugins, user_id, &result).await;
+    }
+}
+
+/// Deferred history work may run on a different process than the socket owner.
+/// Register the Redis callback waiter before publishing its capability request.
+struct BoundDispatch<'a> {
+    state: &'a AppState,
+    user_id: i64,
+}
+
+#[cfg(test)]
+pub(crate) async fn dispatch_bound_for_test(
+    state: &AppState,
+    socket_id: &str,
+    payload: &Value,
+) -> DispatchOutcome {
+    BoundDispatch { state, user_id: 7 }
+        .dispatch(socket_id, payload, Duration::from_secs(3))
+        .await
+}
+
+#[async_trait::async_trait]
+impl CapabilityDispatch for BoundDispatch<'_> {
+    async fn dispatch(
+        &self,
+        socket_id: &str,
+        payload: &Value,
+        timeout: Duration,
+    ) -> DispatchOutcome {
+        let deadline = tokio::time::Instant::now() + timeout;
+        tokio::select! {
+            result = wegent_runtime_work::call_socketio_event(
+                crate::runtime_work::transport(self.state),
+                self.user_id,
+                socket_id,
+                SYNC_NAMESPACE,
+                SYNC_EVENT,
+                payload.clone(),
+                timeout,
+            ) => match result {
+                Ok(ack) => DispatchOutcome::Ack(Value::Array(vec![ack])),
+                Err(wegent_runtime_work::RuntimeCallError::Unavailable(_)) => {
+                    DispatchOutcome::Failure("Socket.IO Redis adapter is unavailable")
+                }
+                Err(wegent_runtime_work::RuntimeCallError::Decode) => {
+                    DispatchOutcome::Failure("connection closed")
+                }
+                Err(wegent_runtime_work::RuntimeCallError::Timeout | wegent_runtime_work::RuntimeCallError::Closed) => {
+                    DispatchOutcome::Failure("")
+                }
+            },
+            ended = wait_for_deadline(deadline, &self.state.shutdown) => match ended {
+                DeadlineWait::Expired => DispatchOutcome::Failure(""),
+                DeadlineWait::Cancelled => DispatchOutcome::Cancelled,
+            },
+        }
     }
 }
 
