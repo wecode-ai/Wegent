@@ -38,28 +38,27 @@ fn stored_result(
     } else {
         result.clone()
     };
-    if !reply_only {
-        stored.shift_remove("_chat_metrics");
-        if let Some(Value::Object(mut existing)) = existing {
-            // Execution labels belong to the server's guarded startup transition.
-            if let Some(metadata) = existing.shift_remove("_chat_metrics") {
-                stored.insert("_chat_metrics".into(), metadata);
-            }
-            if let Some(silent_exit) = existing
-                .shift_remove("silent_exit")
-                .filter(|v| !v.is_null())
-            {
-                stored.insert("silent_exit".into(), silent_exit);
-                if let Some(reason) = existing.shift_remove("silent_exit_reason") {
-                    stored.insert("silent_exit_reason".into(), reason);
-                }
+    // A size retry trims the new payload, not metadata from the running row.
+    stored.shift_remove("_chat_metrics");
+    if let Some(Value::Object(mut existing)) = existing {
+        // Execution labels belong to the server's guarded startup transition.
+        if let Some(metadata) = existing.shift_remove("_chat_metrics") {
+            stored.insert("_chat_metrics".into(), metadata);
+        }
+        if let Some(silent_exit) = existing
+            .shift_remove("silent_exit")
+            .filter(|v| !v.is_null())
+        {
+            stored.insert("silent_exit".into(), silent_exit);
+            if let Some(reason) = existing.shift_remove("silent_exit_reason") {
+                stored.insert("silent_exit_reason".into(), reason);
             }
         }
-        if let Some(Value::Array(steps)) = stored.get_mut("thinking") {
-            for step in steps.iter_mut().filter_map(Value::as_object_mut) {
-                step.shift_remove("input");
-                step.shift_remove("output");
-            }
+    }
+    if let Some(Value::Array(steps)) = stored.get_mut("thinking") {
+        for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+            step.shift_remove("input");
+            step.shift_remove("output");
         }
     }
     Some(cap_result_size(

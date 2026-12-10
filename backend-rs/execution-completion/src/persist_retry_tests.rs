@@ -70,6 +70,7 @@ fn projected_row(size: usize, fields: &[(usize, &'static str, Col)]) -> Row {
 async fn exercise_retry(
     subtask_errors: &[u16],
     parent_errors: &[u16],
+    existing_result: Option<Value>,
 ) -> (
     MysqlResult<Option<Transition>>,
     Vec<String>,
@@ -78,6 +79,8 @@ async fn exercise_retry(
 ) {
     let subtask_errors = Mutex::new(VecDeque::from(subtask_errors.to_vec()));
     let parent_errors = Mutex::new(VecDeque::from(parent_errors.to_vec()));
+    let existing_result =
+        existing_result.map_or(Col::Null, |result| Col::Text(python_dumps(&result)));
     let subtask_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let parent_writes = Arc::new(Mutex::new(Vec::<Value>::new()));
     let last_result = subtask_writes.clone();
@@ -89,7 +92,7 @@ async fn exercise_retry(
                 (vec![], vec![])
             } else if sql.contains("FROM subtasks") {
                 let (status, result) = if sql.ends_with("FOR UPDATE") {
-                    ("RUNNING", Col::Null)
+                    ("RUNNING", existing_result.clone())
                 } else {
                     let writes = last_result.lock().unwrap();
                     ("COMPLETED", Col::Text(python_dumps(writes.last().unwrap())))
@@ -196,7 +199,7 @@ fn full_reply() -> Value {
 
 #[tokio::test]
 async fn deadlock_retries_the_full_result_and_commits() {
-    let (outcome, controls, subtasks, parents) = exercise_retry(&[1213], &[]).await;
+    let (outcome, controls, subtasks, parents) = exercise_retry(&[1213], &[], None).await;
     assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
     assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
     assert_eq!(subtasks, [full_reply(), full_reply()]);
@@ -210,7 +213,7 @@ async fn deadlock_retries_the_full_result_and_commits() {
 #[tokio::test]
 async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
     for (subtask, parent) in [(&[1153][..], &[][..]), (&[][..], &[1406][..])] {
-        let (outcome, controls, subtasks, parents) = exercise_retry(subtask, parent).await;
+        let (outcome, controls, subtasks, parents) = exercise_retry(subtask, parent, None).await;
         assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
         assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
         assert_eq!(subtasks, [full_reply(), minimal_reply()]);
@@ -228,8 +231,31 @@ async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
 }
 
 #[tokio::test]
+async fn size_retry_preserves_running_subtask_metadata() {
+    let existing = json!({
+        "silent_exit": true,
+        "silent_exit_reason": "max_steps",
+        "_chat_metrics": {"shell": "Chat"},
+        "sources": ["discarded"],
+    });
+    let (outcome, controls, subtasks, _) = exercise_retry(&[], &[1406], Some(existing)).await;
+    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    assert_eq!(controls, ["BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]);
+    assert_eq!(
+        subtasks[1],
+        json!({
+            "value": "reply",
+            "blocks": [{"type": "text", "content": "answer"}],
+            "_chat_metrics": {"shell": "Chat"},
+            "silent_exit": true,
+            "silent_exit_reason": "max_steps",
+        }),
+    );
+}
+
+#[tokio::test]
 async fn deadlock_after_size_rejection_retries_the_reduced_write() {
-    let (outcome, controls, subtasks, parents) = exercise_retry(&[], &[1406, 1213]).await;
+    let (outcome, controls, subtasks, parents) = exercise_retry(&[], &[1406, 1213], None).await;
     assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
     assert_eq!(
         controls,
@@ -243,7 +269,7 @@ async fn deadlock_after_size_rejection_retries_the_reduced_write() {
 
 #[tokio::test]
 async fn repeated_size_failure_rolls_back_and_returns_the_last_mysql_error() {
-    let (outcome, controls, subtasks, _) = exercise_retry(&[1213], &[1153, 1406]).await;
+    let (outcome, controls, subtasks, _) = exercise_retry(&[1213], &[1153, 1406], None).await;
     assert!(matches!(outcome, Err(error) if error.database_code() == Some(1406)));
     assert_eq!(
         controls,
