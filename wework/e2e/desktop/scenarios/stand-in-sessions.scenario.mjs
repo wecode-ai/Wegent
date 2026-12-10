@@ -5,7 +5,11 @@ import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import {
+  ACTIVE_WORKBENCH_SELECTOR,
+  CLOUD_MODEL_CASES,
+  DEFAULT_MODEL_ID,
+} from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
@@ -57,6 +61,7 @@ const SEGMENT_SEED = 'STAND_IN_SEGMENT_SEED'
 const SEGMENT_CONTINUE = 'STAND_IN_SEGMENT_CONTINUE'
 const SEGMENT_AFTER_CLEANUP = 'STAND_IN_SEGMENT_AFTER_CLEANUP'
 const SEGMENT_STORAGE_PRESSURE = 'STAND_IN_SEGMENT_STORAGE_PRESSURE'
+const SEGMENT_SEARCH_TERM = '三个订单'
 const SEGMENT_DECISION = '先核对三个订单再提交'
 const SEGMENT_MEMORY = '接单前核对仓库库存'
 const SEGMENT_CONTINUED = '已继续这一段并保留原对话'
@@ -224,12 +229,18 @@ export function createDesktopScenario({
       await mkdir(capabilities, { recursive: true })
       await writeFile(
         join(capabilities, 'model-catalog-overrides.json'),
-        JSON.stringify([
-          {
-            slug: DEFAULT_MODEL_ID,
+        JSON.stringify(
+          [
+            DEFAULT_MODEL_ID,
+            `wework-${DEFAULT_MODEL_ID}`,
+            ...CLOUD_MODEL_CASES.filter(model => model.protocol === 'responses').map(
+              model => `wework-${model.modelId}`
+            ),
+          ].map(slug => ({
+            slug,
             fields: { experimental_supported_tools: ['request_user_input_async'] },
-          },
-        ])
+          }))
+        )
       )
       await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
     },
@@ -252,7 +263,10 @@ export function createDesktopScenario({
       } else if (segmentPrompt === SEGMENT_STORAGE_PRESSURE) {
         events = [assistantMessage(SEGMENT_PRESSURE_REPLY)]
       } else if (segmentPrompt === SEGMENT_AFTER_CLEANUP) {
-        assert.ok(!input.includes(SEGMENT_DECISION), 'Expired content must not reach the model')
+        assert.ok(
+          !JSON.stringify(body.input ?? []).includes(SEGMENT_DECISION),
+          'Expired content must not reach the model, including automatic recall'
+        )
         assert.ok(
           readSavedMemories(body).some(memory => memory.content === SEGMENT_MEMORY),
           'Raw history cleanup must preserve the separate memory supplied to the model'
@@ -294,7 +308,24 @@ export function createDesktopScenario({
         }
         assert.ok(events, 'The previous decision should be on the adjacent history page')
       } else if (segmentPrompt === SEGMENT_SEED) {
-        events = [assistantMessage(SEGMENT_DECISION)]
+        const answer = toolOutputText(body, 'retention-async-question')
+        if (answer === null) {
+          events = selectedToolCall(
+            'retention-async-question',
+            selectTool(body, 'request_user_input_async', {
+              questions: [{ title: ASYNC_QUESTION }],
+            })
+          )
+        } else {
+          assert.deepEqual(JSON.parse(answer), { accepted: true })
+          events = [
+            assistantMessage(
+              modelRequestTexts(body, 'user').includes(ASYNC_ANSWER)
+                ? ASYNC_RESULT
+                : SEGMENT_DECISION
+            ),
+          ]
+        }
       } else if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
         const { phase, prompt, callId } = skillUpgradePhase
         const output = toolOutputText(body, callId)
@@ -1001,7 +1032,7 @@ export function createDesktopScenario({
       await restartDesktopApp({
         appEnvironmentOverrides: {
           WEWORK_E2E_ASSISTANT_SEGMENT_BYTES: '1',
-          WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '10000',
+          WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '7776000000',
           WEWORK_E2E_ASSISTANT_HISTORY_MAINTENANCE_INTERVAL_MS: '1000',
         },
       })
@@ -1050,6 +1081,24 @@ export function createDesktopScenario({
         active,
         'The native rollout must reach the segment threshold'
       )
+      assert.equal(first.interactionStatus, 'awaitingUserReply')
+      // Exercise the ordinary send API while the UI shows the question card.
+      const reply = await rpc('runtime.stand_in.conversation', {
+        userId: USER,
+        message: ASYNC_ANSWER,
+      })
+      assert.equal(reply.taskId, first.taskId)
+      assert.equal(reply.runtimeHandle?.threadId, first.threadId)
+      await control.command('waitFor', `${CHAT} [data-testid="message-assistant"]`, {
+        text: ASYNC_RESULT,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const answered = await waitForMeasuredSegment(
+        active,
+        'The question must settle on its original thread'
+      )
+      assert.equal(answered.threadId, first.threadId)
+      assert.notEqual(answered.interactionStatus, 'awaitingUserReply')
       retentionThread = first.threadId
       retentionTask = first.taskId
       const indexedThread = thread => {
@@ -1082,7 +1131,7 @@ export function createDesktopScenario({
       assert.equal(current.taskId, first.taskId)
       assert.notEqual(current.threadId, retentionThread)
       const search = () =>
-        rpc('runtime.tasks.transcript.search', { taskId: first.taskId, query: SEGMENT_DECISION })
+        rpc('runtime.tasks.transcript.search', { taskId: first.taskId, query: SEGMENT_SEARCH_TERM })
       const cursor = (await search()).matches[0]?.cursor
       assert.ok(cursor, 'The old segment must be searchable before expiry')
       const page = await rpc('runtime.tasks.transcript', {
@@ -1091,6 +1140,10 @@ export function createDesktopScenario({
       })
       assert.equal(page.sessionThreadId, retentionThread)
 
+      await restartDesktopApp({
+        appEnvironmentOverrides: { WEWORK_E2E_ASSISTANT_SEGMENT_RETENTION_MS: '10000' },
+      })
+      await openStoryPrimary(control, workbenchReadyTimeoutMs)
       await storyUntil(
         async () => ({
           row: indexedThread(retentionThread),
@@ -1105,7 +1158,10 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.transcript', { taskId: first.taskId, beforeCursor: cursor }),
         /cursor/i
       )
-      await send(`${SEGMENT_AFTER_CLEANUP} 请按已保存的接单流程继续。`, SEGMENT_CLEANUP_REPLY)
+      await send(
+        `${SEGMENT_AFTER_CLEANUP} 请参考与“${SEGMENT_SEARCH_TERM}”有关的历史，并按已保存的接单流程继续。`,
+        SEGMENT_CLEANUP_REPLY
+      )
       assert.equal((await active()).taskId, first.taskId)
       const beforePressure = await waitForMeasuredSegment(
         active,

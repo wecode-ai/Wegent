@@ -117,7 +117,12 @@ pub(crate) fn is_closed_thread(link: &RuntimeTaskLink, thread: &str) -> bool {
 }
 
 /// Called only for a native thread admitted by the ordinary Runtime execution path.
-pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) -> bool {
+pub(crate) fn bind_thread(
+    link: &mut RuntimeTaskLink,
+    thread: &str,
+    now: i64,
+    measured_bytes: Option<u64>,
+) -> bool {
     if thread.is_empty() || link.thread_id.as_deref() == Some(thread) {
         return true;
     }
@@ -144,9 +149,11 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
             // Keep synchronization watermarks ordered across device clock adjustments.
             let closed_at = previous_boundary.map_or(now, |at| now.max(at.saturating_add(1)));
             let observed = &link.runtime_handle[ROLLOUT_OBSERVATION];
-            let rollout_bytes = (observed["threadId"] == previous.as_str())
-                .then(|| observed["bytes"].as_u64())
-                .flatten();
+            let rollout_bytes = measured_bytes.or_else(|| {
+                (observed["threadId"] == previous.as_str())
+                    .then(|| observed["bytes"].as_u64())
+                    .flatten()
+            });
             sessions.push(ConversationSession {
                 thread_id: previous.clone(),
                 started_at,
@@ -259,11 +266,11 @@ mod tests {
         let mut link = conversation();
         link.runtime_handle[ROLLOUT_OBSERVATION] = json!({"threadId":"first","bytes":400});
         link.runtime_handle[SEGMENT_NATIVE_HOME] = json!("/managed/agents/first");
-        assert!(bind_thread(&mut link, "second", 200));
+        assert!(bind_thread(&mut link, "second", 200, None));
         assert!(link.runtime_handle.get(ROLLOUT_OBSERVATION).is_none());
-        assert!(bind_thread(&mut link, "second", 250));
-        assert!(bind_thread(&mut link, "third", 300));
-        assert!(!bind_thread(&mut link, "first", 400));
+        assert!(bind_thread(&mut link, "second", 250, None));
+        assert!(bind_thread(&mut link, "third", 300, None));
+        assert!(!bind_thread(&mut link, "first", 400, None));
         store.upsert_task(link.clone());
         let restored = RuntimeWorkStore::new(path)
             .get_task(&link.local_task_id)
@@ -293,11 +300,11 @@ mod tests {
         let path = root.path().join("runtime.json");
         let store = RuntimeWorkStore::new(path.clone());
         let mut link = conversation();
-        assert!(bind_thread(&mut link, "second", 200));
+        assert!(bind_thread(&mut link, "second", 200, None));
         assert!(!retire_closed_session(&mut link, "second", 200, 300));
         assert!(!retire_closed_session(&mut link, "first", 199, 300));
         assert!(retire_closed_session(&mut link, "first", 200, 300));
-        assert!(!bind_thread(&mut link, "first", 310));
+        assert!(!bind_thread(&mut link, "first", 310, None));
         store.upsert_task(link);
         let mut restored = RuntimeWorkStore::new(path)
             .get_task("stand-in-chat-7-primary")
@@ -306,7 +313,7 @@ mod tests {
         assert_eq!(stored_sessions(&restored).unwrap()[0].retired_at, Some(300));
         acknowledge_retired_session(&mut restored, "first");
         assert!(stored_sessions(&restored).unwrap().is_empty());
-        assert!(bind_thread(&mut restored, "third", 199));
+        assert!(bind_thread(&mut restored, "third", 199, None));
         let sessions = closed_sessions(&restored).unwrap();
         assert_eq!(sessions[0].started_at, 200);
         assert_eq!(sessions[0].closed_at, 201);
@@ -317,13 +324,13 @@ mod tests {
         let mut link = conversation();
         link.interaction_status = Some("waitingForUserInput".into());
         let before = serde_json::to_value(&link).unwrap();
-        assert!(!bind_thread(&mut link, "second", 200));
+        assert!(!bind_thread(&mut link, "second", 200, None));
         assert_eq!(serde_json::to_value(&link).unwrap(), before);
         let mut ordinary = RuntimeTaskLink {
             thread_id: Some("first".into()),
             ..Default::default()
         };
-        assert!(bind_thread(&mut ordinary, "second", 200));
+        assert!(bind_thread(&mut ordinary, "second", 200, None));
         assert!(closed_sessions(&ordinary).unwrap().is_empty());
     }
 

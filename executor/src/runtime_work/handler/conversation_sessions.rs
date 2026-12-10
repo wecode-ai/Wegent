@@ -191,17 +191,21 @@ impl RuntimeWorkRpcHandler {
                             json!({"threadId":thread,"bytes":bytes});
                     });
                     if let Err(error) = result {
+                        store.defer_segment_measurement(&task, &thread);
                         log_executor_event(
                             "assistant rollout observation failed",
                             &[("task_id", task), ("error", error.to_string())],
                         );
                     }
                 }
-                Ok(_) => {}
-                Err(error) => log_executor_event(
-                    "assistant rollout measurement deferred",
-                    &[("task_id", task), ("error", error.to_string())],
-                ),
+                Ok(None) => store.defer_segment_measurement(&task, &thread),
+                Err(error) => {
+                    store.defer_segment_measurement(&task, &thread);
+                    log_executor_event(
+                        "assistant rollout measurement deferred",
+                        &[("task_id", task), ("error", error.to_string())],
+                    );
+                }
             }
         });
     }
@@ -355,6 +359,13 @@ impl RuntimeWorkRpcHandler {
                 .codex_app_server
                 .for_request(&runtime_event_request_from_link(link));
         };
+        self.conversation_history_client_at(home)
+    }
+
+    pub(super) fn conversation_history_client_at(
+        &self,
+        home: &Path,
+    ) -> Result<CodexAppServerClient, String> {
         if home == crate::agents::wework_codex_home() {
             return Ok(self.codex_app_server.clone());
         }
@@ -447,6 +458,7 @@ impl RuntimeWorkRpcHandler {
             }
             result = page;
         }
+        self.ensure_current_history_watermark(link)?;
         result["messages"] = json!(messages);
         result["turns"] = json!(turns);
         result["turnNavigation"] = json!(navigation);
@@ -518,6 +530,11 @@ impl RuntimeWorkRpcHandler {
                 matches.push(entry);
             }
         }
+        self.ensure_current_history_watermark(link)?;
+        Ok(json!({"success":true,"totalMatches":total,"isCapped":capped,"matches":matches}))
+    }
+
+    fn ensure_current_history_watermark(&self, link: &RuntimeTaskLink) -> Result<(), AppIpcError> {
         let pruned_through = &link.runtime_handle[sessions::HISTORY_PRUNED_THROUGH];
         if !self
             .store
@@ -528,6 +545,6 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(invalid_cursor());
         }
-        Ok(json!({"success":true,"totalMatches":total,"isCapped":capped,"matches":matches}))
+        Ok(())
     }
 }

@@ -3596,6 +3596,13 @@ impl RuntimeWorkRpcHandler {
                             &turn_local_task_id,
                             execution_id,
                         ) {
+                            if let Some(turn) = active_turn.as_ref() {
+                                handler.observe_conversation_rollout(
+                                    &turn_local_task_id,
+                                    &turn.thread_id,
+                                    &event_request,
+                                );
+                            }
                             handler.finish_automation_run(
                                 &turn_local_task_id,
                                 &event_request,

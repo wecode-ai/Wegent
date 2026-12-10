@@ -1149,18 +1149,19 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(Option<&RuntimeTaskLink>) -> bool,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let mut inserted = false;
-        self.change_index(|index| {
-            if issue_identity.is_some_and(|identity| {
-                index.issue_conversations.get(identity).map(String::as_str) != source
-            }) || !matches(source.and_then(|source| index.tasks.get(source)))
-            {
-                return Ok(false);
-            }
-            index.advance_task_revision(&mut link);
-            index.insert_task(link.clone());
-            inserted = true;
-            Ok(true)
-        })?;
+        self.change_index_when(
+            |index| {
+                issue_identity.is_none_or(|identity| {
+                    index.issue_conversations.get(identity).map(String::as_str) == source
+                }) && matches(source.and_then(|source| index.tasks.get(source)))
+            },
+            |index| {
+                index.advance_task_revision(&mut link);
+                index.insert_task(link.clone());
+                inserted = true;
+                Ok(true)
+            },
+        )?;
         if !inserted {
             return Ok(None);
         }
@@ -1298,15 +1299,19 @@ impl RuntimeWorkStore {
         Ok(Some(updated))
     }
 
-    pub fn rekey_task(
+    pub fn rekey_task_when(
         &self,
         local_task_id: &str,
         new_local_task_id: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
+            return None;
+        }
+        if !matches(index.tasks.get(local_task_id)?) {
             return None;
         }
         let mut task = index.tasks.remove(local_task_id)?;

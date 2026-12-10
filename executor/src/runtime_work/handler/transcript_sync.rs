@@ -193,8 +193,14 @@ impl RuntimeWorkRpcHandler {
             })?;
         let mut superseded_restore = None;
         let mut minimum_history_watermark = None;
+        let mut expected_link = None;
         if let Some(link) = self.local_task_link(&task_id) {
             minimum_history_watermark = link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64();
+            expected_link = Some((
+                link.thread_id.clone(),
+                link.snapshot_revision.clone(),
+                minimum_history_watermark,
+            ));
             let requested = segments
                 .iter()
                 .map(|segment| segment.sequence)
@@ -228,13 +234,60 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let restore_transcript_id = transcript_id.clone();
-        let restored = tokio::task::spawn_blocking(move || {
-            restore_segments(
-                &restore_transcript_id,
+        let restore_task_id = task_id.clone();
+        let store = self.store.clone();
+        let (restored, link) = tokio::task::spawn_blocking(move || {
+            let transcript_id = restore_transcript_id;
+            let task_id = restore_task_id;
+            let restored = restore_segments(
+                &transcript_id,
                 &segments,
                 &encryption_key,
                 minimum_history_watermark,
-            )
+            )?;
+            let install = || {
+                if superseded_restore.as_ref().is_some_and(|(path, _)| {
+                    std::path::Path::new(path).parent()
+                        != Some(super::super::restored_workspaces::root().as_path())
+                }) {
+                    return Err(
+                        "refusing to replace a transcript outside the managed restore directory"
+                            .to_owned(),
+                    );
+                }
+                let link = restored_task_link(&task_id, &transcript_id, &restored);
+                store
+                    .try_upsert_task_if_source_matches(link, Some(&task_id), None, |current| {
+                        current.map(|link| {
+                            (
+                                link.thread_id.clone(),
+                                link.snapshot_revision.clone(),
+                                link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64(),
+                            )
+                        }) == expected_link
+                    })
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "Conversation changed during transcript restore".to_owned())
+            };
+            let link = match install() {
+                Ok(link) => link,
+                Err(error) => {
+                    let _ =
+                        remove_restored_transcript(&restored.workspace_path, &restored.thread_id);
+                    return Err(error);
+                }
+            };
+            if let Some((workspace_path, thread_id)) = superseded_restore {
+                if let Err(error) =
+                    remove_restored_transcript(std::path::Path::new(&workspace_path), &thread_id)
+                {
+                    log_executor_event(
+                        "superseded transcript cleanup failed",
+                        &[("task_id", task_id.clone()), ("error", error)],
+                    );
+                }
+            }
+            Ok::<_, String>((restored, link))
         })
         .await
         .map_err(|error| {
@@ -244,39 +297,7 @@ impl RuntimeWorkRpcHandler {
             )
         })?
         .map_err(|error| AppIpcError::new("transcript_restore_failed", error))?;
-        let current_watermark = self
-            .store
-            .read_task(&task_id, |link| {
-                link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64()
-            })
-            .flatten();
-        if restored.history_pruned_through < current_watermark {
-            let _ = remove_restored_transcript(&restored.workspace_path, &restored.thread_id);
-            return Err(AppIpcError::new(
-                "transcript_restore_failed",
-                "Transcript snapshot predates conversation history retention",
-            ));
-        }
-        let link = restored_task_link(&task_id, &transcript_id, &restored);
-        if let Some((workspace_path, thread_id)) = superseded_restore {
-            match remove_restored_transcript(std::path::Path::new(&workspace_path), &thread_id) {
-                Ok(true) => {}
-                Ok(false) => {
-                    let _ =
-                        remove_restored_transcript(&restored.workspace_path, &restored.thread_id);
-                    return Err(AppIpcError::new(
-                        "transcript_restore_failed",
-                        "refusing to replace a transcript outside the managed restore directory",
-                    ));
-                }
-                Err(error) => {
-                    let _ =
-                        remove_restored_transcript(&restored.workspace_path, &restored.thread_id);
-                    return Err(AppIpcError::new("transcript_restore_failed", error));
-                }
-            }
-        }
-        self.upsert_local_task(link);
+        self.project_runtime_link_status(&link);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &task_id);
         Ok(json!({
             "success": true,
@@ -304,11 +325,12 @@ impl RuntimeWorkRpcHandler {
                         == link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64()
             })
         };
-        let should_rekey = self.local_task_link(&task_id).is_some_and(|link| {
-            is_current_generation(&link)
+        let can_rekey = |link: &RuntimeTaskLink| {
+            is_current_generation(link)
                 && task_id != transcript_id
-                && parent_id.as_deref() == cloud_transcript_id(&link).as_deref()
-        });
+                && parent_id.as_deref() == cloud_transcript_id(link).as_deref()
+        };
+        let should_rekey = self.store.read_task(&task_id, can_rekey).unwrap_or(false);
         let update = |link: &mut RuntimeTaskLink| {
             if !is_current_generation(link) {
                 return;
@@ -323,7 +345,8 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let updated = if should_rekey {
-            self.store.rekey_task(&task_id, &transcript_id, update)
+            self.store
+                .rekey_task_when(&task_id, &transcript_id, can_rekey, update)
         } else {
             self.store.update_task(&task_id, update)
         };

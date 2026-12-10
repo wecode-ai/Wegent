@@ -3,7 +3,8 @@
 use super::*;
 use crate::runtime_work::{
     conversation_sessions::{
-        acknowledge_retired_session, history_link, retire_closed_session, SEGMENT_NATIVE_HOME,
+        acknowledge_retired_session, is_identity_conversation, retire_closed_session,
+        ConversationSession, SESSIONS_KEY,
     },
     store::segment_retention::RetentionCandidate,
 };
@@ -76,49 +77,98 @@ impl RuntimeWorkRpcHandler {
         candidate: &RetentionCandidate,
     ) -> Result<(), String> {
         let store = self.store.clone();
-        let candidate_for_update = candidate.clone();
-        let link = tokio::task::spawn_blocking(move || {
-            let candidate = candidate_for_update;
-            let mut retired = false;
-            let link = store.try_update_task(&candidate.task_id, |link| {
-                retired = retire_closed_session(
-                    link,
-                    &candidate.thread_id,
-                    candidate.closed_at,
-                    now_ms(),
-                );
-            })?;
-            Ok::<_, std::io::Error>(link.filter(|_| retired))
+        let target = candidate.clone();
+        let handler = self.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let Some(segment) = store
+                .read_task(&target.task_id, |link| target.head(link))
+                .flatten()
+            else {
+                return Ok(None);
+            };
+            let Some(home) = segment.native_home else {
+                return Err("The original Codex Home has not been established".to_owned());
+            };
+            let client = handler.conversation_history_client_at(Path::new(&home))?;
+            let retired = segment.retired_at.is_some();
+            if !retired {
+                let updated = store
+                    .try_update_task_when(
+                        &target.task_id,
+                        |link| {
+                            target.head(link).is_some_and(|current| {
+                                current.retired_at.is_none()
+                                    && current.native_home.as_deref() == Some(home.as_str())
+                            })
+                        },
+                        |link| {
+                            retire_closed_session(
+                                link,
+                                &target.thread_id,
+                                target.closed_at,
+                                now_ms(),
+                            );
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
+                if updated.is_none() {
+                    let pending = store
+                        .read_task(&target.task_id, |link| {
+                            target.head(link).is_some_and(|current| {
+                                current.retired_at.is_some()
+                                    && current.native_home.as_deref() == Some(home.as_str())
+                            })
+                        })
+                        .unwrap_or(false);
+                    return Ok(pending.then_some((client, false)));
+                }
+            }
+            Ok(Some((client, !retired)))
         })
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        let Some(link) = link else {
+        .map_err(|error| error.to_string())??;
+        let Some((client, newly_retired)) = prepared else {
             return Ok(());
         };
-        if !candidate.retired {
+        if newly_retired {
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &candidate.task_id);
         }
-        let historical = history_link(&link, &candidate.thread_id);
-        let client = self.conversation_history_client(&historical)?;
         let params = json!({"threadId": candidate.thread_id});
         if let Err(error) = client.request("thread/delete", params).await {
-            if historical.runtime_handle[SEGMENT_NATIVE_HOME].is_null()
-                || !super::archives::codex_thread_is_already_deleted(&error, &candidate.thread_id)
-            {
+            if !super::archives::codex_thread_is_already_deleted(&error, &candidate.thread_id) {
                 return Err(error);
             }
         }
         let store = self.store.clone();
         let candidate = candidate.clone();
         tokio::task::spawn_blocking(move || {
-            store.try_update_task(&candidate.task_id, |link| {
-                acknowledge_retired_session(link, &candidate.thread_id);
-            })
+            store.try_update_task_when(
+                &candidate.task_id,
+                |link| {
+                    candidate
+                        .head(link)
+                        .is_some_and(|segment| segment.retired_at.is_some())
+                },
+                |link| acknowledge_retired_session(link, &candidate.thread_id),
+            )
         })
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
         Ok(())
+    }
+}
+
+impl RetentionCandidate {
+    fn head(&self, link: &RuntimeTaskLink) -> Option<ConversationSession> {
+        if !is_identity_conversation(link)
+            || link.thread_id.as_deref() == Some(self.thread_id.as_str())
+        {
+            return None;
+        }
+        let first = link.runtime_handle[SESSIONS_KEY].as_array()?.first()?;
+        let segment: ConversationSession = serde::Deserialize::deserialize(first).ok()?;
+        (segment.thread_id == self.thread_id && segment.closed_at == self.closed_at)
+            .then_some(segment)
     }
 }

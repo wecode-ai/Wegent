@@ -16,7 +16,7 @@ pub(in crate::runtime_work) struct RetentionCandidate {
 #[derive(Clone, Default)]
 pub(super) struct SegmentRetentionIndex {
     // Only a conversation's first closed segment can become the next gap-free eviction.
-    oldest: BTreeSet<(i64, RetentionCandidate)>,
+    oldest: BTreeSet<(bool, i64, RetentionCandidate)>,
     by_task: BTreeMap<String, (RetentionCandidate, u64)>,
     total_bytes: u64,
     active_bytes: BTreeMap<String, (String, u64)>,
@@ -35,7 +35,8 @@ impl SegmentRetentionIndex {
 
     fn remove_closed(&mut self, task_id: &str) {
         if let Some((first, bytes)) = self.by_task.remove(task_id) {
-            self.oldest.remove(&(first.closed_at, first));
+            self.oldest
+                .remove(&(!first.retired, first.closed_at, first));
             self.total_bytes -= bytes;
         }
     }
@@ -88,7 +89,8 @@ impl SegmentRetentionIndex {
             closed_at: segment.closed_at,
             retired: segment.retired_at.is_some(),
         };
-        self.oldest.insert((candidate.closed_at, candidate.clone()));
+        self.oldest
+            .insert((!candidate.retired, candidate.closed_at, candidate.clone()));
         self.by_task
             .insert(link.local_task_id.clone(), (candidate, bytes));
         self.total_bytes += bytes;
@@ -189,7 +191,7 @@ impl RuntimeWorkStore {
         };
         let retention = &index.segment_retention;
         let bound = after
-            .map(|candidate| Excluded((candidate.closed_at, candidate.clone())))
+            .map(|candidate| Excluded((!candidate.retired, candidate.closed_at, candidate.clone())))
             .unwrap_or(Unbounded);
         (
             retention
@@ -199,7 +201,7 @@ impl RuntimeWorkStore {
                 .oldest
                 .range((bound, Unbounded))
                 .take(limit)
-                .map(|(_, candidate)| candidate.clone())
+                .map(|(_, _, candidate)| candidate.clone())
                 .collect(),
         )
     }
@@ -229,10 +231,10 @@ mod tests {
         {
             task.runtime_handle[ROLLOUT_OBSERVATION] =
                 json!({"threadId":task.thread_id,"bytes":bytes});
-            assert!(bind_thread(task, thread, at));
+            assert!(bind_thread(task, thread, at, None));
         }
         first.runtime_handle[ROLLOUT_OBSERVATION] = json!({"threadId":"a-2","bytes":300});
-        assert!(bind_thread(&mut first, "a-3", 2));
+        assert!(bind_thread(&mut first, "a-3", 2, None));
         store.upsert_task(first);
         store.upsert_task(second);
         store.observe_active_segment("first", "a-3", 50);
@@ -240,6 +242,16 @@ mod tests {
         assert_eq!(bytes, 650);
         assert_eq!(candidates[0].thread_id, "a-1");
         assert_eq!(candidates[1].thread_id, "b-1");
+
+        store
+            .try_update_task("second", |task| {
+                assert!(retire_closed_session(task, "b-1", 3, 4));
+            })
+            .unwrap();
+        let (_, retry) = store.segment_retention_candidates(None, 2);
+        assert_eq!(retry[0].thread_id, "b-1");
+        assert!(retry[0].retired);
+        assert_eq!(retry[1].thread_id, "a-1");
 
         store
             .try_update_task("first", |task| {
@@ -252,7 +264,7 @@ mod tests {
             .unwrap();
         let (bytes, candidates) = store.segment_retention_candidates(None, 2);
         assert_eq!(bytes, 550);
-        assert_eq!(candidates[0].thread_id, "a-2");
-        assert_eq!(candidates[1].thread_id, "b-1");
+        assert_eq!(candidates[0].thread_id, "b-1");
+        assert_eq!(candidates[1].thread_id, "a-2");
     }
 }

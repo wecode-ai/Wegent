@@ -218,8 +218,12 @@ impl RuntimeWorkRpcHandler {
         let (closed_session, parent_allows_command_approval) = self
             .store
             .read_loaded_task(&local_task_id, |link| {
-                let closed_session =
-                    super::super::conversation_sessions::is_closed_thread(link, &thread_id);
+                let closed_session = !route_nested
+                    && super::super::conversation_sessions::is_identity_conversation(link)
+                    && link
+                        .thread_id
+                        .as_deref()
+                        .is_some_and(|active| active != thread_id);
                 let nested_identity = route_nested
                     && super::super::conversation_sessions::is_identity_conversation(link);
                 if closed_session || (!nested_identity && !nested_command_approval) {
@@ -767,16 +771,16 @@ impl RuntimeWorkRpcHandler {
                 accepted = false;
                 return;
             }
-            if changed {
-                if let Some((prev, bytes)) = previous_size
-                    .as_ref()
-                    .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
-                {
-                    link.runtime_handle[super::super::conversation_sessions::ROLLOUT_OBSERVATION] =
-                        json!({"threadId":prev,"bytes":bytes});
-                }
-            }
-            accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
+            let measured_bytes = previous_size
+                .as_ref()
+                .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
+                .map(|(_, bytes)| *bytes);
+            accepted = super::super::conversation_sessions::bind_thread(
+                link,
+                thread_id,
+                now_ms(),
+                measured_bytes,
+            );
             if !accepted {
                 return;
             }

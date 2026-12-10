@@ -66,7 +66,13 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(task_ids(&reopened, &new), ["task"]);
     let renamed = "renamed-\"task";
-    reopened.rekey_task("task", renamed, |_| {}).unwrap();
+    assert!(reopened
+        .rekey_task_when("task", renamed, |_| false, |_| panic!("stale generation"))
+        .is_none());
+    assert_eq!(task_ids(&reopened, &new), ["task"]);
+    reopened
+        .rekey_task_when("task", renamed, |_| true, |_| {})
+        .unwrap();
     assert_eq!(task_ids(&store, &new), [renamed]);
     reopened.delete_task(renamed).unwrap();
     assert!(task_ids(&store, &new).is_empty());
