@@ -28,6 +28,8 @@ When signed out, the page shows **Local mode**. The **After connecting** row lis
 
 In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
+In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
 
 ## Stop or resume assistants on a device

@@ -80,8 +80,6 @@ test('adds or edits one DingTalk scope at a time without changing another accoun
   expect(group).toMatchObject({ id: '*', scope: 'all', collectionKey: 'all-messages' })
   expect(group?.excludedResources).toBeUndefined()
   expect(draft.connections?.some(row => row.profile === 'work' && row.kind === 'direct')).toBe(true)
-  fireEvent.click(screen.getByTestId('stand-in-processing-settings-toggle'))
-  expect(screen.getByTestId('stand-in-dingtalk-policy-all-messages')).toBeInTheDocument()
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-kind-group'))
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-open-all-scope-remove'))

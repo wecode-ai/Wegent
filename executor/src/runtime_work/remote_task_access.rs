@@ -49,6 +49,72 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.archived_conversations.delete",
 ];
 
+// Validate scoped grants again on the receiving installation.
+const STAND_IN_OWNER_METHODS: &[&str] = &[
+    "runtime.stand_in.personal.get",
+    "runtime.stand_in.personal.save",
+    "runtime.stand_in.personal.lifecycle",
+    "runtime.stand_in.onboarding.get",
+    "runtime.stand_in.onboarding.complete",
+    "runtime.stand_in.processing.status",
+    "runtime.stand_in.processing.check",
+    "runtime.stand_in.telemetry.configure",
+    "runtime.stand_in.telemetry.list",
+    "runtime.stand_in.telemetry.ack",
+    "runtime.stand_in.memory.list",
+    "runtime.stand_in.memory.save",
+    "runtime.stand_in.memory.delete",
+    "runtime.stand_in.memory.rework_report",
+    "runtime.stand_in.memory.rules.list",
+    "runtime.stand_in.memory.rules.delete",
+    "runtime.stand_in.proposal.get",
+    "runtime.stand_in.proposal.resolve",
+    "runtime.stand_in.learning.run",
+    "runtime.stand_in.work.list",
+    "runtime.stand_in.work.messages",
+    "runtime.stand_in.work.run",
+    "runtime.stand_in.work.adjust",
+    "runtime.stand_in.work.organize",
+    "runtime.stand_in.source.retry",
+    "runtime.stand_in.conversation",
+    "runtime.stand_in.share.list",
+    "runtime.stand_in.share.search_users",
+    "runtime.stand_in.share.publish",
+    "runtime.stand_in.share.direct",
+    "runtime.stand_in.share.revoke",
+    "runtime.stand_in.share.copy",
+    "runtime.tasks.get",
+];
+
+pub(crate) fn stand_in_calendar_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.automations.list"
+            | "runtime.automations.get"
+            | "runtime.automations.create"
+            | "runtime.automations.update"
+            | "runtime.automations.delete"
+            | "runtime.automations.toggle"
+            | "runtime.automations.run_now"
+            | "runtime.automation_runs.list"
+    )
+}
+
+pub(crate) fn stand_in_device_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.stand_in.device_identity"
+            | "runtime.connections.catalog"
+            | "runtime.connections.readiness"
+            | "runtime.connections.resources"
+            | "runtime.connections.dependencies.install"
+            | "runtime.connections.git.authTarget"
+            | "runtime.local_connector_auth.start"
+            | "runtime.local_connector_auth.poll"
+            | "runtime.local_connector_auth.cancel"
+    )
+}
+
 #[derive(Clone)]
 pub(crate) struct RemoteTaskAccess {
     path: PathBuf,
@@ -144,15 +210,9 @@ impl RemoteTaskAccess {
                         | "runtime.stand_in.role_task.accept_cancel"
                 ))
             || (access_scope == Some("stand-in-owner")
-                && matches!(
-                    method,
-                    "runtime.stand_in.personal.get"
-                        | "runtime.stand_in.proposal.get"
-                        | "runtime.stand_in.work.list"
-                        | "runtime.stand_in.conversation"
-                        | "runtime.stand_in.device_identity"
-                        | "runtime.tasks.get"
-                )
+                && (STAND_IN_OWNER_METHODS.contains(&method)
+                    || stand_in_device_method(method)
+                    || stand_in_calendar_method(method))
                 && self.enabled())
             || (TASK_METHODS.contains(&method) && self.enabled())
         {
@@ -178,16 +238,32 @@ mod tests {
     fn owner_assistant_scope_requires_current_consent() {
         let home = tempfile::tempdir().unwrap();
         let access = RemoteTaskAccess::new(home.path().join("remote-task-access.json"));
-        let method = "runtime.stand_in.conversation";
-        assert!(access.authorize(method, Some("stand-in-owner")).is_err());
+        let scope = Some("stand-in-owner");
+        for method in [
+            "runtime.stand_in.conversation",
+            "runtime.stand_in.personal.save",
+            "runtime.stand_in.proposal.resolve",
+            "runtime.stand_in.personal.lifecycle",
+            "runtime.connections.catalog",
+            "runtime.connections.resources",
+            "runtime.automations.create",
+            "runtime.automation_runs.list",
+        ] {
+            assert!(access.authorize(method, scope).is_err(), "{method}");
+            access.update(json!({"enabled": true})).unwrap();
+            assert!(access.authorize(method, None).is_err(), "{method}");
+            assert!(access.authorize(method, scope).is_ok(), "{method}");
+            access.update(json!({"enabled": false})).unwrap();
+            assert!(access.authorize(method, scope).is_err(), "{method}");
+        }
         access.update(json!({"enabled": true})).unwrap();
-        assert!(access.authorize(method, None).is_err());
-        assert!(access.authorize(method, Some("stand-in-owner")).is_ok());
-        assert!(access
-            .authorize("runtime.stand_in.personal.save", Some("stand-in-owner"))
-            .is_err());
-        access.update(json!({"enabled": false})).unwrap();
-        assert!(access.authorize(method, Some("stand-in-owner")).is_err());
+        for method in [
+            "runtime.stand_in.binding",
+            "runtime.connections.cli",
+            "runtime.connections.host",
+        ] {
+            assert!(access.authorize(method, scope).is_err(), "{method}");
+        }
     }
 
     #[test]

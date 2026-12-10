@@ -1697,7 +1697,12 @@ export function createHybridWorkbenchServices(
     return discovered
   }
   const automationApi: NonNullable<WorkbenchServices['automationApi']> = {
-    async listAutomations() {
+    async listAutomations(deviceId) {
+      if (deviceId) {
+        const response = await automationApiForDevice(deviceId).listAutomations()
+        rememberAutomationRoutes(deviceId, response.items)
+        return response
+      }
       const localResponse = await localServices.automationApi!.listAutomations()
       rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
       refreshCloudAutomationsInBackground()
