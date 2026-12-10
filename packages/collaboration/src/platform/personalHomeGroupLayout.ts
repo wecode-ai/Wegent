@@ -128,11 +128,13 @@ export class PersonalHomeGroupLayout<Group extends { view: PersonalHomeGroupView
     } else {
       this.current = this.baseline().snapshot()
       this.overrideCount = 0
-      for (const key of overrides ?? []) {
-        const pair = this.pairs.get(key)
-        if (pair) {
-          this.current.insert(this.selected(pair, key))
-          this.overrideCount++
+      if (this.pairs.size > 0) {
+        for (const key of overrides ?? []) {
+          const pair = this.pairs.get(key)
+          if (pair) {
+            this.current.insert(this.selected(pair, key))
+            this.overrideCount++
+          }
         }
       }
     }
