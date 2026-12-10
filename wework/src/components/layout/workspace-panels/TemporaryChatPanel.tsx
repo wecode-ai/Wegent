@@ -350,6 +350,7 @@ export function TemporaryChatPanel({
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
+      Boolean(confirmedActiveModel?.needsRevalidation) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
     : Boolean(address && !taskModelSelection?.selectionResolved)

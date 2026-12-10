@@ -158,11 +158,12 @@ describe('persistent metadata and native lifecycle ownership', () => {
       runtimeHandle: olderDetailTask.runtimeHandle,
       threadId: olderDetailTask.threadId,
       task: olderDetailTask,
-      lifecycleTaskAtRead: olderDetailTask,
+      revalidatedLifecycleTask: olderDetailTask,
     }
     expect(resolveConversationActiveModelState(detailState, newerLifecycleTask)).toMatchObject({
       threadId: 'thread-2',
       selection: { modelName: 'Huoshan', modelType: 'public' },
+      needsRevalidation: false,
     })
     // A newer confirmed detail read (even with explicit null modelSelection) beats an older lifecycle task.
     const newerEmptyDetail = {
@@ -171,11 +172,60 @@ describe('persistent metadata and native lifecycle ownership', () => {
       runtimeHandle: { threadId: 'thread-2' },
       threadId: 'thread-2',
       task: { ...newerLifecycleTask, snapshotRevision: '12', modelSelection: null },
-      lifecycleTaskAtRead: olderDetailTask,
+      revalidatedLifecycleTask: olderDetailTask,
     }
     expect(resolveConversationActiveModelState(newerEmptyDetail, newerLifecycleTask)).toBe(
       newerEmptyDetail
     )
+    // Closed conversationSessions causally proves thread-2 succeeded thread-1 even without revisions/timestamps.
+    const legacyDetail = {
+      taskId: address.taskId,
+      selection: olderDetailTask.modelSelection ?? null,
+      runtimeHandle: { threadId: 'thread-1' },
+      threadId: 'thread-1',
+      task: {
+        ...olderDetailTask,
+        snapshotRevision: undefined,
+        runtimeHandle: { threadId: 'thread-1' },
+      },
+      revalidatedLifecycleTask: null,
+    }
+    const causalLifecycleTask: RuntimeTaskSummary = {
+      ...newerLifecycleTask,
+      snapshotRevision: undefined,
+      runtimeHandle: {
+        threadId: 'thread-2',
+        conversationSessions: [{ threadId: 'thread-1', startedAt: 1, closedAt: 2 }],
+      },
+    }
+    expect(resolveConversationActiveModelState(legacyDetail, causalLifecycleTask)).toMatchObject({
+      threadId: 'thread-2',
+      needsRevalidation: false,
+    })
+    // Without verifiable ordering, a conflicting thread does not overwrite confirmed detail; it triggers revalidation.
+    const unverifiedStaleTask: RuntimeTaskSummary = {
+      ...olderDetailTask,
+      snapshotRevision: undefined,
+      runtimeHandle: { threadId: 'thread-1' },
+    }
+    const unverifiedCurrentDetail = {
+      taskId: address.taskId,
+      selection: newerLifecycleTask.modelSelection ?? null,
+      runtimeHandle: { threadId: 'thread-2' },
+      threadId: 'thread-2',
+      task: {
+        ...newerLifecycleTask,
+        snapshotRevision: undefined,
+        runtimeHandle: { threadId: 'thread-2' },
+      },
+      revalidatedLifecycleTask: null,
+    }
+    expect(
+      resolveConversationActiveModelState(unverifiedCurrentDetail, unverifiedStaleTask)
+    ).toMatchObject({
+      threadId: 'thread-2',
+      needsRevalidation: true,
+    })
     // Optimistic or cached projections never override confirmed detail.
     expect(
       resolveConversationActiveModelState(detailState, {

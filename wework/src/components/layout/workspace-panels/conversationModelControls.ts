@@ -13,7 +13,10 @@ export interface ConversationActiveModelState {
   runtimeHandle?: Record<string, unknown> | null
   threadId?: string | null
   task?: RuntimeTaskSummary | null
-  lifecycleTaskAtRead?: RuntimeTaskSummary | null
+  /** Lifecycle snapshot already present when the last detail read started (happens-before proof). */
+  revalidatedLifecycleTask?: RuntimeTaskSummary | null
+  /** Set when detail and lifecycle disagree on threadId with no verifiable ordering. */
+  needsRevalidation?: boolean
 }
 
 function threadIdFromTask(
@@ -23,9 +26,53 @@ function threadIdFromTask(
   return threadId ?? (typeof runtimeHandle?.threadId === 'string' ? runtimeHandle.threadId : null)
 }
 
+function sameModelSelectionConfig(
+  left: ModelSelectionConfig | null | undefined,
+  right: ModelSelectionConfig | null | undefined
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  if ((left.modelName ?? null) !== (right.modelName ?? null)) return false
+  if ((left.modelType ?? null) !== (right.modelType ?? null)) return false
+  const leftOptions = left.options ?? {}
+  const rightOptions = right.options ?? {}
+  const leftKeys = Object.keys(leftOptions)
+  const rightKeys = Object.keys(rightOptions)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (const key of leftKeys) {
+    if (leftOptions[key] !== rightOptions[key]) return false
+  }
+  return true
+}
+
+function activeProviderKey(runtimeHandle: Record<string, unknown> | null | undefined): string {
+  const value = runtimeHandle?.activeModelProvider
+  if (!value || typeof value !== 'object') return ''
+  const record = value as Record<string, unknown>
+  return `${typeof record.threadId === 'string' ? record.threadId : ''}\0${typeof record.provider === 'string' ? record.provider : ''}`
+}
+
+export function sameConversationActiveModelState(
+  left: ConversationActiveModelState | undefined,
+  right: ConversationActiveModelState | undefined
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return (
+    (left.taskId ?? null) === (right.taskId ?? null) &&
+    (left.threadId ?? null) === (right.threadId ?? null) &&
+    Boolean(left.needsRevalidation) === Boolean(right.needsRevalidation) &&
+    sameModelSelectionConfig(left.selection, right.selection) &&
+    activeProviderKey(left.runtimeHandle) === activeProviderKey(right.runtimeHandle) &&
+    (left.runtimeHandle?.modelProviderRouting ?? null) ===
+      (right.runtimeHandle?.modelProviderRouting ?? null)
+  )
+}
+
 /**
- * Unify conversation detail and task lifecycle snapshots by server freshness so neither
- * a stale list entry nor an unrefreshed detail read can override a newer session state.
+ * Unify conversation detail and task lifecycle snapshots strictly by verifiable server ordering.
+ * When order cannot be verified and threadIds disagree, keep the confirmed detail and request
+ * a fresh detail read rather than letting an unverified list entry overwrite the active thread.
  */
 export function resolveConversationActiveModelState(
   confirmed: ConversationActiveModelState | undefined,
@@ -47,25 +94,21 @@ export function resolveConversationActiveModelState(
   }
   const confirmedThreadId = threadIdFromTask(confirmed.threadId, confirmed.runtimeHandle)
   const lifecycleThreadId = threadIdFromTask(lifecycleTask.threadId, lifecycleTask.runtimeHandle)
+  const threadConflict =
+    Boolean(lifecycleThreadId && lifecycleThreadId !== confirmedThreadId) &&
+    lifecycleTask !== confirmed.revalidatedLifecycleTask
   let preferLifecycle = false
   if (confirmed.task) {
     const freshness = compareRuntimeTaskSnapshotFreshness(lifecycleTask, confirmed.task)
     if (freshness > 0) {
       preferLifecycle = true
-    } else if (
-      freshness === 0 &&
-      lifecycleTask !== confirmed.lifecycleTaskAtRead &&
-      Boolean(lifecycleThreadId && lifecycleThreadId !== confirmedThreadId)
-    ) {
-      preferLifecycle = true
+    } else if (freshness === 0 && threadConflict) {
+      return { ...confirmed, needsRevalidation: true }
     }
-  } else if (
-    lifecycleTask !== confirmed.lifecycleTaskAtRead &&
-    (Boolean(lifecycleTask.snapshotRevision) ||
-      Boolean(lifecycleTask.executionState) ||
-      Boolean(lifecycleThreadId && lifecycleThreadId !== confirmedThreadId))
-  ) {
+  } else if (Boolean(lifecycleTask.snapshotRevision) || Boolean(lifecycleTask.executionState)) {
     preferLifecycle = true
+  } else if (threadConflict) {
+    return { ...confirmed, needsRevalidation: true }
   }
   if (!preferLifecycle) {
     return confirmed
@@ -79,7 +122,8 @@ export function resolveConversationActiveModelState(
     runtimeHandle: lifecycleTask.runtimeHandle ?? null,
     threadId: lifecycleThreadId,
     task: lifecycleTask,
-    lifecycleTaskAtRead: lifecycleTask,
+    revalidatedLifecycleTask: lifecycleTask,
+    needsRevalidation: false,
   }
 }
 

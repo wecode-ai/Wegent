@@ -6,6 +6,7 @@ import type { PersonalAssistantDefinition } from '@/api/personalAssistantAccount
 import type { StandInExecutorApi } from '@/api/standIn'
 import {
   resolveConversationActiveModelState,
+  sameConversationActiveModelState,
   type ConversationActiveModelState,
 } from '@/components/layout/workspace-panels/conversationModelControls'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
@@ -16,8 +17,9 @@ import {
   removeRuntimeConversationTurn,
 } from '@/features/workbench/runtimeConversationCache'
 import {
-  useRuntimeTaskLifecycle,
+  useRuntimeTaskLifecycleSelection,
   useRuntimeTaskLifecycleStore,
+  type RuntimeTaskLifecycleSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -140,17 +142,40 @@ export function StandInConversation({
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
+  const reminderItemsByTaskKey = useMemo(() => {
+    const byKey = new Map<string, (typeof taskReminderItems)[number]>()
+    for (const item of taskReminderItems) {
+      const canonicalDevice = aliases.get(item.address.deviceId) ?? item.address.deviceId
+      const key = `${canonicalDevice}\0${item.address.taskId}`
+      if (!byKey.has(key)) byKey.set(key, item)
+    }
+    return byKey
+  }, [taskReminderItems, aliases])
   const observedTaskId = resource.getSnapshot().data?.taskId ?? identityTaskId
-  const pipelineTask = taskReminderItems.find(
-    item =>
-      item.address.taskId === observedTaskId &&
-      (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
-        (aliases.get(deviceId) ?? deviceId)
-  )
+  const canonicalDeviceId = aliases.get(deviceId) ?? deviceId
+  const pipelineTask = reminderItemsByTaskKey.get(`${canonicalDeviceId}\0${observedTaskId}`)
   const persistedTaskExists = Boolean(pipelineTask)
   const subscribe = useCallback(
     (listener: () => void) => {
       const release = resource.subscribe(listener, persistedTaskExists)
+      let revalidatingFor: RuntimeTaskSummary | null = null
+      const releaseLifecycle = lifecycleStore.subscribeTask(
+        { deviceId, taskId: observedTaskId },
+        () => {
+          const currentData = resource.getSnapshot().data
+          if (!currentData?.address) return
+          const currentLifecycleTask = lifecycleStore.getTask(currentData.address)?.task ?? null
+          if (!currentLifecycleTask || currentLifecycleTask === revalidatingFor) return
+          const currentDetail = detailActiveModelFromSnapshot(currentData, currentData.address)
+          if (
+            resolveConversationActiveModelState(currentDetail, currentLifecycleTask)
+              ?.needsRevalidation
+          ) {
+            revalidatingFor = currentLifecycleTask
+            void resource.reload()
+          }
+        }
+      )
       const releaseWorkChanged = chatStream?.subscribe({
         onRuntimeWorkChanged: event => {
           const current = resource.getSnapshot().data?.taskId ?? identityTaskId
@@ -165,6 +190,7 @@ export function StandInConversation({
       })
       recordOpened('conversation', openedIdentity, active)
       return () => {
+        releaseLifecycle()
         releaseWorkChanged?.()
         release()
       }
@@ -172,6 +198,8 @@ export function StandInConversation({
     [
       resource,
       persistedTaskExists,
+      lifecycleStore,
+      observedTaskId,
       chatStream,
       aliases,
       deviceId,
@@ -187,44 +215,20 @@ export function StandInConversation({
     snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
       ? null
       : snapshot.data?.address
-  const lifecycleSnapshot = useRuntimeTaskLifecycle(address ?? null)
-  const hasConfirmedDetail = snapshot.data !== undefined
-  const detailModelSelection =
-    snapshot.data?.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle) ?? null
-  const detailThreadId =
-    address?.threadId ??
-    (typeof address?.runtimeHandle?.threadId === 'string'
-      ? address.runtimeHandle.threadId
-      : undefined)
   const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
-      hasConfirmedDetail
-        ? {
-            taskId,
-            selection: detailModelSelection,
-            runtimeHandle: address?.runtimeHandle ?? null,
-            threadId: detailThreadId ?? null,
-            task: snapshot.data?.task ?? null,
-            lifecycleTaskAtRead: snapshot.data?.lifecycleTaskAtRead ?? null,
-          }
-        : undefined,
-    [
-      hasConfirmedDetail,
-      taskId,
-      detailModelSelection,
-      address?.runtimeHandle,
-      detailThreadId,
-      snapshot.data?.task,
-      snapshot.data?.lifecycleTaskAtRead,
-    ]
+      snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,
+    [snapshot.data, address]
   )
-  const confirmedActiveModel = useMemo(
-    () =>
-      resolveConversationActiveModelState(
-        detailActiveModel,
-        address ? lifecycleSnapshot?.task : null
-      ),
-    [detailActiveModel, address, lifecycleSnapshot?.task]
+  const selectActiveModel = useCallback(
+    (lifecycle: RuntimeTaskLifecycleSnapshot | null) =>
+      resolveConversationActiveModelState(detailActiveModel, address ? lifecycle?.task : null),
+    [detailActiveModel, address]
+  )
+  const confirmedActiveModel = useRuntimeTaskLifecycleSelection(
+    address ?? null,
+    selectActiveModel,
+    sameConversationActiveModelState
   )
   const persistedModelSelection = confirmedActiveModel?.selection ?? null
   const hasComposerModel = showModelSelector || Boolean(settings?.model)
@@ -292,12 +296,12 @@ export function StandInConversation({
   const setAddress = useCallback(
     (value: RuntimeTaskAddress | null) => {
       const previousAddress = resource.getSnapshot().data?.address
-      const lifecycleTaskAtRead = value ? (lifecycleStore.getTask(value)?.task ?? null) : null
+      const revalidatedLifecycleTask = value ? (lifecycleStore.getTask(value)?.task ?? null) : null
       resource.update(previous => ({
         taskId: value?.taskId ?? previous?.taskId ?? identityTaskId,
         address: value,
         task: null,
-        lifecycleTaskAtRead,
+        revalidatedLifecycleTask,
         modelSelection: value
           ? (modelSelectionFromRuntimeHandle(value.runtimeHandle) ??
             previous?.modelSelection ??
@@ -572,7 +576,25 @@ interface ConversationSourceSnapshot {
   address: RuntimeTaskAddress | null
   modelSelection: ModelSelectionConfig | null
   task: RuntimeTaskSummary | null
-  lifecycleTaskAtRead: RuntimeTaskSummary | null
+  revalidatedLifecycleTask: RuntimeTaskSummary | null
+}
+
+function detailActiveModelFromSnapshot(
+  data: ConversationSourceSnapshot,
+  address: RuntimeTaskAddress | null
+): ConversationActiveModelState {
+  const threadId =
+    address?.threadId ??
+    (typeof address?.runtimeHandle?.threadId === 'string' ? address.runtimeHandle.threadId : null)
+  return {
+    taskId: data.taskId,
+    selection:
+      data.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle) ?? null,
+    runtimeHandle: address?.runtimeHandle ?? null,
+    threadId,
+    task: data.task,
+    revalidatedLifecycleTask: data.revalidatedLifecycleTask,
+  }
 }
 
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */
@@ -583,42 +605,54 @@ function createConversationSource(
   lifecycleStore: ReturnType<typeof useRuntimeTaskLifecycleStore>,
   initialData?: ConversationSourceSnapshot
 ) {
+  const readOnce = async (
+    targetAddress: RuntimeTaskAddress | null
+  ): Promise<ConversationSourceSnapshot> => {
+    const lifecycleTaskBeforeRead =
+      lifecycleStore.getTask(targetAddress ?? { deviceId, taskId })?.task ?? null
+    const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
+    const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
+    const resolvedAddress = result.task
+      ? {
+          deviceId: result.deviceId ?? deviceId,
+          taskId: resolvedTaskId,
+          runtime: result.task.runtime,
+          threadId: result.task.threadId,
+          workspacePath: result.task.workspacePath,
+          workspaceKind: result.task.workspaceKind,
+          runtimeHandle: result.task.runtimeHandle,
+        }
+      : null
+    return {
+      taskId: resolvedTaskId,
+      modelSelection: result.task
+        ? (result.task.modelSelection ??
+          modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
+          null)
+        : null,
+      address: resolvedAddress,
+      task: result.task ?? null,
+      revalidatedLifecycleTask: lifecycleTaskBeforeRead,
+    }
+  }
   const resource: ReturnType<typeof createAsyncResource<ConversationSourceSnapshot>> =
     createAsyncResource<ConversationSourceSnapshot>(
       JSON.stringify(['stand-in-conversation', deviceId, taskId]),
       async () => {
-        const previous = resource.getSnapshot().data
-        const lifecycleTaskBeforeRead = previous?.address
-          ? (lifecycleStore.getTask(previous.address)?.task ?? null)
-          : (lifecycleStore.getTask({ deviceId, taskId })?.task ?? null)
-        const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
-        const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
-        const resolvedAddress = result.task
-          ? {
-              deviceId: result.deviceId ?? deviceId,
-              taskId: resolvedTaskId,
-              runtime: result.task.runtime,
-              threadId: result.task.threadId,
-              workspacePath: result.task.workspacePath,
-              workspaceKind: result.task.workspaceKind,
-              runtimeHandle: result.task.runtimeHandle,
-            }
-          : null
-        const lifecycleTaskAtRead =
-          previous === undefined && resolvedAddress
-            ? (lifecycleStore.getTask(resolvedAddress)?.task ?? lifecycleTaskBeforeRead)
-            : lifecycleTaskBeforeRead
-        return {
-          taskId: resolvedTaskId,
-          modelSelection: result.task
-            ? (result.task.modelSelection ??
-              modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
-              null)
-            : null,
-          address: resolvedAddress,
-          task: result.task ?? null,
-          lifecycleTaskAtRead,
+        const first = await readOnce(resource.getSnapshot().data?.address ?? null)
+        if (!first.address) return first
+        const currentLifecycleTask = lifecycleStore.getTask(first.address)?.task ?? null
+        if (
+          currentLifecycleTask &&
+          currentLifecycleTask !== first.revalidatedLifecycleTask &&
+          resolveConversationActiveModelState(
+            detailActiveModelFromSnapshot(first, first.address),
+            currentLifecycleTask
+          )?.needsRevalidation
+        ) {
+          return readOnce(first.address)
         }
+        return first
       },
       { initialData }
     )

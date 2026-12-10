@@ -666,7 +666,7 @@ vi.mock('@/features/workbench/runtimeConversationCache', () => ({
 }))
 
 vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
-  const { useSyncExternalStore } = await import('react')
+  const { useMemo, useSyncExternalStore } = await import('react')
   let epoch = -1
   let revision = 0
   let snapshot = mocks.lifecycleSnapshot
@@ -714,6 +714,27 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
     useRuntimeTaskLifecycle: () => {
       const owner = currentStore()
       return useSyncExternalStore(owner.subscribe, owner.getTask, owner.getTask)
+    },
+    useRuntimeTaskLifecycleSelection: <T,>(
+      _address: RuntimeTaskAddress | null | undefined,
+      select: (snapshot: typeof mocks.lifecycleSnapshot) => T,
+      equal: (previous: T, next: T) => boolean
+    ): T => {
+      const owner = currentStore()
+      const getSnapshot = useMemo(() => {
+        let task = owner.getTask()
+        let selected = select(task)
+        return () => {
+          const next = owner.getTask()
+          if (next !== task) {
+            task = next
+            const nextSelected = select(next)
+            if (!equal(selected, nextSelected)) selected = nextSelected
+          }
+          return selected
+        }
+      }, [owner, select, equal])
+      return useSyncExternalStore(owner.subscribe, getSnapshot, getSnapshot)
     },
     useRuntimeTaskLifecycleStore: currentStore,
   }
@@ -5391,7 +5412,8 @@ describe('TemporaryChatPanel', () => {
       expectedThreadId: 'thread-1',
     })
 
-    // Lifecycle receives the rotated thread-2 snapshot while readTask reload stays delayed (pending).
+    // Lifecycle receives the rotated thread-2 snapshot (with closed thread-1 causal history)
+    // while readTask reload stays delayed (pending).
     deferNextRead = true
     const readsBeforeReload = readTask.mock.calls.length
     await act(async () => {
@@ -5402,6 +5424,7 @@ describe('TemporaryChatPanel', () => {
           modelSelection: cloudSelection,
           runtimeHandle: {
             threadId: 'thread-2',
+            conversationSessions: [{ threadId: 'thread-1', startedAt: 1, closedAt: 2 }],
             activeModelProvider: { threadId: 'thread-2', provider: 'router' },
             modelSelection: cloudSelection,
           },
@@ -5436,6 +5459,7 @@ describe('TemporaryChatPanel', () => {
           modelSelection: cloudSelection,
           runtimeHandle: {
             threadId: 'thread-2',
+            conversationSessions: [{ threadId: 'thread-1', startedAt: 1, closedAt: 2 }],
             activeModelProvider: { threadId: 'thread-2', provider: 'router' },
             modelSelection: cloudSelection,
           },
@@ -5452,6 +5476,209 @@ describe('TemporaryChatPanel', () => {
     await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
     await user.click(screen.getByTestId('send-message-button'))
     await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(3))
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+      modelId: 'gpt-6.1-sol',
+      modelType: 'runtime',
+      startNewSession: true,
+      expectedThreadId: 'thread-2',
+    })
+  })
+
+  it('re-reads on unverifiable legacy thread conflict and avoids parent rerenders on unrelated lifecycle changes', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const nativeModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const cloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const nativeSelection: ModelSelectionConfig = {
+      modelName: nativeModel.model_id,
+      modelType: 'runtime',
+      options: { codexProviderId: 'openai' },
+    }
+    const cloudSelection: ModelSelectionConfig = {
+      modelName: cloudModel.name,
+      modelType: 'public',
+      options: {
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    const currentTask = {
+      taskId,
+      runtime: 'codex' as const,
+      threadId: 'thread-2',
+      workspacePath: '/tmp/shared-workspace',
+      modelSelection: cloudSelection,
+      runtimeHandle: {
+        threadId: 'thread-2',
+        activeModelProvider: { threadId: 'thread-2', provider: 'router' },
+        modelSelection: cloudSelection,
+      },
+    }
+    mocks.lifecycleSnapshot = {
+      task: currentTask,
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    }
+    const reminderItem = {
+      key: `${address.deviceId}\0${taskId}`,
+      address: { deviceId: address.deviceId, taskId },
+      task: currentTask,
+      workspace: {
+        deviceId: address.deviceId,
+        workspacePath: '/tmp/shared-workspace',
+        tasks: [],
+      },
+      projectName: 'Shared',
+    } as unknown as (typeof EMPTY_RUNTIME_TASK_REMINDERS.items)[number]
+
+    let resolveRevalidationRead: (() => void) | null = null
+    let holdNextRead = false
+    const readTask = vi.fn(async () => {
+      if (holdNextRead) {
+        await new Promise<void>(resolve => {
+          resolveRevalidationRead = resolve
+        })
+      }
+      return {
+        success: true,
+        deviceId: address.deviceId,
+        task: currentTask,
+      }
+    })
+    const standInApi = {
+      readTask,
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [nativeModel] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [cloudModel] })) },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    const onStandInRender = vi.fn(() => null)
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RuntimeTaskRemindersContext.Provider
+          value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items: [reminderItem] }}
+        >
+          <WorkbenchContext.Provider
+            value={
+              {
+                services,
+                state: {
+                  devices: [],
+                  user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+                },
+              } as unknown as WorkbenchContextValue
+            }
+          >
+            <StandInConversation
+              api={standInApi}
+              services={services}
+              userId={42}
+              deviceId={address.deviceId}
+              scope="shared:17:team:weekly"
+              settings={undefined}
+              renderDetails={onStandInRender}
+            />
+          </WorkbenchContext.Provider>
+        </RuntimeTaskRemindersContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+    )
+
+    // Turn start, user-input status, and turn completion with unchanged model state must not rerender StandInConversation.
+    const rendersBeforeTurnNoise = onStandInRender.mock.calls.length
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        task: { ...currentTask },
+        derived: { isRunning: true, isTurnActive: true },
+        turn: { id: 'turn-1' },
+      }
+    })
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        task: { ...currentTask },
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+    })
+    expect(onStandInRender.mock.calls.length).toBe(rendersBeforeTurnNoise)
+
+    // A late stale list arrives with thread-1 and no verifiable revision/time: do not overwrite thread-2; re-read instead.
+    holdNextRead = true
+    const readsBeforeConflict = readTask.mock.calls.length
+    setComposerValue(screen.getByTestId('chat-message-input'), '等待重新确认当前会话')
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        task: {
+          taskId,
+          threadId: 'thread-1',
+          modelSelection: nativeSelection,
+          runtimeHandle: {
+            threadId: 'thread-1',
+            activeModelProvider: { threadId: 'thread-1', provider: 'openai' },
+            modelSelection: nativeSelection,
+          },
+        },
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+    })
+    await waitFor(() => expect(readTask.mock.calls.length).toBeGreaterThan(readsBeforeConflict))
+    await waitFor(() => expect(resolveRevalidationRead).not.toBeNull())
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+
+    await act(async () => {
+      resolveRevalidationRead?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+
+    // Switching provider after revalidation must target confirmed thread-2, never the stale late thread-1.
+    await user.click(screen.getByTestId('model-selector-button'))
+    const advanced = screen.queryByTestId('model-advanced-toggle')
+    if (advanced) await user.click(advanced)
+    await user.click(await screen.findByTestId('model-option-gpt-6.1-sol'))
+    if (screen.queryByTestId('model-switch-warning-confirm-button')) {
+      await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    }
+    if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
     expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
       modelId: 'gpt-6.1-sol',
       modelType: 'runtime',

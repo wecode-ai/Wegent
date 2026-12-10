@@ -168,6 +168,8 @@ export function shouldReplaceRuntimeTaskProjection(
 export interface RuntimeTaskSnapshotFreshness {
   snapshotRevision?: string | null
   executionState?: { revision?: string | null } | null
+  threadId?: string | null
+  runtimeHandle?: Record<string, unknown> | null
   updatedAt?: string | number | null
   completedAt?: string | number | null
   createdAt?: string | number | null
@@ -179,9 +181,41 @@ function parseNumericRevision(value: string | null | undefined): bigint | null {
   return value && /^\d+$/.test(value) ? BigInt(value) : null
 }
 
+function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): string | null {
+  const direct = typeof snapshot.threadId === 'string' ? snapshot.threadId.trim() : ''
+  if (direct) return direct
+  const fromHandle =
+    typeof snapshot.runtimeHandle?.threadId === 'string'
+      ? snapshot.runtimeHandle.threadId.trim()
+      : ''
+  return fromHandle || null
+}
+
+function closedConversationThreadIds(
+  runtimeHandle: Record<string, unknown> | null | undefined
+): Set<string> | null {
+  const sessions = runtimeHandle?.conversationSessions
+  if (!Array.isArray(sessions) || sessions.length === 0) return null
+  const ids = new Set<string>()
+  for (const entry of sessions) {
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      typeof (entry as { threadId?: unknown }).threadId === 'string'
+    ) {
+      const id = (entry as { threadId: string }).threadId.trim()
+      if (id) ids.add(id)
+    }
+  }
+  return ids.size > 0 ? ids : null
+}
+
 /**
- * Compare two snapshots of the same runtime task by server-assigned freshness.
- * Returns 1 when candidate is newer, -1 when current is newer, and 0 on a tie.
+ * Compare two snapshots of the same runtime task by verifiable server ordering:
+ * optimistic/cached status, snapshotRevision, executionState.revision, closed
+ * conversationSessions causal history, and timestamps.
+ * Returns 1 when candidate is newer, -1 when current is newer, and 0 when order
+ * cannot be verified.
  */
 export function compareRuntimeTaskSnapshotFreshness(
   candidate: RuntimeTaskSnapshotFreshness | null | undefined,
@@ -213,6 +247,15 @@ export function compareRuntimeTaskSnapshotFreshness(
     if (candidateExecRev !== currentExecRev) {
       return candidateExecRev > currentExecRev ? 1 : -1
     }
+  }
+  const candidateThreadId = activeThreadIdOfSnapshot(candidate)
+  const currentThreadId = activeThreadIdOfSnapshot(current)
+  const candidateClosed = closedConversationThreadIds(candidate.runtimeHandle)
+  const currentClosed = closedConversationThreadIds(current.runtimeHandle)
+  const candidateClosedCurrent = Boolean(currentThreadId && candidateClosed?.has(currentThreadId))
+  const currentClosedCandidate = Boolean(candidateThreadId && currentClosed?.has(candidateThreadId))
+  if (candidateClosedCurrent !== currentClosedCandidate) {
+    return candidateClosedCurrent ? 1 : -1
   }
   const candidateTime = Math.max(
     runtimeTaskTimestamp(candidate.updatedAt),
