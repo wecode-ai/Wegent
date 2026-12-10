@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,6 +7,7 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR, DEFAULT_MODEL_ID } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
+import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
@@ -23,7 +24,10 @@ import {
 } from '../modules/response-protocol.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
-import { openStandInDetails } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  openStandInDetails,
+  openStandInManualCreate,
+} from '../modules/stand-in-profile-navigation.mjs'
 import {
   openStoryPrimary,
   storyUntil,
@@ -54,6 +58,7 @@ const SEGMENT_CONTINUE = 'STAND_IN_SEGMENT_CONTINUE'
 const SEGMENT_AFTER_CLEANUP = 'STAND_IN_SEGMENT_AFTER_CLEANUP'
 const SEGMENT_STORAGE_PRESSURE = 'STAND_IN_SEGMENT_STORAGE_PRESSURE'
 const SEGMENT_DECISION = '先核对三个订单再提交'
+const SEGMENT_MEMORY = '接单前核对仓库库存'
 const SEGMENT_CONTINUED = '已继续这一段并保留原对话'
 const SEGMENT_CLEANUP_REPLY = '清理后仍在原对话回复'
 const SEGMENT_PRESSURE_REPLY = '容量回收后继续原对话'
@@ -233,21 +238,27 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
-      const input = JSON.stringify(
-        (body.input ?? []).filter(item => !isAutomaticHistoryRecall(item))
-      )
+      const modelInput = (body.input ?? []).filter(item => !isAutomaticHistoryRecall(item))
+      const input = JSON.stringify(modelInput)
+      const segmentPrompt = modelRequestTexts({ input: modelInput }, 'user')
+        .match(/STAND_IN_(?:ROLE_)?SEGMENT_[A-Z_]+/g)
+        ?.at(-1)
       let events
       let responsePhase = null
-      if (input.includes(ROLE_SEGMENT_FOLLOWUP)) {
+      if (segmentPrompt === ROLE_SEGMENT_FOLLOWUP) {
         events = [assistantMessage(ROLE_SEGMENT_REPLY)]
-      } else if (input.includes(ROLE_SEGMENT_SEED)) {
+      } else if (segmentPrompt === ROLE_SEGMENT_SEED) {
         events = [assistantMessage('专用助理的初始记录')]
-      } else if (input.includes(SEGMENT_STORAGE_PRESSURE)) {
+      } else if (segmentPrompt === SEGMENT_STORAGE_PRESSURE) {
         events = [assistantMessage(SEGMENT_PRESSURE_REPLY)]
-      } else if (input.includes(SEGMENT_AFTER_CLEANUP)) {
+      } else if (segmentPrompt === SEGMENT_AFTER_CLEANUP) {
         assert.ok(!input.includes(SEGMENT_DECISION), 'Expired content must not reach the model')
+        assert.ok(
+          readSavedMemories(body).some(memory => memory.content === SEGMENT_MEMORY),
+          'Raw history cleanup must preserve the separate memory supplied to the model'
+        )
         events = [assistantMessage(SEGMENT_CLEANUP_REPLY)]
-      } else if (input.includes(SEGMENT_CONTINUE)) {
+      } else if (segmentPrompt === SEGMENT_CONTINUE) {
         assert.ok(
           input.includes(retentionThread),
           'The continuation must reference the previous native thread'
@@ -282,7 +293,7 @@ export function createDesktopScenario({
           )
         }
         assert.ok(events, 'The previous decision should be on the adjacent history page')
-      } else if (input.includes(SEGMENT_SEED)) {
+      } else if (segmentPrompt === SEGMENT_SEED) {
         events = [assistantMessage(SEGMENT_DECISION)]
       } else if (skillUpgradePhase && input.includes(skillUpgradePhase.prompt)) {
         const { phase, prompt, callId } = skillUpgradePhase
@@ -998,6 +1009,28 @@ export function createDesktopScenario({
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const active = async () =>
         (await rpc('runtime.tasks.get', { taskId: TASK, resolveIdentityConversation: true })).task
+      const waitForMeasuredSegment = async (readTask, label) => {
+        const { task } = await storyUntil(
+          async () => {
+            const task = await readTask()
+            // The task API omits the observations used by the retention scheduler.
+            const index = JSON.parse(
+              await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
+            )
+            const observed =
+              index.tasks[task?.taskId]?.runtime_handle?.conversationRolloutObservation
+            return { task, observedThreadId: observed?.threadId }
+          },
+          ({ task, observedThreadId }) =>
+            task?.status === 'done' &&
+            !task.running &&
+            observedThreadId === task.threadId &&
+            Boolean(observedThreadId),
+          modelResponseTimeoutMs,
+          label
+        )
+        return task
+      }
       const editor = `${CHAT} [data-testid="chat-message-input"][contenteditable="true"]`
       const send = async (prompt, reply) => {
         await control.command('fill', editor, { value: prompt })
@@ -1008,35 +1041,42 @@ export function createDesktopScenario({
         })
       }
 
+      await rpc('runtime.stand_in.memory.save', {
+        userId: USER,
+        memory: { scope: { kind: 'personal' }, content: SEGMENT_MEMORY },
+      })
       await send(SEGMENT_SEED, SEGMENT_DECISION)
-      const first = await storyUntil(
+      const first = await waitForMeasuredSegment(
         active,
-        task =>
-          task?.status === 'done' &&
-          !task.running &&
-          task.runtimeHandle?.conversationRolloutObservation?.threadId === task.threadId,
-        modelResponseTimeoutMs,
         'The native rollout must reach the segment threshold'
       )
       retentionThread = first.threadId
       retentionTask = first.taskId
-      const nativeHomes = join(executorHome, 'codex')
-      const nativeFiles = async thread =>
-        (await readdir(nativeHomes, { recursive: true })).filter(
-          path => path.endsWith(`${thread}.jsonl`) || path.endsWith(`${thread}.jsonl.zst`)
-        )
       const indexedThread = thread => {
         const database = new DatabaseSync(join(codexSqliteHome, 'state_5.sqlite'), {
           readOnly: true,
         })
         try {
-          return database.prepare('SELECT id FROM threads WHERE id = ?').get(thread)
+          return database.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(thread)
         } finally {
           database.close()
         }
       }
-      assert.ok(indexedThread(retentionThread), 'Codex must index the original segment')
-      assert.notEqual((await nativeFiles(retentionThread)).length, 0)
+      const hasRollout = async path => {
+        const raw = path.replace(/\.zst$/, '')
+        for (const candidate of [raw, `${raw}.zst`]) {
+          try {
+            await access(candidate)
+            return true
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error
+          }
+        }
+        return false
+      }
+      const originalRollout = indexedThread(retentionThread)?.rollout_path
+      assert.ok(originalRollout, 'Codex must index the original segment')
+      assert.ok(await hasRollout(originalRollout))
       await send(SEGMENT_CONTINUE, SEGMENT_CONTINUED)
       const current = await active()
       assert.equal(current.taskId, first.taskId)
@@ -1054,9 +1094,9 @@ export function createDesktopScenario({
       await storyUntil(
         async () => ({
           row: indexedThread(retentionThread),
-          files: await nativeFiles(retentionThread),
+          hasRollout: await hasRollout(originalRollout),
         }),
-        ({ row, files }) => !row && !files.length,
+        result => !result.row && !result.hasRollout,
         20000,
         'The expired native rollout must be physically reclaimed'
       )
@@ -1065,60 +1105,39 @@ export function createDesktopScenario({
         () => rpc('runtime.tasks.transcript', { taskId: first.taskId, beforeCursor: cursor }),
         /cursor/i
       )
-      await send(SEGMENT_AFTER_CLEANUP, SEGMENT_CLEANUP_REPLY)
+      await send(`${SEGMENT_AFTER_CLEANUP} 请按已保存的接单流程继续。`, SEGMENT_CLEANUP_REPLY)
       assert.equal((await active()).taskId, first.taskId)
-      const beforePressure = await storyUntil(
+      const beforePressure = await waitForMeasuredSegment(
         active,
-        task =>
-          task?.status === 'done' &&
-          !task.running &&
-          task.runtimeHandle?.conversationRolloutObservation?.threadId === task.threadId,
-        modelResponseTimeoutMs,
         'The live segment must record its measured size before the capacity check'
       )
-      const beforePressureClosedAt = beforePressure.runtimeHandle?.conversationHistoryPrunedThrough
-      assert.notEqual((await nativeFiles(beforePressure.threadId)).length, 0)
-      const settings = await rpc('runtime.stand_in.personal.get', { userId: USER })
-      const catalog = await rpc('runtime.runner.catalog', {})
-      const model = catalog.models.find(
-        candidate => candidate.runtime === 'codex' && candidate.is_default
+      const transcript = () => rpc('runtime.tasks.transcript', { taskId: beforePressure.taskId })
+      const { historyPrunedThrough: beforePressureClosedAt } = await transcript()
+      assert.ok(
+        Number.isSafeInteger(beforePressureClosedAt),
+        'Expiry must advance the history watermark'
       )
-      assert.ok(model, 'The added assistant needs the configured native model')
-      const roleId = 'retention-specialist'
-      const saved = await rpc('runtime.stand_in.personal.save', {
-        userId: USER,
-        settings: {
-          ...settings,
-          roles: [
-            ...settings.roles,
-            {
-              id: roleId,
-              name: 'Retention specialist',
-              enabled: true,
-              version: 0,
-              executionDeviceId: settings.executionDeviceId,
-              model,
-              workspace: settings.primary.workspace,
-              prompt: 'Continue the assigned work in this assistant conversation.',
-              connections: [],
-              tags: [],
-            },
-          ],
-        },
+      const capacityRollout = indexedThread(beforePressure.threadId)?.rollout_path
+      assert.ok(capacityRollout, 'Codex must index the segment before storage pressure')
+      assert.ok(await hasRollout(capacityRollout))
+      const roleName = 'Retention specialist'
+      await openStandInManualCreate(control)
+      await control.command('fill', '[data-testid="stand-in-role-name"]', { value: roleName })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
+      await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
       })
-      assert.ok(saved.roles.some(role => role.id === roleId))
+      const settings = await rpc('runtime.stand_in.personal.get', { userId: USER })
+      const roleId = settings.roles.find(role => role.name === roleName)?.id
+      assert.ok(roleId, 'The added assistant must be saved on the execution device')
       await openStoryPrimary(control, workbenchReadyTimeoutMs)
       await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${roleId}"]`)
       await send(ROLE_SEGMENT_SEED, '专用助理的初始记录')
       const roleTaskId = `stand-in-chat-${USER}-role-${roleId}`
       const roleTask = async () => (await rpc('runtime.tasks.get', { taskId: roleTaskId })).task
-      const originalRole = await storyUntil(
+      const originalRole = await waitForMeasuredSegment(
         roleTask,
-        task =>
-          task?.status === 'done' &&
-          !task.running &&
-          task.runtimeHandle?.conversationRolloutObservation?.threadId === task.threadId,
-        modelResponseTimeoutMs,
         'The added assistant must reach the same segment threshold'
       )
       await send(ROLE_SEGMENT_FOLLOWUP, ROLE_SEGMENT_REPLY)
@@ -1138,17 +1157,16 @@ export function createDesktopScenario({
         async () => ({
           task: await active(),
           row: indexedThread(beforePressure.threadId),
-          files: await nativeFiles(beforePressure.threadId),
+          hasRollout: await hasRollout(capacityRollout),
         }),
         result =>
-          !result.row &&
-          !result.files.length &&
-          result.task?.runtimeHandle?.conversationHistoryPrunedThrough > beforePressureClosedAt,
+          !result.row && !result.hasRollout && result.task?.threadId !== beforePressure.threadId,
         20000,
         'Capacity pressure must reclaim the segment before its age-based cutoff'
       )
       assert.equal(reclaimed.task.taskId, first.taskId)
       assert.notEqual(reclaimed.task.threadId, beforePressure.threadId)
+      assert.ok((await transcript()).historyPrunedThrough > beforePressureClosedAt)
     },
     diagnostics() {
       return {
