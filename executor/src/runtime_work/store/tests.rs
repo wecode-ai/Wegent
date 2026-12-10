@@ -500,6 +500,44 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
 }
 
 #[test]
+fn conditional_durable_update_skips_an_already_recorded_segment_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task".into(),
+        thread_id: Some("first".into()),
+        ..Default::default()
+    });
+    let needs_boundary = |task: &RuntimeTaskLink| {
+        !crate::runtime_work::conversation_sessions::has_rollout_boundary(task)
+    };
+    let first = store
+        .try_update_task_when("task", needs_boundary, |task| {
+            task.runtime_handle[ROLLOUT_OBSERVATION] =
+                serde_json::json!({"threadId":"first","bytes":400});
+        })
+        .unwrap();
+    assert!(first.is_some());
+
+    let writes = store.write_attempts.load(Ordering::Relaxed);
+    let duplicate = store
+        .try_update_task_when("task", needs_boundary, |_| {
+            panic!("the conditional updater must only run on the first measurement")
+        })
+        .unwrap();
+    assert!(duplicate.is_none());
+    assert_eq!(store.write_attempts.load(Ordering::Relaxed), writes);
+    assert_eq!(
+        RuntimeWorkStore::new(path)
+            .get_task("task")
+            .unwrap()
+            .runtime_handle[ROLLOUT_OBSERVATION]["bytes"],
+        400
+    );
+}
+
+#[test]
 fn failed_transactional_update_keeps_the_original_task() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("index.json");

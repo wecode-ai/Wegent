@@ -1201,6 +1201,25 @@ impl RuntimeWorkStore {
         issue_identity: Option<&str>,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(local_task_id, issue_identity, |_| true, updater)
+    }
+
+    pub(super) fn try_update_task_when(
+        &self,
+        local_task_id: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(local_task_id, None, matches, updater)
+    }
+
+    fn try_update_task_matching(
+        &self,
+        local_task_id: &str,
+        issue_identity: Option<&str>,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
@@ -1210,7 +1229,12 @@ impl RuntimeWorkStore {
         }) {
             return Ok(None);
         }
-        let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
+        let Some(mut updated) = index
+            .tasks
+            .get(local_task_id)
+            .filter(|link| matches(link))
+            .cloned()
+        else {
             return Ok(None);
         };
         let previous_workspace = task_workspace(&updated);

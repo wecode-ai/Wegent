@@ -177,21 +177,18 @@ impl RuntimeWorkRpcHandler {
             ) {
                 Ok(Some(bytes)) => {
                     store.observe_active_segment(&task, &thread, bytes);
-                    let has_boundary = store
-                        .read_loaded_task(&task, |link| {
-                            link.thread_id.as_deref() != Some(thread.as_str())
-                                || link.runtime_handle[sessions::ROLLOUT_OBSERVATION]["threadId"]
-                                    == thread.as_str()
-                        })
-                        .unwrap_or(true);
-                    if bytes < threshold || has_boundary {
+                    let needs_boundary = |link: &RuntimeTaskLink| {
+                        link.thread_id.as_deref() == Some(thread.as_str())
+                            && !sessions::has_rollout_boundary(link)
+                    };
+                    if bytes < threshold
+                        || store.read_loaded_task(&task, needs_boundary) != Some(true)
+                    {
                         return;
                     }
-                    let result = store.try_update_task(&task, |link| {
-                        if link.thread_id.as_deref() == Some(thread.as_str()) {
-                            link.runtime_handle[sessions::ROLLOUT_OBSERVATION] =
-                                json!({"threadId":thread,"bytes":bytes});
-                        }
+                    let result = store.try_update_task_when(&task, needs_boundary, |link| {
+                        link.runtime_handle[sessions::ROLLOUT_OBSERVATION] =
+                            json!({"threadId":thread,"bytes":bytes});
                     });
                     if let Err(error) = result {
                         log_executor_event(
