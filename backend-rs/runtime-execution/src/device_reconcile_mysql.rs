@@ -133,10 +133,12 @@ pub async fn verify_reconnect_projection(
     let (projection, _) =
         runtime_projection::project(mysql, activities, 7, "fixture-device", &identity).await?;
     assert_eq!(projection.unwrap().message["content"], "Late member result");
-    let result: String = mysql.fetch_one(
-        "SELECT JSON_UNQUOTE(JSON_EXTRACT(execution_payload,'$.assignment_result')) FROM loop_item_executions WHERE id=?",
-        (execution_id,),
-    ).await?;
-    assert_eq!(result, "Late member result");
+    let execution = mysql
+        .with_transaction(async |tx| runtime_projection::reload_execution(tx, execution_id).await)
+        .await?
+        .expect("the reconciled execution still exists");
+    let intent: Value =
+        serde_json::from_str(execution.execution_payload.as_deref().unwrap_or_default())?;
+    assert_eq!(intent["assignment_result"], "Late member result");
     Ok(())
 }
