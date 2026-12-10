@@ -1,4 +1,5 @@
 import { track } from '@/telemetry/client'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { sendTemporaryConversationMessage } from './temporaryChatConversationSend'
 import { sendTemporaryChatMessage } from './temporaryChatSend'
@@ -204,6 +205,7 @@ export function TemporaryChatPanel({
     revertTurnFileChanges,
     refreshWorkLists,
   } = useWorkbenchPaneContext()
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const attachmentSelection = useWorkbenchAttachments({
     uploadAttachment: services.attachmentApi?.uploadAttachment,
     deleteAttachment: services.attachmentApi?.deleteAttachment,
@@ -837,6 +839,8 @@ export function TemporaryChatPanel({
         setAddress,
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
+        onValidatedSubmit:
+          isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
         onValidSubmit,
         onComposerMessageAdmitted: isAssistantView ? animateAdmittedMessage : undefined,
         sessionCommands,

@@ -1,5 +1,5 @@
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useCallback } from 'react'
 import { CloudConnectorAuthCard, ConnectorAuthCard } from '@/components/chat/ConnectorAuthCard'
 import { useLocalConnectorAuthRecovery } from '@/features/plugins/useLocalConnectorAuthRecovery'
@@ -72,7 +72,7 @@ export function useDesktopPaneConversationActions({
     [runtimeWorkApi, t]
   )
   const { getInput } = paneSession
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const sendPaneInputWithContext = useCallback(
     async (value?: string, options?: RuntimePaneSendOptions) => {
       const sourcePaneKey = paneKey
