@@ -13,7 +13,10 @@ import {
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
-import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import {
+  ensureExperimentalFeaturesDisabled,
+  ensureExperimentalFeaturesEnabled,
+} from '../modules/preferences-automation-flows.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { createProjectStateMigration } from '../modules/project-state-migration.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
@@ -168,8 +171,10 @@ async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scop
   )
   const target = `[data-model-provider-id="${providerId}"][data-testid^="model-option-"]`
   const trigger = `${scope} ${testId('model-selector-button')}`
+  const menu = testId('model-selector-menu')
   await control.command('clickWhenEnabled', trigger)
-  const snapshot = JSON.parse(await control.command('snapshot', testId('model-selector-menu')))
+  await control.command('waitFor', menu, { visible: true })
+  const snapshot = JSON.parse(await control.command('snapshot', menu))
   if (snapshot.testIds.includes('model-advanced-toggle')) {
     await control.command('clickWhenEnabled', ADVANCED_MODELS)
   }
@@ -548,6 +553,10 @@ export async function createDesktopScenario({
         `${projectRow} ${testId('project-new-conversation-button')}`
       )
       await control.command('waitFor', testId('local-runtime-initializer'), { visible: false })
+      const toolPicker = testId('workbench-harness-selector')
+      await ensureExperimentalFeaturesDisabled(control)
+      await control.command('waitFor', testId('model-selector-button'), { visible: true })
+      await control.command('waitFor', toolPicker, { visible: false })
       const customProviderId = await configureOpenCode(
         control,
         executablePath,
@@ -557,7 +566,6 @@ export async function createDesktopScenario({
       )
       assert.notEqual(customProviderId, OPENCODE_PRESET, 'Custom ACP has its own instance ID')
       const providerId = OPENCODE_PRESET
-      const toolPicker = testId('workbench-harness-selector')
       const openCodeTool = testId(`workbench-conversation-tool-acp:${providerId}`)
       if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
         const modelButton = `${testId('model-selector-button')}:disabled`

@@ -292,7 +292,7 @@ The model provides the AI capability; the device determines where files and comm
 
 The coding-tool selector in the task composer chooses a local runtime such as Codex or Claude Code. The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
-Choose a conversation tool in the desktop composer, then select a model from that tool instance. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+Enable **Experimental features** in **Settings → Personal → General** to choose a conversation tool in the desktop composer, then select a model from that tool instance. With Experimental features off, use the model selector directly. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
 
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 

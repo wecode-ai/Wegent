@@ -120,7 +120,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [toolChoice, setToolChoice] = useState<{ scope: string; id: string } | null>(null)
   const [toolMenuOpen, setToolMenuOpen] = useState(false)
   const draftToolId =
-    toolChoice?.scope === paneContext.paneSession.scopeKey ? toolChoice.id : modelTool?.id
+    paneContext.experimentalFeaturesEnabled &&
+    toolChoice?.scope === paneContext.paneSession.scopeKey
+      ? toolChoice.id
+      : modelTool?.id
   const [localHarnessModelKeys, setLocalHarnessModelKeys] = useState<
     Partial<Record<LocalHarnessId, string | null>>
   >({})
@@ -591,6 +594,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const activeNewChatRuntime =
     activeNewChatLauncher === 'conversation' ? conversationTool?.runtime : activeNewChatLauncher
   const requiresConversationToolSelection =
+    paneContext.experimentalFeaturesEnabled &&
     !paneContext.currentRuntimeTask &&
     activeNewChatLauncher === 'conversation' &&
     (!selectedToolId || unavailableDraftTool)
@@ -639,6 +643,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const inlineComposerDisabledReason = showConversationDeviceBanner
     ? undefined
     : composerDisabledReason
+  const filterByConversationTool = paneContext.experimentalFeaturesEnabled || Boolean(boundToolId)
   const retryFailedMessageAfterModelSelect = useCallback(() => {
     const message = panelSession.takePendingModelRetry()
     if (!message) return
@@ -650,7 +655,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
-      ...(selectedToolId
+      ...(filterByConversationTool && selectedToolId
         ? {
             models: unavailableDraftTool ? [] : (conversationTool?.models ?? []),
             selectedModel: unavailableDraftTool
@@ -689,6 +694,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     [
       paneContext.paneModelChat,
       modelTool?.id,
+      filterByConversationTool,
       selectedToolId,
       currentRuntime,
       conversationTool?.models,
@@ -1030,7 +1036,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     requiresConversationToolSelection,
     selectedConversationToolUnavailable: Boolean(
       requiresConversationToolSelection ||
-      (activeNewChatLauncher === 'conversation' &&
+      (paneContext.experimentalFeaturesEnabled &&
+        activeNewChatLauncher === 'conversation' &&
         selectedToolId &&
         (!conversationTool?.preferredModel || modelTool?.id !== selectedToolId))
     ),
