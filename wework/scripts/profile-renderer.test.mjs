@@ -1321,14 +1321,18 @@ test('waits for every completed SQLite profile in the asynchronous log', async (
     '\n'
   try {
     const prefix = '上次测量\n' + profile('missing', 1)
-    await writeFile(log, prefix + profile('first', 2) + profile('second', 3).slice(0, -2))
+    // Split a UTF-8 character across the default 64 KiB read boundary.
+    const leading = 'x'.repeat(64 * 1024 - 1) + '测量\r\n'
+    await writeFile(log, prefix + leading + profile('first', 2) + profile('second', 3).slice(0, -2))
     const start = Buffer.byteLength(prefix)
     await expect(readTaskStoreSqliteEvents(log, start, ['second'], 50)).rejects.toThrow(
       'Timed out waiting for SQLite profiles: second'
     )
     const completion = readTaskStoreSqliteEvents(log, start, ['first', 'second'])
     await appendFile(log, profile('second', 3).slice(-2))
-    expect(summarizeTaskStoreSqlite(await completion, ['first', 'second'])).toEqual({
+    const contents = await completion
+    expect(contents).toBe(leading + profile('first', 2) + profile('second', 3))
+    expect(summarizeTaskStoreSqlite(contents, ['first', 'second'])).toEqual({
       total: 5,
       maxPerRequest: 3,
       vmSteps: 50,

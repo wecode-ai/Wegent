@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createReadStream, watch } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { text } from 'node:stream/consumers'
+import { StringDecoder } from 'node:string_decoder'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -65,7 +65,11 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
   let changed = false
   let wake
   let failure
-  let missing = requestIds
+  const pending = new Set(requestIds)
+  const decoder = new StringDecoder('utf8')
+  const chunks = []
+  let cursor = start
+  let partialLine = ''
   const watcher = watch(executorLog, () => {
     changed = true
     wake?.()
@@ -76,15 +80,25 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
   }
   watcher.on('error', fail)
   const timeout = setTimeout(() => {
-    fail(new Error('Timed out waiting for SQLite profiles: ' + missing.join(', ')))
+    fail(new Error('Timed out waiting for SQLite profiles: ' + [...pending].join(', ')))
   }, timeoutMs)
   try {
     while (!failure) {
       changed = false
-      const events = await text(createReadStream(executorLog, { start }))
-      const profiles = taskStoreSqliteProfiles(events)
-      missing = requestIds.filter(requestId => !profiles.has(requestId))
-      if (!missing.length) return events
+      for await (const chunk of createReadStream(executorLog, { start: cursor })) {
+        cursor += chunk.length
+        const decoded = decoder.write(chunk)
+        chunks.push(decoded)
+        const lastNewline = decoded.lastIndexOf('\n')
+        if (lastNewline === -1) {
+          partialLine += decoded
+          continue
+        }
+        const completed = partialLine + decoded.slice(0, lastNewline + 1)
+        partialLine = decoded.slice(lastNewline + 1)
+        for (const requestId of taskStoreSqliteProfiles(completed).keys()) pending.delete(requestId)
+      }
+      if (!pending.size) return chunks.join('') + decoder.end()
       if (!changed && !failure)
         await new Promise(resolve => {
           wake = resolve
