@@ -14,6 +14,28 @@ from llama_index.core.vector_stores import (
     MetadataFilters,
 )
 
+from shared.knowledge_contracts.retrieval_scope import (
+    RetrievalScope,
+    StorageRetrievalScope,
+)
+
+
+def group_scoped_document_refs(
+    scope: RetrievalScope, *, include_legacy_ref: bool = False
+) -> dict[int | None, list[str]]:
+    """Group allowed document IDs by their storage generation, if fenced."""
+    served = (
+        scope.served_generations if isinstance(scope, StorageRetrievalScope) else {}
+    )
+    grouped: dict[int | None, list[str]] = {}
+    for doc_id in scope.document_ids or ():
+        references = grouped.setdefault(served.get(doc_id), [])
+        references.append(str(doc_id))
+        if include_legacy_ref:
+            references.append(f"doc_{doc_id}")
+    return grouped
+
+
 OPERATOR_MAP = {
     "eq": FilterOperator.EQ,
     "ne": FilterOperator.NE,

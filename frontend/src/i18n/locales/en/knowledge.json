@@ -79,7 +79,7 @@
   "document": {
     "webAutoUpdate": {
       "label": "Automatically refresh web pages",
-      "description": "Check imported web pages daily and update content that has changed."
+      "description": "Check indexed web pages imported by users daily and refresh changed content."
     },
     "dingtalkAutoSync": {
       "label": "Automatically update DingTalk documents",

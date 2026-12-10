@@ -41,6 +41,7 @@ from app.services.knowledge.external_refresh_snapshot import (
     restore_external_refresh_snapshot,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
+from shared.knowledge_contracts.retrieval_scope import WEB_INDEX_SERVED_GENERATION_KEY
 from shared.knowledge_module import (
     CONVERSION_COMPLETE_STATUSES,
     IndexStateSnapshot,
@@ -72,7 +73,12 @@ def _clear_index_replacement(document: KnowledgeDocument) -> None:
 
 
 def update_running_index(
-    db: Session, document_id: int, generation: int, event: str
+    db: Session,
+    document_id: int,
+    generation: int,
+    event: str,
+    *,
+    generation_supported: bool = False,
 ) -> str:
     """Check the active Runtime attempt and lock the row only for updates."""
     query = (
@@ -97,6 +103,15 @@ def update_running_index(
     ):
         return "inactive_attempt"
     if event == "replace":
+        if not generation_supported:
+            config = document.source_config or {}
+            snapshot = get_external_refresh_snapshot(document, generation)
+            if (
+                (snapshot and snapshot.get("web_auto_update"))
+                or WEB_INDEX_RECOVERY_ATTACHMENT_KEY in config
+                or WEB_INDEX_SERVED_GENERATION_KEY in config
+            ):
+                return "index_generation_unsupported"
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
             config[_INDEX_REPLACEMENT_GENERATION] = generation
@@ -653,6 +668,8 @@ def mark_document_index_succeeded(
         document,
         generation=generation,
     )
+    if web_refresh and (page_metadata := snapshot.get("web_page_metadata")):
+        document.source_config = {**(document.source_config or {}), **page_metadata}
     _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
@@ -662,6 +679,11 @@ def mark_document_index_succeeded(
         config = dict(document.source_config or {})
         config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY)
         document.source_config = config
+    if web_refresh or web_recovery or WEB_INDEX_SERVED_GENERATION_KEY in config:
+        document.source_config = {
+            **(document.source_config or {}),
+            WEB_INDEX_SERVED_GENERATION_KEY: generation,
+        }
     if chunk_storage_enabled:
         document.chunks = chunks
     else:

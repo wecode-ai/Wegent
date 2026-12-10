@@ -44,6 +44,8 @@ class QdrantWriteFailure:
     def __init__(self, upstream: str) -> None:
         self.upstream = upstream
         self.path: str | None = None
+        self.replacement_delete: tuple[str, bytes] | None = None
+        self.rejected_upsert: tuple[str, bytes] | None = None
         self.rejected_marker = b""
         self.retried = Event()
         self.attempted = Event()
@@ -61,11 +63,19 @@ class QdrantWriteFailure:
                     body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                     target = urlsplit(self.path)
                     if (
+                        fault.path is not None
+                        and self.command == "POST"
+                        and target.path == fault.path + "/delete"
+                        and fault.replacement_delete is None
+                    ):
+                        fault.replacement_delete = (self.path, body)
+                    if (
                         self.command == "PUT"
                         and target.path == fault.path
                         and fault.rejected_marker in body
                     ):
                         if not fault.attempted.is_set():
+                            fault.rejected_upsert = (self.path, body)
                             fault.attempted.set()
                             fault.release.wait(FAULT_TIMEOUT)
                             self.send_error(500, "Injected Qdrant upsert failure")
@@ -111,7 +121,7 @@ def _stage_refresh(document_id: int, content: bytes) -> None:
     from app.models.kind import Kind
     from app.models.knowledge import KnowledgeDocument
     from app.models.user import User
-    from app.tasks.web_auto_update_tasks import _stage_and_enqueue
+    from app.services.knowledge.web_refresh import stage_and_enqueue_web_refresh
 
     with SessionLocal() as db:
         document = db.get(KnowledgeDocument, document_id)
@@ -124,7 +134,7 @@ def _stage_refresh(document_id: int, content: bytes) -> None:
         db.commit()
         kb = db.get(Kind, document.kind_id)
         owner = db.get(User, document.user_id)
-        decision = _stage_and_enqueue(db, document, kb, owner, content)
+        decision = stage_and_enqueue_web_refresh(db, document, kb, owner, content)
         _check(
             decision == "scheduled", f"web index replacement was not queued: {decision}"
         )
@@ -199,6 +209,37 @@ def _assert_web_refresh_recovers(
             )
             _check(
                 not fault.retried.is_set(), "the rejected body was sent to Qdrant again"
+            )
+            _check(
+                fault.replacement_delete is not None,
+                "No replacement delete was captured",
+            )
+            path, body = fault.replacement_delete
+            replay = httpx.post(
+                f"{fault.upstream}{path}",
+                content=body,
+                headers={"Content-Type": "application/json"},
+                timeout=FAULT_TIMEOUT,
+                trust_env=False,
+            )
+            replay.raise_for_status()
+            _assert_records_reference_document(
+                search(), knowledge_base_id, document_id, old_marker
+            )
+            _check(
+                fault.rejected_upsert is not None, "No replacement upsert was captured"
+            )
+            path, body = fault.rejected_upsert
+            late_write = httpx.put(
+                f"{fault.upstream}{path}",
+                content=body,
+                headers={"Content-Type": "application/json"},
+                timeout=FAULT_TIMEOUT,
+                trust_env=False,
+            )
+            late_write.raise_for_status()
+            _assert_records_reference_document(
+                search(), knowledge_base_id, document_id, old_marker
             )
             _log(
                 f"web document {document_id} restored its old body "

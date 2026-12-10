@@ -7,7 +7,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from random import randint
 from urllib.parse import urlsplit
@@ -29,23 +29,19 @@ from app.models.knowledge import (
 from app.models.user import User
 from app.services.context import context_service
 from app.services.knowledge.content_scope import assert_user_content_is_mutable
-from app.services.knowledge.external_refresh_snapshot import (
-    stage_external_refresh_attachment,
-)
-from app.services.knowledge.index_state_machine import (
-    lock_index_document,
-    mark_document_index_enqueue_failed,
-    mark_document_index_failed,
-    prepare_web_refresh_enqueue,
-)
+from app.services.knowledge.index_state_machine import lock_index_document
 from app.services.knowledge.knowledge_service import KnowledgeService
+from app.services.knowledge.web_refresh import (
+    record_web_check,
+    stage_and_enqueue_web_refresh,
+)
 from app.services.web_scraper import ScrapedContent, WebScraperService
 from shared.telemetry.decorators import trace_sync
 
 logger = logging.getLogger(__name__)
-CHECK_KEY = "web_auto_update"
 FETCH_TIMEOUT = 120
 FETCH_START_INTERVAL = 5
+CRAWLER_CLOSE_TIMEOUT = 10
 
 
 class DomainBusy(Exception):
@@ -96,9 +92,9 @@ def _update_context(
     kb, has_access = KnowledgeService.get_knowledge_base(db, document.kind_id, user.id)
     if not has_access or kb is None or not kb.is_active:
         return None
-    if (
-        require_enabled
-        and (kb.json or {}).get("spec", {}).get("webAutoUpdateEnabled") is not True
+    spec = (kb.json or {}).get("spec", {})
+    if require_enabled and (
+        spec.get("webAutoUpdateEnabled") is not True or not spec.get("retrievalConfig")
     ):
         return None
     if not KnowledgeService.can_manage_knowledge_document(
@@ -106,15 +102,6 @@ def _update_context(
     ):
         return None
     return kb, user
-
-
-def _record_check(document: KnowledgeDocument, error: str | None) -> None:
-    config = dict(document.source_config or {})
-    config[CHECK_KEY] = {
-        "last_checked_at": datetime.now(timezone.utc).isoformat(),
-        "last_error": error,
-    }
-    document.source_config = config
 
 
 async def _fetch(url: str) -> ScrapedContent:
@@ -140,7 +127,7 @@ async def _fetch(url: str) -> ScrapedContent:
             )
         finally:
             try:
-                await asyncio.wait_for(scraper.close(), timeout=10)
+                await asyncio.wait_for(scraper.close(), timeout=CRAWLER_CLOSE_TIMEOUT)
             except Exception:
                 logger.warning("Cannot close web refresh crawler", exc_info=True)
     finally:
@@ -150,57 +137,6 @@ async def _fetch(url: str) -> ScrapedContent:
             logger.warning(
                 "Web refresh domain lock could not be released", exc_info=True
             )
-
-
-def _stage_and_enqueue(
-    db: Session, document: KnowledgeDocument, kb: Kind, user: User, body: bytes
-) -> str:
-    from app.services.knowledge.orchestrator import knowledge_orchestrator
-
-    decision = prepare_web_refresh_enqueue(db, document.id, document.index_generation)
-    if not decision.should_enqueue or decision.generation is None:
-        return decision.reason
-    generation = decision.generation
-    replacement, _ = context_service.upload_attachment(
-        db,
-        user_id=user.id,
-        filename=f"{document.name}.md",
-        binary_data=body,
-        commit=False,
-    )
-    config = dict(document.source_config or {})
-    if not stage_external_refresh_attachment(
-        config,
-        generation=generation,
-        attachment_id=replacement.id,
-        web_auto_update=True,
-    ):
-        raise RuntimeError("The web refresh reservation lost its attachment snapshot")
-    config.pop("converted_attachment_id", None)
-    document.source_config = config
-    document.attachment_id = replacement.id
-    document.file_extension = "md"
-    document.file_size = len(body)
-    _record_check(document, None)
-    db.commit()
-    try:
-        result = knowledge_orchestrator._schedule_indexing_celery(
-            db,
-            kb,
-            document,
-            user,
-            prepared_index=decision,
-            trigger_summary=False,
-            trigger="web_auto_update",
-        )
-    except Exception:
-        db.rollback()
-        mark_document_index_enqueue_failed(db, document.id, generation)
-        raise
-    if not result["scheduled"]:
-        mark_document_index_enqueue_failed(db, document.id, generation)
-        return result["reason"]
-    return "scheduled"
 
 
 @celery_app.task(
@@ -232,8 +168,16 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
         except DomainBusy as exc:
             # Contention is an admission delay. Jitter separates competing retry
             # waves, and the original Celery message's expiry bounds the work.
-            delay = FETCH_START_INTERVAL * (2 ** min(self.request.retries, 6))
-            raise self.retry(exc=exc, countdown=randint(delay, 2 * delay))
+            # Redis may redeliver an ETA message before its worker acknowledges it.
+            visibility = settings.CELERY_BROKER_VISIBILITY_TIMEOUT
+            max_delay = max(1, visibility - FETCH_TIMEOUT - CRAWLER_CLOSE_TIMEOUT - 1)
+            delay = min(
+                FETCH_START_INTERVAL * (2 ** min(self.request.retries, 6)),
+                max(1, max_delay // 2),
+            )
+            raise self.retry(
+                exc=exc, countdown=randint(delay, min(2 * delay, max_delay))
+            )
         except (TimeoutError, ValueError):
             body, error = b"", "scrape_failed"
         except (RedisError, DistributedLockUnavailableError):
@@ -261,11 +205,11 @@ def refresh_web_document_task(self, document_id: int, expected_generation: int):
         if context is None:
             return "ineligible"
         if error or unchanged:
-            _record_check(document, error)
+            record_web_check(document, error)
             db.commit()
             return error or "unchanged"
         kb, user = context
-        return _stage_and_enqueue(db, document, kb, user, body)
+        return stage_and_enqueue_web_refresh(db, document, kb, user, body)
 
 
 @celery_app.task(name="app.tasks.web_auto_update_tasks.recover_web_index")

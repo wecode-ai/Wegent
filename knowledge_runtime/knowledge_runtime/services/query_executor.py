@@ -199,6 +199,7 @@ class QueryExecutor:
             config.retrieval_config,
             config.index_owner_user_id,
             document_ids=config.scoped_document_ids,
+            served_generations=config.served_generations,
             query_plan={
                 "dense_query": plan.dense_query,
                 "sparse_query": plan.sparse_query,

@@ -16,6 +16,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Computed,
     DateTime,
 )
 from sqlalchemy import Enum as SQLEnum
@@ -35,6 +36,11 @@ from app.db.base import Base
 
 INDEX_SUBMISSION_KEY = "_index_submission_id"
 WEB_INDEX_RECOVERY_ATTACHMENT_KEY = "_web_index_recovery_attachment_id"
+WEB_INDEX_RECOVERY_READY = (
+    "CASE WHEN source_type = 'web' AND status = 'enabled' AND index_status = 'failed' "
+    f"AND JSON_EXTRACT(source_config, '$.{WEB_INDEX_RECOVERY_ATTACHMENT_KEY}') = attachment_id "
+    "THEN 1 ELSE 0 END"
+)
 
 
 class DocumentStatus(str, PyEnum):
@@ -200,6 +206,9 @@ class KnowledgeDocument(Base):
     source_config = Column(
         JSON, nullable=False, default={}
     )  # Source configuration (e.g., {"url": "..."} for table)
+    web_index_recovery_ready = Column(
+        Boolean, Computed(WEB_INDEX_RECOVERY_READY, persisted=False)
+    )
     # Content ownership; see ContentOrigin. Defaults to ``user`` so that any row this
     # service did not create is protected from the generated-content projection.
     origin = Column(
@@ -329,6 +338,12 @@ class KnowledgeDocument(Base):
         ),
         # Index for attachment lookup
         Index("ix_knowledge_documents_attachment", "attachment_id"),
+        Index(
+            "ix_knowledge_documents_web_recovery",
+            "web_index_recovery_ready",
+            "updated_at",
+            "id",
+        ),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",

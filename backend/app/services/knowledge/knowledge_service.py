@@ -111,6 +111,7 @@ from shared.event_reporting.catalogs.knowledge import (
     observe,
 )
 from shared.knowledge_cleanup import ContentDeletionOutcome
+from shared.knowledge_contracts.retrieval_scope import WEB_INDEX_SERVED_GENERATION_KEY
 from shared.knowledge_module import normalize_document_extension
 
 batch_logger = logging.getLogger(__name__)
@@ -999,6 +1000,10 @@ class KnowledgeService:
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
         if data.web_auto_update_enabled is not None:
+            if data.web_auto_update_enabled and not spec.get("retrievalConfig"):
+                raise ValidationException(
+                    "Automatic web refresh requires a retrieval configuration"
+                )
             spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
         # Update summary_enabled if provided
@@ -1719,6 +1724,7 @@ class KnowledgeService:
         # leaves source_config untouched (no multimodal override requested).
         source_config = dict(data.source_config) if data.source_config else {}
         source_config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY, None)
+        source_config.pop(WEB_INDEX_SERVED_GENERATION_KEY, None)
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:
             prompt_text = prompt_override.strip()

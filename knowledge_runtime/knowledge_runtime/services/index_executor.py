@@ -123,6 +123,7 @@ class IndexExecutor:
                     begin=partial(job.check, replace=True),
                     before_write=job.check,
                     check_running=job.check_running,
+                    generation=request.attempt.generation,
                 ),
             ),
             DocumentIndexRequest(

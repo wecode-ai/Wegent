@@ -2,14 +2,22 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core.schema import TextNode
+from llama_index.core.vector_stores.utils import node_to_metadata_dict
 from llama_index.vector_stores.qdrant import QdrantVectorStore
+from qdrant_client import QdrantClient
 from qdrant_client.http import models as qdrant_models
 
 from knowledge_engine.retrieval.filters import parse_metadata_filters
+from knowledge_engine.storage.index_writes import (
+    INDEX_GENERATION_METADATA_KEY,
+    guard_index_writes,
+)
+from shared.knowledge_contracts.retrieval_scope import StorageRetrievalScope
 from shared.models import RetrievalScope
 
 
@@ -34,6 +42,58 @@ class TestProcessQueryResults:
 
 
 class TestDeleteDocument:
+    def test_delayed_replacement_delete_cannot_remove_recovery(self, monkeypatch):
+        from knowledge_engine.storage.qdrant_backend import QdrantBackend
+
+        with closing(QdrantClient(":memory:")) as client:
+            monkeypatch.setattr(
+                "knowledge_engine.storage.qdrant_backend.QdrantClient",
+                lambda **_: client,
+            )
+            backend = QdrantBackend({"url": "http://localhost:6333"})
+            collections = [
+                backend.get_index_name("1"),
+                backend.get_parent_store_name("1"),
+            ]
+            points_config = qdrant_models.VectorParams(
+                size=1, distance=qdrant_models.Distance.COSINE
+            )
+
+            def add(collection, point_id, generation):
+                metadata = {"knowledge_id": "1", "doc_ref": "11"}
+                if generation is not None:
+                    metadata[INDEX_GENERATION_METADATA_KEY] = generation
+                payload = node_to_metadata_dict(
+                    TextNode(text="Body", metadata=metadata)
+                )
+                if collection.endswith("__parents"):
+                    payload["metadata"] = metadata
+                client.upsert(
+                    collection,
+                    [
+                        qdrant_models.PointStruct(
+                            id=point_id, vector=[1.0], payload=payload
+                        )
+                    ],
+                )
+
+            for collection in collections:
+                client.create_collection(collection, vectors_config=points_config)
+                add(collection, 1, None)
+            delete = client.delete
+
+            def finish_after_recovery(collection_name, points_selector, **kwargs):
+                add(collection_name, 2, 2)
+                return delete(collection_name, points_selector, **kwargs)
+
+            monkeypatch.setattr(client, "delete", finish_after_recovery)
+            with guard_index_writes(lambda: None, generation=1):
+                backend.delete_document("1", "11")
+
+            for collection in collections:
+                points, _ = client.scroll(collection)
+                assert [point.id for point in points] == [2]
+
     @patch("knowledge_engine.storage.qdrant_backend.QdrantVectorStore")
     @patch("knowledge_engine.storage.qdrant_backend.QdrantClient")
     def test_delete_document_removes_parent_nodes(
@@ -427,3 +487,60 @@ class TestRetrieve:
         embed_model.get_query_embedding.assert_called_once_with("semantic rewrite")
         vs_query = mock_vector_store.query.call_args.args[0]
         assert vs_query.query_str == "semantic rewrite"
+
+
+def test_late_write_never_consumes_a_scoped_top_hit(monkeypatch):
+    from knowledge_engine.storage.qdrant_backend import QdrantBackend
+
+    with closing(QdrantClient(":memory:")) as client:
+        monkeypatch.setattr(
+            "knowledge_engine.storage.qdrant_backend.QdrantClient", lambda **_: client
+        )
+        backend = QdrantBackend({"url": "http://localhost:6333"})
+        collection = backend.get_index_name("1")
+        client.create_collection(
+            collection,
+            vectors_config=qdrant_models.VectorParams(
+                size=2, distance=qdrant_models.Distance.COSINE
+            ),
+        )
+        client.upsert(
+            collection,
+            [
+                qdrant_models.PointStruct(
+                    id=1,
+                    vector=[0.8, 0.2],
+                    payload={
+                        "knowledge_id": "1",
+                        "doc_ref": "11",
+                        INDEX_GENERATION_METADATA_KEY: 3,
+                    },
+                ),
+                qdrant_models.PointStruct(
+                    id=2,
+                    vector=[1.0, 0.0],
+                    payload={
+                        "knowledge_id": "1",
+                        "doc_ref": "11",
+                        INDEX_GENERATION_METADATA_KEY: 2,
+                    },
+                ),
+                qdrant_models.PointStruct(
+                    id=3,
+                    vector=[0.0, 1.0],
+                    payload={"knowledge_id": "1", "doc_ref": "12"},
+                ),
+            ],
+        )
+        scope = StorageRetrievalScope(document_ids=[11, 12], served_generations={11: 3})
+        filters = backend._build_scoped_native_filter(
+            vector_store=MagicMock(_build_query_filter=MagicMock(return_value=None)),
+            query=None,
+            scope=scope,
+        )
+        points = client.query_points(
+            collection, query=[1.0, 0.0], query_filter=filters, limit=1
+        ).points
+        assert [point.id for point in points] == [1]
+        visible, _ = client.scroll(collection, scroll_filter=filters)
+        assert {point.id for point in visible} == {1, 3}

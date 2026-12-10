@@ -31,6 +31,7 @@ from qdrant_client.http import models as qdrant_models
 
 from knowledge_engine.retrieval.filters import (
     filter_chunk_records,
+    group_scoped_document_refs,
     parse_metadata_filters,
 )
 from knowledge_engine.retrieval.search_hints import resolve_search_queries
@@ -38,7 +39,9 @@ from knowledge_engine.storage.base import BaseStorageBackend
 from knowledge_engine.storage.capabilities import STORAGE_BACKEND_SPECS
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
 from knowledge_engine.storage.index_writes import (
+    INDEX_GENERATION_METADATA_KEY,
     check_index_write,
+    index_replacement_generation,
     index_write_guarded,
 )
 from knowledge_engine.storage.qdrant_vector_store import (
@@ -296,17 +299,41 @@ class QdrantBackend(BaseStorageBackend):
             return None
 
         base_filter = vector_store._build_query_filter(query)
-        doc_scope_condition = qdrant_models.FieldCondition(
-            key="doc_ref",
-            match=qdrant_models.MatchAny(
-                any=[str(doc_id) for doc_id in scope.document_ids]
-            ),
-        )
-        must: List[Any] = [doc_scope_condition]
+        must: List[Any] = [self._scope_condition(scope)]
         if base_filter is not None:
             must.insert(0, base_filter)
 
         return qdrant_models.Filter(must=must)
+
+    @staticmethod
+    def _scope_condition(scope: RetrievalScope, *, include_legacy_ref: bool = False):
+        groups = group_scoped_document_refs(
+            scope, include_legacy_ref=include_legacy_ref
+        )
+        conditions = []
+        for generation, refs in groups.items():
+            match = qdrant_models.FieldCondition(
+                key="doc_ref", match=qdrant_models.MatchAny(any=refs)
+            )
+            if generation is None:
+                conditions.append(match)
+            else:
+                conditions.append(
+                    qdrant_models.Filter(
+                        must=[
+                            match,
+                            qdrant_models.FieldCondition(
+                                key=INDEX_GENERATION_METADATA_KEY,
+                                match=qdrant_models.MatchValue(value=generation),
+                            ),
+                        ]
+                    )
+                )
+        return (
+            conditions[0]
+            if len(conditions) == 1
+            else qdrant_models.Filter(should=conditions)
+        )
 
     def _process_query_results(
         self,
@@ -381,18 +408,19 @@ class QdrantBackend(BaseStorageBackend):
                 "status": "deleted",
             }
 
-        vector_store = self.create_vector_store(collection_name)
-
-        # Build filters to match the document
-        filters = self._build_doc_ref_filters(knowledge_id, doc_ref)
-
-        # Get nodes first to count them
-        nodes = vector_store.get_nodes(filters=filters)
-        deleted_count = len(nodes)
-
-        # Delete nodes using LlamaIndex API
-        check_index_write()
-        vector_store.delete_nodes(filters=filters)
+        if index_replacement_generation() is not None:
+            filters = self._replacement_delete_filter(knowledge_id, doc_ref)
+            deleted_count = self.client.count(
+                collection_name, count_filter=filters
+            ).count
+            check_index_write()
+            self.client.delete(collection_name, points_selector=filters, wait=True)
+        else:
+            vector_store = self.create_vector_store(collection_name)
+            metadata_filters = self._build_doc_ref_filters(knowledge_id, doc_ref)
+            deleted_count = len(vector_store.get_nodes(filters=metadata_filters))
+            check_index_write()
+            vector_store.delete_nodes(filters=metadata_filters)
         self.delete_parent_nodes(knowledge_id, doc_ref, **kwargs)
 
         return {
@@ -449,7 +477,22 @@ class QdrantBackend(BaseStorageBackend):
         if not self.client.collection_exists(collection_name):
             return 0
 
-        scroll_filter = qdrant_models.Filter(
+        scroll_filter = self._replacement_delete_filter(
+            knowledge_id, doc_ref, parents=True
+        )
+        check_index_write()
+        self.client.delete(
+            collection_name=collection_name,
+            points_selector=qdrant_models.FilterSelector(filter=scroll_filter),
+            wait=True,
+        )
+        return 0
+
+    @staticmethod
+    def _replacement_delete_filter(
+        knowledge_id: str, doc_ref: str, *, parents: bool = False
+    ):
+        filters = qdrant_models.Filter(
             must=[
                 qdrant_models.FieldCondition(
                     key="knowledge_id",
@@ -461,13 +504,18 @@ class QdrantBackend(BaseStorageBackend):
                 ),
             ]
         )
-        check_index_write()
-        self.client.delete(
-            collection_name=collection_name,
-            points_selector=qdrant_models.FilterSelector(filter=scroll_filter),
-            wait=True,
-        )
-        return 0
+        if (generation := index_replacement_generation()) is not None:
+            key = (
+                f"metadata.{INDEX_GENERATION_METADATA_KEY}"
+                if parents
+                else INDEX_GENERATION_METADATA_KEY
+            )
+            filters.must_not = [
+                qdrant_models.FieldCondition(
+                    key=key, range=qdrant_models.Range(gt=generation)
+                )
+            ]
+        return filters
 
     def _delete_collection_by_knowledge_id(
         self,
@@ -711,18 +759,7 @@ class QdrantBackend(BaseStorageBackend):
             )
         ]
         if scope is not None and scope.document_ids is not None:
-            must.append(
-                qdrant_models.FieldCondition(
-                    key="doc_ref",
-                    match=qdrant_models.MatchAny(
-                        any=[
-                            reference
-                            for document_id in scope.document_ids
-                            for reference in (str(document_id), f"doc_{document_id}")
-                        ]
-                    ),
-                )
-            )
+            must.append(self._scope_condition(scope, include_legacy_ref=True))
 
         scroll_filter = qdrant_models.Filter(must=must)
 

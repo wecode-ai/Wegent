@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import tempfile
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -25,7 +26,11 @@ from knowledge_engine.storage.base import (
     resolve_retrieval_text,
 )
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
-from knowledge_engine.storage.index_writes import IndexReplacement, guard_index_writes
+from knowledge_engine.storage.index_writes import (
+    INDEX_GENERATION_METADATA_KEY,
+    IndexReplacement,
+    guard_index_writes,
+)
 from knowledge_engine.text_sanitizer import sanitize_text_for_indexing
 from shared.telemetry.decorators import add_span_event
 from shared.utils.xmind_parser import parse_xmind_to_markdown
@@ -275,6 +280,12 @@ class DocumentIndexer:
         chunk_metadata.apply_to_nodes(nodes)
         nodes = self._indexable_nodes(nodes)
 
+        if replacement is not None and replacement.generation is not None:
+            for node in chain(nodes, parent_nodes or ()):
+                node.metadata[INDEX_GENERATION_METADATA_KEY] = replacement.generation
+                node.excluded_embed_metadata_keys.append(INDEX_GENERATION_METADATA_KEY)
+                node.excluded_llm_metadata_keys.append(INDEX_GENERATION_METADATA_KEY)
+
         add_span_event(
             "rag.indexer.documents.split",
             {
@@ -298,7 +309,9 @@ class DocumentIndexer:
                 **kwargs,
             )
             replacement.begin()
-            with guard_index_writes(replacement.before_write):
+            with guard_index_writes(
+                replacement.before_write, generation=replacement.generation
+            ):
                 self.storage_backend.delete_document(
                     knowledge_id=chunk_metadata.knowledge_id,
                     doc_ref=chunk_metadata.doc_ref,

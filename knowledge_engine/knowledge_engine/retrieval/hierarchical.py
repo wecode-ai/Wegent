@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from knowledge_engine.storage.index_writes import INDEX_GENERATION_METADATA_KEY
+
 
 def _merge_single_parent_record(
     record: dict[str, Any],
@@ -73,6 +75,8 @@ def merge_parent_records(
             or metadata.get("knowledge_id") != knowledge_id
             or parent_metadata.get("knowledge_id") != knowledge_id
             or parent_metadata.get("doc_ref") != metadata["doc_ref"]
+            or parent_metadata.get(INDEX_GENERATION_METADATA_KEY)
+            != metadata.get(INDEX_GENERATION_METADATA_KEY)
         ):
             merged_records.append(record)
             continue

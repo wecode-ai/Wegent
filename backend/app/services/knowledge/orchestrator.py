@@ -3181,10 +3181,19 @@ class KnowledgeOrchestrator:
         Raises:
             ValueError: If document not found, not a web document, or refresh fails
         """
-        from app.models.knowledge import DocumentIndexStatus, KnowledgeDocument
+        from app.models.knowledge import (
+            WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
+            DocumentIndexStatus,
+            KnowledgeDocument,
+        )
         from app.models.subtask_context import SubtaskContext
         from app.schemas.knowledge import DocumentSourceType
         from app.services.context import context_service
+        from app.services.knowledge.external_refresh_snapshot import (
+            get_external_refresh_snapshot,
+        )
+        from app.services.knowledge.index_state_machine import lock_index_document
+        from app.services.knowledge.web_refresh import stage_and_enqueue_web_refresh
         from app.services.web_scraper import get_web_scraper_service
 
         logger.info(f"[Orchestrator] Refreshing web document {document_id}")
@@ -3245,7 +3254,12 @@ class KnowledgeOrchestrator:
                 "error_message": "Document has no source URL",
             }
 
-        # Re-scrape the web page (async)
+        expected_source = (
+            document.index_generation,
+            document.attachment_id,
+            document.updated_at,
+        )
+        db.rollback()
         service = get_web_scraper_service()
         result = await service.scrape_url(url)
 
@@ -3260,9 +3274,81 @@ class KnowledgeOrchestrator:
                 "error_message": result.error_message,
             }
 
-        # Update or create attachment using context_service
+        document = lock_index_document(db, document_id)
+        spec = (kb.json or {}).get("spec", {})
+        recovery_pending = (
+            document is not None
+            and (document.source_config or {}).get(WEB_INDEX_RECOVERY_ATTACHMENT_KEY)
+            is not None
+        )
+        can_rebuild = trigger_indexing and bool(spec.get("retrievalConfig"))
+        can_recover = (
+            can_rebuild
+            and recovery_pending
+            and document.index_status == DocumentIndexStatus.FAILED
+        )
+        if (
+            document is None
+            or (document.index_generation, document.attachment_id, document.updated_at)
+            != expected_source
+            or (
+                get_external_refresh_snapshot(document, document.index_generation) or {}
+            ).get("web_auto_update")
+            or (recovery_pending and not can_recover)
+        ):
+            db.rollback()
+            return {
+                "success": False,
+                "document": None,
+                "error_code": "REFRESH_CONFLICT",
+                "error_message": "The document changed or is being refreshed. Please try again.",
+            }
+        KnowledgeService._assert_can_manage_document(db, kb, document, user.id)
+
         content_bytes = result.content.encode("utf-8")
         content_size = len(content_bytes)
+
+        if can_recover or (
+            can_rebuild
+            and document.index_status == DocumentIndexStatus.SUCCESS
+            and settings.WEB_AUTO_UPDATE_SCHEDULE_ENABLED
+            and spec.get("webAutoUpdateEnabled") is True
+        ):
+            try:
+                outcome = stage_and_enqueue_web_refresh(
+                    db,
+                    document,
+                    kb,
+                    user,
+                    content_bytes,
+                    caller_user_id=user.id,
+                    trigger_summary=trigger_summary,
+                    page_metadata={
+                        "url": result.url,
+                        "scraped_at": result.scraped_at.isoformat(),
+                        "title": result.title,
+                        "description": result.description,
+                    },
+                )
+            except Exception:
+                db.rollback()
+                logger.exception(
+                    "Cannot schedule web refresh for document %d", document_id
+                )
+                outcome = "enqueue_failed"
+            if outcome != "scheduled":
+                return {
+                    "success": False,
+                    "document": None,
+                    "error_code": "REFRESH_FAILED",
+                    "error_message": "The updated web document could not be queued for indexing.",
+                }
+            return {
+                "success": True,
+                "document": KnowledgeDocumentResponse.model_validate(document),
+                "error_code": None,
+                "error_message": None,
+            }
 
         if document.attachment_id:
             # Try to overwrite existing attachment

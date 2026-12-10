@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+WEB_INDEX_SERVED_GENERATION_KEY = "_web_index_served_generation"
+INDEX_GENERATION_CAPABILITY_HEADER = "X-Wegent-Index-Generation"
 
 
 class RetrievalScope(BaseModel):
@@ -32,3 +35,15 @@ class RetrievalScope(BaseModel):
         if any(document_id < 1 for document_id in value):
             raise ValueError("document_ids must contain positive integers")
         return list(dict.fromkeys(value))
+
+
+class StorageRetrievalScope(RetrievalScope):
+    """Server-resolved storage scope; generations are never accepted from a caller."""
+
+    served_generations: dict[int, int] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def require_document_scope(self) -> "StorageRetrievalScope":
+        if self.served_generations and self.document_ids is None:
+            raise ValueError("served_generations requires scoped document IDs")
+        return self

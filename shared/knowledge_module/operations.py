@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Protocol, Sequence
 
 from shared.knowledge_contracts import RetrievalScope, RuntimeRetrievalConfig
+from shared.knowledge_contracts.retrieval_scope import StorageRetrievalScope
 
 
 class QueryAdapter(Protocol):
@@ -46,6 +47,7 @@ class QueryTarget:
     user_id: int | None = None
     document_ids: list[int] | None = None
     query_plan: dict[str, Any] | None = None
+    served_generations: dict[int, int] | None = None
 
 
 async def query_documents(
@@ -71,11 +73,17 @@ async def query_documents(
     for target in targets:
         if target.document_ids == []:
             continue
-        scope = (
-            RetrievalScope(document_ids=target.document_ids)
-            if target.document_ids is not None
-            else None
-        )
+        if target.served_generations:
+            scope = StorageRetrievalScope(
+                document_ids=target.document_ids,
+                served_generations=target.served_generations,
+            )
+        else:
+            scope = (
+                RetrievalScope(document_ids=target.document_ids)
+                if target.document_ids is not None
+                else None
+            )
         result = await target.adapter.execute(
             knowledge_id=target.knowledge_id,
             query=query,

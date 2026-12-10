@@ -79,7 +79,7 @@
   "document": {
     "webAutoUpdate": {
       "label": "自动更新网页",
-      "description": "每天检查已导入的网页，有变化时更新知识库中的内容。"
+      "description": "每天检查已完成索引的用户导入网页，有变化时更新内容。"
     },
     "dingtalkAutoSync": {
       "label": "自动更新钉钉文档",

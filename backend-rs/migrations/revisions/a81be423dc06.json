@@ -1,0 +1,47 @@
+{
+  "revision": "a81be423dc06",
+  "parents": [
+    "d91c4a7e2b50"
+  ],
+  "source": "20261210_a81be423dc06_index_pending_web_recoveries.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE knowledge_documents ADD COLUMN web_index_recovery_ready BOOL GENERATED ALWAYS AS (CASE WHEN source_type = 'web' AND status = 'enabled' AND index_status = 'failed' AND JSON_EXTRACT(source_config, '$._web_index_recovery_attachment_id') = attachment_id THEN 1 ELSE 0 END) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_documents' AND COLUMN_NAME='web_index_recovery_ready'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "CREATE INDEX ix_knowledge_documents_web_recovery ON knowledge_documents (web_index_recovery_ready, updated_at, id) ALGORITHM=INPLACE LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_documents' AND INDEX_NAME='ix_knowledge_documents_web_recovery'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX ix_knowledge_documents_web_recovery ON knowledge_documents"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_documents' AND INDEX_NAME='ix_knowledge_documents_web_recovery'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE knowledge_documents DROP COLUMN web_index_recovery_ready"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_documents' AND COLUMN_NAME='web_index_recovery_ready'",
+        "nonzero": true
+      }
+    }
+  ]
+}

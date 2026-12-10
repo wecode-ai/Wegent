@@ -18,6 +18,7 @@ from knowledge_engine.storage.factory import (
 )
 from knowledge_runtime.services.cleanup_deadline import cleanup_deadline
 from knowledge_runtime.services.config_loader import RuntimeConfigLoader
+from shared.knowledge_contracts.retrieval_scope import StorageRetrievalScope
 from shared.knowledge_module import (
     build_document_delete_request,
     delete_document,
@@ -207,7 +208,14 @@ class AdminExecutor:
             max_chunks=request.max_chunks,
             metadata_condition=request.metadata_condition,
             user_id=config.index_owner_user_id,
-            scope=RetrievalScope(document_ids=config.document_ids),
+            scope=(
+                StorageRetrievalScope(
+                    document_ids=config.document_ids,
+                    served_generations=config.served_generations,
+                )
+                if config.served_generations
+                else RetrievalScope(document_ids=config.document_ids)
+            ),
         )
         document_refs = {
             reference

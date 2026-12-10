@@ -14,6 +14,7 @@ from milvus_contract_stubs import parent_insert_request, patch_collection
 
 from knowledge_engine.retrieval.filters import parse_metadata_filters
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
+from knowledge_engine.storage.index_writes import guard_index_writes
 from knowledge_engine.storage.milvus_backend import MilvusBackend
 from shared.models import RetrievalScope
 
@@ -823,9 +824,10 @@ class TestRetrieve:
 class TestDeleteDocument:
     """Tests for delete_document method."""
 
+    @pytest.mark.parametrize("generation", [None, 4])
     @patch("knowledge_engine.storage.milvus_backend.LazyAsyncMilvusVectorStore")
     @patch("knowledge_engine.storage.milvus_backend.MilvusClient")
-    def test_delete_document(self, mock_client_class, mock_milvus_vs):
+    def test_delete_document(self, mock_client_class, mock_milvus_vs, generation):
         """Test deleting a document."""
         mock_client = MagicMock()
         mock_client_class.return_value = mock_client
@@ -843,22 +845,26 @@ class TestDeleteDocument:
         }
         backend = MilvusBackend(config)
 
-        result = backend.delete_document(knowledge_id="kb_1", doc_ref="doc_123")
+        with guard_index_writes(lambda: None, generation=generation):
+            result = backend.delete_document(knowledge_id="kb_1", doc_ref="doc_123")
 
         assert result["doc_ref"] == "doc_123"
         assert result["knowledge_id"] == "kb_1"
         assert result["deleted_chunks"] == 2
         assert result["status"] == "deleted"
         mock_milvus_vs.assert_not_called()
+        condition = 'knowledge_id == "kb_1" and doc_ref == "doc_123"'
+        if generation is not None:
+            condition += ' and (not (exists $meta["_wegent_index_generation"]) or $meta["_wegent_index_generation"] <= 4)'
         mock_client.delete.assert_has_calls(
             [
                 call(
                     collection_name="test_kb_kb_1",
-                    filter='knowledge_id == "kb_1" and doc_ref == "doc_123"',
+                    filter=condition,
                 ),
                 call(
                     collection_name="test_kb_kb_1__parents",
-                    filter='knowledge_id == "kb_1" and doc_ref == "doc_123"',
+                    filter=condition,
                 ),
             ]
         )

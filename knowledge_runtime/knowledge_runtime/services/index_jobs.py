@@ -20,6 +20,9 @@ from shared.event_reporting.catalogs.knowledge import (
     loaded_scalar,
     observe,
 )
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_CAPABILITY_HEADER,
+)
 from shared.models.knowledge_runtime_protocol import (
     RemoteIndexRequest,
     RemoteIndexUpdate,
@@ -42,7 +45,11 @@ def _callback_outcome(response: httpx.Response) -> str:
             detail = response.json().get("detail")
         except (AttributeError, ValueError):
             detail = None
-        if detail in ("document_not_found", "inactive_attempt"):
+        if detail in (
+            "document_not_found",
+            "inactive_attempt",
+            "index_generation_unsupported",
+        ):
             return detail
     response.raise_for_status()
     return "active"
@@ -80,7 +87,15 @@ class IndexJob:
         while True:
             try:
                 outcome = _callback_outcome(
-                    self.jobs.sync_client.post(self.path, json=update.model_dump())
+                    self.jobs.sync_client.post(
+                        self.path,
+                        json=update.model_dump(),
+                        headers=(
+                            {INDEX_GENERATION_CAPABILITY_HEADER: "1"}
+                            if replace
+                            else None
+                        ),
+                    )
                 )
                 break
             except httpx.HTTPError as error:

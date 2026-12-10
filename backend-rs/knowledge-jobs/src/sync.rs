@@ -14,10 +14,11 @@ use crate::{
     background_jobs::{BackgroundJobRegistry, with_lock_watchdog},
 };
 use anyhow::{Context, Result, bail};
-use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use brz_redis::{Redis, RedisService, RedisServiceOptions, cmd};
 use brz_schedule::{HandlerOptions, JobContext};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     sync::Arc,
@@ -213,6 +214,71 @@ struct EnabledWebKnowledgeBase {
     id: i64,
 }
 
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct WebScanCursor {
+    pub(super) kb_after: i64,
+    pub(super) doc_after: i64,
+    pub(super) batch: Option<WebKbBatch>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct WebKbBatch {
+    pub(super) ids: Vec<i64>,
+    last: bool,
+}
+
+pub(super) async fn load_web_batch<M: Mysql>(
+    mysql: &M,
+    kb_after: i64,
+) -> Result<Option<WebKbBatch>> {
+    let mut owners: Vec<EnabledWebKnowledgeBase> = mysql
+        .fetch_all(
+            "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true \
+         AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 101",
+            (kb_after,),
+        )
+        .await?;
+    let last = owners.len() <= 100;
+    owners.truncate(100);
+    Ok((!owners.is_empty()).then(|| WebKbBatch {
+        ids: owners.into_iter().map(|kb| kb.id).collect(),
+        last,
+    }))
+}
+
+pub(super) async fn web_batch_ids<M: Mysql>(mysql: &M, batch: &WebKbBatch) -> Result<String> {
+    let ids = serde_json::to_string(&batch.ids)?;
+    let owners: Vec<EnabledWebKnowledgeBase> = mysql
+        .fetch_all(
+            "SELECT id FROM kinds WHERE id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
+         COLUMNS(kb_id BIGINT PATH '$')) AS batch) AND kind = 'KnowledgeBase' AND is_active = true \
+         AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true",
+            (ids.as_str(),),
+        )
+        .await?;
+    Ok(serde_json::to_string(
+        &owners.into_iter().map(|kb| kb.id).collect::<Vec<_>>(),
+    )?)
+}
+
+pub(super) async fn web_candidates<M: Mysql>(
+    mysql: &M,
+    ids: &str,
+    doc_after: i64,
+    limit: i64,
+) -> Result<Vec<Candidate>> {
+    Ok(mysql
+        .fetch_all(
+            "SELECT id, index_generation FROM knowledge_documents \
+         WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
+             COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs) \
+         AND source_type = 'web' AND is_active = true AND status = 'enabled' \
+         AND index_status = 'success' ORDER BY id LIMIT ?",
+            (doc_after, ids, limit),
+        )
+        .await?)
+}
+
 async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> Result<Value> {
     let redis = state
         .redis
@@ -221,10 +287,9 @@ async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> 
     let publisher = web_celery_publisher(state).await?;
     let queue = crate::config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
         .unwrap_or_else(|| "wegent_online".into());
-    let key = "web-auto-update:scan-cursor:v2";
+    let key = "web-auto-update:scan-cursor:v3";
     let stored: Option<String> = redis.get(key).await?;
-    // Keep the lower bound of the KB batch and the last document read within it.
-    let (mut kb_after, mut doc_after): (i64, i64) = stored
+    let mut cursor: WebScanCursor = stored
         .as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
         .unwrap_or_default();
@@ -232,68 +297,63 @@ async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> 
     let budget = web_scan_budget();
     let start = Instant::now();
     let mut dispatched = 0;
-    let mut kb_batch = None;
+    let mut eligible_ids = None;
     while dispatched < maximum && start.elapsed() < budget {
         if context.cancellation.is_cancelled() {
             bail!("Web refresh scan cancelled");
         }
-        if kb_batch.is_none() {
-            let mut owners: Vec<EnabledWebKnowledgeBase> = state.mysql.fetch_all(
-                "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true \
-                 AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 101",
-                (kb_after,),
-            ).await?;
-            let last_batch = owners.len() <= 100;
-            owners.truncate(100);
-            let Some(last) = owners.last() else {
-                kb_after = 0;
-                doc_after = 0;
+        if cursor.batch.is_none() {
+            let Some(batch) = load_web_batch(&state.mysql, cursor.kb_after).await? else {
+                cursor = WebScanCursor::default();
                 break;
             };
-            let ids = serde_json::to_string(&owners.iter().map(|kb| kb.id).collect::<Vec<_>>())?;
-            kb_batch = Some((last.id, ids, last_batch));
+            eligible_ids = Some(serde_json::to_string(&batch.ids)?);
+            cursor.batch = Some(batch);
+            // The document cursor is meaningful only for this set of KBs.
+            store_web_cursor(redis, key, &cursor).await?;
         }
-        let (last_kb, ids, last_batch) = kb_batch.as_ref().expect("KB batch was loaded");
+        let batch = cursor.batch.as_ref().expect("KB batch was loaded");
+        if eligible_ids.is_none() {
+            eligible_ids = Some(web_batch_ids(&state.mysql, batch).await?);
+        }
         let limit = (maximum - dispatched).min(100);
-        let rows: Vec<Candidate> = state
-            .mysql
-            .fetch_all(
-                "SELECT id, index_generation FROM knowledge_documents \
-             WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
-                COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs) \
-             AND source_type = 'web' AND is_active = true AND status = 'enabled' \
-             AND index_status = 'success' ORDER BY id LIMIT ?",
-                (doc_after, ids.as_str(), limit + 1),
-            )
-            .await?;
-        let page_end = rows.last().map(|row| row.id).unwrap_or(doc_after);
+        let rows = web_candidates(
+            &state.mysql,
+            eligible_ids.as_deref().expect("eligible KBs were loaded"),
+            cursor.doc_after,
+            limit + 1,
+        )
+        .await?;
+        let page_end = rows.last().map(|row| row.id).unwrap_or(cursor.doc_after);
         for row in rows.into_iter().take(limit as usize) {
             if start.elapsed() >= budget || context.cancellation.is_cancelled() {
                 break;
             }
             publish_web_task(state, &publisher, &queue, row.id, row.index_generation).await?;
-            doc_after = row.id;
+            cursor.doc_after = row.id;
             dispatched += 1;
         }
-        if doc_after == page_end {
-            kb_after = if *last_batch { 0 } else { *last_kb };
-            doc_after = 0;
-            if *last_batch {
+        if cursor.doc_after == page_end {
+            if batch.last {
+                cursor = WebScanCursor::default();
                 break;
             }
-            kb_batch = None;
+            cursor.kb_after = *batch.ids.last().expect("KB batch is nonempty");
+            cursor.doc_after = 0;
+            cursor.batch = None;
+            eligible_ids = None;
         }
-        store_web_cursor(redis, key, (kb_after, doc_after)).await?;
+        store_web_cursor(redis, key, &cursor).await?;
     }
-    store_web_cursor(redis, key, (kb_after, doc_after)).await?;
+    store_web_cursor(redis, key, &cursor).await?;
     Ok(json!({"status": "completed", "dispatched": dispatched}))
 }
 
-async fn store_web_cursor(redis: &RedisService, key: &str, cursor: (i64, i64)) -> Result<()> {
+async fn store_web_cursor(redis: &RedisService, key: &str, cursor: &WebScanCursor) -> Result<()> {
     let mut command = cmd("SET");
     command
         .arg(key)
-        .arg(serde_json::to_string(&cursor)?)
+        .arg(serde_json::to_string(cursor)?)
         .arg("EX")
         .arg(8 * 86400);
     let _: String = redis.command(command).await?;
@@ -301,8 +361,8 @@ async fn store_web_cursor(redis: &RedisService, key: &str, cursor: (i64, i64)) -
 }
 
 #[derive(FromMysqlRow)]
-struct Candidate {
-    id: i64,
+pub(super) struct Candidate {
+    pub(super) id: i64,
     index_generation: i64,
 }
 #[derive(FromMysqlRow)]

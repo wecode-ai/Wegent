@@ -32,6 +32,7 @@ from llama_index.vector_stores.elasticsearch import ElasticsearchStore
 from knowledge_engine.retrieval.filters import (
     build_elasticsearch_filters,
     filter_chunk_records,
+    group_scoped_document_refs,
 )
 from knowledge_engine.retrieval.search_hints import (
     ResolvedSearchQueries,
@@ -45,6 +46,7 @@ from knowledge_engine.storage.chunk_metadata import ChunkMetadata
 from knowledge_engine.storage.elasticsearch_cleanup import delete_matching_chunks
 from knowledge_engine.storage.elasticsearch_clients import managed_es_client
 from knowledge_engine.storage.index_writes import (
+    INDEX_GENERATION_METADATA_KEY,
     check_index_write,
     index_write_guarded,
 )
@@ -312,14 +314,36 @@ class ElasticsearchBackend(BaseStorageBackend):
         return float(retrieval_setting.get("alpha", 0.7))
 
     def _build_scope_filters(
-        self,
-        scope: Optional[RetrievalScope],
-    ) -> List[Dict[str, Any]]:
+        self, scope: RetrievalScope | None, *, include_legacy_ref: bool = False
+    ) -> list[dict[str, Any]]:
         if not scope or not scope.document_ids:
             return []
-
-        doc_refs = [str(doc_id) for doc_id in scope.document_ids]
-        return [{"terms": {"metadata.doc_ref.keyword": doc_refs}}]
+        groups = group_scoped_document_refs(
+            scope, include_legacy_ref=include_legacy_ref
+        )
+        conditions = []
+        for generation, refs in groups.items():
+            match = {"terms": {"metadata.doc_ref.keyword": refs}}
+            if generation is None:
+                conditions.append(match)
+            else:
+                conditions.append(
+                    {
+                        "bool": {
+                            "filter": [
+                                match,
+                                {
+                                    "term": {
+                                        f"metadata.{INDEX_GENERATION_METADATA_KEY}": generation
+                                    }
+                                },
+                            ]
+                        }
+                    }
+                )
+        if len(conditions) == 1:
+            return conditions
+        return [{"bool": {"should": conditions, "minimum_should_match": 1}}]
 
     def _build_custom_query(
         self,
@@ -776,16 +800,11 @@ class ElasticsearchBackend(BaseStorageBackend):
                 ],
             }
             if scope is not None and scope.document_ids is not None:
-                doc_refs = [
-                    reference
-                    for document_id in scope.document_ids
-                    for reference in (str(document_id), f"doc_{document_id}")
-                ]
                 search_body["query"] = {
                     "bool": {
                         "filter": [
                             search_body["query"],
-                            {"terms": {"metadata.doc_ref.keyword": doc_refs}},
+                            *self._build_scope_filters(scope, include_legacy_ref=True),
                         ]
                     }
                 }

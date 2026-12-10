@@ -76,6 +76,7 @@ def stage_external_refresh_attachment(
     generation: int,
     attachment_id: int,
     web_auto_update: bool = False,
+    web_page_metadata: dict[str, Any] | None = None,
 ) -> bool:
     """Record the candidate body in a source-config copy before guarded landing."""
     value = source_config.get(EXTERNAL_REFRESH_SNAPSHOT_KEY)
@@ -85,6 +86,8 @@ def stage_external_refresh_attachment(
     snapshot["staged_attachment_id"] = attachment_id
     if web_auto_update:
         snapshot["web_auto_update"] = True
+    if web_page_metadata is not None:
+        snapshot["web_page_metadata"] = web_page_metadata
     source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY] = snapshot
     return True
 
