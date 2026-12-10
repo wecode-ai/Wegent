@@ -6,6 +6,7 @@ import {
 } from '@/components/layout/workspace-panels/assistantMessageMotion'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -70,6 +71,7 @@ function AssistantComposerSession({
 }) {
   const { t } = useTranslation('collaborationExp')
   const { t: common } = useTranslation('common')
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const { services, state, projectChat, refreshWorkLists } = useWorkbench()
   const role = settings.roles.find(item => item.id === roleId)
   const deviceId = role?.executionDeviceId || settings.executionDeviceId
@@ -135,6 +137,7 @@ function AssistantComposerSession({
       const origin = assistantMessageOrigin(editorRef.current?.element)
       submission = draft.beginSubmission(content)
       const additionalContext = appendConversationMentionContext(content, undefined)
+      remindOnUse?.(deviceId)
       const address = await services.standInApi!.conversation(
         settings.userId,
         deviceId,

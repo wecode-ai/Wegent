@@ -194,6 +194,7 @@ Internal routes below support version maintenance and automated checks; they are
 | Left sidebar → Applications | Open the applications page                                                                                                                                                                                                    | `/sites`       |
 | Left sidebar → Cloud work   | View devices and cloud projects, rename devices, and remove registrations for other offline computers under Registered computers. The desktop app also offers the local version. In deployments that support cloud-device restart, use the card menu or the Update available badge. See [Devices and cloud work](./devices.md) | `/cloud-work`  |
 | Task composer → Upgrade needed       | Opens the [cloud device upgrade dialog](./devices.md#cloud-device-upgrade-reminder) when the device qualifies for an upgrade reminder. | Desktop |
+| My assistants → Send a message → Cloud device needs an upgrade | The reminder may appear while the message is sent. Sending proceeds without waiting for a choice. **Not now** dismisses the dialog. **Restart to upgrade** starts the upgrade. See [when the reminder appears](./devices.md#cloud-device-upgrade-reminder). | Desktop |
 
 ### Space and auxiliary feature links
 
