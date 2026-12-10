@@ -20,6 +20,7 @@ interface Owner {
   api: WorkbenchServices['automationApi']
   userId?: number
   roleId?: string
+  deviceId?: string
   initialAutomationId?: string
 }
 
@@ -71,7 +72,7 @@ export function createAutomationPageSource(owner: Owner) {
         throw Object.assign(new Error('Automation API is unavailable'), {
           code: 'automation_api_unavailable',
         })
-      const response = await owner.api.listAutomations()
+      const response = await owner.api.listAutomations(owner.deviceId)
       return response.items.filter(item => {
         const calendar = Boolean(item.taskRequest?.standInCalendar)
         if (owner.userId === undefined) return !calendar

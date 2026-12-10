@@ -347,6 +347,15 @@ pub(super) async fn call_with_device_read(
         None
     };
     let mut payload = payload;
+    if method == "runtime.stand_in.personal.save"
+        && let Some(settings) = payload.get_mut("settings").and_then(Value::as_object_mut)
+    {
+        route_stand_in_settings_device(
+            settings,
+            &route.logical_device_id,
+            route.response_device_id(),
+        );
+    }
     if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
         bind_personal_create_command(&mut payload, user_id);
     }
@@ -447,7 +456,14 @@ pub async fn relay_role_result_ready(
 
 fn stand_in_owner_payload(method: &str, user_id: i64, payload: &Value) -> bool {
     match method {
-        "runtime.stand_in.device_identity" => true,
+        method if runtime_rpc_policy::stand_in_calendar_method(method) => true,
+        method if runtime_rpc_policy::stand_in_device_method(method) => {
+            payload
+                .get("userId")
+                .is_none_or(|owner| owner.as_i64() == Some(user_id))
+                && (!method.starts_with("runtime.local_connector_auth.")
+                    || matches!(payload["pluginKey"].as_str(), Some("github" | "gitlab")))
+        }
         "runtime.tasks.get" => payload["taskId"]
             .as_str()
             .is_some_and(|task| task.starts_with(&format!("stand-in-chat-{user_id}-"))),
@@ -737,10 +753,11 @@ fn project_response_device_ids(
 ) -> Map<String, Value> {
     let mut projected = result.clone();
     project_flat_device_ids(&mut projected, runtime_device_id, logical_device_id);
-    if method == "runtime.stand_in.personal.get"
-        && projected.get("executionDeviceId").and_then(Value::as_str) == Some(runtime_device_id)
-    {
-        projected.insert("executionDeviceId".into(), json!(logical_device_id));
+    if matches!(
+        method,
+        "runtime.stand_in.personal.get" | "runtime.stand_in.personal.save"
+    ) {
+        route_stand_in_settings_device(&mut projected, runtime_device_id, logical_device_id);
     }
     if !method.starts_with("runtime.worktrees.") && method != "runtime.archived_conversations.list"
     {
@@ -750,6 +767,21 @@ fn project_response_device_ids(
         project_nested_device_ids(value, runtime_device_id, logical_device_id);
     }
     projected
+}
+
+/// Translate only device references belonging to this Runtime route.
+fn route_stand_in_settings_device(settings: &mut Map<String, Value>, from: &str, to: &str) {
+    fn remap(settings: &mut Map<String, Value>, from: &str, to: &str) {
+        if settings.get("executionDeviceId").and_then(Value::as_str) == Some(from) {
+            settings.insert("executionDeviceId".into(), json!(to));
+        }
+    }
+    remap(settings, from, to);
+    if let Some(roles) = settings.get_mut("roles").and_then(Value::as_array_mut) {
+        for role in roles.iter_mut().filter_map(Value::as_object_mut) {
+            remap(role, from, to);
+        }
+    }
 }
 
 fn project_flat_device_ids(

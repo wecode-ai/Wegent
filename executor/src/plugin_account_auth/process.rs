@@ -75,6 +75,27 @@ pub(super) async fn invoke(
     working_directory: Option<&Path>,
     deadline: Duration,
 ) -> Result<AdapterResult, AuthError> {
+    invoke_checked(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        &|| Ok(()),
+    )
+    .await
+}
+
+pub(super) async fn invoke_checked(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    admit: &super::execution::Admission<'_>,
+) -> Result<AdapterResult, AuthError> {
     invoke_detailed(
         adapter,
         interpreter,
@@ -82,9 +103,15 @@ pub(super) async fn invoke(
         frame,
         working_directory,
         deadline,
+        admit,
     )
     .await
     .map_err(|failure| failure.error)
+}
+
+struct InvocationState<'a> {
+    started: AtomicBool,
+    admit: &'a super::execution::Admission<'a>,
 }
 
 pub(super) async fn invoke_detailed(
@@ -94,8 +121,12 @@ pub(super) async fn invoke_detailed(
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
+    admit: &super::execution::Admission<'_>,
 ) -> Result<AdapterResult, AdapterFailure> {
-    let started = AtomicBool::new(false);
+    let state = InvocationState {
+        started: AtomicBool::new(false),
+        admit,
+    };
     invoke_inner(
         adapter,
         interpreter,
@@ -103,11 +134,11 @@ pub(super) async fn invoke_detailed(
         frame,
         working_directory,
         deadline,
-        &started,
+        &state,
     )
     .await
     .map_err(|error| {
-        if started.load(Ordering::Acquire) {
+        if state.started.load(Ordering::Acquire) {
             error.into()
         } else {
             AdapterFailure::before_provider(error)
@@ -122,7 +153,7 @@ async fn invoke_inner(
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
-    started: &AtomicBool,
+    state: &InvocationState<'_>,
 ) -> Result<AdapterResult, AuthError> {
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -185,10 +216,11 @@ async fn invoke_inner(
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    (state.admit)()?;
     let spawned = command
         .spawn()
         .map_err(|_| AuthError("plugin_auth_launch_failed"))?;
-    started.store(true, Ordering::Release);
+    state.started.store(true, Ordering::Release);
     let mut child = AdapterChild {
         tree: wegent_subprocess::ProcessTreeGuard::new(spawned.id()),
         #[cfg(unix)]

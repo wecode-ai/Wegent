@@ -127,8 +127,7 @@ pub(crate) fn public_code(value: &str) -> Option<AuthError> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_process_that_never_starts_cannot_consume_a_refresh_token() {
+    fn adapter_fixture() -> (tempfile::TempDir, super::super::super::NativeAdapter) {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join(".codex-plugin")).unwrap();
         let definition = serde_json::json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.sh","oauth2":["refresh"]});
@@ -138,9 +137,19 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        std::fs::write(root.path().join("auth.sh"), "exit 97\n").unwrap();
+        std::fs::write(
+            root.path().join("auth.sh"),
+            "printf started > provider-started\nexit 97\n",
+        )
+        .unwrap();
         let adapter =
             super::super::super::NativeAdapter::load(root.path(), "sample", &definition).unwrap();
+        (root, adapter)
+    }
+
+    #[tokio::test]
+    async fn a_process_that_never_starts_cannot_consume_a_refresh_token() {
+        let (root, adapter) = adapter_fixture();
         let failure = super::super::invoke_detailed(
             &adapter,
             &root.path().join("missing-interpreter"),
@@ -148,12 +157,51 @@ mod tests {
             None,
             None,
             std::time::Duration::from_secs(1),
+            &|| Ok(()),
         )
         .await
         .err()
         .expect("the missing interpreter must not launch");
         assert_eq!(failure.error, AuthError("plugin_auth_launch_failed"));
         assert_eq!(failure.credential_effect, CredentialEffect::None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn admission_denial_never_launches_the_provider_or_marks_credentials_uncertain() {
+        let (root, adapter) = adapter_fixture();
+        for admitted in [false, true] {
+            let failure = super::super::invoke_detailed(
+                &adapter,
+                std::path::Path::new("/bin/sh"),
+                &["refresh".into()],
+                None,
+                None,
+                std::time::Duration::from_secs(1),
+                &|| {
+                    if admitted {
+                        Ok(())
+                    } else {
+                        Err(AuthError("plugin_auth_permission_denied"))
+                    }
+                },
+            )
+            .await
+            .err()
+            .expect("the provider must be denied or exit unsuccessfully");
+            assert_eq!(root.path().join("provider-started").exists(), admitted);
+            assert_eq!(
+                failure.credential_effect,
+                if admitted {
+                    CredentialEffect::Unknown
+                } else {
+                    CredentialEffect::None
+                }
+            );
+            if !admitted {
+                assert_eq!(failure.error, AuthError("plugin_auth_permission_denied"));
+            }
+        }
     }
 
     #[test]

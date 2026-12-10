@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+pub(super) type Admission<'a> = dyn Fn() -> Result<(), AuthError> + Sync + 'a;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionRequest {
@@ -27,6 +29,15 @@ pub async fn execute<T: super::PluginAuthTransport>(
     executor_home: &Path,
     request: ExecutionRequest,
 ) -> Result<String, AuthError> {
+    execute_checked(transport, executor_home, request, &|| Ok(())).await
+}
+
+pub(super) async fn execute_checked<T: super::PluginAuthTransport>(
+    transport: T,
+    executor_home: &Path,
+    request: ExecutionRequest,
+    admit: &Admission<'_>,
+) -> Result<String, AuthError> {
     validate_request(&request)?;
     let installed_ids = [request.installed_plugin_id];
     let connector_slug = request.connector_slug.clone();
@@ -36,7 +47,7 @@ pub async fn execute<T: super::PluginAuthTransport>(
             &installed_ids,
             Some(&connector_slug),
         ),
-        execute_inner(transport, executor_home, request),
+        execute_inner(transport, executor_home, request, admit),
     )
     .await
 }
@@ -55,6 +66,7 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     transport: T,
     executor_home: &Path,
     request: ExecutionRequest,
+    admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
     let gateway = NativeAuthGateway::new(transport.for_plugin(request.installed_plugin_id, true));
     let (package, credential, generation) =
@@ -80,12 +92,13 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
     let interpreter = interpreter_for(&package.auth_definition)?;
     let result = adapter
-        .run(
+        .run_checked(
             &interpreter,
             credential,
             &request.args,
             request.working_directory.as_deref(),
             Duration::from_secs(60),
+            admit,
         )
         .await;
     let output = match result {

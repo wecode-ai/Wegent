@@ -61,6 +61,7 @@ pub(crate) mod diagnostics;
 mod dingtalk_account_auth;
 pub(crate) use connection_tools::{
     connection_auth_target, run_connection_tool, run_declared_plugin_tool,
+    run_declared_plugin_tool_checked, ToolAdmission,
 };
 mod github_cli;
 pub(crate) mod gitlab_cli;
@@ -263,6 +264,10 @@ impl Drop for QrAuthOperation {
             .qr_operations
             .remove(&self.id);
     }
+}
+
+pub(crate) fn is_native_git_target(payload: &Value) -> bool {
+    github_cli::is_target(payload) || gitlab_cli::is_target(payload)
 }
 
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
