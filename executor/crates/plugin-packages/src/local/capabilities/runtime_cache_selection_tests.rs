@@ -117,6 +117,60 @@ async fn manual_pin_retains_higher_runtime_data_and_survives_home_relocation() {
 }
 
 #[tokio::test]
+async fn alternating_managed_versions_reuses_an_identical_archive() {
+    let temp = tempfile::tempdir().unwrap();
+    let current = store(temp.path(), true);
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    install(&current, "1.0.0").await;
+    let archived_path = || {
+        let manifest = current.manifest.load().unwrap();
+        PathBuf::from(
+            manifest["plugins"]["demo@wegent"]["previous"]["runtime"]["codex_link"]
+                .as_str()
+                .unwrap(),
+        )
+    };
+    let first = archived_path();
+    let fingerprint = tree_fingerprint(&first).unwrap();
+
+    install(&current, "2.0.0").await;
+    install(&current, "1.0.0").await;
+
+    assert_eq!(archived_path(), first);
+    assert_eq!(tree_fingerprint(&first).unwrap(), fingerprint);
+    assert_eq!(fs::read_dir(first.parent().unwrap()).unwrap().count(), 1);
+    assert!(!pending(&current, "demo@wegent"));
+}
+
+#[tokio::test]
+async fn missing_reused_archive_does_not_prevent_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let current = store(temp.path(), true);
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    install(&current, "1.0.0").await;
+    install(&current, "2.0.0").await;
+    let manifest = current.manifest.load().unwrap();
+    let selection = Selection::prepare(&current, &desired("1.0.0"), &manifest)
+        .unwrap()
+        .unwrap();
+    let version = &selection.record.versions[0];
+    let reuse = version.reuse.as_ref().expect("duplicate archive");
+    selection.retire(&current).unwrap();
+    fs::remove_dir_all(reuse).unwrap();
+
+    recover(&current, "demo@wegent", &manifest).unwrap();
+
+    assert_eq!(
+        tree_fingerprint(&version.source).unwrap(),
+        version.fingerprint
+    );
+    assert!(!version.archive.exists());
+    assert!(!pending(&current, "demo@wegent"));
+}
+
+#[tokio::test]
 async fn a_higher_unmanaged_cache_is_never_moved_or_claimed() {
     let temp = tempfile::tempdir().unwrap();
     let current = store(temp.path(), true);

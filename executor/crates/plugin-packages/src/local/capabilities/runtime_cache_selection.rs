@@ -19,6 +19,26 @@ struct RetiredVersion {
     source: PathBuf,
     archive: PathBuf,
     fingerprint: BTreeMap<PathBuf, String>,
+    // The transaction still stages the source at archive so rollback is a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse: Option<PathBuf>,
+}
+
+impl RetiredVersion {
+    fn retained_path(&self) -> &Path {
+        self.reuse.as_deref().unwrap_or(&self.archive)
+    }
+
+    fn content_path(&self) -> Result<PathBuf, CapabilitySyncError> {
+        let digest = sha256_digest(&serde_json::to_vec(&self.fingerprint)?);
+        let id = uuid::Uuid::parse_str(&digest[7..39]).expect("SHA-256 hexadecimal prefix");
+        let name = self.source.file_name().ok_or_else(|| {
+            CapabilitySyncError::invalid_payload("Native cache selection has no version directory")
+        })?;
+        Ok(self
+            .archive
+            .with_file_name(format!("{}@{id}", name.to_string_lossy())))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -186,16 +206,29 @@ impl Selection {
                     "Retained Codex cache destination is occupied",
                 ));
             }
-            versions.push(RetiredVersion {
+            let mut version = RetiredVersion {
                 fingerprint: tree_fingerprint(&source)?,
                 source,
                 archive,
-            });
+                reuse: None,
+            };
+            let content_path = version.content_path()?;
+            store.ensure_runtime_path(&content_path, false)?;
+            if !exists(&content_path) {
+                version.archive = content_path;
+            } else if manifest["plugin_runtime_owners"][content_path.to_string_lossy().as_ref()]
+                == spec.key
+                && tree_fingerprint(&content_path)? == version.fingerprint
+                && same_archive_permissions(&version.source, &content_path)?
+            {
+                version.reuse = Some(content_path);
+            }
+            versions.push(version);
         }
         let selection = Self {
             path: journal_path(store, &spec.key),
             record: Record {
-                schema_version: 1,
+                schema_version: 2,
                 key: spec.key.clone(),
                 version: spec.version.clone(),
                 id,
@@ -256,7 +289,7 @@ impl Selection {
                     || !shared_packages::same_entry(Path::new(path), &version.source)
             });
             owners.insert(
-                version.archive.to_string_lossy().into_owned(),
+                version.retained_path().to_string_lossy().into_owned(),
                 json!(self.record.key),
             );
             ensure_object_field(manifest, "plugin_runtime_relocated_owners").retain(
@@ -270,7 +303,28 @@ impl Selection {
             .insert(self.record.key.clone(), json!(self.record.id));
     }
 
-    pub(super) fn finish(&self) -> Result<(), CapabilitySyncError> {
+    pub(super) fn finish(&self, store: &GlobalCapabilityStore) -> Result<(), CapabilitySyncError> {
+        for version in &self.record.versions {
+            let Some(reuse) = &version.reuse else {
+                continue;
+            };
+            store.ensure_runtime_path(reuse, false)?;
+            store.ensure_runtime_path(&version.archive, false)?;
+            if !exists(&version.archive) {
+                continue;
+            }
+            if tree_fingerprint(reuse)? != version.fingerprint {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "Reused native cache changed; preserving the staged copy",
+                ));
+            }
+            remove_existing_path(&version.archive)?;
+            sync_directory(version.archive.parent().unwrap())?;
+        }
+        self.remove_journal()
+    }
+
+    fn remove_journal(&self) -> Result<(), CapabilitySyncError> {
         fs::remove_file(&self.path)?;
         sync_directory(self.path.parent().unwrap())
     }
@@ -301,7 +355,7 @@ impl Selection {
                 sync_directory(version.source.parent().unwrap())?;
             }
         }
-        self.finish()
+        self.remove_journal()
     }
 
     pub(super) fn rollback(
@@ -331,7 +385,7 @@ fn rewrite_entry(entry: &mut Value, key: &str, version: &RetiredVersion) {
         .and_then(Value::as_str)
         .is_some_and(|path| same_version_path(Path::new(path), key, version))
     {
-        entry["runtime"]["codex_link"] = json!(version.archive);
+        entry["runtime"]["codex_link"] = json!(version.retained_path());
     }
     if let Some(previous) = entry.get_mut("previous").filter(|value| value.is_object()) {
         rewrite_entry(previous, key, version);
@@ -349,7 +403,7 @@ pub(super) fn recover(
     }
     safe_managed_path(store.manifest.path.parent().unwrap(), &path, false)?;
     let record: Record = serde_json::from_slice(&fs::read(&path)?)?;
-    if record.schema_version != 1
+    if !matches!(record.schema_version, 1 | 2)
         || record.key != key
         || uuid::Uuid::parse_str(&record.id).is_err()
         || record.versions.is_empty()
@@ -366,7 +420,7 @@ pub(super) fn recover(
     validate_record(store, &spec, &record, manifest)?;
     let selection = Selection { path, record };
     if manifest[COMPLETIONS][key].as_str() == Some(selection.record.id.as_str()) {
-        selection.finish()
+        selection.finish(store)
     } else {
         selection.restore(store)
     }
@@ -391,10 +445,19 @@ fn validate_record(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
+        let stage = history.join(format!("{name}@{}", record.id));
+        let content = version.content_path()?;
+        let valid_archive = match (&version.reuse, record.schema_version) {
+            (None, 1) => version.archive == stage,
+            (None, 2) => version.archive == stage || version.archive == content,
+            (Some(reuse), 2) => version.archive == stage && reuse == &content,
+            _ => false,
+        };
         if version.source.parent() != Some(base.as_path())
             || !native_version(name)
             || !preferred(name, &spec.version)
-            || version.archive != history.join(format!("{name}@{}", record.id))
+            || version.archive.parent() != Some(history.as_path())
+            || !valid_archive
             || !sources.insert(&version.source)
         {
             return Err(CapabilitySyncError::invalid_payload(
@@ -404,6 +467,13 @@ fn validate_record(
         store.ensure_runtime_path(&version.source, false)?;
         store.ensure_runtime_path(&version.archive, false)?;
         let committed = manifest[COMPLETIONS][&record.key].as_str() == Some(record.id.as_str());
+        if let Some(reuse) = version.reuse.as_ref().filter(|_| committed) {
+            if manifest["plugin_runtime_owners"][reuse.to_string_lossy().as_ref()] != spec.key {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "Reused native cache has no registered owner",
+                ));
+            }
+        }
         let contents = if exists(&version.archive) {
             &version.archive
         } else {
@@ -431,6 +501,34 @@ pub(super) fn archived_version(path: &Path) -> Option<&str> {
     let (version, id) = leaf.rsplit_once('@')?;
     uuid::Uuid::parse_str(id).ok()?;
     Some(version)
+}
+
+fn same_archive_permissions(left: &Path, right: &Path) -> Result<bool, CapabilitySyncError> {
+    let left_metadata = fs::symlink_metadata(left)?;
+    let right_metadata = match fs::symlink_metadata(right) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if left_metadata.file_type() != right_metadata.file_type()
+        || left_metadata.permissions() != right_metadata.permissions()
+    {
+        return Ok(false);
+    }
+    if left_metadata.is_dir() {
+        let right_count =
+            fs::read_dir(right)?.try_fold(0, |count, entry| entry.map(|_| count + 1))?;
+        let mut left_count = 0;
+        for entry in fs::read_dir(left)? {
+            let entry = entry?;
+            left_count += 1;
+            if !same_archive_permissions(&entry.path(), &right.join(entry.file_name()))? {
+                return Ok(false);
+            }
+        }
+        return Ok(left_count == right_count);
+    }
+    Ok(true)
 }
 
 fn sync_directory(path: &Path) -> Result<(), CapabilitySyncError> {
