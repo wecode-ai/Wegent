@@ -7,6 +7,7 @@ import {
   type PersonalHomeIssueSource,
   type PersonalHomeCreationNotice,
   type SubscribePersonalIssueChanges,
+  type SelectPendingIssue,
 } from './personalHomeIssuesSource'
 export type { PersonalHomeIssueOrder } from './personalHomeIssuesSource'
 const subscribeInactive = () => () => undefined
@@ -41,6 +42,33 @@ function capRowPages(
   }
 }
 
+function sameIssueObservation(left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem): boolean {
+  if (
+    left.version !== right.version ||
+    left.updated_at !== right.updated_at ||
+    left.content_revision !== right.content_revision ||
+    left.status !== right.status ||
+    left.activity_read_sequence !== right.activity_read_sequence ||
+    left.is_unread !== right.is_unread
+  )
+    return false
+  const requests = left.human_requests ?? []
+  const observed = right.human_requests ?? []
+  if (requests.length !== observed.length) return false
+  const byId = new Map(observed.map(request => [request.id, request]))
+  return requests.every(request => {
+    const current = byId.get(request.id)
+    return (
+      current &&
+      request.version === current.version &&
+      request.status === current.status &&
+      request.updated_at === current.updated_at &&
+      request.recipient_user_id === current.recipient_user_id &&
+      request.responsible_user_id === current.responsible_user_id
+    )
+  })
+}
+
 /** Each store publishes one bounded page independently; cards never fetch their own context. */
 export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   sources: Source[],
@@ -51,7 +79,8 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   order: PersonalHomeIssueOrder = 'attention',
   scope: 'assigned' | 'created' | 'participating' = assignedOnly ? 'assigned' : 'participating',
   creation?: PersonalHomeCreationNotice,
-  subscribeChanges?: SubscribePersonalIssueChanges
+  subscribeChanges?: SubscribePersonalIssueChanges,
+  selectPendingIssue?: SelectPendingIssue
 ) {
   type SourceSnapshot = NonNullable<Parameters<typeof createPersonalHomeIssuesSource<Source>>[2]>
   const queryKey = JSON.stringify([scope, includeCompleted, viewerIds, order])
@@ -75,6 +104,20 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
       ? new Map<string, SourceSnapshot>()
       : new Map<string, SourceSnapshot>(owner.cache)
     if (!sourcesChanged) {
+      // A newer observation in another query can invalidate an older cached result,
+      // even without a local mutation or a subscription-driven reload.
+      for (const [key, entry] of nextCache) {
+        const contradicted = entry.rows.some(row => {
+          for (const page of row.pages) {
+            for (const item of page) {
+              const observed = owner.source.getItem(row.api, item)
+              if (observed && !sameIssueObservation(item, observed)) return true
+            }
+          }
+          return false
+        })
+        if (contradicted) nextCache.delete(key)
+      }
       const validRows = previous.rows
         .filter(row => !row.loading && !row.error)
         .map(row => {
@@ -115,7 +158,12 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
         ? previous
         : cached
           ? {
-              rows: cached.rows.map(row => ({ ...row, loading: true, error: false })),
+              rows: cached.rows.map(row => ({
+                ...row,
+                loading: true,
+                loadingMore: false,
+                error: false,
+              })),
               revision: previous.revision,
             }
           : { rows: [], revision: previous.revision }
@@ -162,9 +210,9 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     revision: snapshot.revision,
     pages: snapshot.pages,
     changeLog: snapshot.changeLog,
-    pendingItems: snapshot.pendingItems,
+    pendingItems: owner.source.getPendingItems(selectPendingIssue),
     loading: current.some(row => row.loading),
-    loadingMore: current.some(row => row.nextCursor !== null && row.loading),
+    loadingMore: current.some(row => row.loading && row.loadingMore),
     error: current.some(row => row.error),
     hasMore: current.some(row => row.nextCursor !== null),
     canLoadMore: current.some(row => row.nextCursor !== null && !row.loading),

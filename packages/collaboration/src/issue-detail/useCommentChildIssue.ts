@@ -5,6 +5,16 @@ import type { CommentChildInput } from './useCommentAssignment'
 import { issueAssigneeTarget, type IssueAssigneeTarget } from './IssueDetailDraft'
 import { issueDraftFromText } from '../issueDraft'
 
+export class ChildIssueTitleTooLongError extends Error {
+  constructor() {
+    super('Child Issue title must be at most 255 characters')
+  }
+}
+
+export function commentChildDefaultTitle(body: string): string {
+  return Array.from(issueDraftFromText(body).title).slice(0, 255).join('').trim()
+}
+
 export class ChildIssueTitleConflictError extends Error {
   readonly currentTitle: string
 
@@ -40,16 +50,16 @@ export function useCommentChildIssue({
       throw new Error('Issue context is unavailable')
     const projectId = project?.id ?? ''
     const key = JSON.stringify([project?.project_store, projectId, parent.id, input.requestId])
+    const explicitTitle = input.title?.trim()
+    if (explicitTitle && Array.from(explicitTitle).length > 255)
+      throw new ChildIssueTitleTooLongError()
     const target = await resolveTarget(
       (input.target && !input.target.includes(':')
         ? `user:${input.target}`
         : input.target) as IssueAssigneeTarget
     )
     const draft = issueDraftFromText(input.body)
-    const resolvedTitle = Array.from(input.title?.trim() || draft.title)
-      .slice(0, 255)
-      .join('')
-      .trim()
+    const resolvedTitle = explicitTitle || commentChildDefaultTitle(input.body)
     const updateChildTitle = async (current: CollaborationIssue): Promise<CollaborationIssue> => {
       try {
         const updated = await port.issues.update(current.id, {

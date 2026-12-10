@@ -8,7 +8,7 @@ import { AvatarMark } from '../issue-detail/IssueEditorControls'
 import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
-import { usePersonalHomeGroups, type PersonalHomeGroupView } from './personalHomeGroups'
+import { usePersonalHomeGroups, type PersonalHomeGroupList } from './personalHomeGroups'
 export { personalHomeGroupKey } from './personalHomeGroups'
 import { Button as ControlButton } from '../markdown/Button'
 import {
@@ -82,7 +82,6 @@ function formatParsedChangeRequestRefs(
 function cleanupSummaryText(value: string): string {
   return value
     .replace(/[（(]\s*[)）]/g, '')
-    .replace(/^(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+|$)/i, '')
     .replace(/^[,，、;；·\-\s]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
@@ -133,25 +132,40 @@ function parseSegmentsChangeRequests(
   }
 
   const outputParts: string[] = []
-  const processBareText = (chunk: string) =>
-    chunk.replace(SUMMARY_URL_TOKEN_PATTERN, match => {
-      const trailing = match.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
-      const candidate = trailing ? match.slice(0, -trailing.length) : match
-      return registerParsed(candidate) ? trailing : match
-    })
+  const stripReferencePrefix = (text: string) =>
+    text.replace(/(^|[\s(（])(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+)$/i, '$1')
+  const processBareText = (chunk: string) => {
+    let text = ''
+    let cursor = 0
+    for (const match of chunk.matchAll(SUMMARY_URL_TOKEN_PATTERN)) {
+      const trailing = match[0].match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
+      const candidate = trailing ? match[0].slice(0, -trailing.length) : match[0]
+      const before = chunk.slice(cursor, match.index)
+      text += registerParsed(candidate)
+        ? stripReferencePrefix(before) + trailing
+        : before + match[0]
+      cursor = match.index + match[0].length
+    }
+    return text + chunk.slice(cursor)
+  }
 
   for (const segment of segments) {
     if (segment.kind === 'link') {
       if (segment.explicit) {
         const matched = registerParsed(segment.url)
         const visibleLabel = sliceAfterTitle(segment.label)
-        if (!(matched && segment.label.trim() === segment.url)) {
+        if (matched && segment.label.trim() === segment.url) {
+          if (outputParts.length)
+            outputParts[outputParts.length - 1] = stripReferencePrefix(outputParts.at(-1)!)
+        } else {
           outputParts.push(visibleLabel)
         }
       } else {
         const token = segment.url.match(SUMMARY_URL_TOKEN_PATTERN)?.[0] ?? segment.url
         const trailing = token.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
-        registerParsed(trailing ? token.slice(0, -trailing.length) : token)
+        const matched = registerParsed(trailing ? token.slice(0, -trailing.length) : token)
+        if (matched && outputParts.length)
+          outputParts[outputParts.length - 1] = stripReferencePrefix(outputParts.at(-1)!)
         const visibleLabel = sliceAfterTitle(segment.label)
         outputParts.push(processBareText(visibleLabel))
       }
@@ -254,6 +268,7 @@ type PersonalIssueListProps = {
   hideEmpty?: boolean
   emptyState?: ReactNode
   recentIssue?: WorkspaceMyWorkItem
+  revealRecentIssueInList?: boolean
   order: PersonalHomeIssueOrder
   state: ReturnType<typeof usePersonalHomeIssues>
   unassignedUserId?: number
@@ -267,8 +282,8 @@ type PersonalIssueListProps = {
   language: string
   translate(key: string, options?: Record<string, string | number>): string
   renderActivity?(props: IssueActivityProps): ReactNode
-  groups?: readonly PersonalHomeGroupView[]
-  collapsedGroupKeys?: ReadonlySet<string>
+  groups?: PersonalHomeGroupList
+  isGroupCollapsed?(key: string): boolean
   onToggleGroup?(groupKey: string): void
 }
 
@@ -301,15 +316,16 @@ function PersonalIssueListContent({
   active,
   onOpenTask,
   recentIssue,
+  revealRecentIssueInList = true,
   hideEmpty = false,
   emptyState,
   language,
   translate: t,
   renderActivity,
   groups,
-  collapsedGroupKeys,
+  isGroupCollapsed,
   onToggleGroup,
-}: PersonalIssueListProps & { groups: readonly PersonalHomeGroupView[] }) {
+}: PersonalIssueListProps & { groups: PersonalHomeGroupList }) {
   const nowMs = useClock(active, { resolutionMs: 60_000 })
   const [revealedIssue, setRevealedIssue] = useState<string | null>(null)
   const recentGroupKey = recentIssue
@@ -320,7 +336,7 @@ function PersonalIssueListContent({
   const revealRecentCard = (row: HTMLTableRowElement | null) => {
     if (!row || !recentIssue || revealedIssue === recentIssue.id) return
     setRevealedIssue(recentIssue.id)
-    row.scrollIntoView?.({ block: 'nearest' })
+    if (revealRecentIssueInList) row.scrollIntoView?.({ block: 'nearest' })
     row.animate?.(
       [
         { backgroundColor: 'color-mix(in srgb, currentColor 8%, transparent)' },
@@ -330,7 +346,7 @@ function PersonalIssueListContent({
     )
   }
   const [summaryCache] = useState(() => new Map<string, CachedIssueSummaryEntry>())
-  const virtualized = state.hasMore || groups.reduce((count, group) => count + group.count, 0) > 30
+  const virtualized = state.hasMore || groups.visibleCount > 30
   return (
     <>
       {!hideEmpty &&
@@ -340,11 +356,11 @@ function PersonalIssueListContent({
         (emptyState ?? (
           <p className="py-8 text-sm text-text-secondary">{t('personalHome.empty')}</p>
         ))}
-      {groups.map(group => {
+      {Array.from(groups, group => {
         const { project, count, key: groupKey } = group
         const groupName = project?.name ?? t('independentIssues.independent')
         const GroupIcon = project && project.project_store !== 'local' ? Cloud : FolderOpen
-        const collapsed = Boolean(collapsedGroupKeys?.has(groupKey))
+        const collapsed = Boolean(isGroupCollapsed?.(groupKey))
         const panelId = `personal-home-group-panel-${groupKey}`
         const toggleTestId = project
           ? `personal-home-project-toggle-${project.id}`

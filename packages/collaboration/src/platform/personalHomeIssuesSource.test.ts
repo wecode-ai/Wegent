@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 
 import { expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { usePersonalHomeIssues } from './usePersonalHomeIssues'
+import type { IssueHumanRequest } from '../issueParticipation'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import {
   createPersonalHomeIssuesSource,
@@ -93,10 +97,18 @@ it('paginates Issues without a project while a project source is still loading',
   const unsubscribe = source.subscribe(() => {})
   try {
     await expect.poll(() => source.getSnapshot().rows[1].nextCursor).toBe('next')
-    expect(source.getSnapshot().rows[0].loading).toBe(true)
+    expect(source.getSnapshot().rows[0]).toMatchObject({
+      loading: true,
+      loadingMore: false,
+    })
     const firstPageRef = source.getSnapshot().rows[1].pages.getAt(0)
 
-    await source.loadMore()
+    const loadingPage = source.loadMore()
+    expect(source.getSnapshot().rows[1]).toMatchObject({
+      loading: true,
+      loadingMore: true,
+    })
+    await loadingPage
 
     const [pending, loaded] = source.getSnapshot().rows
     expect(pending.loading).toBe(true)
@@ -104,6 +116,7 @@ it('paginates Issues without a project while a project source is still loading',
     expect(loaded.pages).toHaveLength(2)
     expect(flattenPersonalHomeRowItems(loaded).map(item => item.id)).toEqual(['first', 'second'])
     expect(loaded.nextCursor).toBeNull()
+    expect(loaded.loadingMore).toBe(false)
   } finally {
     unsubscribe()
   }
@@ -167,6 +180,101 @@ it('preserves loaded pages and retries failed pagination with the original curso
   }
 })
 
+it('keeps pending snapshots immutable and does not restore a resolved request from an older query', async () => {
+  const request = {
+    id: 'question',
+    status: 'pending',
+    version: 1,
+    recipient_user_id: 1,
+    updated_at: '2026-11-24T00:00:00Z',
+  } as IssueHumanRequest
+  const pending = { ...issue('waiting'), human_requests: [request] }
+  const resolved = {
+    ...pending,
+    human_requests: [{ ...request, status: 'resolved' as const, version: 2 }],
+  }
+  const another = { ...issue('another'), human_requests: [{ ...request, id: 'another-question' }] }
+  let attentionReads = 0
+  let unblock: (value: { items: WorkspaceMyWorkItem[]; nextCursor: null }) => void = () => {}
+  const blocked = new Promise<{ items: WorkspaceMyWorkItem[]; nextCursor: null }>(resolve => {
+    unblock = resolve
+  })
+  let unblockActivity: () => void = () => {}
+  const blockedActivity = new Promise<{ items: WorkspaceMyWorkItem[]; nextCursor: null }>(resolve => {
+    unblockActivity = () => resolve({ items: [], nextCursor: null })
+  })
+  const api: PersonalHomeIssueSource = {
+    myWork: {
+      async page(input) {
+        if (input.order === 'activity') {
+          return input.cursor
+            ? blockedActivity
+            : { items: [resolved, another], nextCursor: 'activity-2' }
+        }
+        if (input.cursor) return { items: [another], nextCursor: null }
+        if (attentionReads++ === 0) return { items: [pending], nextCursor: 'cursor' }
+        return blocked
+      },
+    },
+  }
+  const sources = [api]
+  const viewerIds = [1]
+  const select = vi.fn((item: WorkspaceMyWorkItem) => item)
+  let home!: ReturnType<typeof usePersonalHomeIssues<PersonalHomeIssueSource>>
+  function Harness({ order }: { order: 'attention' | 'activity' }) {
+    home = usePersonalHomeIssues(
+      sources,
+      true,
+      false,
+      false,
+      viewerIds,
+      order,
+      undefined,
+      undefined,
+      undefined,
+      select
+    )
+    return null
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  try {
+    await act(async () => root.render(createElement(Harness, { order: 'attention' })))
+    expect(home.loading).toBe(false)
+    const previous = home.pendingItems
+    expect([...previous]).toEqual([pending])
+    expect(previous.length).toBe(1)
+    select.mockClear()
+    await act(async () => home.loadMore())
+    expect([...home.pendingItems]).toEqual([pending, another])
+    expect(select).toHaveBeenCalledExactlyOnceWith(another)
+    expect([...previous]).toEqual([pending])
+
+    await act(async () => root.render(createElement(Harness, { order: 'activity' })))
+    expect(home.loading).toBe(false)
+    expect([...home.pendingItems]).toEqual([another])
+    let activityLoad: Promise<void> | undefined
+    await act(async () => {
+      activityLoad = home.loadMore()
+    })
+    expect(home.loadingMore).toBe(true)
+    await act(async () => root.render(createElement(Harness, { order: 'attention' })))
+    unblockActivity()
+    await activityLoad
+    expect(home.loading).toBe(true)
+    expect(home.loadingMore).toBe(false)
+    expect([...home.pendingItems]).toEqual([])
+    await act(async () => unblock({ items: [resolved, another], nextCursor: null }))
+    expect([...home.pendingItems]).toEqual([another])
+  } finally {
+    unblockActivity()
+    unblock({ items: [resolved, another], nextCursor: null })
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
 it('updates only affected group views on page append and keeps earlier snapshots readable', async () => {
   const inProject = (id: string, project: string, rank: number) => ({
     ...issue(id),
@@ -208,19 +316,21 @@ it('updates only affected group views on page append and keeps earlier snapshots
   try {
     await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('next')
     const initial = read()
-    const oldGroup = initial.groups.find(group => group.key === 'a')!
-    const untouched = initial.groups.find(group => group.key === 'b')!
+    const oldGroup = Array.from(initial.groups).find(group => group.key === 'a')!
+    const untouched = Array.from(initial.groups).find(group => group.key === 'b')!
     const oldItems = oldGroup.slice(0, oldGroup.count)
     await source.loadMore()
     const paginated = read()
     expect(paginated.visibleCount).toBe(59)
-    expect(paginated.groups[0].getAt(0)).toEqual(incoming)
-    expect(paginated.groups.find(group => group.key === 'b')).toBe(untouched)
+    expect(paginated.groups.getAt(0)!.getAt(0)).toEqual(incoming)
+    expect(Array.from(paginated.groups).find(group => group.key === 'b')).toBe(untouched)
+    expect(paginated.groups.hasKey('b')).toBe(true)
+    expect(paginated.groups.hasKey('missing')).toBe(false)
     expect(oldGroup.slice(0, oldGroup.count)).toEqual(oldItems)
     expect(read()).toBe(paginated)
     source.replaceIssue({ ...incoming, status: 'completed' })
     expect(read().visibleCount).toBe(58)
-    expect(paginated.groups[0].getAt(0)).toEqual(incoming)
+    expect(paginated.groups.getAt(0)!.getAt(0)).toEqual(incoming)
     source.reload()
     await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('next')
     expect(read().visibleCount).toBe(30)
@@ -239,6 +349,23 @@ it('extracts PR/MR badges from Markdown named links and disambiguates colliding 
     { key: 'github.com/org-b/repo:PR:42', label: 'org-b/repo#42' },
   ])
   expect(named.cleaned).toBe('请查看 修复链接 与 另一个 PR，已就绪')
+  expect(
+    parseIssueDescriptionSummary(
+      'PR review is blocked. See [fix](https://github.com/org/repo/pull/42)',
+      ''
+    ).cleaned
+  ).toBe('PR review is blocked. See fix')
+  expect(parseIssueDescriptionSummary('PR: https://github.com/org/repo/pull/42', '').cleaned).toBe(
+    ''
+  )
+  expect(
+    parseChangeRequestUrl('https://gitlab.example/g/sub/pull/5/-/merge_requests/3')
+  ).toMatchObject({
+    provider: 'gitlab',
+    kind: 'MR',
+    number: '3',
+    repoWithOwner: 'g/sub/pull/5',
+  })
 
   const bare = parseIssueDescriptionSummary(
     '见 https://gitlab.example/group/app/-/merge_requests/7，已合并',

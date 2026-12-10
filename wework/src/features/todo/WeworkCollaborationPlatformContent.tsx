@@ -92,6 +92,8 @@ import {
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { useCollaborationProjectPins } from './useCollaborationProjectPins'
+const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
+
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
@@ -615,7 +617,8 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                     : undefined
                 }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={props.workspaceActive ?? true}
               />
@@ -631,7 +634,8 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                     : undefined
                 }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={(props.workspaceActive ?? true) && contentVisible}
                 {...home}

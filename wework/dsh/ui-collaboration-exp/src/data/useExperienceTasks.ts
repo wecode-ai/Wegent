@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type { ExperienceProjectData } from '../model/types'
+import type { WorkspaceMyWorkItem } from '@wegent/collaboration'
 import type { ExperienceSource } from './useExperienceSources'
 import {
   createExperienceTasksSource,
@@ -63,6 +64,28 @@ export function useExperienceTasks(
     () => snapshot.related.rows.map(row => ({ ...row, loading: active && row.loading })),
     [snapshot.related.rows, active]
   )
+  const [relatedPageIndices] = useState(
+    () => new WeakMap<object, Map<string, WorkspaceMyWorkItem[]>>()
+  )
+  const relatedBySource = new Map(
+    related.map(row => {
+      let byProject = relatedPageIndices.get(row.pages)
+      if (!byProject) {
+        byProject = new Map()
+        for (const page of row.pages) {
+          for (const issue of page) {
+            const key = issue.cloud_project_id
+            if (!key) continue
+            const issues = byProject.get(key)
+            if (issues) issues.push(issue)
+            else byProject.set(key, [issue])
+          }
+        }
+        relatedPageIndices.set(row.pages, byProject)
+      }
+      return [row.api, byProject] as const
+    })
+  )
   const all = snapshot.all
   const completeCatalog = useMemo(
     () =>
@@ -93,9 +116,7 @@ export function useExperienceTasks(
         .filter(row => row.source === source && (JSON.parse(row.key) as string[])[0] === project.id)
         .flatMap(row => row.value ?? []),
       issues: [
-        ...Array.from(related.find(row => row.api === source.api)?.pages ?? []).flatMap(page =>
-          page.filter(issue => issue.cloud_project_id === project.id)
-        ),
+        ...(relatedBySource.get(source.api)?.get(project.id) ?? []),
         ...(relevance === 'all'
           ? (all.find(row => row.source === source && row.project.id === project.id)?.issues ?? [])
           : []),

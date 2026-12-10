@@ -183,7 +183,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         },
       })
       const longComments = []
-      for (let index = 1; index <= 21; index += 1) {
+      for (let index = 1; index <= 24; index += 1) {
         longComments.push(
           await api(
             `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
@@ -198,7 +198,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
 
       // Story 1: Collapsed unread comments must remain unread; focusing a far comment via
       // notification while keeping a reply draft must unfold both anchors without losing the draft.
-      const draftAnchor = longComments[7]
+      const draftAnchor = longComments[3]
+      const hiddenAfterBothAnchors = longComments[13]
       const deepLinkTarget = longComments[2]
       const latestComment = longComments.at(-1)
       const longActivity = `${ACTIVE} [data-testid="cloud-task-activity-${longIssue.id}"]`
@@ -280,7 +281,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       })
       await control.command('waitFor', longMarkRead, { timeoutMs: uiTimeoutMs })
 
-      // Focus comment #8, open reply composer and keep an unsent draft.
+      // Focus comment #4, open reply composer and keep an unsent draft.
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${longIssue.id}/comments/${draftAnchor.id}`,
       })
@@ -300,10 +301,10 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           )
         ),
         0,
-        'Comment #3 must still sit before the single-anchor window of comment #8'
+        'Comment #3 must still sit before the single-anchor window of comment #4'
       )
 
-      // Activate a notification pointing to earlier collapsed comment #3 while preserving the draft for #8.
+      // Activate a notification pointing to earlier collapsed comment #3 while preserving the draft for #4.
       const commentNotice = await request('/api/v1/wework-notifications', {
         project_id: String(project.id),
         item_id: longIssue.id,
@@ -333,6 +334,19 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         'Notification focus to another comment must preserve the unsent reply draft'
       )
 
+      // Two ten-row anchor windows still leave #14 before the final ten rows.
+      // A single twenty-row window would mount this message.
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            `${longActivity} [data-testid="cloud-task-activity-message-${hiddenAfterBothAnchors.id}"]`
+          )
+        ),
+        0,
+        'Dual-anchor unfolding must leave comment #14 hidden for the explicit read test'
+      )
+      assert.equal((await request(`/api/v1/loop-items/${longIssue.id}`)).is_unread, true)
       // Story 2a: Explicit mark-read persists to backend and survives reload.
       await control.command('scrollIntoView', longMarkRead)
       await control.command('clickWhenEnabled', longMarkRead, { timeoutMs: uiTimeoutMs })

@@ -158,7 +158,9 @@ export function IssueActivityTimelineRows({
         if (row.kind === 'agent-progress-group') {
           previousDayKey = null
           hasPreviousHistoryRow = false
-          const open = row.items.some(item => expandedProgressIds.has(item.card.root.messageId))
+          const open =
+            expandedProgressIds.size > 0 &&
+            row.items.some(item => expandedProgressIds.has(item.card.root.messageId))
           return (
             <AgentProgressGroup
               key={row.key}

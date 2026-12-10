@@ -53,30 +53,82 @@ export type IssueActivity = ReturnType<typeof issueActivityTimeline>[number]
 
 export type IssueActivityRow =
   | { kind: 'activity'; activity: IssueActivity }
-  | { kind: 'collapsed'; count: number; firstSequence?: number; lastSequence?: number }
+  | {
+      kind: 'collapsed'
+      count: number
+      firstSequence?: number
+      lastSequence?: number
+    }
 
-function collapsedRangeRow(
-  activities: readonly IssueActivity[],
-  start: number,
-  end: number
-): Extract<IssueActivityRow, { kind: 'collapsed' }> {
-  let firstSequence = Infinity
-  let lastSequence = 0
-  for (let index = start; index < end; index++) {
-    const activity = activities[index]
-    if (activity.kind !== 'comment') continue
-    for (const { sequenceNumber } of [activity.card.root, ...activity.card.replies]) {
-      if (Number.isFinite(sequenceNumber) && sequenceNumber > 0) {
-        firstSequence = Math.min(firstSequence, sequenceNumber)
-        lastSequence = Math.max(lastSequence, sequenceNumber)
+/** Range summaries retain min/max sequence even when timestamp and sequence order differ. */
+class ActivityRangeIndex {
+  readonly messageIndices = new Map<string, number[]>()
+  private readonly size: number
+  private readonly first: Float64Array
+  private readonly last: Float64Array
+
+  constructor(activities: readonly IssueActivity[]) {
+    this.size = activities.length
+    this.first = new Float64Array(this.size * 2).fill(Infinity)
+    this.last = new Float64Array(this.size * 2)
+    activities.forEach((activity, index) => {
+      if (activity.kind !== 'comment') return
+      const { root, replies } = activity.card
+      for (const message of [root, ...replies]) {
+        const indices = this.messageIndices.get(message.messageId)
+        if (indices) {
+          if (indices.at(-1) !== index) indices.push(index)
+        } else {
+          this.messageIndices.set(message.messageId, [index])
+        }
+        const sequence = message.sequenceNumber
+        if (Number.isFinite(sequence) && sequence > 0) {
+          this.first[this.size + index] = Math.min(this.first[this.size + index], sequence)
+          this.last[this.size + index] = Math.max(this.last[this.size + index], sequence)
+        }
       }
+    })
+    for (let index = this.size - 1; index > 0; index--) {
+      this.first[index] = Math.min(this.first[index * 2], this.first[index * 2 + 1])
+      this.last[index] = Math.max(this.last[index * 2], this.last[index * 2 + 1])
     }
   }
-  return {
-    kind: 'collapsed',
-    count: end - start,
-    ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),
+
+  collapsedRow(start: number, end: number): Extract<IssueActivityRow, { kind: 'collapsed' }> {
+    let firstSequence = Infinity
+    let lastSequence = 0
+    let left = start + this.size
+    let right = end + this.size
+    while (left < right) {
+      if (left % 2) {
+        firstSequence = Math.min(firstSequence, this.first[left])
+        lastSequence = Math.max(lastSequence, this.last[left])
+        left++
+      }
+      if (right % 2) {
+        right--
+        firstSequence = Math.min(firstSequence, this.first[right])
+        lastSequence = Math.max(lastSequence, this.last[right])
+      }
+      left = Math.floor(left / 2)
+      right = Math.floor(right / 2)
+    }
+    return {
+      kind: 'collapsed',
+      count: end - start,
+      ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),
+    }
   }
+}
+
+const activityRangeIndices = new WeakMap<readonly IssueActivity[], ActivityRangeIndex>()
+
+function getActivityRangeIndex(activities: readonly IssueActivity[]): ActivityRangeIndex {
+  const cached = activityRangeIndices.get(activities)
+  if (cached) return cached
+  const index = new ActivityRangeIndex(activities)
+  activityRangeIndices.set(activities, index)
+  return index
 }
 
 const MAX_SINGLE_ANCHOR_WINDOW = 20
@@ -90,6 +142,7 @@ export function collapsedIssueActivity(
 ): IssueActivityRow[] {
   const row = (activity: IssueActivity): IssueActivityRow => ({ kind: 'activity', activity })
   if (expanded || activities.length <= 20) return activities.map(row)
+  const rangeIndex = getActivityRangeIndex(activities)
   const middleStart = 2
   const middleEnd = activities.length - 10
   const requestedAnchors =
@@ -99,18 +152,13 @@ export function collapsedIssueActivity(
         : []
       : (anchorMessageIds ?? []).filter(Boolean)
   if (requestedAnchors.length > 0) {
-    const anchorSet = new Set(requestedAnchors)
-    const foundIndices: number[] = []
-    for (let index = middleStart; index < middleEnd; index++) {
-      const activity = activities[index]
-      if (activity.kind !== 'comment') continue
-      if (
-        anchorSet.has(activity.card.root.messageId) ||
-        activity.card.replies.some(reply => anchorSet.has(reply.messageId))
-      ) {
-        foundIndices.push(index)
+    const indices = new Set<number>()
+    for (const anchor of requestedAnchors) {
+      for (const index of rangeIndex.messageIndices.get(anchor) ?? []) {
+        if (index >= middleStart && index < middleEnd) indices.add(index)
       }
     }
+    const foundIndices = [...indices].sort((left, right) => left - right)
     if (foundIndices.length > 0) {
       const windowSize =
         foundIndices.length === 1 ? MAX_SINGLE_ANCHOR_WINDOW : MAX_MULTI_ANCHOR_WINDOW
@@ -129,13 +177,13 @@ export function collapsedIssueActivity(
       let cursor = middleStart
       for (const [start, end] of intervals) {
         if (start > cursor) {
-          rows.push(collapsedRangeRow(activities, cursor, start))
+          rows.push(rangeIndex.collapsedRow(cursor, start))
         }
         rows.push(...activities.slice(start, end).map(row))
         cursor = end
       }
       if (cursor < middleEnd) {
-        rows.push(collapsedRangeRow(activities, cursor, middleEnd))
+        rows.push(rangeIndex.collapsedRow(cursor, middleEnd))
       }
       rows.push(...activities.slice(middleEnd).map(row))
       return rows
@@ -143,7 +191,7 @@ export function collapsedIssueActivity(
   }
   return [
     ...activities.slice(0, middleStart).map(row),
-    collapsedRangeRow(activities, middleStart, middleEnd),
+    rangeIndex.collapsedRow(middleStart, middleEnd),
     ...activities.slice(middleEnd).map(row),
   ]
 }

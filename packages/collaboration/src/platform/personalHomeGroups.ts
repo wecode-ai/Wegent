@@ -148,8 +148,16 @@ interface GroupEntry {
   isRecentProject: boolean
 }
 
+export interface PersonalHomeGroupList extends Iterable<PersonalHomeGroupView> {
+  readonly length: number
+  readonly visibleCount: number
+  hasKey(key: string): boolean
+  getAt(index: number): PersonalHomeGroupView | undefined
+  slice(start: number, end: number): PersonalHomeGroupView[]
+}
+
 export interface PersonalHomeGroupSnapshot {
-  readonly groups: readonly PersonalHomeGroupView[]
+  readonly groups: PersonalHomeGroupList
   readonly visibleCount: number
 }
 
@@ -162,6 +170,9 @@ export class PersonalHomeGroupStore {
   private readonly dirtyBuckets = new Set<GroupBucket>()
   private readonly groupEntries = new Map<string, GroupEntry>()
   private readonly orderedGroups: OrderedItemList<GroupEntry>
+  private readonly groupKeys = new OrderedItemList<string>((left, right) =>
+    left < right ? -1 : left > right ? 1 : 0
+  )
   private visibleCount = 0
   private unassignedView?: PersonalHomeGroupView
   private readonly unassignedBucket: GroupBucket
@@ -212,6 +223,7 @@ export class PersonalHomeGroupStore {
   private resetBuckets(): void {
     this.unassignedOrder.clear()
     this.orderedGroups.clear()
+    this.groupKeys.clear()
     this.groupEntries.clear()
     this.visibleCount = 0
     this.unassignedView = undefined
@@ -359,6 +371,7 @@ export class PersonalHomeGroupStore {
       const previous = this.groupEntries.get(bucket.key)
       if (previous) {
         this.orderedGroups.remove(previous)
+        this.groupKeys.remove(bucket.key)
         this.groupEntries.delete(bucket.key)
         this.visibleCount -= previous.view.count
       }
@@ -371,13 +384,33 @@ export class PersonalHomeGroupStore {
         isRecentProject,
       }
       this.orderedGroups.insert(entry)
+      this.groupKeys.insert(bucket.key)
       this.groupEntries.set(bucket.key, entry)
       this.visibleCount += view.count
     }
     this.dirtyBuckets.clear()
-    const groups = this.orderedGroups.toArray().map(entry => entry.view)
-    if (this.unassignedView && (this.config.showUnassignedEmpty || this.unassignedView.count)) {
-      groups.unshift(this.unassignedView)
+    const ordered = this.orderedGroups.snapshot()
+    const keys = this.groupKeys.snapshot()
+    const unassigned =
+      this.unassignedView && (this.config.showUnassignedEmpty || this.unassignedView.count)
+        ? this.unassignedView
+        : undefined
+    const offset = unassigned ? 1 : 0
+    const groups: PersonalHomeGroupList = {
+      length: ordered.size + offset,
+      visibleCount: this.visibleCount,
+      hasKey: key => unassigned?.key === key || keys.indexOf(key) >= 0,
+      getAt: index =>
+        index === 0 && unassigned ? unassigned : ordered.getAt(index - offset)?.view,
+      slice(start, end) {
+        const views = ordered.slice(start - offset, end - offset).map(entry => entry.view)
+        if (unassigned && start <= 0 && end > 0) views.unshift(unassigned)
+        return views
+      },
+      *[Symbol.iterator]() {
+        if (unassigned) yield unassigned
+        for (const entry of ordered) yield entry.view
+      },
     }
     return { groups, visibleCount: this.visibleCount }
   }

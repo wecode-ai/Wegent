@@ -837,18 +837,41 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         )
         const viewport = '[data-testid="personal-home"]'
         const [viewportMetrics] = JSON.parse(await control.command('getElementMetrics', viewport))
-        const [groupMetrics] = JSON.parse(
-          await control.command('getElementMetrics', projectSection)
+        assert.ok(
+          viewportMetrics.scrollHeight > viewportMetrics.clientHeight,
+          'Narrow Personal Home viewport must remain scrollable'
         )
-        const maxScroll = viewportMetrics.scrollHeight - viewportMetrics.clientHeight
-        assert.ok(maxScroll > 0, 'Narrow Personal Home viewport must remain scrollable')
-        const groupBottom = viewportMetrics.scrollTop + groupMetrics.bottom - viewportMetrics.top
-        const ratio = Math.max(
-          0,
-          Math.min(1, (groupBottom - viewportMetrics.clientHeight / 2) / maxScroll)
-        )
-        await control.command('scrollToRatioAsUser', viewport, { value: String(ratio) })
-        await wait(control, nextProjectRows.join(', '), { visible: true })
+        // Virtual rows can change the list height as they are measured. Align the
+        // live group boundary in the browser instead of deriving a stale scroll ratio.
+        await control.command('scrollIntoViewAsUser', projectSection, { value: 'end' })
+        try {
+          await wait(control, nextProjectRows.join(', '), { visible: true })
+        } catch (error) {
+          const selector = [
+            viewport,
+            projectSection,
+            projectSection + ' [data-virtualized="true"]',
+            projectSection + ' [data-personal-home-block-index]',
+            projectRows,
+          ].join(', ')
+          try {
+            console.error(
+              '[personal-home-pagination] Narrow viewport evidence:',
+              await control.command('getElementMetrics', selector, {
+                value: JSON.stringify({
+                  attributeNames: [
+                    'data-testid',
+                    'data-issue-count',
+                    'data-personal-home-block-index',
+                  ],
+                }),
+              })
+            )
+          } catch (diagnosticError) {
+            console.error('[personal-home-pagination] Failed to capture geometry:', diagnosticError)
+          }
+          throw error
+        }
         const mountedCount = Number(await control.command('getElementCount', projectRows))
         assert.ok(
           mountedCount > 0 && mountedCount < (await loadedCount()),

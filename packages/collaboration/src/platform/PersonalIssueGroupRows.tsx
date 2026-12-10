@@ -116,8 +116,16 @@ function VirtualGroupRows({
     rangeExtractor: range => {
       const indices = defaultRangeExtractor(range)
       if (revealFirst && !indices.includes(0)) indices.unshift(0)
-      if (focusedBlock !== null && focusedBlock < blockCount && !indices.includes(focusedBlock)) {
-        indices.push(focusedBlock)
+      // Keep the focused block and its adjacent blocks in DOM order so native
+      // Tab / Shift+Tab can reach the next or previous row across block boundaries.
+      if (focusedBlock !== null) {
+        for (
+          let index = Math.max(0, focusedBlock - 1);
+          index <= Math.min(blockCount - 1, focusedBlock + 1);
+          index++
+        ) {
+          if (!indices.includes(index)) indices.push(index)
+        }
         indices.sort((left, right) => left - right)
       }
       return indices

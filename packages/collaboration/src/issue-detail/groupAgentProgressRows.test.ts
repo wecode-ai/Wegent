@@ -289,6 +289,15 @@ describe('groupConsecutiveAgentProgressRows', () => {
     expect(mountedIds.length).toBeLessThanOrEqual(32)
     expect(mountedIds).toContain('m-15')
     expect(mountedIds).toContain('m-65')
-    expect(collapsedPlaceholders).toHaveLength(3)
+    expect(collapsedPlaceholders).toEqual([
+      { kind: 'collapsed', count: 12, firstSequence: 3, lastSequence: 14 },
+      { kind: 'collapsed', count: 40, firstSequence: 25, lastSequence: 64 },
+      { kind: 'collapsed', count: 16, firstSequence: 75, lastSequence: 90 },
+    ])
+    const nextRows = collapsedIssueActivity(activities, false, 'm-15')
+    expect(nextRows.filter(row => row.kind === 'collapsed')).toEqual([
+      { kind: 'collapsed', count: 12, firstSequence: 3, lastSequence: 14 },
+      { kind: 'collapsed', count: 56, firstSequence: 35, lastSequence: 90 },
+    ])
   })
 })

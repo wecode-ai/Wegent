@@ -28,6 +28,7 @@ interface Row<Source> {
   itemCount: number
   nextCursor: string | null
   loading: boolean
+  loadingMore: boolean
   error: boolean
 }
 interface Snapshot<Source> {
@@ -36,12 +37,22 @@ interface Snapshot<Source> {
 }
 export type PersonalHomeIssuesChangeNode =
   | { kind: 'reset' }
-  | { kind: 'upsert'; items: readonly WorkspaceMyWorkItem[]; prev: PersonalHomeIssuesChangeNode }
+  | {
+      kind: 'upsert'
+      items: readonly WorkspaceMyWorkItem[]
+      prev: PersonalHomeIssuesChangeNode
+    }
+
+export interface PersonalHomePendingItemList extends Iterable<WorkspaceMyWorkItem> {
+  readonly length: number
+}
+
+export type SelectPendingIssue = (item: WorkspaceMyWorkItem) => WorkspaceMyWorkItem | null
 
 interface LiveSnapshot<Source> extends Snapshot<Source> {
   pages: Iterable<readonly WorkspaceMyWorkItem[]>
   changeLog: PersonalHomeIssuesChangeNode
-  pendingItems: readonly WorkspaceMyWorkItem[]
+  pendingItems: PersonalHomePendingItemList
 }
 
 type IssuePage = readonly WorkspaceMyWorkItem[]
@@ -132,25 +143,85 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         itemCount: 0,
         nextCursor: null,
         loading: true,
+        loadingMore: false,
         error: false,
       }
   )
-  const pendingBySource = new Map<Source, Map<string, WorkspaceMyWorkItem>>()
+  type PendingEntry = { ordinal: number; item: WorkspaceMyWorkItem }
+  const pendingBySource = new Map<
+    Source,
+    {
+      ordered: OrderedItemList<PendingEntry>
+      entries: Map<string, PendingEntry>
+      nextOrdinal: number
+    }
+  >()
+  const newPendingTree = () =>
+    new OrderedItemList<PendingEntry>((left, right) => left.ordinal - right.ordinal)
+  const collectPending = (
+    getTree = (api: Source) => pendingBySource.get(api)?.ordered
+  ): PersonalHomePendingItemList => {
+    const sources = apis.map(api => getTree(api)?.snapshot())
+    return {
+      length: sources.reduce((count, source) => count + (source?.size ?? 0), 0),
+      *[Symbol.iterator]() {
+        for (const source of sources) {
+          if (source) for (const entry of source) yield entry.item
+        }
+      },
+    }
+  }
+  let selection:
+    | {
+        select: SelectPendingIssue
+        bySource: Map<Source, OrderedItemList<PendingEntry>>
+        snapshot: PersonalHomePendingItemList
+      }
+    | undefined
   const updatePending = (api: Source, items: readonly WorkspaceMyWorkItem[], reset = false) => {
-    const pending = reset
-      ? new Map<string, WorkspaceMyWorkItem>()
-      : (pendingBySource.get(api) ?? new Map<string, WorkspaceMyWorkItem>())
-    let changed = reset && Boolean(pendingBySource.get(api)?.size)
+    const previous = pendingBySource.get(api)
+    const pending =
+      reset || !previous
+        ? { ordered: newPendingTree(), entries: new Map<string, PendingEntry>(), nextOrdinal: 0 }
+        : previous
+    const selected = selection && (selection.bySource.get(api) ?? newPendingTree())
+    let selectedChanged = false
+    if (reset && selected?.size) {
+      selected.clear()
+      selectedChanged = true
+    }
+    let changed = reset && Boolean(previous?.entries.size)
     for (const item of items) {
+      const key = issueKey(item)
+      const existing = pending.entries.get(key)
       if (pendingIssueHumanRequests(item).length) {
-        pending.set(issueKey(item), item)
+        if (existing?.item === item) continue
+        const entry = { ordinal: existing?.ordinal ?? pending.nextOrdinal++, item }
+        pending.entries.set(key, entry)
+        pending.ordered.insert(entry)
         changed = true
-      } else if (pending.delete(issueKey(item))) changed = true
+        if (selection && selected) {
+          const match = selection.select(item)
+          if (match) {
+            selected.insert({ ...entry, item: match })
+            selectedChanged = true
+          } else if (existing && selected.remove(existing)) selectedChanged = true
+        }
+      } else if (existing) {
+        pending.entries.delete(key)
+        pending.ordered.remove(existing)
+        changed = true
+        if (selected?.remove(existing)) selectedChanged = true
+      }
     }
     pendingBySource.set(api, pending)
+    if (selection && selected) {
+      selection.bySource.set(api, selected)
+      if (selectedChanged)
+        selection.snapshot = collectPending(source => selection?.bySource.get(source))
+    }
     return changed
   }
-  const collectPending = () => apis.flatMap(api => [...(pendingBySource.get(api)?.values() ?? [])])
   for (const row of initialRows) {
     for (const page of row.pages) updatePending(row.api, page)
   }
@@ -301,6 +372,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         queryKey: queryKey(snapshot.revision),
         scopeKey,
         loading: true,
+        loadingMore: false,
         error: false,
       })),
     }
@@ -355,7 +427,12 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         .map(async row => {
           const api = row.api
           pendingPages.add(api)
-          update(api, currentRow => ({ ...currentRow, loading: true, error: false }))
+          update(api, currentRow => ({
+            ...currentRow,
+            loading: true,
+            loadingMore: true,
+            error: false,
+          }))
           try {
             if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
             const page = await api.myWork.page({ ...query, cursor: row.nextCursor!, limit: 30 })
@@ -375,6 +452,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
                     itemCount: merged.itemCount,
                     nextCursor: page.nextCursor,
                     loading: false,
+                    loadingMore: false,
                     error: false,
                   }
                 },
@@ -383,7 +461,12 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
             }
           } catch {
             if (current(epoch))
-              update(api, currentRow => ({ ...currentRow, loading: false, error: true }))
+              update(api, currentRow => ({
+                ...currentRow,
+                loading: false,
+                loadingMore: false,
+                error: true,
+              }))
           } finally {
             if (current(epoch)) pendingPages.delete(api)
           }
@@ -443,6 +526,30 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
   }
   return {
     getSnapshot: () => snapshot,
+    getPendingItems(select?: SelectPendingIssue): PersonalHomePendingItemList {
+      if (!select) {
+        selection = undefined
+        return snapshot.pendingItems
+      }
+      if (selection?.select === select) return selection.snapshot
+      const bySource = new Map<Source, OrderedItemList<PendingEntry>>()
+      for (const [api, pending] of pendingBySource) {
+        const selected = newPendingTree()
+        for (const entry of pending.ordered) {
+          const item = select(entry.item)
+          if (item) selected.insert({ ...entry, item })
+        }
+        bySource.set(api, selected)
+      }
+      selection = { select, bySource, snapshot: collectPending(api => bySource.get(api)) }
+      return selection.snapshot
+    },
+    getItem(api: Source, item: Pick<WorkspaceMyWorkItem, 'id' | 'cloud_project_id'>) {
+      const row = snapshot.rows.find(candidate => candidate.api === api)
+      if (!row || (row.loading && !row.loadingMore) || (row.error && !row.nextCursor)) return undefined
+      const location = ensureRowIndex(api, row.pages).get(issueKey(item))
+      return location && row.pages.getAt(location.pageIndex)?.[location.itemIndex]
+    },
     reload,
     retry,
     loadMore,

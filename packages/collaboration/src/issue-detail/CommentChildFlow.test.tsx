@@ -31,7 +31,7 @@ it('persists the parent comment before creating a child and retries without rese
     flow = useCommentAssignment(
       'Please implement this',
       { options: [{ value: '7', label: 'Owner' }], assign, createChild: child },
-      send,
+      send
     )
     return null
   }
@@ -101,7 +101,7 @@ it('creates one child across assignment failure, keeps the parent unchanged, and
       port: { issues: { create, get } as never },
       project: { id: 'p', project_store: 'local' } as CollaborationProject,
       parent,
-      resolveTarget: async (target) => target,
+      resolveTarget: async target => target,
       assign,
       onCreated: vi.fn(),
     })
@@ -127,11 +127,9 @@ it('creates one child across assignment failure, keeps the parent unchanged, and
       parent_id: 'parent',
       assignee_user_id: 7,
       description: expect.stringContaining(input.body),
-    }),
+    })
   )
-  expect(assign.mock.calls.every(([source]) => source.id === 'child')).toBe(
-    true,
-  )
+  expect(assign.mock.calls.every(([source]) => source.id === 'child')).toBe(true)
   expect(parent.assignee_user_id).toBe(9)
 })
 
@@ -148,7 +146,7 @@ it('submits normal replies when child assignment becomes unavailable', async () 
             assign: vi.fn(),
             createChild: vi.fn(),
           },
-      send,
+      send
     )
     return null
   }
@@ -275,6 +273,22 @@ it('shows a concurrently changed child title for review before retrying the assi
   const click = (id: string) => act(async () => element(id).click())
   await act(async () => root.render(<Harness />))
   await click('issue-comment-create-child-message')
+  const titleInput = element<HTMLInputElement>('issue-comment-child-title-message')
+  const setTitleValue = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+        titleInput,
+        value
+      )
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  await setTitleValue('😀'.repeat(256))
+  await click('issue-comment-child-confirm-message')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+    'todo.child_issue_title_too_long'
+  )
+  expect(create).not.toHaveBeenCalled()
+  await setTitleValue('Original title')
   await click('issue-comment-child-assignee-message')
   await click('issue-comment-child-assignee-message-option-7')
   await click('issue-comment-child-confirm-message')

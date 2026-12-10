@@ -43,6 +43,7 @@ import {
   usePersonalHomeIssues,
   usePersonalIssueSources,
   type PersonalHomeIssueOrder,
+  type PersonalHomePendingItemList,
 } from '@wegent/collaboration/platform'
 import { useIndependentIssues } from './independentIssuesContext'
 import { subscribePersonalIssueChanges } from './personalIssueChanges'
@@ -67,7 +68,7 @@ export interface PersonalHomeIssueDetailContext {
 }
 
 export interface PersonalHomeCollaborationWork {
-  pendingIssues: WorkspaceMyWorkItem[]
+  pendingIssues: PersonalHomePendingItemList
   onOpenIssue(issue: WorkspaceMyWorkItem): void
 }
 
@@ -275,6 +276,22 @@ export function WeworkPersonalHome({
       else next.delete(id)
       return next
     })
+  const selectPendingIssue = useMemo(() => {
+    const byId = new Map(projects.map(project => [project.id, project]))
+    return (item: WorkspaceMyWorkItem) => {
+      const project = byId.get(item.cloud_project_id)
+      if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
+        return null
+      const viewer =
+        project.project_store === 'local'
+          ? (localUserIds ?? [userId])
+          : (project.current_user_id ?? userId)
+      const requests = pendingIssueHumanRequests(item).filter(request =>
+        issueNeedsUser({ ...item, human_requests: [request] }, viewer)
+      )
+      return requests.length ? { ...item, human_requests: requests } : null
+    }
+  }, [projects, localUserIds, userId])
   const state = usePersonalHomeIssues(
     workSources,
     active,
@@ -284,24 +301,9 @@ export function WeworkPersonalHome({
     order,
     undefined,
     createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined,
-    subscribePersonalIssueChanges
+    subscribePersonalIssueChanges,
+    selectPendingIssue
   )
-  const pendingIssues = useMemo(() => {
-    const byId = new Map(projects.map(project => [project.id, project]))
-    return state.pendingItems.flatMap(item => {
-      const project = byId.get(item.cloud_project_id)
-      if (!project || item.archived_at || ['completed', 'cancelled'].includes(item.status))
-        return []
-      const viewer =
-        project.project_store === 'local'
-          ? (localUserIds ?? [userId])
-          : (project.current_user_id ?? userId)
-      const requests = pendingIssueHumanRequests(item).filter(request =>
-        issueNeedsUser({ ...item, human_requests: [request] }, viewer)
-      )
-      return requests.length ? [{ ...item, human_requests: requests }] : []
-    })
-  }, [projects, state.pendingItems, localUserIds, userId])
   const openIssue = (
     issue: CollaborationIssue,
     taskRequest?: PersonalHomeIssueDetailContext['taskRequest'],
@@ -464,6 +466,7 @@ export function WeworkPersonalHome({
             renderActivity: props => <PersonalHomeIssueActivity {...props} />,
             translate: t,
             language: i18n.language,
+            revealRecentIssueInList: isDesktop,
             recentIssue:
               recentCreation &&
               recentCreation.assignedOnly === assignedOnly &&
@@ -597,7 +600,7 @@ export function WeworkPersonalHome({
             inert={activeTab !== 'stand-in'}
           >
             {conversation(active && sidebarVisible && activeTab === 'stand-in', {
-              pendingIssues,
+              pendingIssues: state.pendingItems,
               onOpenIssue: openIssue,
             })}
           </div>

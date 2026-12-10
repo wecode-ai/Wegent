@@ -40,10 +40,7 @@ function isSubstantiveAgentContent(message: ProjectChatMessage): boolean {
 function isManagerDispatchCard(message: ProjectChatMessage): boolean {
   const activityType = message.metadata.activity_type
   if (activityType === 'manager_assignment' || activityType === 'manager_execution') return true
-  return (
-    message.metadata.dispatch_role === 'manager' &&
-    activityType !== 'manager_status_comment'
-  )
+  return message.metadata.dispatch_role === 'manager' && activityType !== 'manager_status_comment'
 }
 
 function hasExecutionCard(message: ProjectChatMessage): boolean {
@@ -68,16 +65,9 @@ function isExplicitProgressMessage(message: ProjectChatMessage): boolean {
   )
 }
 
-function isEligibleProgressItem(
-  activity: CommentActivity,
-  pinnedMessageIds: ReadonlySet<string>
-): boolean {
-  const { root } = activity.card
+function isEligibleProgressMessage(root: ProjectChatMessage): boolean {
   if (root.sender.type !== 'agent') return false
   if (!isExplicitProgressMessage(root)) return false
-  if (pinnedMessageIds.has(root.messageId)) return false
-  const replies = activity.card.displayReplies ?? activity.card.replies
-  if (replies.length > 0) return false
   if (root.status !== 'completed') return false
   const runStatus =
     typeof root.metadata.run_status === 'string' ? root.metadata.run_status : null
@@ -93,6 +83,24 @@ function isEligibleProgressItem(
   if (isManagerDispatchCard(root)) return false
   if (root.metadata.member_assistant_result != null) return false
   return !isSubstantiveAgentContent(root)
+}
+
+const progressEligibility = new WeakMap<ProjectChatMessage, boolean>()
+
+function isEligibleProgressItem(
+  activity: CommentActivity,
+  pinnedMessageIds: ReadonlySet<string>
+): boolean {
+  const { root } = activity.card
+  if (pinnedMessageIds.has(root.messageId)) return false
+  const replies = activity.card.displayReplies ?? activity.card.replies
+  if (replies.length > 0) return false
+  let eligible = progressEligibility.get(root)
+  if (eligible === undefined) {
+    eligible = isEligibleProgressMessage(root)
+    progressEligibility.set(root, eligible)
+  }
+  return eligible
 }
 
 function sameAgentSender(left: ProjectChatMessage, right: ProjectChatMessage): boolean {
@@ -116,19 +124,6 @@ function withinProgressWindow(previousAt: string, nextAt: string): boolean {
   if (!Number.isFinite(prevMs) || !Number.isFinite(nextMs)) return false
   const delta = nextMs - prevMs
   return delta >= 0 && delta <= AGENT_PROGRESS_WINDOW_MS
-}
-
-function sequenceBounds(items: readonly CommentActivity[]) {
-  let firstSequence = Infinity
-  let lastSequence = 0
-  for (const item of items) {
-    const seq = item.card.root.sequenceNumber
-    if (Number.isFinite(seq) && seq > 0) {
-      firstSequence = Math.min(firstSequence, seq)
-      lastSequence = Math.max(lastSequence, seq)
-    }
-  }
-  return lastSequence > 0 ? { firstSequence, lastSequence } : {}
 }
 
 /**
@@ -157,6 +152,9 @@ export function groupConsecutiveAgentProgressRows(
     }
 
     const burst: CommentActivity[] = [row.activity]
+    const sequence = row.activity.card.root.sequenceNumber
+    let firstSequence = Number.isFinite(sequence) && sequence > 0 ? sequence : Infinity
+    let lastSequence = Number.isFinite(sequence) && sequence > 0 ? sequence : 0
     let cursor = index + 1
     while (cursor < rows.length) {
       const nextRow = rows[cursor]
@@ -175,6 +173,11 @@ export function groupConsecutiveAgentProgressRows(
         break
       }
       burst.push(nextRow.activity)
+      const sequence = nextRow.activity.card.root.sequenceNumber
+      if (Number.isFinite(sequence) && sequence > 0) {
+        firstSequence = Math.min(firstSequence, sequence)
+        lastSequence = Math.max(lastSequence, sequence)
+      }
       cursor += 1
     }
 
@@ -186,7 +189,7 @@ export function groupConsecutiveAgentProgressRows(
         author: agentDisplayAuthor(burst[0].card.root),
         lastAt: last.at,
         items: burst,
-        ...sequenceBounds(burst),
+        ...(lastSequence > 0 ? { firstSequence, lastSequence } : {}),
       })
     } else {
       for (const item of burst) {

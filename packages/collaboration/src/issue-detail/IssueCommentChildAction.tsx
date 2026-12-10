@@ -4,11 +4,14 @@ import { useRef, useState } from 'react'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import { TextField } from '../controls/TextField'
 import type { CollaborationTranslate } from '../i18n'
-import { issueDraftFromText } from '../issueDraft'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue } from '../types'
 import type { CommentAssignment } from './useCommentAssignment'
-import { ChildIssueTitleConflictError } from './useCommentChildIssue'
+import {
+  ChildIssueTitleConflictError,
+  ChildIssueTitleTooLongError,
+  commentChildDefaultTitle,
+} from './useCommentChildIssue'
 
 /** Any visible comment can seed a child; mentions never confer authority. */
 export function IssueCommentChildAction({
@@ -25,7 +28,7 @@ export function IssueCommentChildAction({
   translate: CollaborationTranslate
 }) {
   const [open, setOpen] = useState(false)
-  const [title, setTitle] = useState(() => issueDraftFromText(body).title)
+  const [title, setTitle] = useState(() => commentChildDefaultTitle(body))
   const [target, setTarget] = useState('')
   const [form, setForm] = useState<HTMLDivElement | null>(null)
   const [busy, setBusy] = useState(false)
@@ -38,6 +41,10 @@ export function IssueCommentChildAction({
   const trimmedTitle = title.trim()
   const submit = async () => {
     if (busy || !trimmedTitle || !assignment.createChild) return
+    if (Array.from(trimmedTitle).length > 255) {
+      setError(t('todo.child_issue_title_too_long'))
+      return
+    }
     setBusy(true)
     setError('')
     const operation = progress.current ?? { requestId: crypto.randomUUID() }
@@ -69,6 +76,8 @@ export function IssueCommentChildAction({
       if (cause instanceof ChildIssueTitleConflictError) {
         setTitle(cause.currentTitle)
         setError(t('todo.child_issue_title_conflict'))
+      } else if (cause instanceof ChildIssueTitleTooLongError) {
+        setError(t('todo.child_issue_title_too_long'))
       } else {
         setError(cause instanceof Error ? cause.message : String(cause))
       }
@@ -85,7 +94,7 @@ export function IssueCommentChildAction({
       onOpenChange={next => {
         if (busy) return
         if (next) {
-          if (!progress.current) setTitle(issueDraftFromText(body).title)
+          if (!progress.current) setTitle(commentChildDefaultTitle(body))
           else if (progress.current.child) setTitle(progress.current.child.title)
           setError('')
         }

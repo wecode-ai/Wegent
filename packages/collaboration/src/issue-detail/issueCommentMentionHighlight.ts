@@ -24,10 +24,7 @@ const skipParentTypes = new Set([
   'inlineMath',
 ])
 const bareUrlPattern = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/gi
-const precedingBlockedPattern = /[A-Za-z0-9_.-]/
-const followingBlockedPattern = /[A-Za-z0-9_-]/
 const asciiCharPattern = /[A-Za-z0-9]/
-const asciiLetterPattern = /[A-Za-z]/
 
 const compiledCache = new WeakMap<readonly CommentMentionTarget[], CompiledMentions | null>()
 
@@ -57,9 +54,15 @@ function compileMentions(mentions?: readonly CommentMentionTarget[]): CompiledMe
     return null
   }
   const sorted = [...byLabel.keys()].sort((left, right) => right.length - left.length)
+  const alternatives = sorted.map(
+    label =>
+      escapeRegex(label) +
+      (asciiCharPattern.test(label.at(-1)!) ? '(?!\\.[A-Za-z])' : '') +
+      '(?![A-Za-z0-9_-])'
+  )
   const compiled: CompiledMentions = {
     byLabel,
-    pattern: new RegExp(`@(${sorted.map(escapeRegex).join('|')})`, 'g'),
+    pattern: new RegExp(`(?<![A-Za-z0-9_.-])@(${alternatives.join('|')})`, 'g'),
   }
   compiledCache.set(mentions, compiled)
   return compiled
@@ -92,30 +95,6 @@ export function filterUncoveredMentions(
     }
   }
   return uncovered
-}
-
-function isValidMentionBoundary(
-  source: string,
-  start: number,
-  end: number,
-  label: string
-): boolean {
-  if (start > 0 && precedingBlockedPattern.test(source[start - 1])) {
-    return false
-  }
-  if (end < source.length) {
-    const nextChar = source[end]
-    if (followingBlockedPattern.test(nextChar)) return false
-    if (
-      nextChar === '.' &&
-      asciiCharPattern.test(label[label.length - 1]) &&
-      end + 1 < source.length &&
-      asciiLetterPattern.test(source[end + 1])
-    ) {
-      return false
-    }
-  }
-  return true
 }
 
 function splitTextNode(
@@ -193,9 +172,6 @@ export interface PlainTextMentionPart {
 
 function collectBareUrlRanges(source: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = []
-  if (!source.includes('http') && !source.includes('www.') && !source.includes('WWW.')) {
-    return ranges
-  }
   bareUrlPattern.lastIndex = 0
   for (const match of source.matchAll(bareUrlPattern)) {
     const start = match.index
@@ -232,7 +208,6 @@ function collectCompiledMatches(
       continue
     }
     const label = match[1]
-    if (!isValidMentionBoundary(content, start, end, label)) continue
     const target = compiled.byLabel.get(label)
     if (!target) continue
     out.push({ start, end, text: match[0], target, priority })

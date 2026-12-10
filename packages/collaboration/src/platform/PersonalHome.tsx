@@ -1,12 +1,5 @@
 import { ArrowUpDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
-import {
-  useMemo,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-  type Ref,
-  type UIEvent,
-} from 'react'
+import { useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
@@ -32,7 +25,7 @@ export function PersonalHome({
 }: {
   list: Omit<
     ComponentProps<typeof PersonalIssueList>,
-    'hideEmpty' | 'emptyState' | 'groups' | 'collapsedGroupKeys' | 'onToggleGroup'
+    'hideEmpty' | 'emptyState' | 'groups' | 'isGroupCollapsed' | 'onToggleGroup'
   >
   createIssue: ReactNode
   composerRegion?: Ref<HTMLDivElement>
@@ -82,17 +75,12 @@ export function PersonalHome({
     pages: state.pages,
     changeLog: state.changeLog,
   })
-  const visibleGroupKeys = useMemo(() => groups.map(group => group.key), [groups])
-  const collapsedGroupKeys = useMemo(() => {
-    const collapsed = new Set<string>()
-    for (const key of visibleGroupKeys) {
-      const isCollapsed = collapseState.defaultCollapsed
-        ? !collapseState.overrides.has(key)
-        : collapseState.overrides.has(key)
-      if (isCollapsed) collapsed.add(key)
-    }
-    return collapsed
-  }, [collapseState, visibleGroupKeys])
+  const isGroupCollapsed = (key: string) =>
+    collapseState.defaultCollapsed !== collapseState.overrides.has(key)
+  let visibleOverrides = 0
+  for (const key of collapseState.overrides) {
+    if (groups.hasKey(key)) visibleOverrides++
+  }
   const countFilterKey = `${list.userId}:${showCompleted}:${state.revision}`
   const activeScopeKey = assignedOnly ? 'assigned' : 'participating'
   const settledCountText =
@@ -113,14 +101,15 @@ export function PersonalHome({
       [activeScopeKey]: settledCountText,
     })
   }
-  const hasMultipleGroups = visibleGroupKeys.length >= 2
+  const hasMultipleGroups = groups.length >= 2
   const [hadMultipleGroups, setHadMultipleGroups] = useState(false)
   if (!state.loading && !state.error && hadMultipleGroups !== hasMultipleGroups) {
     setHadMultipleGroups(hasMultipleGroups)
   }
   const reserveToggleAll = hasMultipleGroups || (state.loading && hadMultipleGroups)
   const allGroupsCollapsed =
-    visibleGroupKeys.length > 0 && collapsedGroupKeys.size === visibleGroupKeys.length
+    groups.length > 0 &&
+    (collapseState.defaultCollapsed ? visibleOverrides === 0 : visibleOverrides === groups.length)
   const toggleGroup = (key: string) =>
     setCollapseState(current => {
       const nextOverrides = new Set(current.overrides)
@@ -287,7 +276,7 @@ export function PersonalHome({
         <PersonalIssueList
           hideEmpty={firstUse}
           groups={groups}
-          collapsedGroupKeys={collapsedGroupKeys}
+          isGroupCollapsed={isGroupCollapsed}
           onToggleGroup={toggleGroup}
           emptyState={
             <div data-testid="personal-home-empty" className="py-6">

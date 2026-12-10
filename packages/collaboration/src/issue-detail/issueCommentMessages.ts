@@ -15,6 +15,7 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.comment_mode_child_short': '子 Issue',
     'todo.create_child_from_comment': '从评论创建子 Issue',
     'todo.child_issue_title_placeholder': '输入子 Issue 标题…',
+    'todo.child_issue_title_too_long': '子 Issue 标题最多 255 个字符。',
     'todo.child_issue_title_conflict': '子 Issue 标题已被更新。请核对当前标题后重试。',
     'todo.create_action': '创建',
     'todo.cancel_action': '取消',
@@ -65,6 +66,7 @@ export const issueCommentMessages: Record<CollaborationLocale, Readonly<Record<s
     'todo.comment_mode_child_short': 'Sub-issue',
     'todo.create_child_from_comment': 'Create sub-issue from comment',
     'todo.child_issue_title_placeholder': 'Sub-issue title…',
+    'todo.child_issue_title_too_long': 'The child Issue title must be at most 255 characters.',
     'todo.child_issue_title_conflict':
       'The child Issue title changed. Review the current title before retrying.',
     'todo.create_action': 'Create',

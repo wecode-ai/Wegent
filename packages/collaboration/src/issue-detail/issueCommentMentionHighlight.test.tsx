@@ -60,6 +60,16 @@ describe('issueCommentMentionHighlight', () => {
     ])
   })
 
+  it('skips mixed-case URLs and selects the longest mention with a valid boundary', () => {
+    const targets = [...mentions, { type: 'user' as const, id: 'smith', label: 'alex smith' }]
+    const text = 'HTTP://example.com/@alex Www.example.com/@alex @alex smith2 @alex smith!'
+    expect(
+      splitPlainTextMentions(text, targets)
+        .filter(part => part.mention)
+        .map(part => part.text)
+    ).toEqual(['@alex', '@alex smith'])
+  })
+
   it('renders highlighted mention spans across adversarial Markdown without corrupting images, links, tables, math, or code', async () => {
     const content = [
       'Urgent!@alex please check @alex_chen，以及 @李明请看一下 和 @reviewer 和 @tricky',

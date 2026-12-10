@@ -30,8 +30,8 @@ export function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestUrl | 
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) {
     return null
   }
-  const githubMatch = url.pathname.match(GITHUB_PR_PATH)
-  const gitlabMatch = githubMatch ? null : url.pathname.match(GITLAB_MR_PATH)
+  const gitlabMatch = url.pathname.match(GITLAB_MR_PATH)
+  const githubMatch = gitlabMatch ? null : url.pathname.match(GITHUB_PR_PATH)
   const match = githubMatch ?? gitlabMatch
   if (!match) return null
   const repoPath = match[1]

@@ -4830,6 +4830,7 @@
     "create_child_issue": "创建子 Issue",
     "send_and_create_child": "发送并创建子 Issue",
     "child_created_from_comment": "已根据这条评论创建子 Issue：{{title}}",
+    "child_issue_title_too_long": "子 Issue 标题最多 255 个字符。",
     "child_issue_title_conflict": "子 Issue 标题已被更新。请核对当前标题后重试。",
     "assignment_read_short": "已读",
     "assignment_human_read": "本人已读",
