@@ -393,6 +393,49 @@ export async function resolveRendererLongFrames(log, origin, samples) {
   )
 }
 
+export async function resolveSlowLifecycleSubscribers(log, origin, timings) {
+  const prefix = '[Wework] Runtime task create diagnostic '
+  const subscribers = []
+  for (const line of log.split('\n')) {
+    const index = line.indexOf(prefix)
+    if (index < 0 || !line.includes('"stage":"runtime-slow-lifecycle-publication"')) continue
+    try {
+      const { startedAt, slowSubscribers } = JSON.parse(line.slice(index + prefix.length))
+      if (
+        Array.isArray(slowSubscribers) &&
+        timings.some(
+          timing => timing.sliceStartedAt <= startedAt && startedAt <= timing.microtaskAt
+        )
+      )
+        subscribers.push(
+          ...slowSubscribers.map(entry => ({ ...entry, publicationStartedAt: startedAt }))
+        )
+    } catch {
+      // Ignore incomplete log lines.
+    }
+  }
+  const asset = rendererAssets(origin)
+  return Promise.all(
+    subscribers
+      .sort((a, b) => b.durationMs - a.durationMs)
+      .slice(0, 8)
+      .map(async entry => ({
+        ...entry,
+        sources: await Promise.all(
+          entry.sources.map(async source => {
+            const match = /^([\w.-]+\.js):(\d+):(\d+)$/.exec(source)
+            if (!match) return { source }
+            const [, name, line, column] = match
+            const files = await asset(name)
+            if (!files) return { source }
+            const location = files.map.findEntry(Number(line) - 1, Number(column) - 1)
+            return { source, ...location }
+          })
+        ),
+      }))
+  )
+}
+
 function rendererAssets(origin) {
   const assets = new Map()
   return async source => {

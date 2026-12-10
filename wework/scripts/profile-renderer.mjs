@@ -45,6 +45,7 @@ import {
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
+  resolveSlowLifecycleSubscribers,
   resolveRendererSingleTaskHotspots,
   sanitizeRendererCpuProfile,
   rendererCpuFrame,
@@ -2165,32 +2166,35 @@ export function createDesktopScenario({
           limits,
           withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
         }
+        const runtimeLog = await readFile(
+          join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
+          'utf8'
+        ).catch(() => '')
+        const turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
         if (measurements.maxTurnUpdateLongTaskMs >= limits.maxTurnUpdateLongTaskMs) {
-          const runtimeLog = await readFile(
-            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
-            'utf8'
-          ).catch(() => '')
-          report.turnDeliveryTimings = readTurnDeliveryTimings(runtimeLog, turnUpdates)
+          report.turnDeliveryTimings = turnDeliveryTimings
         }
+        report.slowLifecycleSubscribers = await resolveSlowLifecycleSubscribers(
+          runtimeLog,
+          rendererOrigin,
+          turnDeliveryTimings
+        ).catch(() => [])
         const idleCpuExceeded = measurements.idleCpuPercent >= limits.idleCpuPercent
         const singleCpuExceeded = measurements.singleTaskCpuPercent >= limits.singleTaskCpuPercent
         const concurrentCpuExceeded = measurements.tenTaskCpuPercent >= limits.tenTaskCpuPercent
         if (enforceBudgets && (idleCpuExceeded || singleCpuExceeded || concurrentCpuExceeded)) {
-          const log = await readFile(
-            join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'),
-            'utf8'
-          ).catch(() => '')
           if (idleCpuExceeded) {
-            report.idleLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
+            report.idleLongFrames = await resolveRendererLongFrames(runtimeLog, rendererOrigin, [
               idleStart,
               idleEnd,
             ]).catch(() => [])
           }
           if (singleCpuExceeded) {
-            report.singleTaskLongFrames = await resolveRendererLongFrames(log, rendererOrigin, [
-              start,
-              end,
-            ]).catch(() => [])
+            report.singleTaskLongFrames = await resolveRendererLongFrames(
+              runtimeLog,
+              rendererOrigin,
+              [start, end]
+            ).catch(() => [])
           }
           if (concurrentCpuExceeded) {
             const windows = Object.entries(concurrentCpuSamples)
@@ -2200,7 +2204,7 @@ export function createDesktopScenario({
               await Promise.all(
                 windows.map(async ([phase, { start, end }]) => [
                   phase,
-                  await resolveRendererLongFrames(log, rendererOrigin, [start, end]).catch(
+                  await resolveRendererLongFrames(runtimeLog, rendererOrigin, [start, end]).catch(
                     () => []
                   ),
                 ])
