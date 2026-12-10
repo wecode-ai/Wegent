@@ -609,6 +609,11 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
 
     let _executor_env =
         crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let capabilities_home = executor_home.join("capabilities");
+    let _capabilities_env = crate::test_env::ScalarEnv::set(
+        "WEGENT_CAPABILITIES_HOME",
+        capabilities_home.to_str().unwrap(),
+    );
     let _codex_env =
         crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
     let missing_codex = temp.path().join("no-codex").to_string_lossy().into_owned();
@@ -735,6 +740,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         change_account_on_execute: Arc<AtomicBool>,
         hang_execute: Arc<AtomicBool>,
         execute_started: Arc<tokio::sync::Notify>,
+        credential_prepared: Arc<AtomicBool>,
     }
 
     impl PluginAuthTransport for MultiAccountTransport {
@@ -758,6 +764,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             let notify = self.execute_started.clone();
             let account_changed = self.account_changed.clone();
             let change_account_on_execute = self.change_account_on_execute.clone();
+            let credential_prepared = self.credential_prepared.clone();
             let op = operation.to_owned();
             Box::pin(async move {
                 match op.as_str() {
@@ -778,6 +785,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                                 "error": "plugin_auth_account_selection_required",
                             }));
                         };
+                        credential_prepared.store(true, Ordering::Release);
                         let credential = json!({
                             "access_token": format!("tok-{account_id}"),
                             "account_id": account_id,
@@ -807,6 +815,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
     let account_changed = Arc::new(AtomicBool::new(false));
     let change_account_on_execute = Arc::new(AtomicBool::new(false));
     let execute_started = Arc::new(tokio::sync::Notify::new());
+    let credential_prepared = Arc::new(AtomicBool::new(false));
     let connected = Arc::new(AtomicBool::new(true));
     let running = broker::start(
         MultiAccountTransport {
@@ -817,6 +826,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             change_account_on_execute: change_account_on_execute.clone(),
             hang_execute: hang_execute.clone(),
             execute_started: execute_started.clone(),
+            credential_prepared: credential_prepared.clone(),
         },
         executor_home.clone(),
         connected,
@@ -1031,6 +1041,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         "work-1",
         "test reply",
         &json!([]),
+        &|| Ok(()),
     )
     .await
     .unwrap();
@@ -1042,10 +1053,30 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         "work-1",
         "test reply",
         &json!([]),
+        &|| Ok(()),
     )
     .await
     .unwrap_err();
     assert_eq!(foreign_scope.code, "dependency_unavailable");
+    credential_prepared.store(false, Ordering::Release);
+    let revoked = crate::runtime_work::dingtalk::reply(
+        9,
+        &json!({"profile": "corp2:user2"}),
+        &json!({"conversationId": "test-group", "id": "test-message", "senderId": "test-user"}),
+        "work-1",
+        "revoked",
+        &json!([]),
+        &|| {
+            assert!(credential_prepared.load(Ordering::Acquire));
+            Err(crate::local::app_ipc::AppIpcError::new(
+                "stand_in_reply_authorization_revoked",
+                "Reply authorization revoked",
+            ))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(revoked.code, "stand_in_reply_authorization_revoked");
     assert_eq!(
         declared_reply["args"].as_array().unwrap()[..11],
         json!([
@@ -1064,6 +1095,23 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         .as_array()
         .unwrap()[..]
     );
+    credential_prepared.store(false, Ordering::Release);
+    let denied = broker::execute_local_checked(
+        ExecutionRequest {
+            installed_plugin_id: 42,
+            connector_slug: "dingtalk".to_owned(),
+            account_id: Some("corp2:user2".to_owned()),
+            args: args(&["chat", "message", "reply", "--text", "revoked"]),
+            working_directory: None,
+        },
+        &|| {
+            assert!(credential_prepared.load(Ordering::Acquire));
+            Err(AuthError("stand_in_reply_authorization_revoked"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied, AuthError("stand_in_reply_authorization_revoked"));
 
     hang_execute.store(true, Ordering::Release);
     let package_clone = package.clone();

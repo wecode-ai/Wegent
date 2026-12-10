@@ -160,7 +160,7 @@ export interface ProjectSpaceDetailServiceMap {
 }
 
 export interface AutomationApi {
-  listAutomations: () => Promise<AutomationListResponse>
+  listAutomations: (deviceId?: string) => Promise<AutomationListResponse>
   getAutomation: (automationId: string) => Promise<{ automation: Automation }>
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (

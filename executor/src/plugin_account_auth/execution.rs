@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+pub(super) type Admission<'a> = dyn Fn() -> Result<(), AuthError> + Sync + 'a;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionRequest {
@@ -28,14 +30,15 @@ pub async fn execute<T: super::PluginAuthTransport>(
     executor_home: &Path,
     request: ExecutionRequest,
 ) -> Result<String, AuthError> {
-    execute_with_checksum(transport, executor_home, request, None).await
+    execute_checked(transport, executor_home, request, None, &|| Ok(())).await
 }
 
-pub(super) async fn execute_with_checksum<T: super::PluginAuthTransport>(
+pub(super) async fn execute_checked<T: super::PluginAuthTransport>(
     transport: T,
     executor_home: &Path,
     request: ExecutionRequest,
     expected_checksum: Option<&str>,
+    admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
     validate_request(&request)?;
     let output_limit = if request.args[0] == DINGTALK_SOURCE_IMAGE_COMMAND {
@@ -64,6 +67,7 @@ pub(super) async fn execute_with_checksum<T: super::PluginAuthTransport>(
             request,
             expected_checksum,
             output_limit,
+            admit,
         ),
     )
     .await
@@ -85,6 +89,7 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     request: ExecutionRequest,
     expected_checksum: Option<&str>,
     output_limit: u64,
+    admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
     let gateway = NativeAuthGateway::new(transport.for_plugin(request.installed_plugin_id, true));
     let (package, credential) =
@@ -94,13 +99,16 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
     let interpreter = interpreter_for(&package.auth_definition)?;
     let output = adapter
-        .run_with_output_limit(
+        .run_checked(
             &interpreter,
             credential,
             &request.args,
             request.working_directory.as_deref(),
             Duration::from_secs(60),
-            output_limit,
+            super::process::InvocationPolicy {
+                output_limit,
+                admit,
+            },
         )
         .await?;
     wegent_runtime_logging::log_executor_event(

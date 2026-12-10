@@ -1,7 +1,9 @@
 //! Bridge DingTalk connection reads and replies through `plugin_account_auth`.
 use super::super::connection_managed_plugins::ManagedInstallation;
 use super::{
-    connection_tools::{parse_connection_tool_output, prepare_connection_tool_from_manifest},
+    connection_tools::{
+        parse_connection_tool_output, prepare_connection_tool_from_manifest, ToolAdmission,
+    },
     AppIpcError,
 };
 use crate::plugin_account_auth::{
@@ -37,6 +39,7 @@ pub(super) async fn run_registered(
     installation: ManagedInstallation,
     args: &[String],
     output: Option<&mut tempfile::NamedTempFile>,
+    admit: &ToolAdmission<'_>,
 ) -> Result<Value, AppIpcError> {
     let broker = broker::connection_account()
         .await
@@ -71,13 +74,14 @@ pub(super) async fn run_registered(
     {
         return Err(invalid_download());
     }
+    let admission = || admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"));
     run_dingtalk_account_auth_with(
         root,
         manifest,
         connector_slug,
         installation.id,
         args,
-        |request| broker.execute(request, installation.checksum.clone()),
+        |request| broker.execute_checked(request, installation.checksum.clone(), &admission),
         |id, slug| broker.list_accounts(id, slug),
         || async { None },
     )
@@ -189,6 +193,7 @@ pub(super) async fn try_run(
     manifest: &Value,
     connector_slug: &str,
     args: &[String],
+    admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
     if !broker::is_available() {
         return None;
@@ -201,7 +206,12 @@ pub(super) async fn try_run(
                 connector_slug,
                 installed_plugin_id,
                 args,
-                broker::execute_local,
+                |request| async move {
+                    broker::execute_local_checked(request, &|| {
+                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                    })
+                    .await
+                },
                 |id, slug| async move { broker::list_local_accounts(id, &slug).await },
                 || async {
                     match prepare_connection_tool_from_manifest(
@@ -212,7 +222,7 @@ pub(super) async fn try_run(
                     )
                     .await
                     {
-                        Ok(prepared) => Some(prepared.run(args).await),
+                        Ok(prepared) => Some(prepared.run_checked(args, admit).await),
                         Err(_) => None,
                     }
                 },
@@ -224,7 +234,7 @@ pub(super) async fn try_run(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
                 .await
             {
-                Ok(prepared) => prepared.run(args).await,
+                Ok(prepared) => prepared.run_checked(args, admit).await,
                 Err(_) => Err(map_plugin_auth_error(error, "dingtalk", connector_slug)),
             },
         ),
@@ -320,6 +330,10 @@ where
             )
             .await
         }
+        Err(AuthError("stand_in_reply_authorization_revoked")) => Err(AppIpcError::new(
+            "stand_in_reply_authorization_revoked",
+            "Automatic reply authorization was revoked; reply was not sent",
+        )),
         Err(error) => {
             if is_local_dws_fallback_error(command, error) {
                 if let Some(result) = fallback_local().await {

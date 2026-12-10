@@ -1,5 +1,9 @@
 //! A context-bound surface for inspecting identities and proposing reviewed changes.
 use super::*;
+use crate::task_runtime::personal_stand_in::{
+    connection_excludes_resource, is_primary_dingtalk, matches_delegation_account,
+    requires_dingtalk_delegation, stand_in_connection,
+};
 use crate::task_runtime::stand_in_projection::{
     project_visible_work, sanitize_task_summary, VisibleWork,
 };
@@ -1040,18 +1044,19 @@ async fn reply_to_work(
         .iter()
         .find(|role| role["id"] == record["roleId"])
         .ok_or("Role no longer exists")?;
-    let source =
-        crate::task_runtime::personal_stand_in::stand_in_connection(role, &message["source"])
-            .ok_or("Source connection was removed; reply was not sent")?;
-    if !email && crate::task_runtime::personal_stand_in::is_primary_dingtalk(role, source) {
-        if source["delegated"] == true || !identity.ask_before_act {
-            return Err("Primary DingTalk replies require native confirmation".into());
+    let message_source = &message["source"];
+    let source = stand_in_connection(role, message_source)
+        .ok_or("Source connection was removed; reply was not sent")?;
+    if !email && is_primary_dingtalk(role, source) {
+        if !identity.ask_before_act && connection_excludes_resource(source, &message_source["id"]) {
+            return Err("Source was excluded; reply was not sent".into());
         }
-        if !crate::task_runtime::personal_stand_in::matches_delegation_account(
-            &settings,
-            &record["roleId"],
-            &message["source"],
-        ) {
+        if source["delegated"] == true
+            || (!identity.ask_before_act && requires_dingtalk_delegation(role, source))
+        {
+            return Err("Save this DingTalk connection before sending without confirmation".into());
+        }
+        if !matches_delegation_account(&settings, &record["roleId"], message_source) {
             return Err("Work belongs to a different DingTalk account".into());
         }
     }
@@ -1105,6 +1110,38 @@ async fn reply_to_work(
             work,
             text,
             &arguments["mentionOpenDingTalkIds"],
+            &|| {
+                if identity.ask_before_act || !is_primary_dingtalk(role, source) {
+                    return Ok(());
+                }
+                let denied = || {
+                    crate::local::app_ipc::AppIpcError::new(
+                        "stand_in_reply_authorization_revoked",
+                        "Automatic reply authorization was revoked; reply was not sent",
+                    )
+                };
+                // Read after connector preparation. This snapshot is the send admission point.
+                let settings = store
+                    .configured_personal_stand_in(identity.user, &identity.device)
+                    .map_err(|_| denied())?;
+                let identities =
+                    crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
+                let role = identities
+                    .iter()
+                    .find(|role| role["id"] == record["roleId"])
+                    .ok_or_else(denied)?;
+                let source = stand_in_connection(role, message_source).ok_or_else(denied)?;
+                if role["enabled"] != true
+                    || source["policy"]["automatic"] != true
+                    || source["policy"]["askBeforeAct"] != false
+                    || requires_dingtalk_delegation(role, source)
+                    || connection_excludes_resource(source, &message_source["id"])
+                    || !matches_delegation_account(&settings, &record["roleId"], message_source)
+                {
+                    return Err(denied());
+                }
+                Ok(())
+            },
         )
         .await
         .map_err(|e| format!("{}: {}", e.code, e.message))?

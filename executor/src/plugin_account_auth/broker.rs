@@ -2,8 +2,8 @@
 //! Authenticated loopback business API shared by desktop and standalone runners.
 
 use super::{
-    automation::PendingLogins, execution::execute_with_checksum, local_http::LocalAuthContext,
-    AuthError, ExecutionRequest, NativeAuthGateway,
+    automation::PendingLogins, local_http::LocalAuthContext, AuthError, ExecutionRequest,
+    NativeAuthGateway,
 };
 mod reconciliation;
 use axum::{
@@ -37,11 +37,12 @@ pub(super) enum ReconciliationRequest {
 }
 
 type LocalExecutor = Arc<
-    dyn Fn(
+    dyn for<'a> Fn(
             ExecutionRequest,
             Option<Value>,
             Option<String>,
-        ) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send>>
+            &'a super::execution::Admission<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send + 'a>>
         + Send
         + Sync,
 >;
@@ -161,8 +162,17 @@ impl ConnectionAccount {
         request: ExecutionRequest,
         checksum: String,
     ) -> Result<String, AuthError> {
+        self.execute_checked(request, checksum, &|| Ok(())).await
+    }
+
+    pub(crate) async fn execute_checked(
+        &self,
+        request: ExecutionRequest,
+        checksum: String,
+        admit: &super::execution::Admission<'_>,
+    ) -> Result<String, AuthError> {
         self.authorize().await?;
-        (self.endpoint.execute)(request, self.native_scope(), Some(checksum)).await
+        (self.endpoint.execute)(request, self.native_scope(), Some(checksum), admit).await
     }
 
     pub(crate) async fn list_accounts(
@@ -186,14 +196,22 @@ pub(crate) fn is_available() -> bool {
     endpoint().lock().ok().is_some_and(|guard| guard.is_some())
 }
 
+#[cfg(test)]
 pub(crate) async fn execute_local(request: ExecutionRequest) -> Result<String, AuthError> {
+    execute_local_checked(request, &|| Ok(())).await
+}
+
+pub(crate) async fn execute_local_checked(
+    request: ExecutionRequest,
+    admit: &super::execution::Admission<'_>,
+) -> Result<String, AuthError> {
     let executor = endpoint()
         .lock()
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
         .as_ref()
         .map(|endpoint| endpoint.execute.clone())
         .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
-    executor(request, None, None).await
+    executor(request, None, None, admit).await
 }
 
 pub(crate) async fn list_local_accounts(
@@ -341,7 +359,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let local_connected = connected.clone();
     let local_cancel = cancel.clone();
     let local_capacity = capacity.clone();
-    let local_execute: LocalExecutor = Arc::new(move |request, scope, checksum| {
+    let local_execute: LocalExecutor = Arc::new(move |request, scope, checksum, admit| {
         let transport = local_transport.for_plugin(request.installed_plugin_id, true);
         let request = match require_account_scope(&transport, scope) {
             Ok(()) => Ok(request),
@@ -354,7 +372,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             local_cancel.clone(),
             local_capacity.clone(),
             request,
-            checksum,
+            (checksum, admit),
         ))
     });
     let accounts_transport = transport.clone();
@@ -509,7 +527,7 @@ async fn run_authorized<T: super::PluginAuthTransport>(
         state.cancel,
         state.capacity,
         request,
-        None,
+        (None, &|| Ok(())),
     )
     .await
 }
@@ -521,7 +539,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
     request: Result<ExecutionRequest, AuthError>,
-    checksum: Option<String>,
+    (checksum, admit): (Option<String>, &super::execution::Admission<'_>),
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
         return Err(AuthError("plugin_auth_backend_unavailable"));
@@ -535,7 +553,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     tokio::select! {
-        result = execute_with_checksum(transport, &home, request, checksum.as_deref()) => result,
+        result = super::execution::execute_checked(transport, &home, request, checksum.as_deref(), admit) => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
 }

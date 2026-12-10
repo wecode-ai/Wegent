@@ -69,27 +69,39 @@ pub(super) async fn invoke(
     working_directory: Option<&Path>,
     deadline: Duration,
 ) -> Result<AdapterResult, AuthError> {
-    invoke_with_output_limit(
+    invoke_checked(
         adapter,
         interpreter,
         arguments,
         frame,
         working_directory,
         deadline,
-        MAX_STDOUT_BYTES,
+        InvocationPolicy {
+            output_limit: MAX_STDOUT_BYTES,
+            admit: &|| Ok(()),
+        },
     )
     .await
 }
 
-pub(super) async fn invoke_with_output_limit(
+pub(super) struct InvocationPolicy<'a> {
+    pub(super) output_limit: u64,
+    pub(super) admit: &'a super::execution::Admission<'a>,
+}
+
+pub(super) async fn invoke_checked(
     adapter: &NativeAdapter,
     interpreter: &Path,
     arguments: &[String],
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
-    output_limit: u64,
+    policy: InvocationPolicy<'_>,
 ) -> Result<AdapterResult, AuthError> {
+    let InvocationPolicy {
+        output_limit,
+        admit,
+    } = policy;
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -161,6 +173,7 @@ pub(super) async fn invoke_with_output_limit(
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    admit()?;
     let spawned = command
         .spawn()
         .map_err(|_| AuthError("plugin_auth_launch_failed"))?;

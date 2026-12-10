@@ -11,6 +11,49 @@ use super::{
 use serde_json::json;
 
 #[test]
+fn remote_assistant_calendar_scope_checks_both_existing_and_submitted_records() {
+    let root = tempdir().unwrap();
+    let store = AutomationStore::new(root.path().join("automations.json"));
+    let calendar = |id, user| -> Automation {
+        serde_json::from_value(json!({
+            "id": id, "version": 0, "name": id, "prompt": "Prepare a summary",
+            "schedule": {"type":"cron","expression":"0 9 * * *"},
+            "enabled": false,
+            "taskPayload": {"prompt":"Prepare a summary"},
+            "taskRequest": {"standInCalendar": {}, "standInOwner": {"userId":user,"roleId":"@primary"}}
+        })).unwrap()
+    };
+    let foreign = store.create(calendar("foreign", 8)).unwrap();
+    let mut general = calendar("general", 7);
+    general.task_request = json!({});
+    let general = store.create(general).unwrap();
+    let scoped = store.for_assistant_calendar(7);
+    assert!(scoped.create(calendar("forged", 8)).is_err());
+    assert!(scoped.list().is_empty());
+    for id in [&foreign.id, &general.id] {
+        assert!(scoped.get(id).is_none());
+        assert!(scoped.toggle(id, true).is_err());
+        assert!(scoped.start_manual_run(id).is_err());
+        assert!(scoped.delete(id).is_err());
+        let mut forged = calendar(id, 7);
+        forged.version = store.get(id).unwrap().version;
+        assert!(scoped.update(forged).is_err());
+    }
+    let mut own = scoped.create(calendar("own", 7)).unwrap();
+    assert_eq!(scoped.list().len(), 1);
+    own.name = "Updated".into();
+    let saved = scoped.update(own).unwrap();
+    assert_eq!(saved.name, "Updated");
+    assert_eq!(
+        scoped.start_manual_run(&saved.id).unwrap().1.automation_id,
+        saved.id
+    );
+    assert_eq!(scoped.list_runs(Some(&saved.id)).len(), 1);
+    assert!(scoped.delete(&saved.id).unwrap());
+    assert!(scoped.list().is_empty());
+}
+
+#[test]
 fn legacy_goal_recovery_requires_a_task_created_during_the_run() {
     let now = Utc.with_ymd_and_hms(2026, 8, 14, 8, 0, 0).unwrap();
     let mut run: AutomationRun = serde_json::from_value(json!({
@@ -624,7 +667,7 @@ fn scheduler_retries_interrupted_run_recovery_when_storage_recovers() {
 }
 
 #[test]
-fn schedule_update_write_failure_retains_memory_disk_and_retry_version() {
+fn schedule_write_failure_retains_memory_disk_and_retry_version() {
     let root = tempdir().unwrap();
     let path = root.path().join("automations.json");
     let store = AutomationStore::new(path.clone());
@@ -637,6 +680,7 @@ fn schedule_update_write_failure_retains_memory_disk_and_retry_version() {
     fs::create_dir(&temporary).unwrap();
 
     assert!(store.update(edited.clone()).is_err());
+    assert!(store.delete("daily").is_err());
 
     for handle in [&store, &shared] {
         assert_eq!(

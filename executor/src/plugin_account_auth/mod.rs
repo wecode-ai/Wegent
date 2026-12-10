@@ -317,25 +317,28 @@ impl NativeAdapter {
         working_directory: Option<&Path>,
         timeout: Duration,
     ) -> Result<Vec<u8>, AuthError> {
-        self.run_with_output_limit(
+        self.run_checked(
             interpreter,
             credential,
             arguments,
             working_directory,
             timeout,
-            process::MAX_STDOUT_BYTES,
+            process::InvocationPolicy {
+                output_limit: process::MAX_STDOUT_BYTES,
+                admit: &|| Ok(()),
+            },
         )
         .await
     }
 
-    async fn run_with_output_limit(
+    async fn run_checked(
         &self,
         interpreter: &Path,
         credential: Credential,
         arguments: &[String],
         working_directory: Option<&Path>,
         timeout: Duration,
-        output_limit: u64,
+        policy: process::InvocationPolicy<'_>,
     ) -> Result<Vec<u8>, AuthError> {
         if arguments.is_empty() {
             return Err(AuthError("plugin_auth_invalid_command"));
@@ -347,14 +350,14 @@ impl NativeAdapter {
         self.validate_credential(&frame["credential"])?;
         let mut argv = vec!["run".to_owned()];
         argv.extend_from_slice(arguments);
-        Ok(process::invoke_with_output_limit(
+        Ok(process::invoke_checked(
             self,
             interpreter,
             &argv,
             Some(frame),
             working_directory,
             timeout,
-            output_limit,
+            policy,
         )
         .await?
         .stdout)

@@ -79,6 +79,7 @@ export function AutomationsPage({
       api: automationApi,
       userId: ownerUserId,
       roleId: ownerRoleId,
+      deviceId: standInDeviceId,
       initialAutomationId,
     }),
   }))
@@ -90,6 +91,7 @@ export function AutomationsPage({
         api: automationApi,
         userId: ownerUserId,
         roleId: ownerRoleId,
+        deviceId: standInDeviceId,
         initialAutomationId,
       }),
     })
@@ -216,7 +218,7 @@ export function AutomationsPage({
       const device = standInDeviceId
         ? state.devices.find(item => item.device_id === standInDeviceId)
         : localDevices.find(canUseForProjectCreation)
-      const deviceId = device?.device_id ?? ''
+      const deviceId = standInDeviceId ?? device?.device_id ?? ''
       const nextDraft = emptyAutomationDraft(
         device && (isCloudDevice(device) || isRemoteDevice(device)) ? 'cloud' : 'local',
         deviceId,
@@ -327,7 +329,8 @@ export function AutomationsPage({
           schemaVersion: 2,
           standInOwner: editing?.taskRequest?.standInOwner ?? standInOwner,
           standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
-          deviceId: draft.deviceId,
+          deviceId: standInDeviceId ?? draft.deviceId,
+          runtime: 'codex',
           message: draft.prompt.trim(),
           title: draft.name.trim(),
         },

@@ -20,9 +20,10 @@ pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
-    connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, source_work_title, stand_in_collection_connection, stand_in_connection,
-    training_memory_scope, training_source_granted,
+    connection_excludes_resource, connection_memory_scope, issue_training_source,
+    source_collection_namespace, source_namespace, source_provider, source_work_title,
+    stand_in_collection_connection, stand_in_connection, training_memory_scope,
+    training_source_granted,
 };
 pub use teams::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation,
@@ -694,12 +695,12 @@ pub fn is_primary_dingtalk(identity: &Value, source: &Value) -> bool {
 }
 
 pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
-    // Preserve the confirmation boundary for ordinary DingTalk connections.
+    // Keep legacy delegation out of ordinary DingTalk connections.
     is_primary_dingtalk(identity, source)
         && (source["delegated"] == true
-            || source["policy"]["askBeforeAct"] != true
             || (identity["dingTalkConnectionMode"] != "confirmed"
-                && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
+                && (source["policy"]["askBeforeAct"] != true
+                    || identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
                     || !is_selected_conversation(source))))
 }
 

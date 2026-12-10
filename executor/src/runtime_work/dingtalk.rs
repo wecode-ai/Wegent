@@ -10,9 +10,13 @@ pub(crate) async fn reply(
     work: &str,
     text: &str,
     mentions: &Value,
+    admit: &super::local_connector_auth::ToolAdmission<'_>,
 ) -> Result<Value, AppIpcError> {
     let args = reply_arguments(source, message, work, text, mentions)?;
-    super::local_connector_auth::run_declared_plugin_tool("dingtalk", "dws", user, &args).await
+    super::local_connector_auth::run_declared_plugin_tool_checked(
+        "dingtalk", "dws", user, &args, admit,
+    )
+    .await
 }
 
 pub(crate) async fn reply_send_status(
