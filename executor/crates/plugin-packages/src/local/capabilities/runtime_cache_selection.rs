@@ -560,7 +560,12 @@ fn archive_permissions(root: &Path) -> Result<String, CapabilitySyncError> {
             use std::os::unix::fs::PermissionsExt;
             metadata.permissions().mode()
         };
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        let permissions = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes()
+        };
+        #[cfg(not(any(unix, windows)))]
         let permissions = u32::from(metadata.permissions().readonly());
         entries.insert(
             path.strip_prefix(root).unwrap().to_owned(),
