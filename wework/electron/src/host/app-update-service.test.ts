@@ -73,6 +73,7 @@ async function readyFixture(readableDataSchemas = [1], currentVersion = '1.0.0')
 async function fixture(currentVersion = '1.0.0') {
   const directory = await mkdtemp(join(tmpdir(), 'wework-updater-test-'))
   roots.push(directory)
+  await writeFile(join(directory, 'host'), '')
   const store = new ReleaseStore(join(directory, 'releases'))
   await store.save({
     schemaVersion: 1,
@@ -368,32 +369,73 @@ test('corrupt downloads fail once, retain the active release, and never shut dow
   expect(() => service.createInstallAction()).toThrow('not ready')
 })
 
-test('retains a running thin installation without copying or preparing its host', async () => {
-  const { options, store, fetch, shutdown } = await fixture()
-  await rm(join(store.root, 'active'))
-  const profile = currentCoreProfile(options.dataDirectory)
-  await mkdir(profile, { recursive: true })
-  await writeFile(join(profile, 'package.json'), '{"name":"running-profile"}')
-  const components = { executor: '/running/executor' } as ComponentPaths
-  const service = new AppUpdateService({ ...options, runningComponents: () => components })
-  await service.check('stable')
-  // There is deliberately no host, preparation CLI, or bundled component tree.
-  // Reaching download integrity validation proves source preparation was removed.
-  await expect(service.download()).rejects.toThrow('Release package integrity check failed')
-  const baseline = (await store.active())!
-  expect(baseline).toMatchObject({
-    executable: options.executable,
-    resources: options.resources,
-    runtimeRoot: options.runtimeRoot,
-    componentDataDirectory: options.dataDirectory,
-    profileRoot: await realpath(profile),
+test.each(['no active pointer', 'missing descriptor', 'different executable'])(
+  'retains a running thin installation with %s without preparing its host',
+  async state => {
+    const { options, store, fetch, shutdown } = await fixture()
+    if (state === 'no active pointer') await rm(join(store.root, 'active'))
+    if (state === 'missing descriptor') {
+      await rm(join(store.slot('source'), 'release.json'))
+      await atomicReleaseWrite(join(store.root, 'previousHealthy'), 'older')
+    }
+    if (state === 'different executable') {
+      const source = await store.read('source')
+      const executable = join(options.dataDirectory, 'other-host')
+      await writeFile(executable, '')
+      await store.save({ ...source, executable })
+    }
+    const profile = currentCoreProfile(options.dataDirectory)
+    await mkdir(profile, { recursive: true })
+    await writeFile(join(profile, 'package.json'), '{"name":"running-profile"}')
+    const components = { executor: '/running/executor' } as ComponentPaths
+    const service = new AppUpdateService({ ...options, runningComponents: () => components })
+    await service.check('stable')
+    // There is deliberately no preparation CLI or bundled component tree.
+    // Reaching download integrity validation proves source preparation was removed.
+    await expect(service.download()).rejects.toThrow('Release package integrity check failed')
+    const baseline = (await store.active())!
+    expect(baseline.id).toMatch(/^installed-1\.0\.0-/)
+    expect(baseline).toMatchObject({
+      version: options.currentVersion,
+      executable: options.executable,
+      resources: options.resources,
+      runtimeRoot: options.runtimeRoot,
+      componentDataDirectory: options.dataDirectory,
+      profileRoot: await realpath(profile),
+    })
+    expect(
+      JSON.parse(await readFile(join(store.slot(baseline.id), 'prepared.json'), 'utf8'))
+    ).toEqual({ components })
+    expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('.tar.gz'))).toHaveLength(1)
+    expect(shutdown).not.toHaveBeenCalled()
+    expect(await readFile(join(profile, 'package.json'), 'utf8')).toContain('running-profile')
+    expect(await service.previousRelease()).toBeNull()
+  }
+)
+
+test('keeps the active pointer when its missing descriptor belongs to an unfinished activation', async () => {
+  const { options, store, fetch } = await fixture()
+  await rm(join(store.slot('source'), 'release.json'))
+  const journal = join(store.root, 'activation.json')
+  const activation = {
+    token: 'token',
+    from: 'older',
+    to: 'source',
+    snapshot: 'snapshot',
+    restoreRequired: false,
+  }
+  await atomicReleaseWrite(journal, JSON.stringify(activation))
+  const service = new AppUpdateService({
+    ...options,
+    runningComponents: () => ({ executor: '/actual/executor' }) as ComponentPaths,
   })
-  expect(
-    JSON.parse(await readFile(join(store.slot(baseline.id), 'prepared.json'), 'utf8'))
-  ).toEqual({ components })
-  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('.tar.gz'))).toHaveLength(1)
-  expect(shutdown).not.toHaveBeenCalled()
-  expect(await readFile(join(profile, 'package.json'), 'utf8')).toContain('running-profile')
+  await service.check('stable')
+  await expect(service.download()).rejects.toThrow(
+    'A release activation or rollback is still in progress'
+  )
+  expect(await readFile(join(store.root, 'active'), 'utf8')).toBe('source')
+  expect(await store.activation()).toEqual(activation)
+  expect(fetch.mock.calls.some(([url]) => String(url).endsWith('.tar.gz'))).toBe(false)
 })
 
 test('registers the actual manually installed version and retains its live profile owner', async () => {
@@ -440,6 +482,14 @@ test('does not offer a stale rollback belonging to a different installed version
   await atomicReleaseWrite(join(store.root, 'previousHealthy'), 'old')
   const service = new AppUpdateService({ ...options, currentVersion: '1.1.0' })
   expect(await service.previousRelease()).toBeNull()
+  const otherHost = join(options.dataDirectory, 'other-host')
+  await writeFile(otherHost, '')
+  const sameVersion = new AppUpdateService({ ...options, executable: otherHost })
+  expect(await sameVersion.previousRelease()).toBeNull()
+  const running = new AppUpdateService(options)
+  expect(await running.previousRelease()).toEqual({ version: '0.9.0', restoreRequired: false })
+  await rm(join(store.slot('old'), 'release.json'))
+  expect(await running.previousRelease()).toBeNull()
 })
 
 test.each(['replaced', 'missing-components', 'activation', 'different-path'] as const)(
