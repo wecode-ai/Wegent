@@ -47,8 +47,21 @@ pub(super) struct SegmentRetentionIndex {
 
 impl SegmentRetentionIndex {
     // Hydration indexes a head only after decoding that conversation's closed history.
-    pub(super) fn has_valid_head(&self, task: &str) -> bool {
-        self.by_task.contains_key(task)
+    pub(super) fn validate_head(&self, link: &RuntimeTaskLink) -> std::io::Result<bool> {
+        if self.by_task.contains_key(&link.local_task_id) {
+            return Ok(true);
+        }
+        if link
+            .runtime_handle
+            .get(SESSIONS_KEY)
+            .is_none_or(|sessions| sessions.as_array().is_some_and(Vec::is_empty))
+        {
+            return Ok(false);
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Retained conversation history cannot be read",
+        ))
     }
 
     pub(super) fn remove(&mut self, task_id: &str) {
@@ -275,13 +288,32 @@ impl RuntimeWorkStore {
         &self,
         task: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
-    ) -> Option<T> {
+    ) -> std::io::Result<Option<T>> {
         self.refresh_index_from_disk_if_changed();
-        let index = self.index.lock().ok()?;
-        if !index.segment_retention.has_valid_head(task) {
-            return None;
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| std::io::Error::other("Runtime index lock is poisoned"))?;
+        let file = self
+            .index_file
+            .lock()
+            .map_err(|_| std::io::Error::other("Runtime index file lock is poisoned"))?;
+        if file.signature != super::index_file_signature(&self.index_path) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        index.tasks.get(task).map(read)
+        if !file.readable && (file.signature.is_some() || index.tasks.contains_key(task)) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Runtime task index cannot be read",
+            ));
+        }
+        let Some(link) = index.tasks.get(task) else {
+            return Ok(None);
+        };
+        Ok(index
+            .segment_retention
+            .validate_head(link)?
+            .then(|| read(link)))
     }
 
     pub(in crate::runtime_work) fn pending_closed_rollout_measurements(
@@ -481,19 +513,31 @@ mod tests {
         assert!(bind_thread(&mut task, "second", 10, None));
         assert!(bind_thread(&mut task, "third", 20, None));
         store.upsert_task(task.clone());
-        assert!(store.read_retention_head("task", |_| ()).is_some());
+        assert_eq!(store.read_retention_head("task", |_| ()).unwrap(), Some(()));
+        assert_eq!(store.read_retention_head("missing", |_| ()).unwrap(), None);
 
         task.runtime_handle[SESSIONS_KEY][1] = json!({"invalid": true});
-        RuntimeWorkStore::new(path).upsert_task(task);
+        RuntimeWorkStore::new(path.clone()).upsert_task(task);
 
-        assert!(store.read_retention_head("task", |_| ()).is_none());
+        assert_eq!(
+            store
+                .read_retention_head("task", |_| ())
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidData
+        );
         let updated = store.try_update_task_segments(
             "task",
             ClosedHistoryChange::Retire,
             |_| true,
             |_| panic!("a malformed history must not be retired"),
         );
-        assert!(updated.unwrap().is_none());
+        assert_eq!(updated.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+        std::fs::write(path, "not JSON").unwrap();
+        let error = store.read_retention_head("task", |_| ()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Runtime task index cannot be read");
     }
 
     #[test]

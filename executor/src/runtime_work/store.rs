@@ -1283,26 +1283,25 @@ impl RuntimeWorkStore {
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
-        if matches!(
-            change,
-            ClosedHistoryChange::Retire | ClosedHistoryChange::Acknowledge
-        ) && !index.segment_retention.has_valid_head(local_task_id)
-        {
-            return Ok(None);
-        }
         if issue_identity.is_some_and(|identity| {
             index.issue_conversations.get(identity).map(String::as_str) != Some(local_task_id)
         }) {
             return Ok(None);
         }
-        let Some(mut updated) = index
-            .tasks
-            .get(local_task_id)
-            .filter(|link| matches(link))
-            .cloned()
-        else {
+        let Some(link) = index.tasks.get(local_task_id) else {
             return Ok(None);
         };
+        if matches!(
+            change,
+            ClosedHistoryChange::Retire | ClosedHistoryChange::Acknowledge
+        ) && !index.segment_retention.validate_head(link)?
+        {
+            return Ok(None);
+        }
+        if !matches(link) {
+            return Ok(None);
+        }
+        let mut updated = link.clone();
         let previous_workspace = task_workspace(&updated);
         let previous_role_child = RoleChildKey::from_task(&updated);
         let before = MetadataSnapshot::capture(&updated);

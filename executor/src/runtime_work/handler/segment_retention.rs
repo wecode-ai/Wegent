@@ -82,6 +82,7 @@ impl RuntimeWorkRpcHandler {
         let prepared = tokio::task::spawn_blocking(move || {
             let Some(segment) = store
                 .read_retention_head(&target.task_id, |link| target.head(link))
+                .map_err(|error| error.to_string())?
                 .flatten()
             else {
                 return Ok(None);
@@ -121,6 +122,7 @@ impl RuntimeWorkRpcHandler {
                                     && current.native_home.as_deref() == Some(home.as_str())
                             })
                         })
+                        .map_err(|error| error.to_string())?
                         .unwrap_or(false);
                     return Ok(pending.then_some((client, false)));
                 }
