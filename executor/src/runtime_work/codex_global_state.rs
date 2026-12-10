@@ -81,6 +81,7 @@ pub(crate) struct CodexGlobalProject {
     pub source: String,
     pub kind: String,
     pub remote_host_id: Option<String>,
+    pub remote_account_scope: Option<String>,
     pub owner_project_key: Option<String>,
     pub pinned: bool,
     pub pinned_order: Option<usize>,
@@ -161,11 +162,23 @@ struct CodexGlobalStateOplogRecord {
     )]
     remote_projects: Vec<CodexGlobalRemoteProject>,
     #[serde(
+        rename = "accountScope",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    account_scope: Option<String>,
+    #[serde(
         rename = "retainedHostIds",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     retained_host_ids: Option<Vec<String>>,
+    #[serde(
+        rename = "removedHostIds",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    removed_host_ids: Vec<String>,
     #[serde(rename = "updatedAt")]
     updated_at: i64,
 }
@@ -190,7 +203,9 @@ impl Default for CodexGlobalStateOplogRecord {
             label: None,
             roots: Vec::new(),
             remote_projects: Vec::new(),
+            account_scope: None,
             retained_host_ids: None,
+            removed_host_ids: Vec::new(),
             updated_at: 0,
         }
     }
@@ -392,8 +407,11 @@ pub(crate) fn set_codex_global_project_appearance(
 
 pub(crate) fn sync_codex_global_remote_projects(
     projects: &[CodexGlobalRemoteProject],
+    account_scope: Option<&str>,
     retained_host_ids: Option<&[String]>,
+    removed_host_ids: &[String],
 ) -> Result<(), String> {
+    let account_scope = account_scope.and_then(clean_text);
     let remote_projects = projects
         .iter()
         .filter_map(|project| {
@@ -416,6 +434,11 @@ pub(crate) fn sync_codex_global_remote_projects(
                 },
                 default_project_space: project.default_project_space.clone(),
                 ai_settings: project.ai_settings.clone(),
+                account_scope: project
+                    .account_scope
+                    .as_deref()
+                    .and_then(clean_text)
+                    .or_else(|| account_scope.clone()),
             })
         })
         .collect::<Vec<_>>();
@@ -425,13 +448,19 @@ pub(crate) fn sync_codex_global_remote_projects(
             .filter_map(|host_id| clean_text(host_id))
             .collect::<Vec<_>>()
     });
+    let removed_host_ids = removed_host_ids
+        .iter()
+        .filter_map(|host_id| clean_text(host_id))
+        .collect::<Vec<_>>();
     if remote_projects.is_empty() && retained_host_ids.is_none() {
         return Ok(());
     }
     append_codex_global_state_op_record(&CodexGlobalStateOplogRecord {
         kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
         remote_projects,
+        account_scope,
         retained_host_ids,
+        removed_host_ids,
         updated_at: now_ms(),
         ..Default::default()
     })?;
@@ -752,6 +781,58 @@ fn append_codex_global_state_op_record(record: &CodexGlobalStateOplogRecord) -> 
         .map_err(|error| format!("failed to append Codex state oplog: {error}"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StateFileStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn state_file_stamp(path: &Path) -> Option<StateFileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.ino()
+    };
+    Some(StateFileStamp {
+        path: path.to_path_buf(),
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+fn failed_state_file_stamp_lock() -> &'static Mutex<Option<StateFileStamp>> {
+    static FAILED_STAMP: OnceLock<Mutex<Option<StateFileStamp>>> = OnceLock::new();
+    FAILED_STAMP.get_or_init(|| Mutex::new(None))
+}
+
+fn is_unchanged_failed_state_file(state_path: &Path) -> bool {
+    let Ok(guard) = failed_state_file_stamp_lock().lock() else {
+        return false;
+    };
+    let Some(failed) = guard.as_ref() else {
+        return false;
+    };
+    state_file_stamp(state_path).as_ref() == Some(failed)
+}
+
+fn record_failed_state_file_stamp(state_path: &Path) {
+    if let Ok(mut guard) = failed_state_file_stamp_lock().lock() {
+        *guard = state_file_stamp(state_path);
+    }
+}
+
+fn clear_failed_state_file_stamp() {
+    if let Ok(mut guard) = failed_state_file_stamp_lock().lock() {
+        *guard = None;
+    }
+}
+
 fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
     let _stage = diagnostics::Stage::start("flush_if_idle");
     let oplog_path = codex_global_state_oplog_path();
@@ -761,16 +842,34 @@ fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
     if !codex_global_state_oplog_should_flush() {
         return Ok(false);
     }
+    let state_path = codex_global_state_path();
+    if is_unchanged_failed_state_file(&state_path) {
+        return Ok(false);
+    }
     let _guard = diagnostics::trace("oplog_lock", || codex_global_state_oplog_io_lock().lock())
         .map_err(|_| "failed to lock Codex state oplog".to_owned())?;
+    if !oplog_path.exists() {
+        return Ok(false);
+    }
+    if is_unchanged_failed_state_file(&state_path) {
+        return Ok(false);
+    }
+    let mut payload = match read_state_payload_for_write(&state_path) {
+        Ok(payload) => {
+            clear_failed_state_file_stamp();
+            payload
+        }
+        Err(error) => {
+            record_failed_state_file_stamp(&state_path);
+            return Err(error);
+        }
+    };
     let ops = read_codex_global_state_oplog_unlocked(&oplog_path);
     if ops.is_empty() {
         let _ = fs::remove_file(oplog_path);
         return Ok(false);
     }
 
-    let state_path = codex_global_state_path();
-    let mut payload = read_state_payload_for_write(&state_path)?;
     apply_codex_global_state_ops(&mut payload, &ops);
     write_state_payload(&state_path, &payload)?;
     fs::remove_file(oplog_path)
@@ -906,12 +1005,14 @@ fn apply_codex_global_state_ops(
                             roots: vec![op.workspace_path.clone()],
                             default_project_space: None,
                             ai_settings: None,
+                            account_scope: None,
                         },
                     );
                     upsert_project_order(payload, project_key);
                 }
             }
             OPLOG_KIND_UPSERT_REMOTE_PROJECTS => {
+                let op_scope = op.account_scope.as_deref().and_then(clean_text);
                 let synchronized_hosts = op
                     .remote_projects
                     .iter()
@@ -926,39 +1027,126 @@ fn apply_codex_global_state_ops(
                     .retained_host_ids
                     .as_ref()
                     .map(|host_ids| host_ids.iter().map(String::as_str).collect::<HashSet<_>>());
-                let removed_keys = payload
+                let removed_hosts = op
+                    .removed_host_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<HashSet<_>>();
+                let mut removed_keys = HashSet::new();
+                let mut pruned_hosts = HashSet::new();
+                for item in payload
                     .get(REMOTE_PROJECTS_KEY)
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
-                    .filter_map(|item| {
-                        let key = item.get("id")?.as_str()?.trim();
-                        let host_id = item
-                            .get("hostId")
-                            .or_else(|| item.get("host_id"))?
-                            .as_str()?
-                            .trim();
-                        if key.is_empty() || host_id.is_empty() {
-                            return None;
+                {
+                    let Some(key) = item.get("id").and_then(Value::as_str).map(str::trim) else {
+                        continue;
+                    };
+                    let Some(host_id) = item
+                        .get("hostId")
+                        .or_else(|| item.get("host_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                    else {
+                        continue;
+                    };
+                    if key.is_empty() || host_id.is_empty() {
+                        continue;
+                    }
+                    let item_scope = item
+                        .get("accountScope")
+                        .or_else(|| item.get("account_scope"))
+                        .and_then(Value::as_str)
+                        .and_then(clean_text);
+                    let pruned_host = retained_hosts.as_ref().is_some_and(|hosts| {
+                        if hosts.contains(host_id) {
+                            return false;
                         }
-                        let pruned_host = retained_hosts
-                            .as_ref()
-                            .is_some_and(|hosts| !hosts.contains(host_id));
-                        let removed_from_host = synchronized_hosts.contains(host_id)
-                            && !synchronized_project_ids.contains(key);
-                        (pruned_host || removed_from_host).then(|| key.to_owned())
-                    })
-                    .collect::<HashSet<_>>();
+                        match (&op_scope, &item_scope) {
+                            (Some(scope), Some(existing_scope)) => existing_scope == scope,
+                            (Some(_), None) => removed_hosts.contains(host_id),
+                            (None, None) => true,
+                            (None, Some(_)) => false,
+                        }
+                    });
+                    let scope_compatible = match (&op_scope, &item_scope) {
+                        (Some(scope), Some(existing_scope)) => existing_scope == scope,
+                        _ => true,
+                    };
+                    let removed_from_host = scope_compatible
+                        && synchronized_hosts.contains(host_id)
+                        && !synchronized_project_ids.contains(key);
+                    if pruned_host {
+                        pruned_hosts.insert(host_id.to_owned());
+                    }
+                    if pruned_host || removed_from_host {
+                        removed_keys.insert(key.to_owned());
+                    }
+                }
                 if !removed_keys.is_empty() {
                     remove_codex_global_remote_projects_payload(payload, &removed_keys);
                 }
+                if let (Some(scope), Some(retained_hosts)) = (&op_scope, &retained_hosts) {
+                    if let Some(items) = payload
+                        .get_mut(REMOTE_PROJECTS_KEY)
+                        .and_then(Value::as_array_mut)
+                    {
+                        for item in items {
+                            let Some(object) = item.as_object_mut() else {
+                                continue;
+                            };
+                            let has_scope = object
+                                .get("accountScope")
+                                .or_else(|| object.get("account_scope"))
+                                .and_then(Value::as_str)
+                                .and_then(clean_text)
+                                .is_some();
+                            if has_scope {
+                                continue;
+                            }
+                            let host_id = object
+                                .get("hostId")
+                                .or_else(|| object.get("host_id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .unwrap_or("");
+                            if !host_id.is_empty() && retained_hosts.contains(host_id) {
+                                object.insert(
+                                    "accountScope".to_owned(),
+                                    Value::String(scope.clone()),
+                                );
+                            }
+                        }
+                    }
+                }
                 if let Some(retained_hosts) = retained_hosts {
+                    let remaining_hosts = payload
+                        .get(REMOTE_PROJECTS_KEY)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| {
+                            item.get("hostId")
+                                .or_else(|| item.get("host_id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|host_id| !host_id.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .collect::<HashSet<_>>();
                     if payload
                         .get(SELECTED_REMOTE_HOST_ID_KEY)
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|host_id| !host_id.is_empty())
-                        .is_some_and(|host_id| !retained_hosts.contains(host_id))
+                        .is_some_and(|host_id| {
+                            !retained_hosts.contains(host_id)
+                                && !remaining_hosts.contains(host_id)
+                                && (op_scope.is_none()
+                                    || pruned_hosts.contains(host_id)
+                                    || removed_hosts.contains(host_id))
+                        })
                     {
                         payload.remove(SELECTED_REMOTE_HOST_ID_KEY);
                     }
@@ -1391,6 +1579,7 @@ fn local_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobalP
                 source: "local_project".to_owned(),
                 kind: "local".to_owned(),
                 remote_host_id: None,
+                remote_account_scope: None,
                 owner_project_key: None,
                 pinned: false,
                 pinned_order: None,
@@ -1421,6 +1610,7 @@ fn remote_projects_from_payload(payload: &Map<String, Value>) -> Vec<CodexGlobal
                 source: "remote_project".to_owned(),
                 kind: "remote".to_owned(),
                 remote_host_id: Some(item.host_id),
+                remote_account_scope: item.account_scope,
                 owner_project_key: item.project_key,
                 pinned: false,
                 pinned_order: None,
@@ -1488,6 +1678,7 @@ fn local_project_from_label(workspace_path: &str, label: Option<&str>) -> CodexG
         source: "legacy_root".to_owned(),
         kind: "local".to_owned(),
         remote_host_id: None,
+        remote_account_scope: None,
         owner_project_key: None,
         pinned: false,
         pinned_order: None,
@@ -2052,9 +2243,10 @@ fn is_codex_gui_process_command(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_codex_global_state_ops, index_from_payload, read_state_payload_for_write,
-        CodexGlobalStateOplogRecord, OPLOG_KIND_UPSERT_LOCAL_PROJECT,
-        OPLOG_KIND_UPSERT_REMOTE_PROJECTS,
+        apply_codex_global_state_ops, clear_failed_state_file_stamp, index_from_payload,
+        is_unchanged_failed_state_file, read_state_payload_for_write,
+        record_failed_state_file_stamp, CodexGlobalStateOplogRecord,
+        OPLOG_KIND_UPSERT_LOCAL_PROJECT, OPLOG_KIND_UPSERT_REMOTE_PROJECTS,
     };
     use crate::runtime_work::remote_projects::CodexGlobalRemoteProject;
     use crate::runtime_work::util::{normalize_workspace_path, now_ms};
@@ -2149,6 +2341,7 @@ mod tests {
                 roots: Vec::new(),
                 default_project_space: None,
                 ai_settings: None,
+                account_scope: None,
             }],
             ..Default::default()
         };
@@ -2213,6 +2406,7 @@ mod tests {
                 ai_settings: Some(
                     json!({"instructions": "New", "modelSelection": {"modelName": "model"}}),
                 ),
+                account_scope: None,
             }],
             ..Default::default()
         };
@@ -2260,6 +2454,7 @@ mod tests {
                 roots: Vec::new(),
                 default_project_space: None,
                 ai_settings: None,
+                account_scope: None,
             }],
             ..Default::default()
         };
@@ -2323,6 +2518,7 @@ mod tests {
                 roots: Vec::new(),
                 default_project_space: None,
                 ai_settings: None,
+                account_scope: None,
             }],
             retained_host_ids: Some(vec!["online-host".to_owned(), "offline-host".to_owned()]),
             ..Default::default()
@@ -2409,7 +2605,71 @@ mod tests {
         fs::write(&non_object_path, "[]").unwrap();
         assert!(read_state_payload_for_write(&non_object_path).is_err());
 
+        clear_failed_state_file_stamp();
+        record_failed_state_file_stamp(&corrupt_path);
+        assert!(is_unchanged_failed_state_file(&corrupt_path));
+
+        fs::write(&corrupt_path, r#"{"project-order":[]}"#).unwrap();
+        assert!(!is_unchanged_failed_state_file(&corrupt_path));
+        assert_eq!(
+            read_state_payload_for_write(&corrupt_path).unwrap(),
+            payload(json!({"project-order": []}))
+        );
+        clear_failed_state_file_stamp();
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_remote_project_pruning_preserves_other_accounts_and_adopts_owned_legacy_entries() {
+        let mut payload = payload(json!({
+            "remote-projects": [
+                {"id": "acct-a-kept", "hostId": "host-a", "remotePath": "/srv/a", "accountScope": "scope-a"},
+                {"id": "acct-b-deleted", "hostId": "host-b-dead", "remotePath": "/srv/b-dead", "accountScope": "scope-b"},
+                {"id": "legacy-other", "hostId": "host-legacy-other", "remotePath": "/srv/legacy-other"},
+                {"id": "legacy-confirmed-dead", "hostId": "host-b-legacy-dead", "remotePath": "/srv/legacy-dead"},
+                {"id": "legacy-offline-b", "hostId": "host-b-offline", "remotePath": "/srv/b-offline"}
+            ],
+            "project-order": ["acct-a-kept", "acct-b-deleted", "legacy-other", "legacy-confirmed-dead", "legacy-offline-b"],
+            "pinned-project-ids": ["acct-a-kept", "acct-b-deleted", "legacy-other"],
+            "selected-remote-host-id": "host-a",
+            "thread-project-assignments": {
+                "t-a": {"projectId": "acct-a-kept"},
+                "t-b": {"projectId": "acct-b-deleted"}
+            }
+        }));
+        let operation = CodexGlobalStateOplogRecord {
+            kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
+            account_scope: Some("scope-b".to_owned()),
+            retained_host_ids: Some(vec!["host-b-offline".to_owned()]),
+            removed_host_ids: vec!["host-b-legacy-dead".to_owned()],
+            ..Default::default()
+        };
+
+        apply_codex_global_state_ops(&mut payload, &[operation]);
+
+        assert_eq!(
+            payload["remote-projects"],
+            json!([
+                {"id": "acct-a-kept", "hostId": "host-a", "remotePath": "/srv/a", "accountScope": "scope-a"},
+                {"id": "legacy-other", "hostId": "host-legacy-other", "remotePath": "/srv/legacy-other"},
+                {"id": "legacy-offline-b", "hostId": "host-b-offline", "remotePath": "/srv/b-offline", "accountScope": "scope-b"}
+            ])
+        );
+        assert_eq!(
+            payload["project-order"],
+            json!(["acct-a-kept", "legacy-other", "legacy-offline-b"])
+        );
+        assert_eq!(
+            payload["pinned-project-ids"],
+            json!(["acct-a-kept", "legacy-other"])
+        );
+        assert_eq!(payload["selected-remote-host-id"], "host-a");
+        assert_eq!(
+            payload["thread-project-assignments"]["t-a"],
+            json!({"projectId": "acct-a-kept"})
+        );
+        assert!(payload["thread-project-assignments"]["t-b"].is_null());
     }
 }
 

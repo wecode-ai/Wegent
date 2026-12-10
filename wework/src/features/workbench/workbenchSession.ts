@@ -43,6 +43,7 @@ import { publishPluginInvocationCatalog } from '@/features/plugins/pluginInvocat
 import { consumeWorkbenchNewChatRequest } from '@/lib/workbenchComposerFocus'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
 import type { LocalDeviceApp, UnifiedModel } from '@/types/api'
+import type { RemoteHostRetentionPlan } from './workbenchCloudStatus'
 
 export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   appshotReceiver?: { onOpenWework(): void }
@@ -57,7 +58,8 @@ export interface WorkbenchSessionInput extends WorkbenchStreamInput {
   telemetry: Omit<AiGenerationTelemetryInput, 'contextUsageByRuntimeTask'>
   executorClient: ExecutorClient
   getRemoteProjectRegistrations: ReturnType<typeof useGetRemoteProjectRegistrations>
-  getRetainedRemoteHostIds?: () => string[] | undefined
+  getRemoteHostRetention?: () => RemoteHostRetentionPlan | undefined
+  getRemoteAccountScope?: () => string | undefined
   enqueueRemoteProjectStateMutation: ReturnType<typeof useEnqueueRemoteProjectStateMutation>
   isWorkspaceTabActive: WorkspaceTabActivity | null
   syncRuntimeTaskLifecycle: boolean

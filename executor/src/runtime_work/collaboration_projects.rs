@@ -79,6 +79,7 @@ mod tests {
             source: "local".into(),
             kind: "local".into(),
             remote_host_id: None,
+            remote_account_scope: None,
             owner_project_key: None,
             pinned: false,
             pinned_order: None,

@@ -504,13 +504,6 @@ function workspaceAliases(workspace: RuntimeDeviceWorkspace): Set<string> {
   )
 }
 
-function aliasesIntersect(left: Set<string>, right: Set<string>): boolean {
-  for (const value of left) {
-    if (right.has(value)) return true
-  }
-  return false
-}
-
 function networkHost(value?: string | null): string | null {
   const label = value?.trim()
   if (!label) return null
@@ -523,18 +516,35 @@ function networkHost(value?: string | null): string | null {
   return label
 }
 
+function indexDevicesByAlias(devices: DeviceInfo[]): Map<string, DeviceInfo> {
+  const byAlias = new Map<string, DeviceInfo>()
+  for (const device of devices) {
+    for (const alias of getWorkbenchDeviceIds(device)) {
+      if (!byAlias.has(alias)) byAlias.set(alias, device)
+    }
+  }
+  return byAlias
+}
+
+function findDeviceByWorkspaceAliases(
+  workspace: RuntimeDeviceWorkspace,
+  devicesByAlias: ReadonlyMap<string, DeviceInfo>
+): DeviceInfo | undefined {
+  for (const alias of workspaceAliases(workspace)) {
+    const device = devicesByAlias.get(alias)
+    if (device) return device
+  }
+  return undefined
+}
+
 function withCachedDeviceLabels(
   runtimeWork: RuntimeWorkListResponse,
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   if (!devices) return runtimeWork
-  const deviceRecords = devices.map(device => ({
-    device,
-    aliases: new Set(getWorkbenchDeviceIds(device)),
-  }))
+  const devicesByAlias = indexDevicesByAlias(devices)
   const annotateWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    const aliases = workspaceAliases(workspace)
-    const device = deviceRecords.find(record => aliasesIntersect(aliases, record.aliases))?.device
+    const device = findDeviceByWorkspaceAliases(workspace, devicesByAlias)
     const deviceName =
       networkHost(device?.client_ip) ??
       networkHost(device?.runtime_transfer_host) ??
@@ -584,19 +594,24 @@ export function reconcileCachedRemoteRuntimeWork(
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   const cachedSnapshot = createRemoteRuntimeWorkCacheSnapshot(cachedRuntimeWork)
-  const liveWorkspaceAliases = runtimeWorkspaces(liveRuntimeWork).map(workspaceAliases)
-  const deviceRecords = devices?.map(device => ({
-    aliases: new Set(getWorkbenchDeviceIds(device)),
-    available: isUsableDevice(device),
-  }))
+  const devicesByAlias = devices ? indexDevicesByAlias(devices) : null
+  let liveAliases: Set<string> | null = null
+  if (!devicesByAlias) {
+    liveAliases = new Set<string>()
+    for (const workspace of runtimeWorkspaces(liveRuntimeWork)) {
+      for (const alias of workspaceAliases(workspace)) liveAliases.add(alias)
+    }
+  }
 
   const preservedCache = filterRuntimeWorkspaces(cachedSnapshot, workspace => {
-    const aliases = workspaceAliases(workspace)
-    if (deviceRecords) {
-      const device = deviceRecords.find(record => aliasesIntersect(aliases, record.aliases))
-      return Boolean(device && !device.available)
+    if (devicesByAlias) {
+      const device = findDeviceByWorkspaceAliases(workspace, devicesByAlias)
+      return Boolean(device && !isUsableDevice(device))
     }
-    return !liveWorkspaceAliases.some(liveAliases => aliasesIntersect(aliases, liveAliases))
+    for (const alias of workspaceAliases(workspace)) {
+      if (liveAliases?.has(alias)) return false
+    }
+    return true
   })
 
   return mergeRuntimeWorkLists(preservedCache, liveRuntimeWork, { devices })

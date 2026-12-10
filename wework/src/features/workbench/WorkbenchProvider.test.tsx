@@ -12610,6 +12610,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       ],
       totalTasks: 0,
     }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    const otherAccountScope = workbenchCacheScope(JSON.stringify(['https://other.example', 2]), 2)
     const offlineCloudProject = {
       project: {
         id: 2,
@@ -12626,6 +12628,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           projectId: 2,
           deviceId: 'cloud-offline',
           remoteHostId: 'cloud-offline',
+          remoteAccountScope: currentAccountScope,
           deviceName: 'cloud-offline',
           deviceStatus: 'offline',
           workspacePath: '/home/ubuntu/kept',
@@ -12653,6 +12656,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           projectId: 3,
           deviceId: 'cloud-deleted',
           remoteHostId: 'cloud-deleted',
+          remoteAccountScope: currentAccountScope,
           deviceName: 'cloud-deleted',
           deviceStatus: 'offline',
           workspacePath: '/home/ubuntu/deleted',
@@ -12664,8 +12668,41 @@ describe('WorkbenchProvider runtime tasks', () => {
       ],
       totalTasks: 0,
     }
+    const otherAccountProject = {
+      project: {
+        id: 4,
+        key: '/home/ubuntu/other-account',
+        sidebarStateKey: 'wegent-remote:other-account-host:%2Fhome%2Fubuntu%2Fother-account',
+        name: 'Other Account Project',
+        kind: 'remote',
+        source: 'remote_project' as const,
+        stateDeviceId: 'local-device',
+      },
+      deviceWorkspaces: [
+        {
+          id: 40,
+          projectId: 4,
+          deviceId: 'other-account-host',
+          remoteHostId: 'other-account-host',
+          remoteAccountScope: otherAccountScope,
+          deviceName: 'other-account-host',
+          deviceStatus: 'offline',
+          workspacePath: '/home/ubuntu/other-account',
+          workspaceSource: 'remote',
+          available: false,
+          mapped: true,
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
 
-    let localStoredProjects = [localProject, offlineCloudProject, deletedCloudProject]
+    let localStoredProjects = [
+      localProject,
+      offlineCloudProject,
+      deletedCloudProject,
+      otherAccountProject,
+    ]
     let cloudDevices: DeviceInfo[] = [
       createDevice({
         id: 2,
@@ -12690,7 +12727,15 @@ describe('WorkbenchProvider runtime tasks', () => {
           const retained = new Set(request.retainedHostIds)
           localStoredProjects = localStoredProjects.filter(projectWork => {
             const ws = projectWork.deviceWorkspaces[0]
-            return ws?.workspaceSource !== 'remote' || retained.has(ws.remoteHostId ?? ws.deviceId)
+            if (ws?.workspaceSource !== 'remote') return true
+            if (
+              request.accountScope &&
+              ws.remoteAccountScope &&
+              ws.remoteAccountScope !== request.accountScope
+            ) {
+              return true
+            }
+            return retained.has(ws.remoteHostId ?? ws.deviceId)
           })
         }
         return { accepted: true, deviceId: 'local-device' }
@@ -12737,10 +12782,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     )
     expect(screen.getByTestId('visible-projects')).not.toHaveTextContent('Deleted Cloud Project')
+    expect(screen.getByTestId('visible-projects')).not.toHaveTextContent('Other Account Project')
     await waitFor(() =>
       expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
         {
           deviceId: 'local-device',
+          accountScope: currentAccountScope,
           projects: [
             expect.objectContaining({
               id: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
@@ -12775,6 +12822,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: currentAccountScope,
         projects: [],
         retainedHostIds: [],
       },
@@ -12782,6 +12830,10 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
     expect(listCloudDevices).toHaveBeenCalledTimes(cloudDevicesCallsBeforeEmptyPrune + 1)
     expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudRuntimeWorkCallsBeforeEmptyPrune)
+    expect(localStoredProjects.map(item => item.project.name)).toEqual([
+      'Local Project',
+      'Other Account Project',
+    ])
   })
 
   test('does not hide or prune remote projects when cloud device discovery fails', async () => {

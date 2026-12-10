@@ -64,6 +64,7 @@ import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-wor
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,
+  verifyDeletedCloudDeviceProjectPruning,
   verifyGitCloneDeviceRecovery,
 } from './cloud-sidebar-project-flow.mjs'
 import { verifyGitCloneRecovery } from './git-clone-recovery-flow.mjs'
@@ -912,6 +913,14 @@ async function verifyCloudCheckpoint({
       codexHome
     )
     await verifyGitCloneRecovery(control, cloudEnvironment, setPhase)
+    setPhase('cloud-deleted-device-project-pruning')
+    await verifyDeletedCloudDeviceProjectPruning(
+      control,
+      cloudEnvironment,
+      codexHome,
+      join(resultDir, 'cloud-executor-home'),
+      restartDesktopApp
+    )
     return
   }
 

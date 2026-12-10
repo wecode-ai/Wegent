@@ -248,8 +248,11 @@ export function OwnedWorkbenchProvider({
     get getRemoteProjectRegistrations() {
       return getRemoteProjectRegistrations
     },
-    get getRetainedRemoteHostIds() {
-      return getRetainedRemoteHostIds
+    get getRemoteHostRetention() {
+      return getRemoteHostRetention
+    },
+    get getRemoteAccountScope() {
+      return getRemoteAccountScope
     },
     get enqueueRemoteProjectStateMutation() {
       return enqueueRemoteProjectStateMutation
@@ -546,7 +549,8 @@ export function OwnedWorkbenchProvider({
   const {
     cloudWorkStatus,
     getRuntimeWorkSnapshot,
-    getRetainedRemoteHostIds,
+    getRemoteHostRetention,
+    getRemoteAccountScope,
     updateRuntimeProject,
     markRuntimeTasksArchived: markRuntimeTasksArchivedInView,
     markRuntimeProjectRemoved,

@@ -1,6 +1,7 @@
 import type { WorkbenchSessionState } from './workbenchSessionState'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
 import type { WorkbenchSessionInput } from './workbenchSession'
+import type { RemoteHostRetentionPlan } from './workbenchCloudStatus'
 import { assertLocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
   findActiveRuntimeProjectId,
@@ -25,7 +26,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
   let previousState: ReturnType<WorkbenchSessionState['getSnapshot']>['state'] | null = null
   let previousInput: WorkbenchSessionInput | null = null
   let previousRemote = false
-  let previousRetainedHostIds: string[] | undefined = undefined
+  let previousRetention: RemoteHostRetentionPlan | undefined = undefined
   let lastPrunedSignature = ''
   let remoteRead = 0
   let activationRead = 0
@@ -72,14 +73,15 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       const projects = input
         .getRemoteProjectRegistrations(identity)
         .sort((a, b) => a.id.localeCompare(b.id))
-      const retainedHostIds = input.getRetainedRemoteHostIds?.()
-      if (!projects.length && !retainedHostIds) {
+      const retention = input.getRemoteHostRetention?.()
+      const accountScope = retention?.accountScope ?? input.getRemoteAccountScope?.()
+      if (!projects.length && !retention) {
         refs.remoteProjectSyncSignatureRef.current = ''
         return
       }
-      const projectsSignature = JSON.stringify({ identity, projects })
-      if (retainedHostIds) {
-        pruneSignature = `${projectsSignature}\0${retainedHostIds.join('\0')}`
+      const projectsSignature = JSON.stringify({ identity, accountScope, projects })
+      if (retention) {
+        pruneSignature = `${projectsSignature}\0${retention.retainedHostIds.join('\0')}\0${(retention.removedHostIds ?? []).join('\0')}`
         signature = pruneSignature
         if (lastPrunedSignature === pruneSignature) return
       } else {
@@ -112,12 +114,18 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         if (!current() || !attempt) return
         attempt.queued = false
         const currentProjects = input.getRemoteProjectRegistrations(identity)
-        const currentRetainedHostIds = input.getRetainedRemoteHostIds?.()
+        const currentRetention = input.getRemoteHostRetention?.()
+        const currentAccountScope =
+          currentRetention?.accountScope ?? input.getRemoteAccountScope?.()
         const response = await input.executorClient.runtime.syncRuntimeRemoteProjects(
           {
             deviceId: identity.deviceId,
             projects: currentProjects,
-            ...(currentRetainedHostIds ? { retainedHostIds: currentRetainedHostIds } : {}),
+            ...(currentAccountScope ? { accountScope: currentAccountScope } : {}),
+            ...(currentRetention ? { retainedHostIds: currentRetention.retainedHostIds } : {}),
+            ...(currentRetention?.removedHostIds?.length
+              ? { removedHostIds: currentRetention.removedHostIds }
+              : {}),
           },
           { localSidebarIdentity: identity }
         )
@@ -217,8 +225,8 @@ export function createWorkbenchSessionProjects(owner: Owner) {
           refs.remoteProjectSyncAttemptRef.current = null
         }
       }
-      const retainedHostIds = input.getRetainedRemoteHostIds?.()
-      const retentionChanged = retainedHostIds !== previousRetainedHostIds
+      const retention = input.getRemoteHostRetention?.()
+      const retentionChanged = retention !== previousRetention
       const dataChanged =
         !previousState ||
         previousState.runtimeWork !== state.runtimeWork ||
@@ -234,7 +242,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       previousState = state
       previousInput = input
       previousRemote = active
-      previousRetainedHostIds = retainedHostIds
+      previousRetention = retention
       if (owner.canNavigate()) restore()
       if (dataChanged || activationChanged || serviceChanged || retentionChanged) syncRemote()
       if (dataChanged || activationChanged || serviceChanged || selectionChanged) activateProject()
@@ -245,7 +253,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       previousState = null
       previousInput = null
       previousRemote = false
-      previousRetainedHostIds = undefined
+      previousRetention = undefined
       lastPrunedSignature = ''
     },
   }
