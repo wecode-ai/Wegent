@@ -40,10 +40,12 @@ async function assertAssistantBubble(control, selector) {
       value: 'border-top-width',
     }),
   }
-  assert.match(
+  const muted = await control.command('getComputedStyleValue', 'html', { value: '--color-muted' })
+  assert.match(muted, /^\d+\s+\d+\s+\d+$/, 'The selected theme provides a muted RGB surface')
+  assert.equal(
     style.backgroundColor,
-    /^rgb\((243, 243, 243|65, 65, 65)\)$/,
-    'The assistant uses a neutral bubble background'
+    `rgb(${muted.split(/\s+/).join(', ')})`,
+    'The assistant bubble uses the muted surface from the selected theme'
   )
   assert.match(
     await control.command('getComputedStyleValue', selector, { value: 'max-width' }),
