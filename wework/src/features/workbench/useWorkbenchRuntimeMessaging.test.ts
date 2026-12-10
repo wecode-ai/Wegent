@@ -634,6 +634,7 @@ function messagingFixture(
   })
   const cancel = vi.fn().mockResolvedValue({ accepted: true })
   const send = vi.fn().mockResolvedValue({ accepted: true })
+  const interruptAndSend = vi.fn().mockResolvedValue({ accepted: true })
   const compact = vi.fn().mockResolvedValue({ accepted: true })
   const prepare = vi.fn().mockResolvedValue(false)
   const refresh = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
@@ -645,6 +646,7 @@ function messagingFixture(
       runtime: {
         cancelRuntimeTask: cancel,
         sendRuntimeMessage: send,
+        interruptAndSendRuntimeMessage: interruptAndSend,
         compactRuntimeTask: compact,
         prepareRuntimeModel: prepare,
       },
@@ -670,7 +672,17 @@ function messagingFixture(
     refreshWorkLists: refresh,
   }
   const { result } = renderHook(() => useWorkbenchRuntimeMessaging(options))
-  return { address, store, cancel, compact, prepare, refresh, send, messaging: result.current }
+  return {
+    address,
+    store,
+    cancel,
+    compact,
+    interruptAndSend,
+    prepare,
+    refresh,
+    send,
+    messaging: result.current,
+  }
 }
 
 test('pairs model preparation cancellation with the new conversation submission', async () => {
@@ -1408,6 +1420,349 @@ test('keeps a current-task send with a stale catalog model sendable', async () =
       )
     ).resolves.toBe(true)
     expect(send).toHaveBeenCalledOnce()
+  } finally {
+    store.remove(address)
+  }
+})
+
+test.each([
+  { label: 'catalog-backed public replacement', includeInProviderCatalog: true },
+  { label: 'independent-catalog replacement', includeInProviderCatalog: false },
+])(
+  'allows a current-task send carrying an explicit $label when the saved task model is unavailable',
+  async ({ includeInProviderCatalog }) => {
+    const unavailableLocal = {
+      name: 'gpt-5.4',
+      type: 'runtime' as const,
+      provider: 'local' as const,
+      compatibilityDisabled: true,
+    }
+    const cloudReplacement = {
+      name: 'Huoshan-DS-V4.1-Flash',
+      type: 'public' as const,
+      provider: 'cloud' as const,
+      namespace: 'default',
+      resourceUserId: 0,
+    }
+    const { address, store, send, interruptAndSend, prepare, messaging } = messagingFixture(
+      {
+        models: includeInProviderCatalog
+          ? [unavailableLocal, cloudReplacement]
+          : [unavailableLocal],
+        isSelectionReady: false,
+        isConfiguredModelUnavailable: true,
+      },
+      {
+        selectionResolved: true,
+        selectionReady: false,
+        taskSelection: { modelName: 'gpt-5.4', modelType: 'runtime', options: {} },
+        selectedModel: unavailableLocal,
+        activeModel: unavailableLocal,
+      }
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    const request = {
+      address,
+      message: 'Continue with Huoshan',
+      modelId: 'Huoshan-DS-V4.1-Flash',
+      modelType: 'public' as const,
+      modelOptions: {
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    try {
+      await expect(messaging.sendRuntimePaneMessage(request, { onError })).resolves.toBe(true)
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0][0]).toMatchObject({
+        modelId: 'Huoshan-DS-V4.1-Flash',
+        modelType: 'public',
+      })
+
+      await expect(
+        messaging.interruptAndSendRuntimePaneMessage(request, { onError })
+      ).resolves.toBe(true)
+      expect(interruptAndSend).toHaveBeenCalledOnce()
+      expect(onError).not.toHaveBeenCalled()
+    } finally {
+      store.remove(address)
+    }
+  }
+)
+
+test('blocks a current-task send that repeats the unavailable saved task model', async () => {
+  const cloudReplacement = {
+    name: 'Huoshan-DS-V4.1-Flash',
+    type: 'public' as const,
+    provider: 'cloud' as const,
+  }
+  const savedUnavailable = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+  }
+  const { address, store, send, messaging } = messagingFixture(
+    {
+      models: [cloudReplacement],
+      isSelectionReady: false,
+      isConfiguredModelUnavailable: true,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: false,
+      taskSelection: { modelName: 'gpt-5.4', modelType: 'runtime', options: {} },
+      selectedModel: savedUnavailable,
+      activeModel: savedUnavailable,
+    }
+  )
+  const onError = vi.fn()
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        { address, message: 'Continue', modelId: 'gpt-5.4', modelType: 'runtime' },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+  } finally {
+    store.remove(address)
+  }
+})
+
+test.each([
+  {
+    label: 'different provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'same provider across keys',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider supersedes stale codexProviderId for a replacement',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+    expected: true,
+  },
+  {
+    label:
+      'runnerModelProvider pointing to the unavailable provider still blocks despite codexProviderId',
+    taskOptions: { codexProviderId: 'provider-a' },
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
+  {
+    label: 'runnerModelProvider precedence also applies to the saved task selection',
+    taskOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    requestOptions: { codexProviderId: 'provider-b' },
+    expected: true,
+  },
+  {
+    label: 'runnerModelProvider conflict against selectedModel without saved taskSelection',
+    taskOptions: null,
+    requestOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+    expected: false,
+  },
+])(
+  'follows execution provider precedence when comparing an explicit model to an unavailable saved task model ($label)',
+  async ({ taskOptions, requestOptions, expected }) => {
+    const savedUnavailable = {
+      name: 'gpt-5.4',
+      type: 'runtime' as const,
+      provider: 'local' as const,
+      config: { codexProviderId: 'provider-a' },
+      runtime: { family: 'codex' as const, provider: 'provider-a' },
+    }
+    const { address, store, send, prepare, messaging } = messagingFixture(
+      {
+        models: [],
+        isSelectionReady: false,
+        isConfiguredModelUnavailable: true,
+      },
+      {
+        selectionResolved: true,
+        selectionReady: false,
+        taskSelection: taskOptions
+          ? {
+              modelName: 'gpt-5.4',
+              modelType: 'runtime',
+              options: taskOptions,
+            }
+          : null,
+        selectedModel: savedUnavailable,
+        activeModel: savedUnavailable,
+      }
+    )
+    prepare.mockResolvedValue(true)
+    const onError = vi.fn()
+    try {
+      await expect(
+        messaging.sendRuntimePaneMessage(
+          {
+            address,
+            message: 'Continue',
+            modelId: 'gpt-5.4',
+            modelType: 'runtime',
+            modelOptions: requestOptions,
+          },
+          { onError }
+        )
+      ).resolves.toBe(expected)
+      if (expected) {
+        expect(send).toHaveBeenCalledOnce()
+        expect(onError).not.toHaveBeenCalled()
+      } else {
+        expect(send).not.toHaveBeenCalled()
+        expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+      }
+    } finally {
+      store.remove(address)
+    }
+  }
+)
+
+test('resolves catalog compatibility using runnerModelProvider precedence and indexed lookup without scanning on send', async () => {
+  const disabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-a' },
+    runtime: { family: 'codex' as const, provider: 'provider-a' },
+    compatibilityDisabled: true,
+  }
+  const enabledProvider = {
+    name: 'gpt-5.4',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    config: { codexProviderId: 'provider-b' },
+    runtime: { family: 'codex' as const, provider: 'provider-b' },
+  }
+  let catalogReads = 0
+  const backingModels = [disabledProvider, enabledProvider]
+  const trackedModels = new Proxy(backingModels, {
+    get(target, prop, receiver) {
+      if (prop === '0' || prop === '1' || prop === Symbol.iterator) {
+        catalogReads += 1
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  const { address, store, send, prepare, messaging } = messagingFixture(
+    {
+      models: trackedModels,
+      isSelectionReady: false,
+      isConfiguredModelUnavailable: true,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: false,
+      taskSelection: {
+        modelName: 'gpt-5.4',
+        modelType: 'runtime',
+        options: { codexProviderId: 'provider-a' },
+      },
+      selectedModel: disabledProvider,
+      activeModel: disabledProvider,
+    }
+  )
+  prepare.mockResolvedValue(true)
+  const onError = vi.fn()
+  const readsAfterMount = catalogReads
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Blocked disabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-a', codexProviderId: 'provider-b' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
+
+    onError.mockClear()
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed enabled provider',
+          modelId: 'gpt-5.4',
+          modelType: 'runtime',
+          modelOptions: { runnerModelProvider: 'provider-b', codexProviderId: 'provider-a' },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        {
+          address,
+          message: 'Allowed independent catalog miss',
+          modelId: 'Huoshan-DS-V4.1-Flash',
+          modelType: 'public',
+          modelOptions: {
+            weworkCloudModelNamespace: 'default',
+            weworkCloudModelResourceUserId: '0',
+          },
+        },
+        { onError }
+      )
+    ).resolves.toBe(true)
+
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+    expect(catalogReads).toBe(readsAfterMount)
+  } finally {
+    store.remove(address)
+  }
+})
+
+test('blocks a current-task send whose explicit request model is compatibility-disabled even when the pane selection is ready', async () => {
+  const readyModel = {
+    name: 'Huoshan-DS-V4.1-Flash',
+    type: 'public' as const,
+    provider: 'cloud' as const,
+  }
+  const disabledModel = {
+    name: 'disabled-model',
+    type: 'runtime' as const,
+    provider: 'local' as const,
+    compatibilityDisabled: true,
+  }
+  const { address, store, send, messaging } = messagingFixture(
+    {
+      models: [readyModel, disabledModel],
+      isSelectionReady: true,
+      isConfiguredModelUnavailable: false,
+    },
+    {
+      selectionResolved: true,
+      selectionReady: true,
+      selectedModel: readyModel,
+      activeModel: readyModel,
+    }
+  )
+  const onError = vi.fn()
+  try {
+    await expect(
+      messaging.sendRuntimePaneMessage(
+        { address, message: 'Continue', modelId: 'disabled-model', modelType: 'runtime' },
+        { onError }
+      )
+    ).resolves.toBe(false)
+    expect(send).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(i18n.t('workbench.harness_model_required'))
   } finally {
     store.remove(address)
   }

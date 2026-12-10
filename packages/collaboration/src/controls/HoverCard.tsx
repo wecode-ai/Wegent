@@ -2,7 +2,6 @@ import { HoverCardContent as UiHoverCardContent } from '@ui-sdk/react/hover-card
 import type { ComponentProps } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { useCollaborationPortalTheme } from '../theme'
-import { controlPopupLayout, controlPopupSurface } from './recipes'
 
 export type {
   HoverCardApi,
@@ -41,9 +40,8 @@ export function HoverCardContent<Payload = unknown>({
       className={(state) =>
         cn(
           theme.className,
-          controlPopupLayout,
+          'control-popup-default',
           typeof className === 'function' ? className(state) : className,
-          controlPopupSurface,
         )
       }
       style={(state) => ({
