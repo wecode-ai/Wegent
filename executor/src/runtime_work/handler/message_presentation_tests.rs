@@ -688,6 +688,9 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
         }]
     }))
     .expect("saved attachment message");
+    let mut presentation = presentation;
+    presentation["createdAt"] = json!(1234);
+    presentation["attachments"][0]["created_at"] = json!(567);
     let mut messages = vec![json!({
         "id": "provider-user",
         "clientUserMessageId": "client-user",
@@ -703,6 +706,30 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
     assert_eq!(attachment["filename"], "abc.pdf");
     assert_eq!(attachment["mime_type"], "application/octet-stream");
     assert_eq!(attachment["file_extension"], ".pdf");
+    assert_eq!(attachment["created_at"], 567);
+}
+
+#[test]
+fn a_legacy_attachment_without_a_timestamp_stays_after_dated_turns() {
+    let presentation = json!({
+        "clientUserMessageId": "legacy-user",
+        "ensureVisible": true,
+        "attachments": [{"filename": "notes.txt"}]
+    });
+    let mut messages = vec![json!({
+        "id": "previous-message",
+        "role": "assistant",
+        "content": "Previous reply",
+        "createdAt": 1000,
+        "turnId": "previous-turn",
+    })];
+
+    attach_user_message_presentations(&mut messages, vec![presentation]);
+
+    assert_eq!(messages[0]["id"], "previous-message");
+    assert_eq!(messages[1]["id"], "legacy-user");
+    assert!(messages[1].get("turnId").is_none());
+    assert_eq!(messages[1]["attachments"][0]["created_at"], 0);
 }
 
 #[tokio::test]

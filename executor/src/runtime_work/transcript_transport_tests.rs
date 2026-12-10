@@ -231,7 +231,7 @@ fn task_and_session_scope_reject_cross_conversation_continuations() {
 }
 
 #[test]
-fn expired_snapshots_fail_explicitly_and_are_cleaned_on_write() {
+fn expired_snapshots_fail_explicitly_and_can_be_republished() {
     let root = tempfile::tempdir().unwrap();
     let packet = encode(root.path(), large_transcript()).unwrap();
     let id = packet["transfer"]["snapshotId"].as_str().unwrap();
@@ -243,8 +243,10 @@ fn expired_snapshots_fail_explicitly_and_are_cleaned_on_write() {
         .set_modified(SystemTime::now() - SNAPSHOT_LIFETIME - Duration::from_secs(1))
         .unwrap();
     assert!(read_chunk(root.path(), &json!({"snapshotId":id,"offset":CHUNK_BYTES})).is_err());
-    remove_expired_snapshots(root.path()).unwrap();
-    assert!(!path.exists());
+    let source = large_transcript();
+    let repeated = encode(root.path(), source.clone()).unwrap();
+    assert_eq!(repeated, packet);
+    assert_eq!(restore(repeated, root.path()), source);
 }
 
 #[test]

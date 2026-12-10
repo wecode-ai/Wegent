@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { gunzipSync } from 'node:zlib'
@@ -108,7 +109,7 @@ function updateFixtureReply(sqliteHome, threadId) {
   }
 }
 
-export async function findTranscriptItemPage(query, request, itemId) {
+export async function findTranscriptItemPage(query, request, itemId, inspectPage) {
   let pageQuery = { ...query }
   const visited = new Set([pageQuery.beforeCursor])
   for (;;) {
@@ -119,6 +120,7 @@ export async function findTranscriptItemPage(query, request, itemId) {
       return packet
     })
     assert.ok(Array.isArray(transcript.turns), 'Device history must retain canonical turns')
+    await inspectPage?.(transcript)
     const item = transcript.turns.flatMap(turn => turn.items).find(item => item.id === itemId)
     if (item) return { query: pageQuery, item, totalBytes }
     assert.equal(
@@ -216,6 +218,7 @@ export async function verifyIssueTranscriptTransfer({
   fixture,
   binding,
   codexSqliteHome,
+  executorHome,
   timeoutMs,
   scope,
   proxy,
@@ -233,6 +236,10 @@ export async function verifyIssueTranscriptTransfer({
   assert.equal(task?.running, false, 'The real Issue execution must finish before seeding history')
   assert.ok(task?.threadId, 'The Issue must resolve to its actual native session')
   seedLargeOutput(codexSqliteHome, task.threadId, task.workspacePath)
+  const snapshots = new Set()
+  const snapshotScope = createHash('sha256')
+    .update(JSON.stringify([task.threadId, task.threadId]))
+    .digest('hex')
   // Bounded native pages can place the final assistant ahead of the large tool.
   // Follow its actual cursor instead of assuming that the tool is on the tail.
   const {
@@ -242,8 +249,33 @@ export async function verifyIssueTranscriptTransfer({
   } = await findTranscriptItemPage(
     { ...address, limit: 5 },
     params => requestExecutor(control, 'runtime.tasks.transcript', params, timeoutMs),
-    'issue-large-history-tool'
+    'issue-large-history-tool',
+    async transcript => {
+      const prefix = 'wework-codex-timeline:'
+      if (!transcript.beforeCursor?.startsWith(prefix)) return
+      const { snapshot_id: id } = JSON.parse(transcript.beforeCursor.slice(prefix.length))
+      if (!id || snapshots.has(id)) return
+      assert.match(id, /^[a-f0-9]{64}$/)
+      const path = join(
+        executorHome,
+        'data',
+        'transcript-transfers',
+        snapshotScope,
+        `${id}.native.gz`
+      )
+      const retained = JSON.parse(gunzipSync(await readFile(path)).toString('utf8'))
+      const delivered = new Set(transcript.turns.flatMap(turn => turn.items.map(item => item.id)))
+      assert.ok(retained.data.length > 0, 'The cursor must preserve unread history')
+      assert.ok(
+        retained.data
+          .filter(entry => entry.type === 'item')
+          .every(entry => !delivered.has(entry.item.id)),
+        'A new continuation snapshot must exclude already delivered timeline items'
+      )
+      snapshots.add(id)
+    }
   )
+  assert.ok(snapshots.size > 0, 'Large history must exercise native continuation storage')
   assert.ok(deviceBytes > 980_000, 'History must exceed the legacy relay limit')
   assert.equal(item.block?.tool_output, OUTPUT, 'Device history must preserve the full tool output')
 

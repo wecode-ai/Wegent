@@ -214,6 +214,9 @@ impl<R: Read> Read for CheckedReader<'_, R> {
 }
 
 fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), AppIpcError> {
+    if retain_unexpired_snapshot(&directory.join(name))? {
+        return Ok(());
+    }
     // Once the temporary file exists a concurrent sweep cannot remove its directory.
     let (directory, mut file) = loop {
         fs::create_dir_all(directory).map_err(transport_error)?;
@@ -226,7 +229,6 @@ fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), Ap
             Err(error) => return Err(transport_error(error)),
         }
     };
-    remove_expired_snapshots(&directory)?;
     file.write_all(bytes).map_err(transport_error)?;
     if let Err(error) = file.persist_noclobber(directory.join(name)) {
         if error.error.kind() != std::io::ErrorKind::AlreadyExists {
@@ -524,6 +526,25 @@ fn expired(metadata: &fs::Metadata) -> bool {
         .is_some_and(|age| age > SNAPSHOT_LIFETIME)
 }
 
+// Retire only the addressed snapshot on the read path. Maintenance handles
+// the rest of the directory independently of request rate.
+fn retain_unexpired_snapshot(path: &Path) -> Result<bool, AppIpcError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(transport_error(error)),
+    };
+    if !expired(&metadata) {
+        return Ok(true);
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(transport_error(error)),
+    }
+}
+
 fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -539,19 +560,7 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
         {
             continue;
         }
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            // Another request may have removed this expired snapshot.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(transport_error(error)),
-        };
-        if metadata.is_file() && expired(&metadata) {
-            match fs::remove_file(entry.path()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(transport_error(error)),
-            }
-        }
+        retain_unexpired_snapshot(&entry.path())?;
     }
     Ok(())
 }
