@@ -105,13 +105,16 @@ test('HTTP cloud authorization keeps Linux browser coverage outside the Windows 
   const verify = job.steps.find(
     step => step.name === 'Verify the existing external browser runtime'
   )
-  assert.ok(verify.if.includes("contains(matrix.segments, 'cloud-http-authorization')"))
   const run = job.steps.find(step => step.name === 'Run Wework desktop Cloud E2E checkpoints')
-  assert.ok(
-    run.env.WEWORK_E2E_EXTERNAL_BROWSER_PREREAD.includes(
-      "contains(matrix.segments, 'cloud-http-authorization')"
+  for (const checkpoint of ['cloud-http-authorization', 'connector-oauth']) {
+    assert.ok(verify.if.includes(`contains(matrix.segments, '${checkpoint}')`), checkpoint)
+    assert.ok(
+      run.env.WEWORK_E2E_EXTERNAL_BROWSER_PREREAD.includes(
+        `contains(matrix.segments, '${checkpoint}')`
+      ),
+      checkpoint
     )
-  )
+  }
 })
 
 test('every registered checkpoint retains a real module and a CI execution owner', () => {

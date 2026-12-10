@@ -1716,12 +1716,6 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-pub(super) async fn connect_role_relay(
-    connection: &ConnectionConfig,
-) -> Result<crate::runtime_work::reader::RuntimeReader, AppIpcError> {
-    connect_role_relay_with_budget(connection, role_issue_budget(None)).await
-}
-
 pub(super) fn role_issue_budget(remaining_ms: Option<u64>) -> ReadBudget {
     let milliseconds = remaining_ms
         .unwrap_or(ROLE_RELAY_TIMEOUT_MS)

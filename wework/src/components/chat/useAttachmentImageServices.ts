@@ -1,5 +1,5 @@
-import { createElement, useMemo } from 'react'
-import { type AttachmentImageServices } from '@wegent/collaboration'
+import { createElement, useContext, useMemo, useState } from 'react'
+import type { AttachmentImageLightboxProps, AttachmentImageServices } from '@wegent/collaboration'
 import type { Attachment } from '@/types/api'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
 import { isElectronRuntime } from '@/lib/runtime-environment'
@@ -8,6 +8,8 @@ import { useAttachmentDownload } from './AttachmentDownloadContext'
 import { acquireCachedImagePreview } from './imagePreviewCache'
 import { useWorkspaceFileReader } from './WorkspaceFileReaderContext'
 import { DesktopImagePreview } from './image-preview/DesktopImagePreview'
+import { ImageEditContext, ImageEditScopeContext } from './image-preview/ImageEditContext'
+import { DrawingAttachmentDialog } from './composer/DrawingAttachmentDialog'
 import {
   localPathFromMarkdownImageSrc,
   resolveDirectMarkdownImageSrc,
@@ -166,6 +168,50 @@ async function downloadAttachmentImage(attachment: Attachment, imageUrl: string,
   await downloadImage(imageUrl, filename)
 }
 
+function AttachmentImageLightbox(props: AttachmentImageLightboxProps<Attachment>) {
+  const { id, mime_type } = props.attachment
+  const { filename, fromComposer } = props
+  const imageEditor = useContext(ImageEditContext)
+  const scope = useContext(ImageEditScopeContext) ?? imageEditor?.scope
+  const [drawingEditor, setDrawingEditor] = useState<{ scope?: string } | null>(null)
+  const loadFile = async (signal?: AbortSignal) => {
+    let blob = props.blob
+    if (!blob) {
+      if (!props.url) throw new Error('Image preview is unavailable')
+      const response = await fetch(props.url, { signal })
+      if (!response.ok) throw new Error('Could not load the image')
+      blob = await response.blob()
+    }
+    return new File([blob], props.filename, { type: blob.type || mime_type })
+  }
+  const isDrawing = mime_type === 'image/png' && filename.endsWith('.excalidraw.png')
+  const saveDrawing = imageEditor?.saveDrawing
+  const save = fromComposer
+    ? isDrawing && saveDrawing && imageEditor?.hasDraftAttachment?.(id) !== false
+      ? async (file: File, signal: AbortSignal) => {
+          if (!(await saveDrawing(id, file, signal))) {
+            throw new Error('The draft drawing was not replaced')
+          }
+        }
+      : undefined
+    : imageEditor?.insertDrawing
+  if (drawingEditor) {
+    if (drawingEditor.scope === scope) {
+      return createElement(DrawingAttachmentDialog, {
+        source: { replaceFilename: fromComposer ? filename : undefined, loadFile },
+        onClose: props.onClose,
+        onAttach: save,
+      })
+    }
+    setDrawingEditor(null)
+  }
+  return createElement(DesktopImagePreview, {
+    ...props,
+    loadFile,
+    onEditDrawing: isDrawing && save ? () => setDrawingEditor({ scope }) : undefined,
+  })
+}
+
 export function useAttachmentImageServices() {
   const fetchAttachmentBlob = useAttachmentDownload()
   const readWorkspaceFileChunk = useWorkspaceFileReader()
@@ -184,21 +230,9 @@ export function useAttachmentImageServices() {
       loadImmediately: isElectronRuntime(),
       renderLightbox: isElectronRuntime()
         ? props =>
-            createElement(DesktopImagePreview, {
+            createElement(AttachmentImageLightbox, {
               ...props,
               key: attachmentPreviewIdentity(props.attachment),
-              loadFile: async () => {
-                let blob = props.blob
-                if (!blob) {
-                  if (!props.url) throw new Error('Image preview is unavailable')
-                  const response = await fetch(props.url)
-                  if (!response.ok) throw new Error('Could not load the image')
-                  blob = await response.blob()
-                }
-                return new File([blob], props.filename, {
-                  type: blob.type || props.attachment.mime_type,
-                })
-              },
             })
         : undefined,
     }),

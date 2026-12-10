@@ -6,6 +6,7 @@ import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
 import { AssistantMessage } from './AssistantMessage'
 import * as presentation from './assistantMessagePresentation'
+import * as diagnostics from './conversationDiagnostics'
 import * as references from './codexReferences'
 import { ToolBlocksDisplay } from './blocks/ToolBlocksDisplay'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
@@ -119,6 +120,7 @@ describe('processing clock render isolation', () => {
   it('keeps completed tool history stable while answer text streams', () => {
     const classify = vi.spyOn(activity, 'countProcessingActivityKinds')
     const collectReferences = vi.spyOn(references, 'getAssistantReferences')
+    const recordRender = vi.spyOn(diagnostics, 'recordComponentRenderDiagnostic')
     const images = { identity: () => '', load: vi.fn(), download: vi.fn() }
     const command = tool()
     const history = Array.from({ length: 179 }, (_, index) => ({
@@ -126,7 +128,12 @@ describe('processing clock render isolation', () => {
       id: `history-${index}`,
     }))
     const followup = [0, 1].map(index => ({ ...command, id: `followup-${index}` }))
-    const update = (content: string, interleaved: boolean, block = command) => {
+    const update = (
+      content: string,
+      interleaved: boolean,
+      block = command,
+      includeFollowup = interleaved
+    ) => {
       const blocks = [block, ...history]
       const message: WorkbenchMessage = {
         id: 'reply',
@@ -134,7 +141,7 @@ describe('processing clock render isolation', () => {
         status: 'streaming',
         content: interleaved ? `Earlier response\n\n${content}` : content,
         createdAt: new Date().toISOString(),
-        blocks: [...blocks, ...(interleaved ? followup : [])],
+        blocks: [...blocks, ...(includeFollowup ? followup : [])],
         runtimeDisplayItems: [
           ...blocks.map(({ id }) => ({ id, type: 'block' as const })),
           ...(interleaved
@@ -142,7 +149,9 @@ describe('processing clock render isolation', () => {
                 { id: 'earlier', type: 'assistant_text' as const, content: 'Earlier response' },
                 ...followup.map(({ id }) => ({ id, type: 'block' as const })),
               ]
-            : []),
+            : includeFollowup
+              ? followup.map(({ id }) => ({ id, type: 'block' as const }))
+              : []),
           { id: 'answer', type: 'assistant_text', content },
         ],
       }
@@ -159,10 +168,14 @@ describe('processing clock render isolation', () => {
       expect(container.textContent).toContain('result')
       classify.mockClear()
       collectReferences.mockClear()
+      recordRender.mockClear()
 
       update('The workspace is ready for review', interleaved)
 
       expect(container.textContent).toContain('The workspace is ready for review')
+      expect(recordRender.mock.calls.filter(([name]) => name === 'assistant-message')).toHaveLength(
+        1
+      )
       if (interleaved) expect(container.textContent).toContain('Earlier response')
       expect(collectReferences).not.toHaveBeenCalled()
       expect(classify).not.toHaveBeenCalled()
@@ -180,6 +193,11 @@ describe('processing clock render isolation', () => {
         'updated output'
       )
     }
+
+    update('The workspace is ready', true)
+    update('The earlier text was discarded', false, command, true)
+    expect(container.textContent).not.toContain('Earlier response')
+    expect(container.querySelector('[data-testid="processing-summary-toggle"]')).not.toBeNull()
   })
 
   it('follows a burst of tool rows once in the next frame without reading its height', () => {
