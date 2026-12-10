@@ -12,6 +12,7 @@ import {
   rm,
   symlink,
   unlink,
+  writeFile,
 } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicReleaseWrite, optionalText } from './release-store.js'
@@ -57,14 +58,20 @@ export async function cloneReleaseProfile(
 }
 
 const RELOCATION_JOURNAL = '.wework-profile-relocation.json'
-const RELOCATE_NEW_SUFFIX = '.wework-relocate-new.tmp'
-const RELOCATE_OLD_SUFFIX = '.wework-relocate-old.tmp'
+const RELOCATION_TX_PREFIX = '.wework-profile-relocation-'
 
 interface RelocationJournal {
-  version: 1
+  version: 2
   oldRoots: string[]
   target: string
+  txDir: string
 }
+
+const isValidTxDirName = (name: string): boolean =>
+  name.startsWith(RELOCATION_TX_PREFIX) &&
+  name.length > RELOCATION_TX_PREFIX.length &&
+  !/[\\/]/.test(name) &&
+  !name.includes('..')
 
 const normalizeLocalPath = (targetPath: string): string =>
   /^\\\\\?\\[A-Za-z]:[\\/]/.test(targetPath) ? targetPath.slice(4) : targetPath
@@ -238,23 +245,29 @@ interface LinkPrivilegeState {
 export interface RelocateProfileLinkOps {
   copyFile: typeof copyFile
   lstat: typeof lstat
+  mkdir: typeof mkdir
   opendir: typeof opendir
+  readFile: typeof readFile
   readlink: typeof readlink
   rename: typeof rename
   rm: typeof rm
   symlink: typeof symlink
   unlink: typeof unlink
+  writeFile: typeof writeFile
 }
 
 const defaultRelocateOps = (): RelocateProfileLinkOps => ({
   copyFile,
   lstat,
+  mkdir,
   opendir,
+  readFile,
   readlink,
   rename,
   rm,
   symlink,
   unlink,
+  writeFile,
 })
 
 async function unlinkIfPresent(path: string, ops: RelocateProfileLinkOps): Promise<void> {
@@ -267,6 +280,9 @@ async function unlinkIfPresent(path: string, ops: RelocateProfileLinkOps): Promi
 
 async function replaceProfileLink(
   entryPath: string,
+  targetRoot: string,
+  txDirPath: string,
+  ensureTxDir: () => Promise<void>,
   target: string,
   resolvedFileSource: string | null,
   kind: 'dir' | 'file' | 'missing',
@@ -275,8 +291,11 @@ async function replaceProfileLink(
   ops: RelocateProfileLinkOps,
   platform: NodeJS.Platform
 ): Promise<void> {
-  const newTemp = `${entryPath}${RELOCATE_NEW_SUFFIX}`
-  const oldTemp = `${entryPath}${RELOCATE_OLD_SUFFIX}`
+  await ensureTxDir()
+  const slotId = randomUUID()
+  const metaPath = join(txDirPath, `${slotId}.meta`)
+  const newPath = join(txDirPath, `${slotId}.new`)
+  const oldPath = join(txDirPath, `${slotId}.old`)
   let linkType: 'junction' | 'dir' | 'file' = platform === 'win32' ? 'junction' : 'dir'
   if (kind === 'file') {
     linkType = 'file'
@@ -285,91 +304,145 @@ async function replaceProfileLink(
     if (linkType === 'dir' && privileges.dirSymlinksUnsupported) linkType = 'junction'
   }
   const fileCopySource = resolvedFileSource ?? target
-  await unlinkIfPresent(newTemp, ops)
   let swapped = false
+  let parked = false
+  let restored = false
   try {
+    if (platform === 'win32') {
+      const relPath = relative(targetRoot, entryPath)
+      await ops.writeFile(metaPath, JSON.stringify({ relPath }), { mode: 0o600 })
+    }
     if (platform === 'win32' && kind === 'file' && privileges.fileSymlinksUnsupported) {
-      await ops.copyFile(fileCopySource, newTemp)
+      await ops.copyFile(fileCopySource, newPath)
     } else {
       try {
-        await ops.symlink(target, newTemp, linkType)
+        await ops.symlink(target, newPath, linkType)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (platform === 'win32' && code === 'EPERM' && linkType === 'dir') {
           privileges.dirSymlinksUnsupported = true
-          await ops.symlink(target, newTemp, 'junction')
+          await ops.symlink(target, newPath, 'junction')
         } else if (platform === 'win32' && code === 'EPERM' && kind === 'file') {
           privileges.fileSymlinksUnsupported = true
-          await ops.copyFile(fileCopySource, newTemp)
+          await ops.copyFile(fileCopySource, newPath)
         } else {
           throw error
         }
       }
     }
     if (platform === 'win32') {
-      // Park the original link beside entryPath before promoting newTemp so neither a transient
-      // rename error nor a mid-swap crash can lose both the old and new links.
-      await unlinkIfPresent(oldTemp, ops)
-      await ops.rename(entryPath, oldTemp)
+      // Park the original link inside the dedicated transaction directory before promoting
+      // newPath so neither a transient error nor a hard crash can lose both links, and
+      // user files outside txDir are never misidentified as temporary recovery entries.
+      await ops.rename(entryPath, oldPath)
+      parked = true
       try {
-        await ops.rename(newTemp, entryPath)
+        await ops.rename(newPath, entryPath)
         swapped = true
       } catch (error) {
-        await ops.rename(oldTemp, entryPath).catch(() => {})
+        try {
+          await ops.rename(oldPath, entryPath)
+          restored = true
+        } catch {
+          // Leave metaPath/oldPath/newPath intact in txDir so the next recovery retry can finish.
+        }
         throw error
       }
-      await unlinkIfPresent(oldTemp, ops)
+      await unlinkIfPresent(oldPath, ops)
+      await unlinkIfPresent(metaPath, ops)
     } else {
-      await ops.rename(newTemp, entryPath)
+      await ops.rename(newPath, entryPath)
       swapped = true
     }
   } finally {
-    if (!swapped) await unlinkIfPresent(newTemp, ops).catch(() => {})
+    if (!swapped && (!parked || restored)) {
+      await unlinkIfPresent(newPath, ops).catch(() => {})
+      if (platform === 'win32') await unlinkIfPresent(metaPath, ops).catch(() => {})
+    }
   }
 }
 
-async function recoverPendingTempEntry(
-  entryPath: string,
+async function recoverTransactionDir(
+  targetRoot: string,
+  txDirName: string,
+  txDirPath: string,
   ops: RelocateProfileLinkOps
-): Promise<string | null> {
-  const isNew = entryPath.endsWith(RELOCATE_NEW_SUFFIX)
-  const isOld = entryPath.endsWith(RELOCATE_OLD_SUFFIX)
-  if (!isNew && !isOld) return null
-  const originalPath = entryPath.slice(
-    0,
-    -(isNew ? RELOCATE_NEW_SUFFIX.length : RELOCATE_OLD_SUFFIX.length)
-  )
-  const newTemp = `${originalPath}${RELOCATE_NEW_SUFFIX}`
-  const oldTemp = `${originalPath}${RELOCATE_OLD_SUFFIX}`
-  const [hasOriginal, hasNew, hasOld] = await Promise.all([
-    ops.lstat(originalPath).then(
+): Promise<void> {
+  let dir: Awaited<ReturnType<typeof opendir>>
+  try {
+    dir = await ops.opendir(txDirPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  const slots = new Map<string, { hasMeta: boolean; hasNew: boolean; hasOld: boolean }>()
+  try {
+    for (;;) {
+      const entry = await dir.read()
+      if (!entry) break
+      const match = /^(.+)\.(meta|new|old)$/.exec(entry.name)
+      if (!match) continue
+      const [, slotId, kind] = match
+      const slot = slots.get(slotId) ?? { hasMeta: false, hasNew: false, hasOld: false }
+      if (kind === 'meta') slot.hasMeta = true
+      else if (kind === 'new') slot.hasNew = true
+      else slot.hasOld = true
+      slots.set(slotId, slot)
+    }
+  } finally {
+    await dir.close().catch(() => {})
+  }
+  for (const [slotId, slot] of slots) {
+    const metaPath = join(txDirPath, `${slotId}.meta`)
+    const newPath = join(txDirPath, `${slotId}.new`)
+    const oldPath = join(txDirPath, `${slotId}.old`)
+    let originalPath: string | null = null
+    if (slot.hasMeta) {
+      try {
+        const parsed = JSON.parse(await ops.readFile(metaPath, 'utf8')) as { relPath?: unknown }
+        if (typeof parsed.relPath === 'string' && parsed.relPath.length > 0) {
+          const candidate = resolve(targetRoot, parsed.relPath)
+          const rel = relative(targetRoot, candidate)
+          if (
+            rel &&
+            rel !== '..' &&
+            !rel.startsWith(`..${sep}`) &&
+            !isAbsolute(rel) &&
+            rel !== txDirName &&
+            !rel.startsWith(`${txDirName}${sep}`)
+          ) {
+            originalPath = candidate
+          }
+        }
+      } catch {
+        // Incomplete or invalid metadata means the crash happened before entryPath was moved.
+      }
+    }
+    if (!originalPath) {
+      if (slot.hasNew) await unlinkIfPresent(newPath, ops)
+      if (slot.hasOld) await unlinkIfPresent(oldPath, ops)
+      if (slot.hasMeta) await unlinkIfPresent(metaPath, ops)
+      continue
+    }
+    const hasOriginal = await ops.lstat(originalPath).then(
       () => true,
       () => false
-    ),
-    ops.lstat(newTemp).then(
-      () => true,
-      () => false
-    ),
-    ops.lstat(oldTemp).then(
-      () => true,
-      () => false
-    ),
-  ])
-  if (hasOriginal) {
-    if (hasNew) await unlinkIfPresent(newTemp, ops)
-    if (hasOld) await unlinkIfPresent(oldTemp, ops)
-    return originalPath
+    )
+    if (hasOriginal) {
+      if (slot.hasNew) await unlinkIfPresent(newPath, ops)
+      if (slot.hasOld) await unlinkIfPresent(oldPath, ops)
+      await unlinkIfPresent(metaPath, ops)
+    } else if (slot.hasNew) {
+      await ops.rename(newPath, originalPath)
+      if (slot.hasOld) await unlinkIfPresent(oldPath, ops)
+      await unlinkIfPresent(metaPath, ops)
+    } else if (slot.hasOld) {
+      await ops.rename(oldPath, originalPath)
+      await unlinkIfPresent(metaPath, ops)
+    } else {
+      await unlinkIfPresent(metaPath, ops)
+    }
   }
-  if (hasNew) {
-    await ops.rename(newTemp, originalPath)
-    if (hasOld) await unlinkIfPresent(oldTemp, ops)
-    return originalPath
-  }
-  if (hasOld) {
-    await ops.rename(oldTemp, originalPath)
-    return originalPath
-  }
-  return null
 }
 
 /** Relocate absolute links inside a moved profile directory so rollback keeps nested aliases valid. */
@@ -381,6 +454,7 @@ export async function relocateInternalProfileLinks(
     ops?: Partial<RelocateProfileLinkOps>
     platform?: NodeJS.Platform
     probe?: DanglingLinkProbe
+    txDir?: string
   } = {}
 ): Promise<void> {
   const ops: RelocateProfileLinkOps = { ...defaultRelocateOps(), ...options.ops }
@@ -392,9 +466,30 @@ export async function relocateInternalProfileLinks(
   const LINK_CONCURRENCY = 16
   const ownedProbe = !options.probe
   const probe = options.probe ?? createWindowsDanglingLinkProbe()
+  const txDirName =
+    options.txDir && isValidTxDirName(options.txDir)
+      ? options.txDir
+      : `${RELOCATION_TX_PREFIX}${randomUUID()}`
+  const txDirPath = join(targetRoot, txDirName)
+  let txDirReady: Promise<void> | null = null
+  const ensureTxDir = () => {
+    if (!txDirReady) {
+      txDirReady = ops.mkdir(txDirPath, { recursive: true, mode: 0o700 }).then(() => {})
+    }
+    return txDirReady
+  }
   const privileges: LinkPrivilegeState = {
     dirSymlinksUnsupported: false,
     fileSymlinksUnsupported: false,
+  }
+  const activeSwaps = new Map<string, Promise<void>>()
+  const lstatStable = async (path: string) => {
+    const stat = await ops.lstat(path).catch(() => null)
+    if (stat) return stat
+    const inflight = activeSwaps.get(path)
+    if (!inflight) return null
+    await inflight.catch(() => {})
+    return ops.lstat(path).catch(() => null)
   }
   const relocateTarget = (rawTarget: string): string | null => {
     if (isUncPath(rawTarget)) return null
@@ -415,7 +510,7 @@ export async function relocateInternalProfileLinks(
     depth = 0
   ): Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string | null }> => {
     if (depth >= 64) return { kind: 'missing', resolvedPath: null }
-    const direct = await ops.lstat(candidate).catch(() => null)
+    const direct = await lstatStable(candidate)
     if (direct) {
       if (direct.isDirectory()) return { kind: 'dir', resolvedPath: candidate }
       if (direct.isFile()) return { kind: 'file', resolvedPath: candidate }
@@ -443,7 +538,7 @@ export async function relocateInternalProfileLinks(
     let current = targetRoot
     for (let index = 0; index < segments.length; index++) {
       current = join(current, segments[index])
-      const segmentStat = await ops.lstat(current).catch(() => null)
+      const segmentStat = await lstatStable(current)
       if (!segmentStat) return { kind: 'missing', resolvedPath: null }
       if (segmentStat.isSymbolicLink()) {
         const nextRaw = await ops.readlink(current).catch(() => null)
@@ -459,7 +554,6 @@ export async function relocateInternalProfileLinks(
   }
 
   const inFlight = new Set<Promise<void>>()
-  const activeTasks = new Map<string, Promise<void>>()
   let firstError: unknown = null
   const scheduleLink = async (entryPath: string): Promise<void> => {
     while (inFlight.size >= LINK_CONCURRENCY && firstError === null) {
@@ -471,8 +565,11 @@ export async function relocateInternalProfileLinks(
       const relocated = relocateTarget(rawTarget)
       if (!relocated) return
       const { kind, resolvedPath } = await resolveRelocatedTarget(relocated)
-      await replaceProfileLink(
+      const swap = replaceProfileLink(
         entryPath,
+        targetRoot,
+        txDirPath,
+        ensureTxDir,
         relocated,
         kind === 'file' ? resolvedPath : null,
         kind,
@@ -481,6 +578,12 @@ export async function relocateInternalProfileLinks(
         ops,
         platform
       )
+      activeSwaps.set(entryPath, swap)
+      try {
+        await swap
+      } finally {
+        if (activeSwaps.get(entryPath) === swap) activeSwaps.delete(entryPath)
+      }
     })().catch(error => {
       if (firstError === null) {
         firstError = error
@@ -488,33 +591,19 @@ export async function relocateInternalProfileLinks(
       }
     })
     inFlight.add(task)
-    activeTasks.set(entryPath, task)
     void task.finally(() => {
       inFlight.delete(task)
-      if (activeTasks.get(entryPath) === task) activeTasks.delete(entryPath)
     })
   }
 
-  const walk = async (currentDir: string): Promise<void> => {
-    const recoveredLinks = new Set<string>()
-    const seenLinks = new Set<string>()
+  const walk = async (currentDir: string, isRoot: boolean): Promise<void> => {
     const dir = await ops.opendir(currentDir, { bufferSize: 128 })
     try {
       while (firstError === null) {
         const entry = await dir.read()
         if (!entry || firstError !== null) break
+        if (isRoot && (entry.name === txDirName || entry.name === RELOCATION_JOURNAL)) continue
         const entryPath = join(currentDir, entry.name)
-        if (entry.name.endsWith(RELOCATE_NEW_SUFFIX) || entry.name.endsWith(RELOCATE_OLD_SUFFIX)) {
-          const suffixLength = entry.name.endsWith(RELOCATE_NEW_SUFFIX)
-            ? RELOCATE_NEW_SUFFIX.length
-            : RELOCATE_OLD_SUFFIX.length
-          const originalPath = entryPath.slice(0, -suffixLength)
-          const active = activeTasks.get(originalPath)
-          if (active) await active
-          const recovered = await recoverPendingTempEntry(entryPath, ops)
-          if (recovered) recoveredLinks.add(recovered)
-          continue
-        }
         let isLink = entry.isSymbolicLink()
         let isDir = entry.isDirectory()
         if (!isLink && !isDir && !entry.isFile()) {
@@ -523,29 +612,27 @@ export async function relocateInternalProfileLinks(
           isDir = metadata.isDirectory()
         }
         if (isLink) {
-          seenLinks.add(entryPath)
           await scheduleLink(entryPath)
         } else if (isDir) {
-          await walk(entryPath)
+          await walk(entryPath, false)
         }
       }
     } finally {
       await dir.close().catch(() => {})
     }
-    for (const recovered of recoveredLinks) {
-      if (firstError !== null || seenLinks.has(recovered)) continue
-      const metadata = await ops.lstat(recovered).catch(() => null)
-      if (metadata?.isSymbolicLink()) await scheduleLink(recovered)
-    }
   }
 
   try {
-    await walk(directory)
+    await recoverTransactionDir(targetRoot, txDirName, txDirPath, ops)
+    await walk(directory, true)
   } catch (error) {
     if (firstError === null) firstError = error
   } finally {
     await Promise.allSettled(inFlight)
     if (ownedProbe) await probe.close().catch(() => {})
+    if (firstError === null) {
+      await ops.rm(txDirPath, { recursive: true, force: true }).catch(() => {})
+    }
   }
   if (firstError !== null) throw firstError
 }
@@ -557,9 +644,10 @@ async function writeRelocationJournal(
 ): Promise<void> {
   const normalizedTarget = resolve(normalizeLocalPath(target))
   const journal: RelocationJournal = {
-    version: 1,
+    version: 2,
     oldRoots: normalizeRoots(oldRoots, normalizedTarget),
     target: normalizedTarget,
+    txDir: `${RELOCATION_TX_PREFIX}${randomUUID()}`,
   }
   if (journal.oldRoots.length === 0) return
   await atomicReleaseWrite(join(profileDir, RELOCATION_JOURNAL), JSON.stringify(journal))
@@ -574,17 +662,20 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
   try {
     const parsed = JSON.parse(raw) as Partial<RelocationJournal>
     if (
-      parsed.version !== 1 ||
+      parsed.version !== 2 ||
       !Array.isArray(parsed.oldRoots) ||
-      typeof parsed.target !== 'string'
+      typeof parsed.target !== 'string' ||
+      typeof parsed.txDir !== 'string' ||
+      !isValidTxDirName(parsed.txDir)
     ) {
       await unlinkIfPresent(journalPath, defaultRelocateOps())
       return
     }
     journal = {
-      version: 1,
+      version: 2,
       oldRoots: parsed.oldRoots.filter((entry): entry is string => typeof entry === 'string'),
       target: parsed.target,
+      txDir: parsed.txDir,
     }
   } catch {
     await unlinkIfPresent(journalPath, defaultRelocateOps())
@@ -600,7 +691,9 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
     await unlinkIfPresent(journalPath, defaultRelocateOps())
     return
   }
-  await relocateInternalProfileLinks(profileDir, journal.oldRoots, profileDir)
+  await relocateInternalProfileLinks(profileDir, journal.oldRoots, profileDir, {
+    txDir: journal.txDir,
+  })
   await unlinkIfPresent(journalPath, defaultRelocateOps())
 }
 
@@ -623,7 +716,14 @@ export async function selectReleaseProfile(
   target: string,
   baseline: string
 ): Promise<void> {
-  await resumePendingProfileRelocation(target)
+  if (resolve(baseline) !== resolve(target)) {
+    await Promise.all([
+      resumePendingProfileRelocation(target),
+      resumePendingProfileRelocation(baseline),
+    ])
+  } else {
+    await resumePendingProfileRelocation(target)
+  }
   const pointer = currentCoreProfile(dataDirectory)
   if (resolve(pointer) === resolve(target)) return
   await readFile(join(target, 'package.json'))

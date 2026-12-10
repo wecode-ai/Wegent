@@ -1,4 +1,5 @@
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -173,24 +174,46 @@ test('recovers profile switching after an interruption between moving live to le
     readableDataSchemas: [1],
     schemaVersion: 1,
   }
-  await mkdir(live, { recursive: true })
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+  await mkdir(join(live, 'nested', 'real-dir'), { recursive: true })
   await writeFile(join(live, 'package.json'), '{"name":"interrupted-profile"}')
+  await writeFile(join(live, 'nested', 'real-dir', 'data.txt'), 'legacy-only-payload')
+  await symlink(join(live, 'nested', 'real-dir'), join(live, 'nested', 'alias'), linkType)
   await store.save(source)
   await writeFile(join(store.root, 'active'), source.id)
 
   const installed = windowsInstallationId('0.6.7', token)
   const slotProfile = join(store.slot(installed), 'profile')
+  const legacyProfile = join(store.root, 'legacy-profile')
   // Simulate an interruption right after staging completed and live was moved
-  // to legacy-profile, before selectReleaseProfile published the symlink.
-  await mkdir(slotProfile, { recursive: true })
+  // to legacy-profile, before link relocation finished and before selectReleaseProfile published the symlink.
+  await mkdir(join(slotProfile, 'nested', 'real-dir'), { recursive: true })
   await writeFile(join(slotProfile, 'package.json'), '{"name":"staged-profile"}')
+  await writeFile(join(slotProfile, 'nested', 'real-dir', 'data.txt'), 'staged-new-payload')
   await writeFile(join(store.slot(installed), 'profile-staged'), source.id)
-  await rename(live, join(store.root, 'legacy-profile'))
+  await rename(live, legacyProfile)
+  await writeFile(
+    join(legacyProfile, '.wework-profile-relocation.json'),
+    JSON.stringify({
+      version: 2,
+      oldRoots: [live],
+      target: legacyProfile,
+      txDir: '.wework-profile-relocation-interrupted-legacy',
+    })
+  )
 
   await expect(prepareWindowsInstallationProfile(store, root, installed)).resolves.toBeUndefined()
   expect(await realpath(live)).toBe(await realpath(slotProfile))
   await expect(readFile(join(slotProfile, 'package.json'), 'utf8')).resolves.toContain(
     'staged-profile'
+  )
+  // Retrying installation takeover must relocate legacy-profile before publishing wework-core
+  // so legacy-profile's alias stays isolated from the new staged profile.
+  await expect(readFile(join(legacyProfile, 'nested', 'alias', 'data.txt'), 'utf8')).resolves.toBe(
+    'legacy-only-payload'
+  )
+  await expect(lstat(join(legacyProfile, '.wework-profile-relocation.json'))).rejects.toMatchObject(
+    { code: 'ENOENT' }
   )
 
   // Also verify recovery if the staged marker and target were missing while legacy holds the source.

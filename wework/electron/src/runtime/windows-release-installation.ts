@@ -1,7 +1,12 @@
 import { access, lstat, mkdir, realpath, rename } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { atomicReleaseWrite, optionalText, type ReleaseStore } from './release-store.js'
-import { cloneReleaseProfile, currentCoreProfile, selectReleaseProfile } from './release-profile.js'
+import {
+  cloneReleaseProfile,
+  currentCoreProfile,
+  resumePendingProfileRelocation,
+  selectReleaseProfile,
+} from './release-profile.js'
 import { removePhysicalRelease } from './physical-release-files.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
@@ -82,7 +87,9 @@ export async function prepareWindowsInstallationProfile(
     }
     await atomicReleaseWrite(stagedMarker, active.id)
   }
-  const baseline = (await entryExists(legacy)) ? slotLegacy : legacy
+  const hasLegacy = await entryExists(legacy)
+  if (hasLegacy) await resumePendingProfileRelocation(legacy)
+  const baseline = hasLegacy ? slotLegacy : legacy
   await selectReleaseProfile(dataDirectory, target, baseline)
 }
 

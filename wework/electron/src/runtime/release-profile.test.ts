@@ -192,36 +192,78 @@ test('preserves and resumes interrupted link relocation on transient failure or 
     join(oldRoot, 'nested', 'real-dir')
   )
 
-  // 2. Crash mid-swap + un-relocated sibling + journal on disk: selectReleaseProfile resumes
-  //    and recovers both the mid-swap link and the un-relocated link, then clears the journal.
-  const midSwapAlias = join(movedProfile, 'mid-swap-alias')
+  // 2. Crash mid-swap inside a dedicated transaction dir + un-relocated sibling + journal on disk:
+  //    selectReleaseProfile resumes and recovers both links, removes txDir/journal, and never
+  //    deletes or renames ordinary user files whose names happen to match old temp suffixes.
+  const txDirName = '.wework-profile-relocation-crash-tx'
+  const txDirPath = join(movedProfile, txDirName)
+  const slotId = 'slot-mid-swap'
+  await mkdir(txDirPath, { recursive: true })
+  await writeFile(join(txDirPath, `${slotId}.meta`), JSON.stringify({ relPath: 'mid-swap-alias' }))
   await symlink(
     join(movedProfile, 'nested', 'real-dir'),
-    `${midSwapAlias}.wework-relocate-new.tmp`,
+    join(txDirPath, `${slotId}.new`),
     linkType
   )
-  await symlink(
-    join(oldRoot, 'nested', 'real-dir'),
-    `${midSwapAlias}.wework-relocate-old.tmp`,
-    linkType
-  )
+  await symlink(join(oldRoot, 'nested', 'real-dir'), join(txDirPath, `${slotId}.old`), linkType)
+  const userNewLikeFile = join(movedProfile, 'user-note.wework-relocate-new.tmp')
+  const userOldLikeFile = join(movedProfile, 'user-note.wework-relocate-old.tmp')
+  await writeFile(userNewLikeFile, 'keep-user-new-like-file')
+  await writeFile(userOldLikeFile, 'keep-user-old-like-file')
   await writeFile(
     join(movedProfile, '.wework-profile-relocation.json'),
-    JSON.stringify({ version: 1, oldRoots: [oldRoot], target: movedProfile })
+    JSON.stringify({ version: 2, oldRoots: [oldRoot], target: movedProfile, txDir: txDirName })
   )
   await selectReleaseProfile(root, movedProfile, join(root, 'legacy'))
   const live = currentCoreProfile(root)
   expect(await readFile(join(live, 'mid-swap-alias', 'leaf.txt'), 'utf8')).toBe('leaf-payload')
   expect(await readFile(join(live, 'nested', 'alias-dir', 'leaf.txt'), 'utf8')).toBe('leaf-payload')
+  expect(await readFile(userNewLikeFile, 'utf8')).toBe('keep-user-new-like-file')
+  expect(await readFile(userOldLikeFile, 'utf8')).toBe('keep-user-old-like-file')
+  await expect(lstat(join(movedProfile, 'user-note'))).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(lstat(join(movedProfile, '.wework-profile-relocation.json'))).rejects.toMatchObject({
     code: 'ENOENT',
   })
-  await expect(lstat(`${midSwapAlias}.wework-relocate-new.tmp`)).rejects.toMatchObject({
-    code: 'ENOENT',
-  })
-  await expect(lstat(`${midSwapAlias}.wework-relocate-old.tmp`)).rejects.toMatchObject({
-    code: 'ENOENT',
-  })
+  await expect(lstat(txDirPath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+  // 2b. Interruption right after moving wework-core into baseline (pointer missing, baseline
+  //     relocation unfinished): retrying selectReleaseProfile must recover baseline before
+  //     publishing wework-core -> target so baseline's aliases stay isolated from target.
+  const retryRoot = await mkdtemp(join(tmpdir(), 'wework-select-retry-'))
+  roots.push(retryRoot)
+  const retryLive = currentCoreProfile(retryRoot)
+  const retryBaseline = join(retryRoot, 'legacy-profile')
+  const retryTarget = join(retryRoot, 'target-profile')
+  await mkdir(join(retryBaseline, 'nested', 'real-dir'), { recursive: true })
+  await writeFile(join(retryBaseline, 'package.json'), '{"version":"old"}')
+  await writeFile(join(retryBaseline, 'nested', 'real-dir', 'data.txt'), 'baseline-only-data')
+  await symlink(
+    join(retryLive, 'nested', 'real-dir'),
+    join(retryBaseline, 'nested', 'alias'),
+    linkType
+  )
+  await writeFile(
+    join(retryBaseline, '.wework-profile-relocation.json'),
+    JSON.stringify({
+      version: 2,
+      oldRoots: [retryLive],
+      target: retryBaseline,
+      txDir: '.wework-profile-relocation-retry-baseline',
+    })
+  )
+  await mkdir(join(retryTarget, 'nested', 'real-dir'), { recursive: true })
+  await writeFile(join(retryTarget, 'package.json'), '{"version":"new"}')
+  await writeFile(join(retryTarget, 'nested', 'real-dir', 'data.txt'), 'target-new-data')
+  await selectReleaseProfile(retryRoot, retryTarget, retryBaseline)
+  expect(await readFile(join(retryLive, 'nested', 'real-dir', 'data.txt'), 'utf8')).toBe(
+    'target-new-data'
+  )
+  expect(await readFile(join(retryBaseline, 'nested', 'alias', 'data.txt'), 'utf8')).toBe(
+    'baseline-only-data'
+  )
+  await expect(lstat(join(retryBaseline, '.wework-profile-relocation.json'))).rejects.toMatchObject(
+    { code: 'ENOENT' }
+  )
 
   // 3. File link chain crossing an un-relocated directory alias under unprivileged Windows EPERM:
   //    fallback copyFile must read the resolved final physical file, never the stale intermediate alias.
