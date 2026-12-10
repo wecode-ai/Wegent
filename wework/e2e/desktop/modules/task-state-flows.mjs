@@ -350,6 +350,9 @@ async function verifyBackgroundCompletionRestore({
     false,
     'The local task board revived a completed task from the stale running transcript'
   )
+  if (verifyModifierWheel) {
+    await verifyModifierWheelConversation({ composerSelector, control, resultDir })
+  }
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -607,6 +610,45 @@ function taskRowSelectorForButton(buttonTestId) {
   return `[data-sidebar-task-row]:has(> [data-testid="${buttonTestId}"])`
 }
 
+async function verifyModifierWheelConversation({ composerSelector, control, resultDir }) {
+  const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
+  const conversationScroller = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The modifier-wheel conversation scroll container'
+  )
+  assert.ok(
+    conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
+    `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
+  )
+  await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
+    value: '0.5',
+  })
+  const conversationMiddle = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The conversation after moving away from the boundary'
+  )
+  assert.ok(
+    conversationMiddle.scrollTop > 100 &&
+      conversationMiddle.scrollHeight -
+        conversationMiddle.clientHeight -
+        conversationMiddle.scrollTop >
+        100,
+    `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
+  )
+
+  await verifyModifierWheelScroll({
+    control,
+    resultDir,
+    scrollerSelector: conversationScrollerSelector,
+    composerSelector,
+    modifierKey: process.platform === 'darwin' ? 'Meta' : 'Control',
+    beforeScrollTop: conversationMiddle.scrollTop,
+    beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
+  })
+}
+
 async function verifySidebarShortcutNumbering({
   composerSelector,
   control,
@@ -656,45 +698,6 @@ async function verifySidebarShortcutNumbering({
     return metrics[0]
   }
   const titleMetricsBefore = await readFirstTitleMetrics()
-
-  if (verifyModifierWheel) {
-    const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
-    const conversationScroller = await getSingleElementMetrics(
-      control,
-      conversationScrollerSelector,
-      'The modifier-wheel conversation scroll container'
-    )
-    assert.ok(
-      conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
-      `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
-    )
-    await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
-      value: '0.5',
-    })
-    const conversationMiddle = await getSingleElementMetrics(
-      control,
-      conversationScrollerSelector,
-      'The conversation after moving away from the boundary'
-    )
-    assert.ok(
-      conversationMiddle.scrollTop > 100 &&
-        conversationMiddle.scrollHeight -
-          conversationMiddle.clientHeight -
-          conversationMiddle.scrollTop >
-          100,
-      `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
-    )
-
-    await verifyModifierWheelScroll({
-      control,
-      resultDir,
-      scrollerSelector: conversationScrollerSelector,
-      composerSelector,
-      modifierKey: primary,
-      beforeScrollTop: conversationMiddle.scrollTop,
-      beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
-    })
-  }
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
   const holdWatchDeadline = Date.now() + 150
