@@ -604,7 +604,7 @@ export async function revealLocalFile(path?: string): Promise<void> {
 export interface LocalFileOpener {
   name: string
   path: string
-  icon_path: string | null
+  iconDataUrl: string | null
 }
 
 export interface LocalFileOpeners {
@@ -612,7 +612,10 @@ export interface LocalFileOpeners {
   applications: LocalFileOpener[]
 }
 
-export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpeners> {
+export async function listLocalFileOpeners(
+  path?: string,
+  includeIcons = false
+): Promise<LocalFileOpeners> {
   if (!isLocalTerminalAvailable()) {
     throw new Error(i18n.t('localRuntime:local_file_opening_unavailable'))
   }
@@ -622,25 +625,10 @@ export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpen
     throw new Error('Local file path is empty')
   }
 
-  return { default_path: null, applications: [] }
-}
-
-export async function getLocalFileOpenerIcon(iconPath?: string): Promise<string> {
-  if (!isLocalTerminalAvailable()) {
-    throw new Error(i18n.t('localRuntime:local_app_icons_unavailable'))
-  }
-
-  const trimmedIconPath = iconPath?.trim()
-  if (!trimmedIconPath) {
-    throw new Error('Local application icon path is empty')
-  }
-
-  throw new Error('Local application icons are not available in Electron')
-}
-
-export function getCachedLocalFileOpenerIcon(iconPath?: string | null): string | null {
-  void iconPath
-  return null
+  return invokeDesktopHost<LocalFileOpeners>('workspace.listFileOpeners', {
+    path: trimmedPath,
+    includeIcons,
+  })
 }
 
 export async function openLocalFileWithApplication(
@@ -656,7 +644,10 @@ export async function openLocalFileWithApplication(
     throw new Error('Local file path or application path is empty')
   }
 
-  throw new Error('Opening a local file with a selected application is not available in Electron')
+  await invokeDesktopHost('workspace.openFileWithApplication', {
+    path: trimmedPath,
+    applicationPath,
+  })
 }
 
 export async function writeLocalTerminal(sessionId: string, data: string): Promise<void> {

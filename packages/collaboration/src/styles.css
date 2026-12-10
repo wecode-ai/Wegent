@@ -1,5 +1,6 @@
 @layer ui-sdk;
 
+@import './controls/control-popup.css';
 @import './composer/plugin-icon.css';
 @import './stand-in-icon.css';
 @import './project-manage/project-members.css';

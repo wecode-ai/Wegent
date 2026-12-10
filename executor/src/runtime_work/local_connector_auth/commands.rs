@@ -402,7 +402,7 @@ pub(super) fn plugin_command_for_platform(
 ) -> Result<Command, AppIpcError> {
     if looks_like_shell_script(program) {
         let mut cmd = Command::new("sh");
-        cmd.arg(program);
+        cmd.arg(interpreter_script_path(program));
         for arg in rest {
             cmd.arg(arg);
         }
@@ -440,11 +440,46 @@ pub(super) fn powershell_command(
         "Bypass",
         "-File",
     ]);
-    cmd.arg(program);
+    cmd.arg(interpreter_script_path(program));
     for arg in rest {
         cmd.arg(arg);
     }
     cmd
+}
+
+fn interpreter_script_path(program: &Path) -> PathBuf {
+    interpreter_script_path_with(program, same_canonical_file)
+}
+
+pub(super) fn interpreter_script_path_with(
+    program: &Path,
+    same_file: impl Fn(&Path, &Path) -> bool,
+) -> PathBuf {
+    let stripped = crate::path_compat::strip_windows_verbatim_prefix(program);
+    if stripped == program || has_windows_normalized_segment(&stripped) {
+        return program.to_path_buf();
+    }
+    if same_file(program, &stripped) {
+        stripped
+    } else {
+        program.to_path_buf()
+    }
+}
+
+pub(super) fn same_canonical_file(original: &Path, candidate: &Path) -> bool {
+    match (fs::canonicalize(original), fs::canonicalize(candidate)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn has_windows_normalized_segment(path: &Path) -> bool {
+    path.to_string_lossy()
+        .split(['\\', '/'])
+        .filter(|segment| !segment.is_empty())
+        .any(|segment| {
+            segment == "." || segment == ".." || segment.ends_with('.') || segment.ends_with(' ')
+        })
 }
 
 pub(super) fn resolve_windows_powershell_program(
