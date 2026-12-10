@@ -1,6 +1,7 @@
 import { confirmUpgradeRecovery } from '../modules/upgrade-recovery-consent.mjs'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   mkdir,
   readFile,
@@ -100,6 +101,53 @@ const ANSWER = 'WEWORK_UPGRADE_REAL_RUNTIME_OK'
 const STORAGE_KEY = 'wework:upgrade-regression-marker'
 
 /** One reusable flow for fixed A -> B pairs. Version numbers never select assertions. */
+// The source is still running this isolated fixture after preparation has
+// finished. Model the snapshot and journal left by an earlier confirmed update.
+async function seedSupersededRollbackSnapshot(root) {
+  const snapshot = randomUUID()
+  const directory = join(root, 'snapshots', snapshot)
+  const journal = join(root, 'last-activation.json')
+  const active = (await readFile(join(root, 'active'), 'utf8')).trim()
+  await mkdir(directory, { recursive: true })
+  await writeFile(
+    join(directory, 'snapshot.json'),
+    JSON.stringify({ schemaVersion: 1, entries: [], executorDataCaptured: true })
+  )
+  await writeFile(
+    journal,
+    JSON.stringify({
+      token: randomUUID(),
+      from: active,
+      to: active,
+      snapshot,
+      restoreRequired: false,
+    }),
+    { flag: 'wx' }
+  )
+  return directory
+}
+
+async function verifySupersededRollbackSnapshot(root, superseded, targetReleaseId) {
+  assert.ok(superseded, 'The upgrade fixture must include a superseded snapshot')
+  await waitForValue(
+    () =>
+      lstat(superseded).then(
+        () => false,
+        error => {
+          if (error.code === 'ENOENT') return true
+          throw error
+        }
+      ),
+    Boolean,
+    'The healthy target did not remove the superseded rollback snapshot',
+    10_000
+  )
+  const confirmed = JSON.parse(await readFile(join(root, 'last-activation.json'), 'utf8'))
+  const active = targetReleaseId ?? (await readFile(join(root, 'active'), 'utf8')).trim()
+  assert.equal(confirmed.to, active)
+  await stat(join(root, 'snapshots', confirmed.snapshot, 'snapshot.json'))
+}
+
 export async function createDesktopScenario(options) {
   const {
     checkpoint,
@@ -613,6 +661,10 @@ export async function createDesktopScenario(options) {
           executorPid,
         })
       }
+      const supersededSnapshot =
+        checkpoint === 'app-rollback' || verifiesRetry
+          ? await seedSupersededRollbackSnapshot(root)
+          : null
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
       const captureStoppedQueue = await goalContinuity.beforeRestart()
@@ -673,6 +725,7 @@ export async function createDesktopScenario(options) {
             captureScreenshot: options.captureScreenshot,
             routeCurrentUpdateRequests: () =>
               routeRunningUpgradeRequests(inspectorPorts, control, origin),
+            afterStartupConfirmed: () => verifySupersededRollbackSnapshot(root, supersededSnapshot),
           })
         passed = true
         return
@@ -686,6 +739,8 @@ export async function createDesktopScenario(options) {
       assert.equal(preparedTarget.version, pair.to.version)
       if (preparedTarget.packageSha256 !== undefined)
         assert.equal(preparedTarget.packageSha256, pair.to.sha256)
+      if (supersededSnapshot)
+        await verifySupersededRollbackSnapshot(root, supersededSnapshot, targetReleaseId)
       console.log(`[upgrade-e2e] Running target ${pair.to.version}`)
       await verifyCredentials('upgraded')
       await control.command(
