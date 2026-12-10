@@ -11,7 +11,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 
-use super::util::{codex_wrapped_item_payload, integer_field, item_type, string_field};
+use super::util::{integer_field, string_field};
 
 pub(crate) fn rollout_context_usage(thread: &Value) -> Option<Value> {
     thread_context_usage(thread).or_else(|| {
@@ -34,14 +34,29 @@ pub(super) fn thread_context_usage(thread: &Value) -> Option<Value> {
 }
 
 pub(super) fn record_context_usage(item: &Value) -> Option<Value> {
-    let payload = codex_wrapped_item_payload(item).unwrap_or(item);
-    if item_type(payload) != "tokencount" {
+    let payload = if kind_is(item, b"eventmsg") || kind_is(item, b"responseitem") {
+        item.get("payload")
+            .filter(|payload| payload.is_object())
+            .unwrap_or(item)
+    } else {
+        item
+    };
+    if !kind_is(payload, b"tokencount") {
         return None;
     }
     payload
         .get("info")
         .and_then(normalize_token_usage_info)
         .or_else(|| normalize_thread_token_usage(payload))
+}
+
+fn kind_is(item: &Value, expected: &[u8]) -> bool {
+    item["type"].as_str().is_some_and(|kind| {
+        kind.bytes()
+            .filter(|byte| *byte != b'_')
+            .map(|byte| byte.to_ascii_lowercase())
+            .eq(expected.iter().copied())
+    })
 }
 
 fn rollout_path_context_usage(path: &Path) -> Option<Value> {
@@ -160,7 +175,7 @@ mod tests {
         let lines = [
             counts(10),
             json!({"type":"response_item","payload":{"type":"message","content":[counts(90)]}}),
-            json!({"type":"event_msg","payload":counts(20)}),
+            json!({"type":"EVENT_MSG","payload":{"type":"TOKEN_COUNT","info":counts(20)["info"]}}),
             json!({"type":"event_msg","payload":{"type":"token_count","info":null}}),
         ];
         let contents = lines.map(|line| line.to_string()).join("\n");
