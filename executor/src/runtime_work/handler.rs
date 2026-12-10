@@ -768,8 +768,9 @@ struct ActiveCodexTranscriptItems {
     thread_id: String,
     turn_id: String,
     private_discussion: bool,
-    items: Vec<Value>,
-    item_positions: std::collections::BTreeMap<String, usize>,
+    items: BTreeMap<usize, Value>,
+    item_positions: BTreeMap<String, usize>,
+    unfinished_response_id: Option<String>,
     // Keep settled request IDs until the turn ends so replay cannot reopen them.
     user_input_requests: HashMap<String, bool>,
     guidance_references: HashMap<String, Value>,

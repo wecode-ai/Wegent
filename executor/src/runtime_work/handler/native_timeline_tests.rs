@@ -532,11 +532,12 @@ async fn native_timeline_keeps_inflight_items_separate_from_historical_page_orde
     let (mut handler, root) = native_handler("native-runtime-inflight");
     let mut transcript = ActiveCodexTranscriptItems {
         private_discussion: false,
+        unfinished_response_id: Some("live".into()),
         user_input_requests: HashMap::new(),
         guidance_references: HashMap::new(),
         thread_id: "thread-1".into(),
         turn_id: "current".into(),
-        items: Vec::new(),
+        items: BTreeMap::new(),
         item_positions: Default::default(),
     };
     for item in [
@@ -714,7 +715,7 @@ async fn native_approval_expiry_clears_only_its_waiter_and_updates_the_visible_c
     let items = &active["task-1"].items;
     assert_eq!(items.len(), 2);
     assert!(items
-        .iter()
+        .values()
         .all(|item| item["renderPayload"]["interactionStatus"] == "expired"));
     drop(active);
     assert_eq!(updates.len(), 2);

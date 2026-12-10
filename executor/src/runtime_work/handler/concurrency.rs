@@ -541,12 +541,23 @@ impl RuntimeTurnScheduler {
             .is_some_and(|reservation| reservation.handing_off)
     }
 
+    pub(super) fn is_restored_remote_delegation(&self, turn: &SpawnTurnRequest) -> bool {
+        self.backend_device_route.is_some()
+            && turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true))
+            && turn.request.extra.get("origin").is_some_and(|origin| {
+                origin["roleDelegation"].is_object() && origin["sourceDeviceId"].is_string()
+            })
+    }
+
     fn account_waits(
         &self,
         turn: &SpawnTurnRequest,
         control: &OnceCell<ControlConnectionReadiness>,
     ) -> bool {
-        if !super::turns::StandInPermissionSource::has_account_scope(&turn.request) {
+        let restored_remote_delegation = self.is_restored_remote_delegation(turn);
+        if !restored_remote_delegation
+            && !super::turns::StandInPermissionSource::has_account_scope(&turn.request)
+        {
             return false;
         }
         let readiness = control.get_or_init(|| {
@@ -573,7 +584,10 @@ impl RuntimeTurnScheduler {
                 readiness
             }
         });
-        let waits = readiness.waits_for(&turn.request);
+        // The persisted admission still needs to verify placement on the registered device.
+        let waits = readiness.waits_for(&turn.request)
+            || (restored_remote_delegation
+                && !matches!(readiness, ControlConnectionReadiness::Resolved));
         if waits && matches!(readiness, ControlConnectionReadiness::AwaitingRegistration) {
             self.waiting_for_device_registration
                 .store(true, Ordering::Relaxed);

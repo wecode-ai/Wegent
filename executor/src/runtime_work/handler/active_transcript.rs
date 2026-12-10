@@ -7,27 +7,28 @@ use super::command_items::{merge_codex_command_item, merge_codex_turn_items};
 use super::*;
 
 impl ActiveCodexTranscriptItems {
-    fn item(&self, id: &str) -> Option<&Value> {
+    pub(super) fn item(&self, id: &str) -> Option<&Value> {
         self.item_positions
             .get(id)
-            .and_then(|&position| self.items.get(position))
+            .and_then(|&position| self.items.get(&position))
     }
 
     pub(super) fn item_mut(&mut self, id: &str) -> Option<&mut Value> {
         self.item_positions
             .get(id)
-            .and_then(|&position| self.items.get_mut(position))
+            .and_then(|&position| self.items.get_mut(&position))
     }
 
     pub(super) fn push_item(&mut self, id: String, item: Value) {
         debug_assert_eq!(item["id"].as_str().map(str::trim), Some(id.as_str()));
-        let previous = self.item_positions.insert(id, self.items.len());
+        let position = self.items.last_key_value().map_or(0, |(&key, _)| key + 1);
+        let previous = self.item_positions.insert(id, position);
         debug_assert!(previous.is_none());
-        self.items.push(item);
+        self.items.insert(position, item);
     }
 
     fn has_pending_mcp_elicitation(&self) -> bool {
-        self.items.iter().any(|item| {
+        self.items.values().any(|item| {
             item["type"] == "mcpElicitation"
                 && item["renderPayload"]["interactionStatus"] == "pending"
         })
@@ -112,13 +113,13 @@ impl RuntimeWorkRpcHandler {
         else {
             return false;
         };
-        let pending_mcp = active.items.iter().any(|item| {
+        let pending_mcp = active.items.values().any(|item| {
             super::super::mcp_elicitation::accepts_response(item, response) == Some(true)
         });
         let newly_answered = request_id
             .and_then(|id| active.user_input_requests.get_mut(id))
             .is_some_and(|pending| std::mem::replace(pending, false));
-        if let Some(item) = active.items.iter_mut().find(|item| {
+        if let Some(item) = active.items.values_mut().find(|item| {
             newly_answered
                 && item["type"] == "userInputRequest"
                 && user_input_request_key(&item["renderPayload"]["requestId"]).as_deref()
@@ -194,8 +195,9 @@ impl RuntimeWorkRpcHandler {
                 thread_id: thread_id.to_owned(),
                 turn_id: turn_id.to_owned(),
                 private_discussion,
-                items: Vec::new(),
-                item_positions: Default::default(),
+                items: BTreeMap::new(),
+                item_positions: BTreeMap::new(),
+                unfinished_response_id: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
             },
@@ -240,7 +242,7 @@ impl RuntimeWorkRpcHandler {
         let Some(mut active) = active.filter(|active| !active.items.is_empty()) else {
             return;
         };
-        for item in &mut active.items {
+        for item in active.items.values_mut() {
             super::super::mcp_elicitation::settle_pending(item);
         }
         let completed_at = now_ms();
@@ -252,7 +254,7 @@ impl RuntimeWorkRpcHandler {
             "cwd": workspace_path,
             "turns": [{
                 "id": active.turn_id,
-                "items": active.items,
+                "items": active.items.into_values().collect::<Vec<_>>(),
                 "itemsView": "full",
                 "status": status,
                 "completedAt": completed_at,
@@ -301,7 +303,7 @@ impl RuntimeWorkRpcHandler {
             items
                 .get(local_task_id)
                 .filter(|active| active.turn_id == turn_id && !active.items.is_empty())
-                .map(|active| active.items.clone())
+                .map(|active| active.items.values().cloned().collect())
         });
         if let Some(streamed_items) = streamed_items {
             let completed_items = turn
@@ -405,6 +407,28 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
         }
+        if notification.method == "error"
+            && super::super::events::codex_retry_discarded_response(notification.params)
+        {
+            if let Ok(mut items) = self.active_codex_transcript_items.lock() {
+                if let Some(active) = items
+                    .get_mut(local_task_id)
+                    .filter(|active| active.turn_id == turn_id)
+                {
+                    if let Some(id) = active.unfinished_response_id.take() {
+                        if active
+                            .item(&id)
+                            .is_some_and(|item| item["lifecycleCompleted"] != true)
+                        {
+                            if let Some(position) = active.item_positions.remove(&id) {
+                                active.items.remove(&position);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let text_item_type = match notification.method.as_str() {
             "item/plan/delta" => Some("plan"),
             "item/agentMessage/delta" => Some("agentMessage"),
@@ -482,7 +506,7 @@ impl RuntimeWorkRpcHandler {
         let progress = (notification.method == "item/completed").then(|| {
             transcript
                 .items
-                .iter()
+                .values()
                 .filter_map(|item| {
                     (string_field(item, "type").as_deref() == Some("agentMessage"))
                         .then(|| string_field(item, "text"))
@@ -588,7 +612,7 @@ impl RuntimeWorkRpcHandler {
         let mut active_items = Vec::new();
         let mut observed_order = Vec::new();
         if let Some(active) = active.filter(|active| active.turn_id == turn_id) {
-            for item in &active.items {
+            for item in active.items.values() {
                 checkpoint()?;
                 if let Some(id) = string_field(item, "id") {
                     observed_order.push(id);

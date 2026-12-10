@@ -1315,6 +1315,21 @@ async function waitForDesktopControlTick(): Promise<void> {
   await new Promise<void>(resolve => window.setTimeout(resolve, 16))
 }
 
+async function sampleDesktopControlPresence(selector: string, durationMs: number): Promise<string> {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error('Presence sampling requires a finite positive durationMs')
+  }
+  const startedAt = performance.now()
+  let maxCount = 0
+  let samples = 0
+  while (performance.now() - startedAt < durationMs) {
+    maxCount = Math.max(maxCount, findDesktopControlElements(selector).length)
+    samples += 1
+    await waitForDesktopControlTick()
+  }
+  return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+}
+
 function desktopControlEventOptions(element: HTMLElement) {
   const rect = element.getBoundingClientRect()
   const clientX = Math.max(0, Math.floor(rect.left + rect.width / 2))
@@ -1500,6 +1515,48 @@ async function pressNativeDesktopControlKey(
         )
       : readNativeTerminalViewport(viewportTarget)
   return JSON.stringify({ viewportBefore, viewportAfter })
+}
+
+async function measureNativeKeyReveal(command: DesktopControlCommand): Promise<string> {
+  const viewport = findDesktopControlElements(command.target ?? '')[0]
+  const attribute = 'data-show-task-numbers'
+  if (!viewport || viewport.hasAttribute(attribute)) {
+    throw new Error('Task shortcut numbers must be hidden before the native keydown')
+  }
+  const key = command.key ?? ''
+  const expectedKey = parseDesktopControlKey(key).key
+  let keydownAt: number | undefined
+  const observeKeydown = (event: KeyboardEvent) => {
+    if (event.isTrusted && event.key === expectedKey) keydownAt ??= performance.now()
+  }
+  let resolveReveal!: (elapsedMs: number) => void
+  let rejectReveal!: (error: Error) => void
+  const reveal = new Promise<number>((resolve, reject) => {
+    resolveReveal = resolve
+    rejectReveal = reject
+  })
+  const observer = new MutationObserver(() => {
+    if (viewport.hasAttribute(attribute)) {
+      resolveReveal(keydownAt === undefined ? -1 : performance.now() - keydownAt)
+    }
+  })
+  window.addEventListener('keydown', observeKeydown, true)
+  observer.observe(viewport, { attributes: true, attributeFilter: [attribute] })
+  const timeout = window.setTimeout(
+    () => rejectReveal(new Error('Task shortcut numbers did not appear after native keydown')),
+    command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+  )
+  try {
+    const [, elapsedMs] = await Promise.all([
+      pressNativeDesktopControlKey(command.selector, key, 'down'),
+      reveal,
+    ])
+    return String(Math.round(elapsedMs))
+  } finally {
+    window.clearTimeout(timeout)
+    observer.disconnect()
+    window.removeEventListener('keydown', observeKeydown, true)
+  }
 }
 
 let activeDesktopControlPointer: {
@@ -3256,18 +3313,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       )
     case 'sampleElementPresence': {
       const durationMs = Number(command.value)
-      if (!Number.isFinite(durationMs) || durationMs <= 0) {
-        throw new Error('sampleElementPresence requires a finite positive durationMs')
-      }
-      const startedAt = performance.now()
-      let maxCount = 0
-      let samples = 0
-      while (performance.now() - startedAt < durationMs) {
-        maxCount = Math.max(maxCount, findDesktopControlElements(command.selector).length)
-        samples += 1
-        await waitForDesktopControlTick()
-      }
-      return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+      return sampleDesktopControlPresence(command.selector, durationMs)
     }
     case 'getElementMetrics': {
       if (!command.value?.startsWith('{'))
@@ -4303,6 +4349,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'nativeKeyDownOnly': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'down')
     }
+    case 'measureTaskShortcutReveal':
+      return measureNativeKeyReveal(command)
     case 'nativeKeyUp': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'up')
     }

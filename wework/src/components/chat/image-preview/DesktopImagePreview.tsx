@@ -10,6 +10,7 @@ import {
   ImageIcon,
   Loader2,
   PanelRightOpen,
+  PencilLine,
   RefreshCw,
   X,
 } from 'lucide-react'
@@ -49,10 +50,14 @@ type DesktopImagePreviewProps = Omit<AttachmentImageLightboxProps<Attachment>, '
   attachment: Pick<Attachment, 'mime_type'> &
     Partial<Pick<Attachment, 'id' | 'image_markup_comments'>>
   loadFile(): Promise<File>
+  onEditDrawing?: () => void
 }
 
 export function DesktopImagePreview(
-  props: AttachmentImageLightboxProps<Attachment> & { loadFile(): Promise<File> }
+  props: AttachmentImageLightboxProps<Attachment> & {
+    loadFile(): Promise<File>
+    onEditDrawing?: () => void
+  }
 ) {
   return createPortal(<ImagePreviewDialog {...props} />, document.body)
 }
@@ -82,6 +87,7 @@ function ImagePreviewDialog({
   localPath,
   loading,
   loadFile,
+  onEditDrawing,
   onClose,
   onDownload,
   onError,
@@ -93,7 +99,8 @@ function ImagePreviewDialog({
     onClose?: () => void
   }) {
   const { t } = useTranslation('common')
-  const openPanel = useContext(AttachmentPreviewContext)
+  const openPreview = useContext(AttachmentPreviewContext)
+  const openPanel = openPreview?.presentation === 'dialog' ? null : openPreview
   const submissionContext = useContext(ImageEditContext)
   const inlineEditor = useScopedImageEditor(inline ? editorScope : undefined)
   const composerAttachmentId = fromComposer ? attachment.id : undefined
@@ -405,6 +412,19 @@ function ImagePreviewDialog({
           >
             <Download className="size-4" />
           </Button>
+          {onEditDrawing && (
+            <Button
+              type="button"
+              className={buttonClass}
+              data-testid="attachment-image-edit-drawing"
+              aria-label={t('workbench.drawing.edit')}
+              disabled={!url || busy || Boolean(editor.mode)}
+              onClick={onEditDrawing}
+            >
+              <PencilLine className="size-4" aria-hidden="true" />
+              <span className="max-md:hidden">{t('workbench.drawing.edit')}</span>
+            </Button>
+          )}
           {!inline && openPanel && (
             <Button
               type="button"

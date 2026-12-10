@@ -65,6 +65,10 @@ const TRANSCRIPT_SEARCH_METHOD: &str = "runtime.tasks.transcript.search";
 const EXECUTE_COMMAND_METHOD: &str = "device.execute_command";
 /// `LocalDeviceCommandService.execute_command`'s event name.
 const EXECUTE_COMMAND_EVENT: &str = "device:execute_command";
+/// Portable assistant definitions read while synchronizing a shared team.
+const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
+/// Native model and project discovery through the cross-device relay.
+const RUNNER_CATALOG_METHOD: &str = "runtime.runner.catalog";
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `SOCKET_ACK_GRACE_SECONDS` of the command service.
@@ -118,7 +122,28 @@ pub async fn handle_device_role_request(
 }
 
 fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bool {
+    let method = data["method"].as_str();
     let params = &data["params"];
+    let target = data["device_id"].as_str().filter(|id| !id.is_empty());
+    let targets_another_device = target.is_some_and(|target| !sender.contains(&target));
+    if method == Some(ASSISTANT_SHARE_DEFINITION_METHOD) {
+        let portable_kind = matches!(params["kind"].as_str(), Some("assistant" | "team"));
+        let portable_id = params["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != "@primary");
+        return user > 0
+            && targets_another_device
+            && params["userId"].as_i64() == Some(user)
+            && portable_kind
+            && portable_id;
+    }
+    if method == Some(RUNNER_CATALOG_METHOD) {
+        return user > 0
+            && targets_another_device
+            && params
+                .get("userId")
+                .is_none_or(|owner| owner.as_i64() == Some(user));
+    }
     let intent = &params["intent"];
     // The envelope scopes both task kinds. Primary task IDs also bind the
     // owner in their intent, while specialist intents may rely on the envelope.
@@ -207,6 +232,54 @@ fn device_role_requests_are_bound_to_the_account_and_route_direction() {
     assert!(!device_role_request_matches(
         7,
         ["cloud-live", "cloud"],
+        &request
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn device_relay_reads_are_bound_to_the_account_and_target_device() {
+    let mut request = json!({
+        "method": ASSISTANT_SHARE_DEFINITION_METHOD,
+        "device_id": "cloud",
+        "params": {"userId": 7, "kind": "assistant", "id": "remote-assistant"}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        8,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    request["params"]["kind"] = json!("task");
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+
+    request = json!({
+        "method": RUNNER_CATALOG_METHOD,
+        "device_id": "cloud",
+        "params": {"codeProjects": {}}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["userId"] = json!(8);
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
         &request
     ));
 }

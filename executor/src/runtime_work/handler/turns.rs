@@ -5707,6 +5707,59 @@ mod tests {
     }
 
     #[test]
+    fn restored_remote_delegation_waits_for_device_registration() {
+        let connection = ConnectionConfig {
+            backend_url: "https://original.example".into(),
+            auth_token: "wg-device-auth".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        let snapshot = Arc::new(Mutex::new(None));
+        let owner_cache = super::super::runtime_owner::ConnectionOwnerCache::default();
+        let route = Arc::new(Mutex::new(None));
+        let mut child = scheduled_turn("team-child");
+        child
+            .request
+            .extra
+            .insert(RESTORED_TURN_MARKER.into(), json!(true));
+        child.request.extra.insert(
+            "origin".into(),
+            json!({
+                "type": "stand_in_task",
+                "initiatedBy": "stand_in",
+                "userId": 7,
+                "standInId": "specialist",
+                "sourceDeviceId": "team-coordinator",
+                "roleDelegation": {"root": "branch", "team": true},
+            }),
+        );
+        let mut scheduler = RuntimeTurnScheduler::new(
+            RuntimeSettings::uniform(1),
+            VecDeque::from([child, scheduled_turn("ordinary")]),
+        );
+        scheduler.bind_backend_connection(snapshot.clone());
+        scheduler.bind_connection_owner_cache(owner_cache.clone());
+        scheduler.bind_backend_device_route(Some(route.clone()));
+        assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
+        assert!(scheduler.finish("ordinary").is_empty());
+        *snapshot.lock().unwrap() = Some(connection.clone());
+        assert!(scheduler.take_available().is_empty());
+        *owner_cache.lock().unwrap() = Some((
+            super::super::runtime_owner::connection_owner_key(&connection),
+            Some(7),
+        ));
+        assert!(scheduler.force_start("team-child").is_none());
+        assert!(scheduler.take_available().is_empty());
+        assert_eq!(scheduler.queued_position("team-child"), Some(0));
+        *route.lock().unwrap() = Some("registered-target".into());
+        assert!(scheduler.take_device_registration_wait());
+        let dispatched = scheduler.take_available();
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].local_task_id, "team-child");
+        assert!(scheduler.take_available().is_empty());
+    }
+
+    #[test]
     fn concurrent_queue_writes_use_one_key_and_unique_temporary_files() {
         let temp = tempfile::tempdir().expect("temporary queue directory should exist");
         let queue_path = Arc::new(temp.path().join("turn-queue.json"));

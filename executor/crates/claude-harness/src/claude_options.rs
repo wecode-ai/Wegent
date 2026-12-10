@@ -277,8 +277,11 @@ pub fn normalize_mcp_server_for_claude(server: &Value) -> Value {
             if let Some(url) = config.get("url").or_else(|| config.get("base_url")) {
                 normalized.insert("url".to_owned(), url.clone());
             }
+            // Request-level MCP servers carry auth headers under 'auth'; Claude
+            // expects them under 'headers'.
             if let Some(headers) = config
                 .get("headers")
+                .or_else(|| config.get("auth"))
                 .filter(|headers| headers.as_object().is_some_and(|object| !object.is_empty()))
             {
                 normalized.insert("headers".to_owned(), headers.clone());

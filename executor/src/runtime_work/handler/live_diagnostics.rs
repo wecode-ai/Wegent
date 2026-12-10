@@ -71,7 +71,7 @@ impl RuntimeWorkRpcHandler {
                 items.get(task_id).map(|active| {
                     let pending = active
                         .items
-                        .iter()
+                        .values()
                         .rev()
                         .filter_map(|item| {
                             let data = &item["renderPayload"];

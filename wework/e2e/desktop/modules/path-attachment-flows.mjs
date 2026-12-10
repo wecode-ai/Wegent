@@ -1,10 +1,13 @@
 import { open } from 'node:fs/promises'
 import { waitForElementWidth, waitForSnapshot } from './conversation-layout.mjs'
+import { clickWithNativeMouse } from './issue-conversation-drawers.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { waitForTerminalOutput } from './terminal-compatibility-flows.mjs'
 
 import {
   ACTIVE_WORKBENCH_SELECTOR,
+  CHECKPOINT_TASK_COMPLETION_TEXT,
+  CHECKPOINT_TASK_PROMPT,
   COMPLETION_TEXT,
   COMPOSER_READY_STABILITY_MS,
   DEFAULT_STEP_TIMEOUT_MS,
@@ -312,6 +315,110 @@ async function verifyPastedZipAttachment({ composerSelector, control, prepareCon
   })
   await captureVerificationScreenshot(control, 'pasted-zip-attachment.png')
   await verifyImageEditSubmissions(control, composerSelector)
+  await verifyDrawingAttachmentEdits(control, composerSelector)
+}
+
+async function verifyDrawingAttachmentEdits(control, composerSelector) {
+  const dialog = '[data-testid="drawing-attachment-dialog"]'
+  const canvas = '[data-testid="drawing-canvas"] canvas.interactive'
+  const confirm = '[data-testid="drawing-confirm-button"]'
+  const readyToSave = `${confirm}:enabled`
+  const thumbnail = '[data-testid="attachment-image-preview-button"]'
+  const draw = () => clickWithNativeMouse(control, canvas, DEFAULT_STEP_TIMEOUT_MS)
+
+  const reopenDrawing = async selector => {
+    await control.command('clickWhenEnabled', selector)
+    await control.command('clickWhenEnabled', '[data-testid="attachment-image-edit-drawing"]')
+    await control.command('waitFor', readyToSave, { visible: true })
+  }
+
+  await control.command('pasteFile', composerSelector, {
+    filename: 'plain-image.excalidraw.png',
+    mimeType: 'image/png',
+    value: IMAGE_ARTIFACT_BASE64,
+  })
+  await control.command('clickWhenEnabled', thumbnail)
+  await control.command('waitFor', '[data-testid="attachment-image-lightbox-image"]', {
+    visible: true,
+  })
+  await control.command('click', '[data-testid="attachment-image-lightbox-close"]')
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await control.command('waitFor', thumbnail, { visible: false })
+
+  await control.command('click', '[data-testid="add-context-button"]')
+  await control.command('click', '[data-testid="draw-attachment-button"]')
+  await control.command('waitFor', canvas, { visible: true })
+  await draw()
+  await control.command('clickWhenEnabled', confirm)
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('waitFor', thumbnail, { visible: true })
+  await reopenDrawing(thumbnail)
+
+  // The restored stroke must be selectable as a drawing element.
+  await control.command('press', canvas, {
+    key: process.platform === 'darwin' ? 'Meta+a' : 'Control+a',
+  })
+  await control.command('press', canvas, { key: 'Backspace' })
+  await control.command('waitFor', `${confirm}:disabled`, { visible: true })
+  await control.command('press', canvas, { key: 'p' })
+  await draw()
+  await control.command('clickWhenEnabled', confirm)
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('waitFor', thumbnail, { visible: true })
+  assert.equal(await control.command('getElementCount', thumbnail), '1')
+
+  await reopenDrawing(thumbnail)
+  await control.command('click', '[data-testid="drawing-cancel-button"]')
+  await control.command('waitFor', dialog, { visible: false })
+  control.setScenario('checkpoint_task')
+  await control.command('fill', composerSelector, { value: CHECKPOINT_TASK_PROMPT })
+  const modelRequest = control.awaitNextScenarioRequest('checkpoint_task')
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
+  readSingleModelImage((await modelRequest).body, 'Sent drawing')
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: CHECKPOINT_TASK_COMPLETION_TEXT,
+  })
+  await control.command('waitFor', thumbnail, { visible: false })
+
+  const sentDrawing =
+    '[data-testid="message-image-preview-button"]:has(img[alt$=".excalidraw.png"])'
+  const { pane } = JSON.parse(
+    await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+  )
+  const { deviceId, taskId } = pane.currentRuntimeTask
+  const readUserMessages = async () => {
+    const messages = JSON.parse(
+      await control.command('getRuntimeConversationMessages', 'body', {
+        value: JSON.stringify({ deviceId, taskId }),
+      })
+    )
+    return messages.filter(message => message.role === 'user')
+  }
+  const beforeInsertion = await readUserMessages()
+  assert.ok(
+    beforeInsertion.some(message => message.content.includes(CHECKPOINT_TASK_PROMPT)),
+    'The sent drawing must already be in the conversation'
+  )
+  await control.command('fill', composerSelector, { value: 'Keep this unsent text' })
+  await reopenDrawing(sentDrawing)
+  await control.command('press', canvas, { key: 'p' })
+  await draw()
+  await control.command('clickWhenEnabled', confirm)
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('waitFor', thumbnail, { visible: true })
+  assert.equal(await control.command('getElementCount', sentDrawing), '1')
+  assert.deepEqual(
+    (await readUserMessages()).map(message => message.id),
+    beforeInsertion.map(message => message.id),
+    'Adding a drawing copy to the draft must not add or remove user messages'
+  )
+  assert.equal(await control.command('getValue', composerSelector), 'Keep this unsent text')
+  await reopenDrawing(thumbnail)
+  await control.command('click', '[data-testid="drawing-cancel-button"]')
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('click', '[data-testid="remove-attachment-button"]')
+  await control.command('waitFor', thumbnail, { visible: false })
+  await control.command('fill', composerSelector, { value: '' })
 }
 
 async function verifyImageEditSubmissions(control, composerSelector) {

@@ -424,7 +424,7 @@ fn late_text_delta_cannot_reassign_the_open_native_transcript() {
     let transcript = active.get("task-1").unwrap();
     assert_eq!(transcript.turn_id, "turn-2");
     assert_eq!(transcript.items.len(), 1);
-    assert_eq!(transcript.items[0]["text"], "current");
+    assert_eq!(transcript.items[&0]["text"], "current");
     drop(active);
     let _ = fs::remove_dir_all(root);
 }

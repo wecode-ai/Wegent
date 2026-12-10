@@ -1,5 +1,5 @@
 import { useIntersectionEvent } from '@wegent/collaboration/dom-events'
-import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { CollaborationIssueBadge } from '@wegent/collaboration'
 import { linkedChangeRequestTarget } from '@/api/changeRequests'
 import type { DeviceCommandApi } from '@/api/environment'
@@ -32,6 +32,36 @@ const visuals: Record<ChangeRequestVisualStatus, Pick<CollaborationIssueBadge, '
   merge_queue_removed: { icon: 'git-pull-request', tone: 'neutral' },
   closed: { icon: 'git-pull-request-closed', tone: 'neutral' },
   merged: { icon: 'git-merge', tone: 'success' },
+}
+
+function createBadgeSnapshotSource(
+  monitor: ChangeRequestMonitor | null,
+  urls: string,
+  active: boolean
+) {
+  const targets =
+    monitor && urls
+      ? urls.split('\n').map(url => linkedChangeRequestTarget(LOCAL_WORKBENCH_DEVICE_ALIAS, url)!)
+      : []
+  let snapshots: ReturnType<ChangeRequestMonitor['getSnapshot']>[] = []
+  return {
+    subscribe(listener: () => void) {
+      const releases = targets.flatMap(target => {
+        const unsubscribe = monitor!.subscribeTarget(target, listener)
+        return active ? [unsubscribe, monitor!.register(target)] : [unsubscribe]
+      })
+      return () => releases.forEach(stop => stop())
+    },
+    getSnapshot() {
+      const next = targets.map(target => monitor!.getSnapshot(target))
+      if (
+        next.length !== snapshots.length ||
+        next.some((value, index) => value !== snapshots[index])
+      )
+        snapshots = next
+      return snapshots
+    },
+  }
 }
 
 /** Adapts live PR state into generic badge data without writing it back to the Issue. */
@@ -78,26 +108,11 @@ export function IssueChangeRequestBadges({
   })
 
   const active = lookupEnabled && visible
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const unsubscribe = monitor?.subscribe(listener)
-      const releases =
-        active && monitor && urls
-          ? urls
-              .split('\n')
-              .map(url =>
-                monitor.register(linkedChangeRequestTarget(LOCAL_WORKBENCH_DEVICE_ALIAS, url)!)
-              )
-          : []
-      return () => {
-        unsubscribe?.()
-        releases.forEach(stop => stop())
-      }
-    },
-    [monitor, active, urls]
+  const source = useMemo(
+    () => createBadgeSnapshotSource(lookupEnabled ? monitor : null, urls, active),
+    [monitor, active, lookupEnabled, urls]
   )
-  const getRevision = useCallback(() => monitor?.getRevision() ?? 0, [monitor])
-  useSyncExternalStore(subscribe, getRevision, () => 0)
+  useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
   const liveBadges = badges.map(badge => {
     if (!lookupEnabled || !monitor || !badge.url) return badge
     const target = linkedChangeRequestTarget(LOCAL_WORKBENCH_DEVICE_ALIAS, badge.url)

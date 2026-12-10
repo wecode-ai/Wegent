@@ -21,38 +21,61 @@ export interface BoardTranscriptRead {
 }
 const LIVE_TRANSCRIPT_INTERVAL_MS = 250
 
+function transcriptQueueKey(address: RuntimeTaskAddress): string {
+  const authority = address.projectSession
+  return JSON.stringify([runtimeConversationKey(address), authority?.projectId, authority?.issueId])
+}
+
 type TranscriptReader = ExecutorRuntimeClient['getRuntimeTranscript']
+interface ReadAttempt {
+  request: BoardTranscriptRead
+  read: TranscriptReader
+  scope: string
+}
+
+interface ReadSlot {
+  next: ReadAttempt
+  running: boolean
+}
 
 /** One card shares preload attempts while each summary observes its own live turns. */
 export class BoardRuntimeConversations {
-  private observations = new WeakMap<TranscriptReader, Map<string, number>>()
-  private attempted = new Map<string, { read: TranscriptReader; signature: string }>()
+  private readers = new Map<TranscriptReader, Map<string, number>>()
+  private slots = new Map<string, ReadSlot>()
   private inFlightReads = new Map<string, Promise<void>>()
-  private requested = new Map<string, number>()
-  private applied = new Map<string, number>()
 
   observe(reads: BoardTranscriptRead[], read: TranscriptReader | undefined): () => void {
     if (!read) return () => undefined
-    const registered = this.observations.get(read) ?? new Map<string, number>()
-    this.observations.set(read, registered)
-    const scopes = new Set(reads.map(request => boardRuntimeReadKey(request.address)))
-    for (const scope of scopes) {
-      registered.set(scope, (registered.get(scope) ?? 0) + 1)
-    }
-    const seen = new Set<string>()
+    const scopes = new Set<string>()
+    const observed = this.readers.get(read) ?? new Map<string, number>()
+    this.readers.set(read, observed)
     for (const request of reads) {
-      const key = runtimeConversationKey(request.address)
-      if (seen.has(key)) continue
-      seen.add(key)
-      this.load(request, read, key)
+      const scope = boardRuntimeReadKey(request.address)
+      if (scopes.has(scope)) continue
+      scopes.add(scope)
+      observed.set(scope, (observed.get(scope) ?? 0) + 1)
+      const key = transcriptQueueKey(request.address)
+      const next = { request, read, scope }
+      const previous = this.slots.get(key)
+      if (previous?.next.read === read) {
+        if (previous.next.scope === scope && previous.next.request.signature === request.signature)
+          continue
+        previous.next = next
+        void this.load(key, previous)
+      } else {
+        const slot = { next, running: false }
+        this.slots.set(key, slot)
+        void this.load(key, slot)
+      }
     }
     return () => {
       for (const scope of scopes) {
-        const count = registered.get(scope) ?? 0
-        if (count <= 1) registered.delete(scope)
-        else registered.set(scope, count - 1)
+        const remaining = observed.get(scope)! - 1
+        if (remaining) observed.set(scope, remaining)
+        else observed.delete(scope)
       }
       scopes.clear()
+      if (!observed.size && this.readers.get(read) === observed) this.readers.delete(read)
     }
   }
 
@@ -65,7 +88,7 @@ export class BoardRuntimeConversations {
     const { projectSession } = address
     if (!projectSession || !client.subscribeRuntimeTranscriptChanges) return () => undefined
 
-    const key = runtimeConversationKey(address)
+    const key = transcriptQueueKey(address)
     let timer: ReturnType<typeof setTimeout> | undefined
     let release: (() => void) | undefined
     let detached = false
@@ -77,7 +100,12 @@ export class BoardRuntimeConversations {
         timer = undefined
         pending = false
         inFlight = true
-        void this.load(request, read, key, () => !detached).finally(() => {
+        void this.readTranscript(
+          { ...request, includeFullContent: false },
+          read,
+          key,
+          () => !detached
+        ).finally(() => {
           inFlight = false
           schedule()
         })
@@ -110,61 +138,69 @@ export class BoardRuntimeConversations {
     }
   }
 
-  private async load(
-    request: BoardTranscriptRead,
-    read: NonNullable<TranscriptReader>,
-    key: string,
-    observingProgress?: () => boolean
-  ) {
-    if (observingProgress) {
-      await this.inFlightReads.get(key)
-      if (!observingProgress()) return
-    }
-    const previous = this.attempted.get(key)
-    if (!observingProgress && previous?.read === read && previous.signature === request.signature)
-      return
-    const attempt = { read, signature: request.signature }
-    this.attempted.set(key, attempt)
-    const sequence = (this.requested.get(key) ?? 0) + 1
-    this.requested.set(key, sequence)
-    const { address } = request
-    const scope = boardRuntimeReadKey(address)
-    const includeFullContent = !observingProgress && request.includeFullContent
-    const turnsBeforeRead = getRuntimeConversationTurns(address)
-    const isObserved = () => {
-      if (observingProgress ? observingProgress() : this.observations.get(read)?.has(scope)) {
-        return true
+  private async load(key: string, slot: ReadSlot): Promise<void> {
+    if (slot.running) return
+    const attempt = slot.next
+    const isObserved = () =>
+      this.slots.get(key) === slot && this.readers.get(attempt.read)?.has(attempt.scope)
+    slot.running = true
+    try {
+      await this.readTranscript(
+        attempt.request,
+        attempt.read,
+        key,
+        () => isObserved() && slot.next === attempt
+      )
+      if (!isObserved() && this.slots.get(key) === slot && slot.next === attempt) {
+        this.slots.delete(key)
       }
-      // A detached pending read was never delivered; a future observer may request it again.
-      if (this.attempted.get(key) === attempt) this.attempted.delete(key)
-      return false
+    } finally {
+      slot.running = false
+      // The newest read subsumes all invalidations accumulated during the last read.
+      if (this.slots.get(key) === slot && slot.next !== attempt) void this.load(key, slot)
     }
-    const reading = read({ ...address, limit: 20, includeFullContent })
-      .then(response => {
-        if (!isObserved() || sequence < (this.applied.get(key) ?? 0)) return
-        this.applied.set(key, sequence)
+  }
+
+  private async readTranscript(
+    { address, includeFullContent }: BoardTranscriptRead,
+    read: TranscriptReader,
+    key: string,
+    isObserved: () => boolean | undefined
+  ): Promise<void> {
+    const execute = async () => {
+      if (!isObserved()) return
+      const turnsBeforeRead = getRuntimeConversationTurns(address)
+      try {
+        const response = await read({ ...address, limit: 20, includeFullContent })
+        if (!isObserved()) return
         const transcript = projectRuntimePaneTranscript(response)
         if (transcript.fullContent === true && isRuntimePaneTranscriptConfirmedIdle(transcript)) {
-          // A board read must not retract progress published while it was pending.
-          if (getRuntimeConversationTurns(address) !== turnsBeforeRead) return
-          replaceRuntimeConversationSnapshot(
-            address,
-            transcript.turns,
-            transcriptRangeFromPage(transcript)
-          )
+          if (getRuntimeConversationTurns(address) === turnsBeforeRead) {
+            replaceRuntimeConversationSnapshot(
+              address,
+              transcript.turns,
+              transcriptRangeFromPage(transcript)
+            )
+          }
         } else {
           reconcileRuntimeConversationSnapshot(address, transcript.turns)
         }
-      })
-      .catch(error => {
-        if (!isObserved()) return
-        console.warn('[Wework project board] failed to preload task conversation', {
-          address,
-          error,
-        })
-      })
+      } catch (error) {
+        if (isObserved()) {
+          console.warn('[Wework project board] failed to read task conversation', {
+            address,
+            error,
+          })
+        }
+      }
+    }
+    const previous = this.inFlightReads.get(key)
+    const reading = previous ? previous.then(execute) : execute()
     this.inFlightReads.set(key, reading)
-    await reading
-    if (this.inFlightReads.get(key) === reading) this.inFlightReads.delete(key)
+    try {
+      await reading
+    } finally {
+      if (this.inFlightReads.get(key) === reading) this.inFlightReads.delete(key)
+    }
   }
 }

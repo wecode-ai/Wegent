@@ -31,10 +31,18 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
+        if transcript
+            .item(&item_id)
+            .is_some_and(|item| item["type"] != text_item_type)
+        {
+            return;
+        }
+        if text_item_type == "agentMessage"
+            && transcript.unfinished_response_id.as_deref() != Some(&item_id)
+        {
+            transcript.unfinished_response_id = Some(item_id.clone());
+        }
         if let Some(existing) = transcript.item_mut(&item_id) {
-            if string_field(existing, "type").as_deref() != Some(text_item_type) {
-                return;
-            }
             if let Some(object) = existing.as_object_mut() {
                 match object.entry("text").or_insert_with(|| json!("")) {
                     Value::String(text) => text.push_str(&delta),

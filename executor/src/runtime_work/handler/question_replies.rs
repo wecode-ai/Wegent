@@ -188,7 +188,7 @@ impl RuntimeWorkRpcHandler {
                 items.get(local_task_id).map(|active| {
                     active
                         .items
-                        .iter()
+                        .values()
                         .find_map(|item| {
                             super::super::mcp_elicitation::accepts_response(item, response)
                         })
@@ -206,7 +206,7 @@ impl RuntimeWorkRpcHandler {
                                     .unwrap_or(false);
                             }
                             super::super::mcp_elicitation::response_id(response).is_none()
-                                && active.items.iter().any(|item| {
+                                && active.items.values().any(|item| {
                                     item["type"] == "mcpElicitation"
                                         && item["renderPayload"]["interactionStatus"] == "pending"
                                 })
@@ -298,7 +298,7 @@ impl RuntimeWorkRpcHandler {
                 _ => {
                     return Ok(
                         json!({"success":false,"code":"stale_request_user_input","error":"The question changed while preparing attachments"}),
-                    )
+                    );
                 }
             }
         } else {
