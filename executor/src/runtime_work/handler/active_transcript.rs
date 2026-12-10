@@ -177,6 +177,8 @@ impl RuntimeWorkRpcHandler {
                 turn_id: turn_id.to_owned(),
                 private_discussion,
                 items: Vec::new(),
+                item_indexes: HashMap::new(),
+                unfinished_response_index: None,
                 user_input_requests: HashMap::new(),
                 guidance_references,
             },
@@ -396,6 +398,35 @@ impl RuntimeWorkRpcHandler {
                 return;
             }
         }
+        if notification.method == "error"
+            && super::super::events::codex_retry_discarded_response(notification.params)
+        {
+            if let Ok(mut items) = self.active_codex_transcript_items.lock() {
+                if let Some(active) = items
+                    .get_mut(local_task_id)
+                    .filter(|active| active.turn_id == turn_id)
+                {
+                    if let Some(index) = active.unfinished_response_index.take() {
+                        if active.items[index]["lifecycleCompleted"] != true {
+                            let removed = active.items.remove(index);
+                            let id = removed["id"]
+                                .as_str()
+                                .expect("active item has an ID")
+                                .trim();
+                            active.item_indexes.remove(id);
+                            for item in &active.items[index..] {
+                                let id = item["id"].as_str().expect("active item has an ID").trim();
+                                *active
+                                    .item_indexes
+                                    .get_mut(id)
+                                    .expect("active item is indexed") -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let text_item_type = match notification.method.as_str() {
             "item/plan/delta" => Some("plan"),
             "item/agentMessage/delta" => Some("agentMessage"),
@@ -449,11 +480,8 @@ impl RuntimeWorkRpcHandler {
         if transcript.turn_id != turn_id {
             return;
         }
-        if let Some(existing) = transcript
-            .items
-            .iter_mut()
-            .find(|existing| string_field(existing, "id").as_deref() == Some(item_id.as_str()))
-        {
+        if let Some(&index) = transcript.item_indexes.get(&item_id) {
+            let existing = &mut transcript.items[index];
             let created_at = existing
                 .get("createdAt")
                 .or_else(|| existing.get("created_at"))
@@ -472,6 +500,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         } else {
+            transcript
+                .item_indexes
+                .insert(item_id, transcript.items.len());
             transcript.items.push(item);
         }
         let progress = (notification.method == "item/completed").then(|| {

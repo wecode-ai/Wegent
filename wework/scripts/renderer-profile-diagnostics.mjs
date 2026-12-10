@@ -11,7 +11,11 @@ import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 export function sampleNativeProcess(pid, seconds, directory, name) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
-  assert.ok(['renderer-single', 'executor-pending', 'renderer-pending'].includes(name))
+  assert.ok(
+    ['renderer-single', 'renderer-foreground', 'executor-pending', 'renderer-pending'].includes(
+      name
+    )
+  )
   let markReady
   const ready = new Promise(resolve => (markReady = resolve))
   let child
@@ -43,6 +47,10 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
   return {
     ready,
     completed,
+    stop: () => {
+      if (!settled) child.kill('SIGINT')
+      return completed
+    },
     cancel: () => {
       if (!settled) child.kill('SIGTERM')
     },
@@ -178,6 +186,9 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
         'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
     threadCpu: threadCpuLowerBounds(events, window),
+    ...(phase === 'concurrent-pending' && {
+      foregroundThreadCpu: threadCpuLowerBounds(events, formatted.concurrentConversationWindowUs),
+    }),
     turnTasks,
     cpuAccounting:
       'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',

@@ -21,7 +21,7 @@ use tokio::{process::Command, time};
 
 use crate::{
     local::command::{build_env, CommandResult, GIT_CURRENT_BRANCH_ARGV},
-    local::native_git::run_git_capture,
+    local::native_git::{run_git_capture, run_git_capture_with_input},
     process::hide_windows_console,
 };
 
@@ -145,14 +145,40 @@ async fn resolve_diff_base(
         timeout,
     )
     .await;
-    for candidate in diff_base_candidates(upstream_head, origin_head) {
+    let candidates = diff_base_candidates(upstream_head, origin_head);
+    let input: String = candidates
+        .iter()
+        .map(|candidate| format!("{candidate}^{{commit}}\n"))
+        .collect();
+    // Use the same revision expressions as rev-parse, including Git's DWIM
+    // lookup and tag peeling, and keep the original precedence by input order.
+    let capture = run_git_capture_with_input(
+        &owned_args(&["cat-file", "--batch-check=%(objecttype)"]),
+        input.as_bytes(),
+        cwd,
+        env,
+        timeout,
+        256 * 1024,
+    )
+    .await
+    .ok()?;
+    let mut remaining = candidates.into_iter();
+    for line in capture
+        .stdout
+        .split_inclusive(|byte| *byte == b'\n')
+        .take_while(|line| line.ends_with(b"\n"))
+    {
+        let candidate = remaining.next()?;
+        if matches!(line, b"commit\n" | b"commit\r\n") {
+            return Some(candidate);
+        }
+    }
+    // Git can abort the batch on a corrupt object. Probe only the
+    // unresolved suffix independently so one bad ref cannot hide a good one.
+    for candidate in remaining {
+        let revision = format!("{candidate}^{{commit}}");
         if git_probe_succeeds(
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{candidate}^{{commit}}"),
-            ],
+            &["rev-parse", "--verify", "--quiet", &revision],
             cwd,
             env,
             timeout,
@@ -878,7 +904,7 @@ mod tests {
         run_git_setup(repo, &["commit", "-q", "-m", "seed"]);
     }
 
-    fn run_git_setup(repo: &Path, args: &[&str]) {
+    fn run_git_setup(repo: &Path, args: &[&str]) -> String {
         let output = StdCommand::new("git")
             .args(args)
             .current_dir(repo)
@@ -891,6 +917,7 @@ mod tests {
             "git setup failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     use std::process::Command as StdCommand;
@@ -911,6 +938,87 @@ mod tests {
 
     fn empty_env() -> HashMap<String, String> {
         HashMap::new()
+    }
+
+    #[tokio::test]
+    async fn diff_base_preserves_git_revision_resolution_and_candidate_order() {
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let repo = directory.path();
+        init_repo_with_commit(repo);
+        let env = git_setup_env(repo);
+        run_git_setup(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/upstream/main", "HEAD"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/upstream/trunk", "HEAD"]);
+        run_git_setup(
+            repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/trunk",
+            ],
+        );
+
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("upstream/trunk")
+        );
+
+        run_git_setup(
+            repo,
+            &["symbolic-ref", "--delete", "refs/remotes/upstream/HEAD"],
+        );
+        run_git_setup(repo, &["tag", "-a", "upstream/main", "-m", "annotated"]);
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("upstream/main")
+        );
+
+        // DWIM lookup finds the tag before the remote-tracking branch.
+        run_git_setup(repo, &["tag", "-f", "upstream/main", "HEAD:tracked.txt"]);
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
+
+        run_git_setup(repo, &["commit", "--allow-empty", "-qm", "later candidate"]);
+        run_git_setup(repo, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        run_git_setup(
+            repo,
+            &["update-ref", "refs/remotes/upstream/broken", "HEAD"],
+        );
+        let object = run_git_setup(repo, &["rev-parse", "HEAD"]);
+        let (prefix, suffix) = object.split_at(2);
+        let loose_object = repo.join(".git/objects").join(prefix).join(suffix);
+        std::fs::remove_file(&loose_object).unwrap();
+        std::fs::write(loose_object, b"invalid zlib").unwrap();
+
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
+
+        run_git_setup(
+            repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/upstream/HEAD",
+                "refs/remotes/upstream/broken",
+            ],
+        );
+        assert_eq!(
+            resolve_diff_base(Some(repo), &env, GIT_CALL_TIMEOUT)
+                .await
+                .as_deref(),
+            Some("origin/main")
+        );
     }
 
     #[tokio::test]
