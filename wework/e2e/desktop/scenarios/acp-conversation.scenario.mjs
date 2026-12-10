@@ -195,6 +195,9 @@ async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scop
     providerId,
     'The composer must keep the selected ACP provider instance'
   )
+  // Selecting a model can leave the desktop menu open for option changes.
+  await control.command('setExpanded', trigger, { value: 'false', visible: true })
+  await control.command('waitFor', menu, { visible: false })
 }
 
 async function verifyLocalAssistant(control, providerId, timeoutMs, capture, previousTask) {
