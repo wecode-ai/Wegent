@@ -233,20 +233,32 @@ fn task_and_session_scope_reject_cross_conversation_continuations() {
 #[test]
 fn expired_snapshots_fail_explicitly_and_can_be_republished() {
     let root = tempfile::tempdir().unwrap();
-    let packet = encode(root.path(), large_transcript()).unwrap();
+    let scope = snapshot_directory(root.path(), &json!({"taskId":"repeat", "threadId":"s"}));
+    let packet = encode(&scope, large_transcript()).unwrap();
     let id = packet["transfer"]["snapshotId"].as_str().unwrap();
-    let path = root.path().join(format!("{id}.gz"));
+    let path = scope.join(format!("{id}.gz"));
     File::options()
         .write(true)
         .open(&path)
         .unwrap()
         .set_modified(SystemTime::now() - SNAPSHOT_LIFETIME - Duration::from_secs(1))
         .unwrap();
-    assert!(read_chunk(root.path(), &json!({"snapshotId":id,"offset":CHUNK_BYTES})).is_err());
+    assert_eq!(snapshot_expired(&path).unwrap(), Some(true));
+    assert!(read_chunk(&scope, &json!({"snapshotId":id,"offset":CHUNK_BYTES})).is_err());
+    let gate = snapshot_expiration_gate(&path).unwrap();
+    fs2::FileExt::lock_exclusive(&gate).unwrap();
+    assert_eq!(retire_expired_snapshot(&path).unwrap(), None);
+    assert_eq!(
+        retain_unexpired_snapshot(&path).unwrap_err().code,
+        "runtime_read_busy"
+    );
+    assert!(path.exists());
+    drop(gate);
     let source = large_transcript();
-    let repeated = encode(root.path(), source.clone()).unwrap();
+    let repeated = encode(&scope, source.clone()).unwrap();
     assert_eq!(repeated, packet);
-    assert_eq!(restore(repeated, root.path()), source);
+    assert_eq!(retire_expired_snapshot(&path).unwrap(), Some(true));
+    assert_eq!(restore(repeated, &scope), source);
 }
 
 #[test]

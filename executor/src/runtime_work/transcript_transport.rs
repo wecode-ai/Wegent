@@ -550,18 +550,63 @@ fn expired(metadata: &fs::Metadata) -> bool {
 // Retire only the addressed snapshot on the read path. Maintenance handles
 // the rest of the directory independently of request rate.
 fn retain_unexpired_snapshot(path: &Path) -> Result<bool, AppIpcError> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => metadata,
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    match snapshot_expired(path)? {
+        Some(true) => retire_expired_snapshot(path)?.ok_or_else(|| {
+            AppIpcError::new(
+                "runtime_read_busy",
+                "Transcript snapshot expiration is in progress",
+            )
+        }),
+        Some(false) => Ok(true),
+        None => Ok(false),
+    }
+}
+
+fn snapshot_expired(path: &Path) -> Result<Option<bool>, AppIpcError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(expired(&metadata))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(transport_error(error)),
+    }
+}
+
+fn snapshot_expiration_gate(path: &Path) -> Result<File, AppIpcError> {
+    // Keep the lock outside the per-task scope so empty scopes can be removed.
+    let root = path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| transport_error("Snapshot is missing its scope directory"))?;
+    File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".snapshot-expiration.lock"))
+        .map_err(transport_error)
+}
+
+// None means another executor owns the expiration lock. Do not hold a
+// transcript worker waiting on another process.
+fn retire_expired_snapshot(path: &Path) -> Result<Option<bool>, AppIpcError> {
+    let gate = snapshot_expiration_gate(path)?;
+    match fs2::FileExt::try_lock_exclusive(&gate) {
+        Ok(()) => {}
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+            return Ok(None);
+        }
         Err(error) => return Err(transport_error(error)),
-    };
-    if !expired(&metadata) {
-        return Ok(true);
+    }
+    // Another executor can retire the old file and publish the same digest.
+    // The fresh file must survive any observer of the old expiration.
+    match snapshot_expired(path)? {
+        Some(false) => return Ok(Some(true)),
+        None => return Ok(Some(false)),
+        Some(true) => {}
     }
     match fs::remove_file(path) {
-        Ok(()) => Ok(false),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(()) => Ok(Some(false)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(false)),
         Err(error) => Err(transport_error(error)),
     }
 }
@@ -581,7 +626,10 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
         }) {
             continue;
         }
-        retain_unexpired_snapshot(&entry.path())?;
+        let path = entry.path();
+        if snapshot_expired(&path)? == Some(true) {
+            retire_expired_snapshot(&path)?;
+        }
     }
     Ok(())
 }
