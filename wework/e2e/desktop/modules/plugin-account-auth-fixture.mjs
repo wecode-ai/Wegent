@@ -20,6 +20,10 @@ export async function seedHistoricalAccountAuth(cloud, mode, id) {
     { cwd: join(repository, 'backend'), env: cloud.backendEnv }
   )
   const result = JSON.parse(stdout.trim())
+  if (mode === 'native-expired') {
+    if (result.expired !== true) throw new Error('Historical Native expiry was not seeded')
+    return result
+  }
   if (!(result.removed > 0)) throw new Error('Historical account-auth fixture was not seeded')
 }
 
@@ -120,11 +124,16 @@ print(json.dumps(result))
                 slug: 'native',
                 displayName: 'Native runtime isolation E2E',
                 authPolicy: 'optional',
+                localAuth: {
+                  kind: 'browser_oauth',
+                  health: ['node', 'scripts/native-login.mjs', 'health'],
+                  start: ['node', 'scripts/native-login.mjs', 'start'],
+                },
                 accountAuth: {
                   protocolVersion: 1,
                   credentialType: 'oauth2',
                   adapter: 'scripts/native-auth.mjs',
-                  oauth2: ['revoke'],
+                  oauth2: ['authorize', 'revoke'],
                 },
               },
             ]

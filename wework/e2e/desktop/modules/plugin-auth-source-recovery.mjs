@@ -123,7 +123,7 @@ export async function verifyPluginAuthSourceRecovery({
     )
     await writeFile(`${gate}.next`, recoveryToken)
     await rename(`${gate}.next`, gate)
-    let claimed = await until(
+    const claimed = await until(
       slot,
       value => value?.state === 'claimed',
       'Source Executor did not claim its directed recovery'
@@ -174,74 +174,6 @@ export async function verifyPluginAuthSourceRecovery({
       enabled: true,
     })
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
-    const interrupted = claimed
-    const qr = async action =>
-      JSON.parse(
-        await control.command('localConnectorAuth', 'body', {
-          value: JSON.stringify({
-            pluginKey: slug,
-            connectorSlug: 'scoped-qr',
-            action,
-            actionScope: 'managed',
-          }),
-        })
-      )
-    const startedAt = Date.now()
-    assert.equal((await qr('start')).status, 'waiting_scan')
-    const foreground = await qr('poll')
-    assert.equal(
-      foreground.status,
-      'ok',
-      `Foreground QR enrollment did not finish: ${foreground.hint}`
-    )
-    assert.equal(foreground.managedState, 'ready')
-    assert.equal(foreground.actionScope, 'managed')
-    assert.equal(foreground.localAvailable, true)
-    assert.ok(
-      Date.now() - startedAt < 10_000,
-      'Held source recovery starved foreground QR enrollment'
-    )
-    await until(
-      () =>
-        notificationLog.received(
-          interrupted.request_id,
-          'plugin auth source recovery deferred',
-          'plugin_auth_background_deferred'
-        ),
-      Boolean,
-      'The held recovery was not deferred for the foreground connector'
-    )
-    const deferred = await slot()
-    assert.equal(deferred.state, 'claimed', 'Foreground QR enrollment ended the durable recovery')
-    assert.equal(deferred.claim_id, interrupted.claim_id)
-    const [stillQueued] = await cloud.queryDatabase(
-      `SELECT COUNT(*) AS n FROM kinds WHERE user_id=1 AND kind='ConnectorRecoveryPending'
-       AND namespace='plugin-auth' AND name=%s`,
-      [interrupted.queue_name]
-    )
-    assert.equal(Number(stillQueued.n), 1, 'Foreground QR enrollment deleted the recovery queue')
-    // A fresh token distinguishes the replacement adapter from the cancelled
-    // invocation before making the durable claim eligible for its next owner.
-    const replacementToken = 'hold replacement recovery source export'
-    await writeFile(`${gate}.next`, replacementToken)
-    await rename(`${gate}.next`, gate)
-    await cloud.queryDatabase(
-      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
-       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
-      [account.id]
-    )
-    await signalAutomaticRetry()
-    claimed = await until(
-      slot,
-      value => value?.state === 'claimed' && value.claim_id !== interrupted.claim_id,
-      'The source audit did not reclaim the deferred recovery'
-    )
-    assert.equal(claimed.request_id, interrupted.request_id)
-    await until(
-      inFlightToken,
-      value => value === replacementToken,
-      'The replacement claim did not enter the real account adapter'
-    )
     // Expire the same source's held claim without waiting for wall-clock lease expiry.
     // Its eventual needs_auth receipt must not clear the durable recovery request.
     await cloud.queryDatabase(
@@ -303,6 +235,113 @@ export async function verifyPluginAuthSourceRecovery({
     )
     await invokeCloud('cloud-account-read')
     assert.equal(notices.length, 0, 'The unrelated device received a delayed recovery notification')
+
+    // A separate credential generation isolates foreground preemption from the
+    // expired-receipt contract above. Either audit lane may complete recovery.
+    const foregroundRecoveryStartedAt = Date.now()
+    const foregroundOrdinaryToken = 'hold ordinary export before foreground QR'
+    const foregroundRecoveryToken = 'hold recovery export before foreground QR'
+    await writeFile(gate, foregroundOrdinaryToken)
+    await signalAutomaticRetry()
+    await until(
+      inFlightToken,
+      value => value === foregroundOrdinaryToken,
+      'The ordinary source export did not reach the foreground recovery fence'
+    )
+    await writeFile(
+      sourceAuth,
+      JSON.stringify({ username: 'alice@example.test', password: `${secret}-updated` })
+    )
+    await writeFile(expected, `${secret}-updated`)
+    await invokeCloud('plugin_auth_reconnect_required')
+    const foregroundPending = await until(
+      slot,
+      value => value?.state === 'pending' && value.request_id !== claimed.request_id,
+      'The second provider rejection did not persist its own recovery request'
+    )
+    await until(
+      () => notificationLog.received(foregroundPending.request_id),
+      Boolean,
+      'The second directed recovery notification did not reach the source Executor'
+    )
+    await writeFile(`${gate}.next`, foregroundRecoveryToken)
+    await rename(`${gate}.next`, gate)
+    const foregroundClaim = await until(
+      slot,
+      value => value?.state === 'claimed' && value.request_id === foregroundPending.request_id,
+      'The source Executor did not claim the foreground preemption recovery'
+    )
+    assert.equal(foregroundClaim.source.kind, 'device')
+    await until(
+      inFlightToken,
+      value => value === foregroundRecoveryToken,
+      'The foreground preemption claim did not enter the real account adapter'
+    )
+    const qr = async action =>
+      JSON.parse(
+        await control.command('localConnectorAuth', 'body', {
+          value: JSON.stringify({
+            pluginKey: slug,
+            connectorSlug: 'scoped-qr',
+            action,
+            actionScope: 'managed',
+          }),
+        })
+      )
+    const startedAt = Date.now()
+    assert.equal((await qr('start')).status, 'waiting_scan')
+    const foreground = await qr('poll')
+    const foregroundQrElapsedMs = Date.now() - startedAt
+    assert.equal(
+      foreground.status,
+      'ok',
+      `Foreground QR enrollment did not finish: ${foreground.hint}`
+    )
+    assert.equal(foreground.managedState, 'ready')
+    assert.equal(foreground.actionScope, 'managed')
+    assert.equal(foreground.localAvailable, true)
+    assert.ok(
+      foregroundQrElapsedMs < 10_000,
+      'Held source recovery starved foreground QR enrollment'
+    )
+    await until(
+      () =>
+        notificationLog.received(
+          foregroundClaim.request_id,
+          'plugin auth source recovery deferred',
+          'plugin_auth_background_deferred'
+        ),
+      Boolean,
+      'The held recovery was not deferred for the foreground connector'
+    )
+    const deferred = await slot()
+    assert.equal(deferred.state, 'claimed', 'Foreground QR enrollment ended the durable recovery')
+    assert.equal(deferred.request_id, foregroundClaim.request_id)
+    assert.equal(deferred.claim_id, foregroundClaim.claim_id)
+    const [stillQueued] = await cloud.queryDatabase(
+      `SELECT COUNT(*) AS n FROM kinds WHERE user_id=1 AND kind='ConnectorRecoveryPending'
+       AND namespace='plugin-auth' AND name=%s`,
+      [foregroundClaim.queue_name]
+    )
+    assert.equal(Number(stillQueued.n), 1, 'Foreground QR enrollment deleted the recovery queue')
+    await rm(gate)
+    await signalAutomaticRetry()
+    await until(
+      slot,
+      value => value?.state === 'completed' && value.request_id === foregroundClaim.request_id,
+      'Source auditing did not complete the deferred recovery after foreground QR enrollment'
+    )
+    assert.ok((await connectionFor('mail')).revision > current.revision)
+    await invokeCloud('cloud-account-updated')
+    const foregroundRecoveryElapsedMs = Date.now() - foregroundRecoveryStartedAt
+    assert.equal(
+      notices.length,
+      0,
+      'The unrelated device received the foreground recovery notification'
+    )
+    console.log(
+      `[desktop-e2e-account] foreground source recovery qr_ms=${foregroundQrElapsedMs} total_ms=${foregroundRecoveryElapsedMs}`
+    )
     const lifecycle = data =>
       observer.timeout(10_000).emitWithAck('plugin.auth.local_lifecycle', {
         installed_plugin_id: installedId,
@@ -343,6 +382,8 @@ export async function verifyPluginAuthSourceRecovery({
           expiredSameSourceReceiptRejected: true,
           foregroundQrPreemptedHeldRecovery: true,
           deferredRecoveryRemainedDurable: true,
+          foregroundQrElapsedMs,
+          foregroundRecoveryElapsedMs,
           interleavedLoginReplayRejected: true,
           businessSucceededAfterRecovery: true,
           credentialOutputRedacted: true,
