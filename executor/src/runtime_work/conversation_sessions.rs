@@ -50,8 +50,7 @@ pub(crate) fn stored_sessions(
 ) -> Result<Vec<ConversationSession>, serde_json::Error> {
     link.runtime_handle
         .get(SESSIONS_KEY)
-        .cloned()
-        .map(serde_json::from_value)
+        .map(Deserialize::deserialize)
         .transpose()
         .map(Option::unwrap_or_default)
 }

@@ -219,11 +219,11 @@ impl RuntimeWorkRpcHandler {
             .store
             .read_loaded_task(&local_task_id, |link| {
                 let closed_session = !route_nested
-                    && super::super::conversation_sessions::is_identity_conversation(link)
                     && link
                         .thread_id
                         .as_deref()
-                        .is_some_and(|active| active != thread_id);
+                        .is_some_and(|active| active != thread_id)
+                    && super::super::conversation_sessions::is_identity_conversation(link);
                 let nested_identity = route_nested
                     && super::super::conversation_sessions::is_identity_conversation(link);
                 if closed_session || (!nested_identity && !nested_command_approval) {
@@ -618,9 +618,7 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
         active: bool,
     ) -> bool {
-        let home = crate::agents::instance_home::request_home(&request)
-            .unwrap_or_else(crate::agents::wework_codex_home);
-        if !self.record_local_task_thread_in_home(&local_task_id, thread_id, Some(&home)) {
+        if !self.bind_local_task_thread(&local_task_id, thread_id, Some(&request)) {
             return false;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
@@ -730,14 +728,14 @@ impl RuntimeWorkRpcHandler {
 
     #[cfg(test)]
     pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
-        self.record_local_task_thread_in_home(local_task_id, thread_id, None)
+        self.bind_local_task_thread(local_task_id, thread_id, None)
     }
 
-    fn record_local_task_thread_in_home(
+    fn bind_local_task_thread(
         &self,
         local_task_id: &str,
         thread_id: &str,
-        home: Option<&Path>,
+        request: Option<&ExecutionRequest>,
     ) -> bool {
         if thread_id.trim().is_empty() {
             return false;
@@ -749,12 +747,16 @@ impl RuntimeWorkRpcHandler {
                 super::super::conversation_sessions::is_identity_conversation(link)
                     && (link.thread_id.as_deref() != Some(thread_id)
                         || link.runtime_handle[PENDING_ISSUE_START].is_string()
-                        || (home.is_some()
+                        || (request.is_some()
                             && !link.runtime_handle
                                 [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
                                 .is_string()))
             })
             .unwrap_or(false);
+        let home = request.filter(|_| durable_switch).map(|request| {
+            crate::agents::instance_home::request_home(request)
+                .unwrap_or_else(crate::agents::wework_codex_home)
+        });
         let previous_size = durable_switch
             .then(|| {
                 let previous = self
@@ -786,13 +788,11 @@ impl RuntimeWorkRpcHandler {
             }
             if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove(PENDING_ISSUE_START);
-                if durable_switch {
-                    if let Some(home) = home {
-                        handle.insert(
-                            super::super::conversation_sessions::SEGMENT_NATIVE_HOME.into(),
-                            json!(home),
-                        );
-                    }
+                if let Some(home) = home.as_deref() {
+                    handle.insert(
+                        super::super::conversation_sessions::SEGMENT_NATIVE_HOME.into(),
+                        json!(home),
+                    );
                 }
             }
             if changed {
