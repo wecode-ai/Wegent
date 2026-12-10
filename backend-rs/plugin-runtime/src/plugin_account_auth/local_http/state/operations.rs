@@ -679,12 +679,10 @@ async fn lifecycle_connections_target(
     Ok(vec![row])
 }
 
-/// The expression matches the auth-specific functional index in the schema migration.
+/// Discover only the selected connector's accounts through its internal lookup key.
 pub(crate) fn status_discovery_query() -> String {
-    let target = "CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' THEN CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) ELSE NULL END";
-    format!(
-        "SELECT id,name,json,is_active FROM kinds WHERE ({target})=CAST(UNHEX(SHA2(CAST(JSON_ARRAY(?,?) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) AND is_active=1 AND user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.sourceIdentity'))=? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.connectorSlug'))=? ORDER BY (JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.status'))='connected' AND JSON_EXTRACT(json,?)=true) DESC,(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.status'))='disconnected') DESC,id LIMIT 2"
-    )
+    // Naming the virtual key keeps MySQL 8.0 prepared requests on the target index.
+    include_str!("status_discovery.sql").trim().to_owned()
 }
 
 async fn lifecycle_connections(

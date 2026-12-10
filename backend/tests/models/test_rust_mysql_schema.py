@@ -5,10 +5,13 @@ import json
 import re
 from pathlib import Path
 
+from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.dialects.mysql import dialect
+from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app.db.base import Base
+from app.models.kind import Kind
 
 ROOT = Path(__file__).resolve().parents[3]
 ASSETS = ROOT / "backend-rs" / "migrations"
@@ -40,6 +43,39 @@ def test_latest_rust_schema_matches_sqlalchemy_mysql_metadata() -> None:
         for item in schema["tables"]
     }
     assert actual == expected
+
+
+def test_internal_plugin_auth_key_preserves_sqlite_and_legacy_kind_attributes() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        Kind.__table__.create(engine)
+        assert "plugin_auth_target_hash" not in Kind.__mapper__.attrs
+        assert not hasattr(Kind, "plugin_auth_target_hash")
+        assert "plugin_auth_target_hash" not in str(select(Kind))
+        assert "idx_plugin_auth_target" not in {
+            item["name"] for item in inspect(engine).get_indexes("kinds")
+        }
+        payload = {"spec": {"credential": "legacy-fixture"}}
+        with Session(engine) as db:
+            row = Kind(
+                user_id=7,
+                kind="ConnectorConnection",
+                name="legacy",
+                namespace="plugin-auth",
+                json=payload,
+            )
+            db.add(row)
+            db.commit()
+            row.json = {**payload, "metadata": {"updated": True}}
+            db.commit()
+            db.refresh(row)
+            assert row.json == {**payload, "metadata": {"updated": True}}
+            assert "plugin_auth_target_hash" not in vars(row)
+            db.delete(row)
+            db.commit()
+            assert db.scalar(select(Kind)) is None
+    finally:
+        engine.dispose()
 
 
 def test_native_revision_graph_preserves_all_alembic_dependencies() -> None:

@@ -176,7 +176,8 @@ GitLab 的隔离授权源配置绑定完整 attempt，覆盖实际凭据写入�
 Backend 从环境或 `.env` 读取：
 
 认证状态发现索引由迁移 `e42a7c9b5d10` 提供；发布前按既有流程执行数据库升级。
-该迁移只增加访问索引，不改写凭据或授权 JSON，并同时支持 Rust 与 Python 的迁移入口。
+只读虚拟列 `plugin_auth_target_hash` 支撑该索引，兼容 MySQL 8.0.25 的预编译查询。
+该迁移不改写凭据或授权 JSON，并同时支持 Rust 与 Python 的迁移入口。
 
 - `WEWORK_PLUGIN_CREDENTIAL_KEYS`：JSON 对象，将 key ID 映射到随机 32 字节密钥的 Base64。
 - `WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID`：新写入采用的 key ID。

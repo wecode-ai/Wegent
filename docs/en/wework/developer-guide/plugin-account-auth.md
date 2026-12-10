@@ -196,8 +196,9 @@ accounts for the same user, source, and Connector, rather than all unrelated con
 ## Backend configuration
 
 Migration `e42a7c9b5d10` adds the authentication status lookup index; run the normal database
-upgrade before deployment. It does not rewrite credential or grant JSON and supports both
-the Rust and Python migration entry points.
+upgrade before deployment. Its read-only virtual column `plugin_auth_target_hash` supports
+prepared queries on MySQL 8.0.25. It does not rewrite credential or grant JSON and supports
+both the Rust and Python migration entry points.
 
 - `WEWORK_PLUGIN_CREDENTIAL_KEYS`: JSON mapping key IDs to Base64-encoded random 32-byte keys.
 - `WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID`: key ID used for new writes.

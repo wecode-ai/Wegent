@@ -24,7 +24,11 @@ pub(super) async fn verify(
     crate::migrations::downgrade(mysql, "d91c4a7e2b50").await?;
     let (count,): (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='idx_plugin_auth_target'", ()).await?;
     assert_eq!(count, 0);
+    let (columns,): (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='plugin_auth_target_hash'", ()).await?;
+    assert_eq!(columns, 0);
     crate::migrations::upgrade(mysql).await?;
+    let (extra,): (String,) = mysql.fetch_one("SELECT EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='plugin_auth_target_hash'", ()).await?;
+    assert!(extra.contains("VIRTUAL GENERATED"));
     let preserved: Document = mysql.fetch_one("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, connection["id"].as_str().unwrap())).await?;
     assert_eq!(preserved.json, original.json);
 
@@ -53,6 +57,18 @@ pub(super) async fn verify(
         );
     }
     verify_collations(mysql, source, slug, &grant_path).await?;
+    for (position, source) in [
+        "{\"pluginKey\":\"路径:alpha\\beta\"}",
+        r#"{"pluginKey":"escaped:\\path:\"quote"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("lookup-encoding-{position}");
+        mysql.execute("INSERT INTO kinds(user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (?,'ConnectorConnection','plugin-auth',?,JSON_SET(CAST(? AS JSON),'$.spec.sourceIdentity',?),1,NOW(),NOW())", (OWNER, name.clone(), original.json.clone(), source)).await?;
+        assert_eq!(explain(mysql, source, slug, &grant_path).await?, 1);
+        mysql.execute("DELETE FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, name)).await?;
+    }
     // Multiple accounts for this connector remain supported; discovery reports ambiguity.
     mysql.execute("INSERT INTO kinds(user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (?,'ConnectorConnection','plugin-auth','lookup-second-account',JSON_SET(CAST(? AS JSON),'$.spec.accountId','second'),1,NOW(),NOW())", (OWNER, original.json.clone())).await?;
     assert_eq!(explain(mysql, source, slug, &grant_path).await?, 2);
