@@ -25,12 +25,15 @@ export interface SourceConnectionsInput {
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
+  localDeviceId: string
   disabled: boolean
   onChange(role: StandInRole): void
   onReady?(): void
   allResourcesLabel: string
   allMessagesLabel: string
   cliUnavailableLabel?: string
+  remoteSyncIntervalMs?: number
+  remoteSyncMaxAttempts?: number
 }
 
 export function hasAllDingTalkMessages(rows: StandInSourceConnection[]) {
@@ -50,7 +53,11 @@ interface State {
   error: { message: string; code?: unknown } | null
   searched: boolean
   authOpen: boolean
+  syncing: boolean
+  preparingLocalAuth: boolean
 }
+const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
+const DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS = 15
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   let input = initial
@@ -63,8 +70,12 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     error: null,
     searched: false,
     authOpen: false,
+    syncing: false,
+    preparingLocalAuth: false,
   }
   let searchSequence = 0
+  let syncTimer: ReturnType<typeof setTimeout> | null = null
+  let syncAttempts = 0
   let authorizationRequired = initial.provider.availability.status === 'auth_required'
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
@@ -94,6 +105,106 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const setAuthOpen = (
     value: State['authOpen'] | ((current: State['authOpen']) => State['authOpen'])
   ) => set('authOpen', value)
+  const setSyncing = (
+    value: State['syncing'] | ((current: State['syncing']) => State['syncing'])
+  ) => set('syncing', value)
+  const setPreparingLocalAuth = (
+    value:
+      | State['preparingLocalAuth']
+      | ((current: State['preparingLocalAuth']) => State['preparingLocalAuth'])
+  ) => set('preparingLocalAuth', value)
+  const clearSyncTimer = () => {
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+  }
+  const stopRemoteSync = () => {
+    clearSyncTimer()
+    syncAttempts = 0
+    setSyncing(false)
+  }
+  const scheduleRemoteSyncTick = () => {
+    clearSyncTimer()
+    const maxAttempts = input.remoteSyncMaxAttempts ?? DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS
+    if (syncAttempts >= maxAttempts) {
+      stopRemoteSync()
+      return
+    }
+    const intervalMs = input.remoteSyncIntervalMs ?? DEFAULT_REMOTE_SYNC_INTERVAL_MS
+    syncTimer = setTimeout(() => {
+      syncTimer = null
+      if (!listeners.size || input.provider.availability.status === 'ready') {
+        stopRemoteSync()
+        return
+      }
+      syncAttempts += 1
+      input.onReady?.()
+      scheduleRemoteSyncTick()
+    }, intervalMs)
+  }
+  const startRemoteSync = () => {
+    clearSyncTimer()
+    syncAttempts = 1
+    setSyncing(true)
+    input.onReady?.()
+    scheduleRemoteSyncTick()
+  }
+  const openAuth = async () => {
+    if (!listeners.size || input.disabled || state.syncing || state.preparingLocalAuth) return
+    setError(null)
+    const isRemote = Boolean(input.localDeviceId) && input.deviceId !== input.localDeviceId
+    if (
+      !isRemote ||
+      !input.provider.dependencies.length ||
+      typeof input.api.connectionProviders !== 'function'
+    ) {
+      setAuthOpen(true)
+      return
+    }
+    setPreparingLocalAuth(true)
+    try {
+      const localCatalog = await input.api
+        .connectionProviders(input.localDeviceId, {
+          providerId: input.provider.id,
+          catalogSource: 'device',
+          checkAccounts: false,
+        })
+        .catch(() => null)
+      const localProvider = localCatalog?.items.find(item => item.id === input.provider.id)
+      if (localProvider?.availability.status === 'dependency_missing') {
+        const missing = localProvider.dependencies
+          .filter(dependency => dependency.status === 'missing')
+          .map(dependency => dependency.alias)
+        if (missing.length) {
+          await input.api.installConnectionDependencies(
+            input.localDeviceId,
+            input.provider.id,
+            missing
+          )
+        }
+      } else if (localProvider?.availability.status === 'dependency_disabled') {
+        const disabledDependencies = localProvider.dependencies
+          .filter(dependency => dependency.status === 'disabled')
+          .map(dependency => dependency.alias)
+        if (disabledDependencies.length && input.api.enableConnectionDependencies) {
+          await input.api.enableConnectionDependencies(
+            input.localDeviceId,
+            input.provider.id,
+            disabledDependencies
+          )
+        }
+      }
+      if (listeners.size) setAuthOpen(true)
+    } catch (cause) {
+      if (!listeners.size) return
+      const code =
+        cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined
+      setError({ message: getStandInErrorMessage(cause), code })
+    } finally {
+      if (listeners.size) setPreparingLocalAuth(false)
+    }
+  }
   const isCurrent = (sequence: number) => listeners.size > 0 && sequence === searchSequence
   const invalidateSearch = () => {
     searchSequence += 1
@@ -385,10 +496,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     },
     identity,
     invalidateSearch,
+    openAuth,
     authorized() {
       if (!listeners.size) return
       invalidateSearch()
       setAuthOpen(false)
+      setError(null)
+      if (input.localDeviceId && input.deviceId !== input.localDeviceId && input.onReady) {
+        startRemoteSync()
+      } else {
+        stopRemoteSync()
+        input.onReady?.()
+      }
+    },
+    refreshAuthorization() {
+      if (!listeners.size) return
+      invalidateSearch()
       setError(null)
       input.onReady?.()
     },
@@ -398,11 +521,19 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       const nextAuthorizationRequired = next.provider.availability.status === 'auth_required'
       const lostAuthorization = nextAuthorizationRequired && !authorizationRequired
       authorizationRequired = nextAuthorizationRequired
+      if (next.provider.availability.status === 'ready') {
+        clearSyncTimer()
+        syncAttempts = 0
+        if (state.syncing) state = { ...state, syncing: false }
+      }
       if (lostAuthorization) invalidateSearch()
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
-          if (!listeners.size) invalidateSearch()
+          if (!listeners.size) {
+            stopRemoteSync()
+            invalidateSearch()
+          }
         })
       }
     },

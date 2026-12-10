@@ -11,7 +11,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { CollaborationProject, TagDraftStore } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Clock, Folder, GitBranch, Mail, MessageSquare } from 'lucide-react'
+import { Clock, Folder, GitBranch, Loader2, Mail, MessageSquare } from 'lucide-react'
 import {
   useCallback,
   useContext,
@@ -32,6 +32,7 @@ import {
   connectionConfigurationChanges,
   createConnectionSettingsModel,
   hasConnectionDraft,
+  providerPackageName,
   rebaseConnectionDraft,
 } from './standInConnectionSettingsModel'
 import { EMAIL_PROVIDER, StandInEmailConnections } from './StandInEmailConnections'
@@ -303,6 +304,11 @@ export function StandInConnectionSettings({
             }
           : null
   const install = model.install
+  const enableDependencies = model.enableDependencies
+  const enablePlugin = model.enablePlugin
+  const installing = matches && state.installing
+  const enabling = matches && state.enabling
+  const pendingOperations = matches ? state.pendingOperations : undefined
   return (
     <ConnectionScopeNavigation value={scopeNavigation}>
       <section
@@ -428,24 +434,37 @@ export function StandInConnectionSettings({
                     <p
                       role="status"
                       data-testid="stand-in-connection-installed"
-                      className="px-2 text-xs text-text-secondary"
+                      className="text-sm text-text-secondary"
                     >
                       {t('standIn.workspace.connection_dependency_installed')}
                     </p>
                   )}
-                {matches && state.accountLoading && (
-                  <p
-                    role="status"
-                    data-testid="stand-in-connection-account-checking"
-                    className="px-2 text-xs text-text-secondary"
-                  >
-                    {t('standIn.workspace.connection_checking_account')}
-                  </p>
-                )}
+                {matches &&
+                  state.accountLoading &&
+                  !['ready', 'auth_required'].includes(provider.availability.status) && (
+                    <p
+                      role="status"
+                      data-testid="stand-in-connection-account-checking"
+                      className="text-sm text-text-secondary"
+                    >
+                      {t('standIn.workspace.connection_checking_account')}
+                    </p>
+                  )}
                 <ConnectionProviderStatus
                   provider={provider}
                   disabled={disabled || loading}
+                  installing={installing}
+                  enabling={enabling}
+                  canEnableDependencies={Boolean(api.enableConnectionDependencies)}
+                  canEnablePlugin={
+                    deviceId === localDeviceId &&
+                    Boolean(providerPackageName(provider)) &&
+                    Boolean(api.enableConnectionPlugin)
+                  }
                   onInstall={() => void install(provider)}
+                  onEnableDependencies={() => void enableDependencies(provider)}
+                  onEnablePlugin={() => void enablePlugin(provider)}
+                  onRefresh={() => model.reload()}
                 />
                 {state.detailResolved &&
                 ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
@@ -522,6 +541,7 @@ export function StandInConnectionSettings({
               projectScopeConfigured={projectScopeConfigured}
               projects={projects}
               providers={providers}
+              pendingOperations={pendingOperations}
               loading={loading}
               disabled={disabled}
               scheduling={Boolean(scheduling)}
@@ -529,34 +549,34 @@ export function StandInConnectionSettings({
             />
           </>
         )}
-        {loading && view !== 'projects' && (
+        {loading && !installing && !enabling && view !== 'projects' && (
           <p role="status" className="text-sm text-text-secondary">
             {t('standIn.workspace.loading_connections')}
           </p>
         )}
         {view && !['time', 'projects'].includes(view) && !provider && !loading && !visibleError && (
           <ControlButton
-            variant="unstyled"
+            variant="outline"
+            size="sm"
             type="button"
             data-testid="stand-in-provider-retry"
-            className="min-h-11 min-w-11 text-sm underline md:min-h-9"
             onClick={() => model.reload()}
           >
             {t('standIn.workspace.connection_retry')}
           </ControlButton>
         )}
         {visibleError && view !== 'projects' && (
-          <div role="alert">
-            <p>{visibleError}</p>
+          <div role="alert" className="flex flex-col items-start gap-2.5">
+            <p className="text-sm text-error">{visibleError}</p>
             <ControlButton
-              variant="unstyled"
+              variant="outline"
+              size="sm"
               type="button"
               disabled={loading}
               data-testid="stand-in-connections-retry"
               onClick={() => {
                 model.reload()
               }}
-              className="min-h-11 min-w-11 text-sm underline md:min-h-9"
             >
               {t('standIn.workspace.connection_retry')}
             </ControlButton>
@@ -589,37 +609,98 @@ export function StandInConnectionSettings({
 function ConnectionProviderStatus({
   provider,
   disabled,
+  installing,
+  enabling,
+  canEnableDependencies,
+  canEnablePlugin,
   onInstall,
+  onEnableDependencies,
+  onEnablePlugin,
+  onRefresh,
 }: {
   provider: ConnectionProviderDescriptor
   disabled: boolean
+  installing: boolean
+  enabling: boolean
+  canEnableDependencies: boolean
+  canEnablePlugin: boolean
   onInstall(): void
+  onEnableDependencies(): void
+  onEnablePlugin(): void
+  onRefresh(): void
 }) {
   const { t } = useTranslation('common')
+  const status = provider.availability.status
+  if (['unchecked', 'ready', 'auth_required'].includes(status)) return null
+  const message = provider.availability.code
+    ? getStandInErrorMessage({ code: provider.availability.code })
+    : t('standIn.workspace.connection_status_' + status, {
+        defaultValue: t('standIn.workspace.connection_unavailable'),
+      })
   return (
-    <>
-      {!['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) && (
-        <p className="px-2 text-xs text-text-secondary">
-          {provider.availability.code
-            ? getStandInErrorMessage({ code: provider.availability.code })
-            : t('standIn.workspace.connection_status_' + provider.availability.status, {
-                defaultValue: t('standIn.workspace.connection_unavailable'),
-              })}
-        </p>
-      )}
-      {provider.availability.status === 'dependency_missing' && (
+    <div className="flex flex-col items-start gap-2.5">
+      <p className={status === 'error' ? 'text-sm text-error' : 'text-sm text-text-secondary'}>
+        {message}
+      </p>
+      {status === 'dependency_missing' ? (
         <ControlButton
-          variant="unstyled"
+          variant="primary"
+          size="sm"
           type="button"
           data-testid={`stand-in-install-dependencies-${provider.id}`}
-          disabled={disabled}
+          disabled={disabled || installing}
           onClick={onInstall}
-          className="min-h-11 min-w-11 px-2 text-sm underline md:min-h-9"
         >
-          {t('standIn.workspace.install_dependencies')}
+          {installing && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+          {t(
+            installing
+              ? 'standIn.workspace.installing_dependencies'
+              : 'standIn.workspace.install_dependencies'
+          )}
+        </ControlButton>
+      ) : status === 'dependency_disabled' && canEnableDependencies ? (
+        <ControlButton
+          variant="primary"
+          size="sm"
+          type="button"
+          data-testid={`stand-in-enable-dependencies-${provider.id}`}
+          disabled={disabled || enabling}
+          onClick={onEnableDependencies}
+        >
+          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+          {t(
+            enabling ? 'standIn.workspace.enabling_plugin' : 'standIn.workspace.enable_dependencies'
+          )}
+        </ControlButton>
+      ) : status === 'plugin_disabled' && canEnablePlugin ? (
+        <ControlButton
+          variant="primary"
+          size="sm"
+          type="button"
+          data-testid={`stand-in-enable-plugin-${provider.id}`}
+          disabled={disabled || enabling}
+          onClick={onEnablePlugin}
+        >
+          {enabling && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+          {t(
+            enabling
+              ? 'standIn.workspace.enabling_plugin'
+              : 'standIn.workspace.enable_connection_plugin'
+          )}
+        </ControlButton>
+      ) : (
+        <ControlButton
+          variant="outline"
+          size="sm"
+          type="button"
+          data-testid={`stand-in-refresh-provider-${provider.id}`}
+          disabled={disabled}
+          onClick={onRefresh}
+        >
+          {t('standIn.workspace.connection_retry')}
         </ControlButton>
       )}
-    </>
+    </div>
   )
 }
 

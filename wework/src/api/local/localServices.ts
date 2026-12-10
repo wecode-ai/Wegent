@@ -8,6 +8,7 @@ import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/s
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
 import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDependencies'
 import { createStandInExecutorApi } from '@/api/standIn'
+import { restartCoreDsh, setCoreDshPluginEnabled } from '@/features/dsh-plugins/coreDshPlugins'
 import {
   modelInterfaceRuntimeConfig,
   modelHarnessUpstream,
@@ -4457,7 +4458,14 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
       (method, payload) => request(method, payload),
-      deps.connectionDependencyPlugins
+      deps.connectionDependencyPlugins,
+      {
+        enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {
+          await setCoreDshPluginEnabled(packageName, true)
+          await restartCoreDsh()
+          return { success: true }
+        },
+      }
     ),
     composerCatalogApi: createRuntimeComposerApi(
       {

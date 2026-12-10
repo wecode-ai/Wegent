@@ -20,7 +20,10 @@ import { useState, type ReactNode } from 'react'
 import { EMAIL_PROVIDER } from './StandInEmailConnections'
 import { GIT_CONNECTION_PREFIX } from './StandInGitConnections'
 import { hasAllDingTalkMessages } from './sourceConnectionsModel'
-import { hasConnectionDraft } from './standInConnectionSettingsModel'
+import {
+  hasConnectionDraft,
+  type PendingConnectionOperation,
+} from './standInConnectionSettingsModel'
 import {
   effectiveProjectSource,
   findStandInProject,
@@ -32,6 +35,7 @@ export function StandInConnectionCatalog({
   savedConfiguration,
   projects,
   providers,
+  pendingOperations,
   loading,
   disabled,
   scheduling,
@@ -42,6 +46,7 @@ export function StandInConnectionCatalog({
   savedConfiguration?: Pick<StandInRole, 'connections' | 'collaboration'>
   projects: CollaborationProject[]
   providers: ConnectionProviderDescriptor[]
+  pendingOperations?: ReadonlyMap<string, PendingConnectionOperation>
   loading: boolean
   disabled: boolean
   scheduling: boolean
@@ -162,23 +167,28 @@ export function StandInConnectionCatalog({
       })
       const prefix = isDingTalk ? 'dingtalk' : id
       const availability = provider?.availability.status
+      const pendingOperation = pendingOperations?.get(id)
       const ready = availability === 'ready'
       const status =
-        loading && !provider
-          ? t('standIn.loading')
-          : availability === 'auth_required'
-            ? t('standIn.workspace.connection_needs_auth')
-            : ready
-              ? t(
-                  !configured
-                    ? 'standIn.workspace.connection_not_configured'
-                    : 'standIn.workspace.connection_configured'
-                )
-              : provider?.availability.code
-                ? getStandInErrorMessage({ code: provider.availability.code })
-                : t('standIn.workspace.connection_status_' + availability, {
-                    defaultValue: t('standIn.workspace.connection_unavailable'),
-                  })
+        pendingOperation === 'installing'
+          ? t('standIn.workspace.installing_dependencies')
+          : pendingOperation === 'enabling'
+            ? t('standIn.workspace.enabling_plugin')
+            : loading && !provider
+              ? t('standIn.loading')
+              : availability === 'auth_required'
+                ? t('standIn.workspace.connection_needs_auth')
+                : ready
+                  ? t(
+                      !configured
+                        ? 'standIn.workspace.connection_not_configured'
+                        : 'standIn.workspace.connection_configured'
+                    )
+                  : provider?.availability.code
+                    ? getStandInErrorMessage({ code: provider.availability.code })
+                    : t('standIn.workspace.connection_status_' + availability, {
+                        defaultValue: t('standIn.workspace.connection_unavailable'),
+                      })
       return {
         id,
         testId: `stand-in-add-${prefix}-connection`,
@@ -198,7 +208,7 @@ export function StandInConnectionCatalog({
         configured,
         pending: hasConnectionDraft(role, savedConfiguration, id),
         active: configured && ready,
-        quietStatus: ready,
+        quietStatus: !pendingOperation && ready,
         summary: configured ? (
           <>
             {summarySources.map((row, index) => (

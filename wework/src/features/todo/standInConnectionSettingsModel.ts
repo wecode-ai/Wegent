@@ -108,6 +108,16 @@ export function rebaseConnectionDraft<T extends ConnectionConfiguration>(
   return remaining
 }
 
+export type PendingConnectionOperation = 'installing' | 'enabling'
+
+const EMPTY_PENDING_OPERATIONS: ReadonlyMap<string, PendingConnectionOperation> = new Map()
+
+export function providerPackageName(provider: ConnectionProviderDescriptor): string | undefined {
+  if (provider.packageName?.trim()) return provider.packageName.trim()
+  const slash = provider.id.lastIndexOf('/')
+  return slash > 0 ? provider.id.slice(0, slash) : undefined
+}
+
 export interface ConnectionSettingsInput {
   api?: StandInExecutorApi
   deviceId: string
@@ -131,8 +141,8 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  const pendingInstalls = new Set<string>()
-  const installationKey = (deviceId: string, providerId: string | null) =>
+  const pendingOperations = new Map<string, PendingConnectionOperation>()
+  const operationKey = (deviceId: string, providerId: string | null) =>
     JSON.stringify([deviceId, providerId])
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
@@ -230,6 +240,19 @@ export function createConnectionSettingsModel(
         : view === 'projects'
           ? input.projectsTitle
           : (provider?.displayName ?? (view ? input.unavailableTitle : null))
+    const currentPending = view
+      ? pendingOperations.get(operationKey(input.deviceId, view))
+      : undefined
+    const devicePendingOperations = pendingOperations.size
+      ? new Map(
+          [...pendingOperations.entries()].flatMap(([key, operation]) => {
+            const [entryDeviceId, entryProviderId] = JSON.parse(key) as [string, string | null]
+            return entryDeviceId === input.deviceId && entryProviderId
+              ? [[entryProviderId, operation] as const]
+              : []
+          })
+        )
+      : EMPTY_PENDING_OPERATIONS
     return {
       view,
       scheduleDirty,
@@ -245,9 +268,12 @@ export function createConnectionSettingsModel(
         installedProvider?.availability.status === 'unchecked' &&
         installedProvider.dependencies.length > 0,
       accountLoading: !!accountQuery && busy(accountQuery),
+      installing: currentPending === 'installing',
+      enabling: currentPending === 'enabling',
+      pendingOperations: devicePendingOperations,
       loading:
         view !== 'time' &&
-        (pendingInstalls.has(installationKey(input.deviceId, view)) ||
+        (Boolean(currentPending) ||
           Boolean(
             input.api &&
             (detailQuery
@@ -375,6 +401,32 @@ export function createConnectionSettingsModel(
     }
     publish()
   }
+  async function runOperation(
+    item: ConnectionProviderDescriptor,
+    kind: PendingConnectionOperation,
+    action: (api: StandInExecutorApi, deviceId: string) => Promise<unknown>
+  ) {
+    const owner = input
+    const key = operationKey(owner.deviceId, item.id)
+    if (!owner.api || pendingOperations.has(key)) return
+    const isSelected = () =>
+      listeners.size > 0 &&
+      input.api === owner.api &&
+      input.deviceId === owner.deviceId &&
+      view === item.id
+    pendingOperations.set(key, kind)
+    mutationError = null
+    publish()
+    try {
+      await action(owner.api, owner.deviceId)
+      if (isSelected()) observeAccount()
+    } catch (cause) {
+      if (isSelected()) mutationError = getStandInErrorMessage(cause)
+    } finally {
+      pendingOperations.delete(key)
+      publish()
+    }
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: ConnectionSettingsInput) {
@@ -434,33 +486,41 @@ export function createConnectionSettingsModel(
       publish()
     },
     reload,
-    async install(item: ConnectionProviderDescriptor) {
-      const owner = input
-      const key = installationKey(owner.deviceId, item.id)
-      if (!owner.api || pendingInstalls.has(key)) return
-      const isSelected = () =>
-        listeners.size > 0 &&
-        input.api === owner.api &&
-        input.deviceId === owner.deviceId &&
-        view === item.id
-      pendingInstalls.add(key)
-      mutationError = null
-      publish()
-      try {
-        await owner.api.installConnectionDependencies(
-          owner.deviceId,
+    install(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'installing', (api, deviceId) =>
+        api.installConnectionDependencies(
+          deviceId,
           item.id,
           item.dependencies
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (isSelected()) observeAccount()
-      } catch (cause) {
-        if (isSelected()) mutationError = getStandInErrorMessage(cause)
-      } finally {
-        pendingInstalls.delete(key)
-        publish()
-      }
+      )
+    },
+    enableDependencies(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'enabling', (api, deviceId) => {
+        if (!api.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        }
+        return api.enableConnectionDependencies(
+          deviceId,
+          item.id,
+          item.dependencies
+            .filter(dependency => dependency.status === 'disabled')
+            .map(dependency => dependency.alias)
+        )
+      })
+    },
+    enablePlugin(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'enabling', (api, deviceId) => {
+        const packageName = providerPackageName(item)
+        if (!packageName || !api.enableConnectionPlugin) {
+          throw Object.assign(new Error('connection_unavailable'), {
+            code: 'connection_unavailable',
+          })
+        }
+        return api.enableConnectionPlugin(deviceId, item.id, packageName)
+      })
     },
   }
 }

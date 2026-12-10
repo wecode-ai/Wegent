@@ -209,6 +209,147 @@ it('keeps an install in flight when returning to the same device and provider', 
   }
 })
 
+it('enables disabled dependencies and disabled local connection plugins inline', async () => {
+  const pendingDep = Promise.withResolvers<unknown>()
+  const disabledDepProvider = {
+    id: '@wegent/dsh-connection-dingtalk/dingtalk',
+    displayName: 'DingTalk',
+    resourceKinds: ['group'],
+    availability: { status: 'dependency_disabled' },
+    dependencies: [{ alias: 'dingtalk', status: 'disabled' }],
+  }
+  const disabledPluginProvider = {
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: 'plugin_disabled' },
+    dependencies: [],
+  }
+  const enableConnectionDependencies = vi.fn(() => pendingDep.promise)
+  const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { providerId?: string }) => ({
+      items:
+        options?.providerId === disabledDepProvider.id
+          ? [disabledDepProvider]
+          : options?.providerId === disabledPluginProvider.id
+            ? [disabledPluginProvider]
+            : [disabledDepProvider, disabledPluginProvider],
+    })),
+    enableConnectionDependencies,
+    enableConnectionPlugin,
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    model.setView(disabledDepProvider.id)
+    const depAttempt = model.enableDependencies(disabledDepProvider)
+    expect(model.getSnapshot()).toMatchObject({ enabling: true, installing: false, loading: true })
+    expect(model.getSnapshot().pendingOperations.get(disabledDepProvider.id)).toBe('enabling')
+    pendingDep.resolve({ success: true })
+    await depAttempt
+    expect(enableConnectionDependencies).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      disabledDepProvider.id,
+      ['dingtalk']
+    )
+
+    model.setView(disabledPluginProvider.id)
+    await model.enablePlugin(disabledPluginProvider)
+    expect(enableConnectionPlugin).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      disabledPluginProvider.id,
+      '@wegent/dsh-connection-runtime'
+    )
+  } finally {
+    pendingDep.resolve(undefined)
+    stop()
+  }
+})
+
+it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {
+  const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
+  const connectionProviders = vi.fn(async () => ({
+    items: [
+      {
+        id: '@wegent/dsh-connection-runtime/email',
+        packageName: '@wegent/dsh-connection-runtime',
+        displayName: 'Email',
+        resourceKinds: ['inbox'],
+        availability: { status: 'plugin_disabled' },
+        dependencies: [],
+      },
+      {
+        id: '@wegent/dsh-connection-dingtalk/dingtalk',
+        displayName: 'DingTalk',
+        resourceKinds: ['group'],
+        availability: { status: 'plugin_unavailable' },
+        dependencies: [],
+      },
+    ],
+  }))
+  const api = {
+    connectionProviders,
+    enableConnectionPlugin,
+  } as unknown as StandInExecutorApi
+  const user = userEvent.setup()
+  const { rerender } = render(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('local')}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  await user.click(
+    await screen.findByTestId('stand-in-add-@wegent/dsh-connection-runtime/email-connection')
+  )
+  const enableButton = await screen.findByTestId(
+    'stand-in-enable-plugin-@wegent/dsh-connection-runtime/email'
+  )
+  await user.click(enableButton)
+  expect(enableConnectionPlugin).toHaveBeenCalledExactlyOnceWith(
+    'local',
+    '@wegent/dsh-connection-runtime/email',
+    '@wegent/dsh-connection-runtime'
+  )
+
+  rerender(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('cloud')}
+      projects={[]}
+      api={api}
+      deviceId="cloud"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  expect(
+    screen.queryByTestId('stand-in-enable-plugin-@wegent/dsh-connection-runtime/email')
+  ).not.toBeInTheDocument()
+  const refreshButton = await screen.findByTestId(
+    'stand-in-refresh-provider-@wegent/dsh-connection-runtime/email'
+  )
+  const callsBeforeRefresh = connectionProviders.mock.calls.length
+  await user.click(refreshButton)
+  await waitFor(() =>
+    expect(connectionProviders.mock.calls.length).toBeGreaterThan(callsBeforeRefresh)
+  )
+})
+
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {
     enabled: false,
