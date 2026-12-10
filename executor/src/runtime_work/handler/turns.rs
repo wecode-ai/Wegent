@@ -4171,26 +4171,27 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
-                let finished = if active_turn.is_none()
-                    && request
-                        .extra
-                        .contains_key(command_journal::INTERRUPTED_TURN)
-                {
-                    // A terminal native turn found during recovery produces no new lifecycle events.
-                    self.finish_recovered_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                } else {
-                    self.finish_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                };
+                let interrupted_turn = request
+                    .extra
+                    .get(command_journal::INTERRUPTED_TURN)
+                    .and_then(Value::as_str);
+                let parent_outcome = active_turn
+                    .map(|turn| turn.turn_id.as_str())
+                    .or(interrupted_turn)
+                    .map(|turn_id| {
+                        (
+                            turn_id,
+                            matches!(&turn.outcome, ExecutionOutcome::Completed { .. }),
+                        )
+                    });
+                let finished = self.finish_codex_local_task(
+                    local_task_id,
+                    execution_id,
+                    thread_id.clone(),
+                    status,
+                    active_turn.is_none() && interrupted_turn.is_some(),
+                    parent_outcome,
+                );
                 if !finished {
                     log_executor_event(
                         "runtime work terminal result ignored for stale execution",

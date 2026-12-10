@@ -493,6 +493,14 @@ impl RuntimeWorkRpcHandler {
         }
         let mut completion = StandInCompletion::default();
         let updated = self.store.update_task(local_task_id, |link| {
+            let thread = link.thread_id.clone();
+            let native_turn = crate::runtime_work::lifecycle::native_execution_state(link)
+                .and_then(|state| state.turn_id);
+            if let (Some(thread), Some(turn)) = (thread, native_turn) {
+                super::stand_in_subagents::record_native_child_parent_outcome(
+                    link, &thread, &turn, false,
+                );
+            }
             link.updated_at = now_ms();
             link.completed_at = Some(link.updated_at);
             link.status = "cancelled".to_owned();
@@ -771,15 +779,26 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
-    pub(super) fn finish_recovered_local_task(
+    pub(super) fn finish_codex_local_task(
         &self,
         local_task_id: &str,
         execution_id: u64,
-        thread_id: Option<String>,
+        thread_id: String,
         status: &str,
+        recovered: bool,
+        parent_outcome: Option<(&str, bool)>,
     ) -> bool {
         self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
-            settle_local_execution_link(link, thread_id, status);
+            if let Some((turn, succeeded)) = parent_outcome {
+                super::stand_in_subagents::record_native_child_parent_outcome(
+                    link, &thread_id, turn, succeeded,
+                );
+            }
+            if recovered {
+                settle_local_execution_link(link, Some(thread_id), status);
+            } else {
+                complete_local_execution_link(link, Some(thread_id), status);
+            }
         })
     }
 

@@ -225,7 +225,7 @@ mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
 mod stand_in_subagents;
-pub(super) use stand_in_subagents::NATIVE_CHILDREN;
+pub(super) use stand_in_subagents::{NATIVE_CHILDREN, NATIVE_CHILD_RESULTS};
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -595,6 +595,8 @@ pub struct RuntimeWorkRpcHandler {
     claude_process_engine: AgentProcessEngine,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
     startup_recovery_deferred: Arc<AtomicBool>,
+    native_child_recovery_started: Arc<AtomicBool>,
+    native_child_result_ready: Arc<tokio::sync::Notify>,
     bundled_plugin_marketplace_reconciliation: Arc<AsyncMutex<()>>,
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
@@ -1210,6 +1212,8 @@ impl RuntimeWorkRpcHandler {
                 CodexRuntimeProxyConfig::default(),
             )),
             startup_recovery_deferred: Arc::new(AtomicBool::new(false)),
+            native_child_recovery_started: Arc::new(AtomicBool::new(false)),
+            native_child_result_ready: Arc::new(tokio::sync::Notify::new()),
             bundled_plugin_marketplace_reconciliation: Arc::new(AsyncMutex::new(())),
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),

@@ -81,6 +81,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     SEGMENT_NATIVE_HOME,
     ROLLOUT_OBSERVATION,
     super::handler::NATIVE_CHILDREN,
+    super::handler::NATIVE_CHILD_RESULTS,
     "connectionEventSubscriptions",
 ];
 
@@ -914,6 +915,17 @@ impl RuntimeWorkStore {
             .collect::<Vec<_>>();
         tasks.sort_by_key(|task| Reverse(task.updated_at));
         tasks.into_iter().map(project).collect()
+    }
+
+    pub(super) fn deferred_native_child_results(
+        &self,
+        after: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Vec<(String, String, Value)> {
+        self.index
+            .lock()
+            .map(|index| index.tasks.deferred_native_child_results(after, limit))
+            .unwrap_or_default()
     }
 
     pub(super) fn any_unarchived_task(
