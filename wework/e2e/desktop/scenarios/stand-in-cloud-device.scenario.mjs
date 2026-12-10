@@ -1092,6 +1092,18 @@ export function createDesktopScenario({
         'Stopping work with a cloud definition must preserve the source memory'
       )
       await bind(control, USER, CLOUD_DEVICE_ID)
+      // The overview can render with the previous device while the binding is applied.
+      await until(
+        async () => {
+          const { events } = JSON.parse(
+            await control.command('getComposerDiagnosticsSnapshot', 'body')
+          )
+          return events.findLast(event => event.name === 'draft-external-sync')?.details.scopeKey
+        },
+        scope => scope === `stand-in:${CLOUD_DEVICE_ID}:stand-in-chat-${USER}-primary`,
+        'The primary assistant composer did not attach to the restored cloud device',
+        uiTimeoutMs
+      )
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
