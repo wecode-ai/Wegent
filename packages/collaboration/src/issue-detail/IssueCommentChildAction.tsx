@@ -8,6 +8,7 @@ import { issueDraftFromText } from '../issueDraft'
 import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationIssue } from '../types'
 import type { CommentAssignment } from './useCommentAssignment'
+import { ChildIssueTitleConflictError } from './useCommentChildIssue'
 
 /** Any visible comment can seed a child; mentions never confer authority. */
 export function IssueCommentChildAction({
@@ -65,7 +66,12 @@ export function IssueCommentChildAction({
       setOpen(false)
       setTarget('')
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (cause instanceof ChildIssueTitleConflictError) {
+        setTitle(cause.currentTitle)
+        setError(t('todo.child_issue_title_conflict'))
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
       setBusy(false)
     }

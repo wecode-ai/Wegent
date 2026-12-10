@@ -4840,6 +4840,7 @@
     "create_child_issue": "Create child Issue",
     "send_and_create_child": "Send and create child Issue",
     "child_created_from_comment": "Created a child Issue from this comment: {{title}}",
+    "child_issue_title_conflict": "The child Issue title changed. Review the current title before retrying.",
     "assignment_read_short": "Read",
     "assignment_human_read": "Read by recipient",
     "assignment_stand_in_received": "Received by stand-in",

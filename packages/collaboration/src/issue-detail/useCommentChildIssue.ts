@@ -5,6 +5,15 @@ import type { CommentChildInput } from './useCommentAssignment'
 import { issueAssigneeTarget, type IssueAssigneeTarget } from './IssueDetailDraft'
 import { issueDraftFromText } from '../issueDraft'
 
+export class ChildIssueTitleConflictError extends Error {
+  readonly currentTitle: string
+
+  constructor(currentTitle: string) {
+    super('Child Issue title changed; review the current title before retrying')
+    this.currentTitle = currentTitle
+  }
+}
+
 /** Retain a persisted child when a later assignment fails. Never mutate its parent. */
 export function useCommentChildIssue({
   port,
@@ -25,9 +34,7 @@ export function useCommentChildIssue({
   ): Promise<CollaborationIssue>
   onCreated(issue: CollaborationIssue): void
 }) {
-  const progress = useRef(
-    new Map<string, { child: CollaborationIssue; submittedTitle: string }>()
-  )
+  const progress = useRef(new Map<string, { child?: CollaborationIssue; submittedTitle: string }>())
   return async (input: CommentChildInput): Promise<CollaborationIssue> => {
     if (!parent || (parent.cloud_project_id && !project) || !input.body.trim())
       throw new Error('Issue context is unavailable')
@@ -52,18 +59,25 @@ export function useCommentChildIssue({
         progress.current.set(key, { child: updated, submittedTitle: resolvedTitle })
         return updated
       } catch (error) {
+        let latest: CollaborationIssue
         try {
-          const latest = await port.issues.get(current.id)
-          progress.current.set(key, { child: latest, submittedTitle: latest.title })
+          latest = await port.issues.get(current.id)
         } catch {
-          // Preserve the original update error if the refresh also fails.
+          throw error
+        }
+        progress.current.set(key, { child: latest, submittedTitle: latest.title })
+        if (latest.title !== current.title && latest.title !== resolvedTitle) {
+          throw new ChildIssueTitleConflictError(latest.title)
         }
         throw error
       }
     }
     const retained = progress.current.get(key)
     let child: CollaborationIssue
-    if (!retained) {
+    if (!retained?.child) {
+      const submittedTitle = retained?.submittedTitle ?? resolvedTitle
+      // Keep the original title even when the create response is lost.
+      progress.current.set(key, { submittedTitle })
       child = await port.issues.create(projectId, {
         request_id: input.requestId,
         title: resolvedTitle,
@@ -82,10 +96,24 @@ export function useCommentChildIssue({
       // If an earlier create succeeded server-side before the client lost its response,
       // the idempotent retry returns the existing child with its older title. Reconcile
       // the same child to the user's updated title instead of silently keeping the old one.
-      if (input.title?.trim() && child.title !== resolvedTitle) {
+      if (
+        input.title?.trim() &&
+        resolvedTitle !== submittedTitle &&
+        child.title !== resolvedTitle
+      ) {
+        if (child.title !== submittedTitle) throw new ChildIssueTitleConflictError(child.title)
         child = await updateChildTitle(child)
       }
     } else if (input.title?.trim() && resolvedTitle !== retained.submittedTitle) {
+      // A preceding assignment retry may have fetched a different title without
+      // the user having seen it. Reconcile that title before applying their edit.
+      if (
+        retained.child.title !== retained.submittedTitle &&
+        retained.child.title !== resolvedTitle
+      ) {
+        progress.current.set(key, { child: retained.child, submittedTitle: retained.child.title })
+        throw new ChildIssueTitleConflictError(retained.child.title)
+      }
       child = await updateChildTitle(retained.child)
     } else {
       child = await port.issues.get(retained.child.id)

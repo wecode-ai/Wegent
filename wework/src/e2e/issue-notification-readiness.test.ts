@@ -20,6 +20,8 @@ async function fixture(closeError?: Error) {
   let commentCount = 0
   let currentIssue = ''
   let replyDraft = ''
+  let projectAccessRevoked = false
+  const commentSequences: number[] = []
   const unfoldedComments = new Set<string>()
   const closed: string[] = []
   const entered = [createBarrier(), createBarrier()]
@@ -34,7 +36,10 @@ async function fixture(closeError?: Error) {
     vi.fn(async (input: string, options?: RequestInit) => {
       const path = new URL(input).pathname
       const method = options?.method ?? 'GET'
-      if (method === 'DELETE') return new Response(null, { status: 204 })
+      if (method === 'DELETE' && path.endsWith('/members/1')) {
+        projectAccessRevoked = true
+        return new Response(null, { status: 204 })
+      }
       let value: unknown
       if (path === '/api/v1/wework-notifications') {
         if (method === 'POST') {
@@ -49,9 +54,13 @@ async function fixture(closeError?: Error) {
         value = { id: 2, user_name: 'member' }
       } else if (path === '/api/auth/login') {
         value = { access_token: 'member-token' }
+      } else if (path.endsWith('/members') && method === 'POST') {
+        projectAccessRevoked = false
+        value = { user_id: 1, role: 'Developer' }
       } else if (path.endsWith('/activity-comments')) {
         const issueId = path.split('/').at(-2)!
         const seq = ++commentCount
+        commentSequences.push(seq)
         const entry = items.get(issueId)
         if (entry) entry.is_unread = true
         value = { id: `comment-${seq}`, sequence_number: seq }
@@ -62,6 +71,9 @@ async function fixture(closeError?: Error) {
         value = record
       } else if (path.startsWith('/api/v1/loop-items/')) {
         const id = path.split('/').at(-1)!
+        if (projectAccessRevoked && id === 'issue-4') {
+          return Response.json({ detail: 'Issue not found' }, { status: 404 })
+        }
         value = items.get(id) ?? { id, is_unread: false, activity_read_sequence: 0 }
       } else value = { id: path.endsWith('/projects') ? 'project' : 'workspace' }
       return Response.json(value)
@@ -75,6 +87,13 @@ async function fixture(closeError?: Error) {
     ) => {
       if (action === 'getStartupSplashSnapshot') return JSON.stringify({ state: 'closed' })
       if (action === 'getText') return replyDraft
+      if (
+        action === 'getAttribute' &&
+        options?.value === 'data-activity-collapsed-first-sequence'
+      ) {
+        expect(selector).toContain('issue-collapsed-activity')
+        return String(commentSequences[2])
+      }
       if (action === 'fill' && selector.includes('cloud-task-activity-composer')) {
         replyDraft = options?.value ?? ''
         return undefined
@@ -104,8 +123,8 @@ async function fixture(closeError?: Error) {
       } else if (action === 'clickWhenEnabled' && selector.includes('issue-discussion-mark-read')) {
         const issueMatch = selector.match(/cloud-task-activity-([^"]+)/)
         const entry = issueMatch ? items.get(issueMatch[1]) : undefined
-        // issue-4 is longIssue (succeeds); issue-5 is failReadIssue (stays unread on 404).
-        if (entry && entry.id === 'issue-4') {
+        // The same discussion must stay unread until project access is restored.
+        if (entry && !projectAccessRevoked) {
           entry.is_unread = false
           entry.activity_read_sequence = commentCount
         }

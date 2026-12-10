@@ -4,14 +4,20 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useCommentAssignment } from './useCommentAssignment'
 import { useCommentChildIssue } from './useCommentChildIssue'
+import { IssueCommentChildAction } from './IssueCommentChildAction'
 import type { CollaborationIssue, CollaborationProject } from '../types'
 
 let root: Root
+let container: HTMLDivElement
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  root = createRoot(document.createElement('div'))
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
 })
-afterEach(() => root.unmount())
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+})
 
 it('persists the parent comment before creating a child and retries without resending or reassigning the parent', async () => {
   const assign = vi.fn(),
@@ -218,4 +224,82 @@ it('updates the idempotently returned child when a retry changes the title after
   })
   expect(result.title).toBe('Updated title')
   expect(onCreated).toHaveBeenCalledWith(updatedChild)
+})
+
+it('shows a concurrently changed child title for review before retrying the assignment', async () => {
+  const parent = {
+    id: 'parent',
+    cloud_project_id: 'project',
+    title: 'Parent',
+    sequence_number: 1,
+    priority: 'medium',
+    version: 1,
+  } as CollaborationIssue
+  const original = {
+    ...parent,
+    id: 'child',
+    parent_id: parent.id,
+    title: 'Original title',
+    sequence_number: 2,
+  }
+  const latest = { ...original, title: 'Concurrent title', version: 2 }
+  const create = vi.fn().mockResolvedValue(original)
+  const update = vi.fn().mockRejectedValue({ code: 'version_conflict' })
+  const get = vi.fn().mockResolvedValue(latest)
+  const assign = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Assignment unavailable'))
+    .mockImplementation(async issue => ({ ...issue, assignee_user_id: 7 }))
+  const onComment = vi.fn().mockResolvedValue(undefined)
+  function Harness() {
+    const createChild = useCommentChildIssue({
+      port: { issues: { create, update, get } as never },
+      project: { id: 'project', project_store: 'backend' } as CollaborationProject,
+      parent,
+      resolveTarget: async target => target,
+      assign,
+      onCreated: vi.fn(),
+    })
+    return (
+      <IssueCommentChildAction
+        body="Original title"
+        messageId="message"
+        assignment={{ options: [{ value: '7', label: 'Owner' }], assign: vi.fn(), createChild }}
+        onComment={onComment}
+        translate={(key, _fallback, vars) => vars?.title ?? key}
+      />
+    )
+  }
+  const element = <T extends HTMLElement>(id: string) =>
+    document.querySelector<T>(`[data-testid="${id}"]`)!
+  const click = (id: string) => act(async () => element(id).click())
+  await act(async () => root.render(<Harness />))
+  await click('issue-comment-create-child-message')
+  await click('issue-comment-child-assignee-message')
+  await click('issue-comment-child-assignee-message-option-7')
+  await click('issue-comment-child-confirm-message')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Assignment unavailable')
+  const input = element<HTMLInputElement>('issue-comment-child-title-message')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      input,
+      'My edit'
+    )
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('issue-comment-child-confirm-message')
+  expect(update).toHaveBeenCalledExactlyOnceWith('child', { version: 1, title: 'My edit' })
+  expect(input.value).toBe('Concurrent title')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+    'todo.child_issue_title_conflict'
+  )
+  expect(onComment).not.toHaveBeenCalled()
+  await click('issue-comment-child-confirm-message')
+  expect(update).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledOnce()
+  expect(assign).toHaveBeenLastCalledWith(latest, 'user:7', true)
+  expect(onComment).toHaveBeenCalledWith(
+    expect.stringContaining('Concurrent title'),
+    expect.any(String)
+  )
 })
