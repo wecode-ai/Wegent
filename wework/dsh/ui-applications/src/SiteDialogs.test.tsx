@@ -155,6 +155,22 @@ test('rejects an arbitrary username without a search selection', async () => {
   expect(f.addCollaborator).not.toHaveBeenCalled()
 })
 
+test('filters existing collaborators with the same search query', async () => {
+  const f = source()
+  f.listCollaborators.mockResolvedValue({
+    items: [member, { ...member, subject: 'other-member' }],
+  })
+  render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)
+  await screen.findByTestId('site-collaborator-remove-other-member')
+
+  fireEvent.change(screen.getByTestId('site-collaborator-subject-input'), {
+    target: { value: 'other' },
+  })
+
+  expect(screen.getByTestId('site-collaborator-remove-other-member')).toBeInTheDocument()
+  expect(screen.queryByTestId('site-collaborator-remove-member')).not.toBeInTheDocument()
+})
+
 test('supports keyboard selection and submission', async () => {
   const f = source()
   render(<SiteCollaboratorsDialog api={f.api} site={site} onClose={vi.fn()} />)

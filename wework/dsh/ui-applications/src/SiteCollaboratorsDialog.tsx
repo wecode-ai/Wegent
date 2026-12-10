@@ -76,6 +76,14 @@ function SiteCollaboratorsDialogContent({
     () => (searchSnapshot.data ?? []).filter(user => !collaboratorNames.has(user.user_name)),
     [collaboratorNames, searchSnapshot.data]
   )
+  const listFilter = selected ? '' : searchQuery.toLowerCase()
+  const visibleItems = useMemo(
+    () =>
+      listFilter
+        ? items.filter(item => item.subject.toLowerCase().includes(listFilter))
+        : items,
+    [items, listFilter]
+  )
   const showResults = resultsOpen && Boolean(searchQuery)
   const alreadyCollaborator = Boolean(searchQuery) && collaboratorNames.has(searchQuery)
   const highlightedIndex =
@@ -152,7 +160,7 @@ function SiteCollaboratorsDialogContent({
           <section
             aria-labelledby="site-collaborators-title"
             data-testid="site-collaborators-dialog"
-            className="flex max-h-[calc(100dvh-3rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
+            className="flex max-h-[min(70dvh,36rem)] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-border bg-popover p-5 shadow-[0_18px_50px_rgba(0,0,0,0.28)]"
           />
         }
       >
@@ -237,8 +245,8 @@ function SiteCollaboratorsDialogContent({
                       setResultsOpen(false)
                     }
                   }}
-                  placeholder={t('collaborator_username_placeholder', '输入用户名')}
-                  aria-label={t('collaborator_username', '协作者用户名')}
+                  placeholder={t('collaborator_search_placeholder', '搜索或添加协作者')}
+                  aria-label={t('collaborator_search_label', '搜索或添加协作者')}
                   aria-autocomplete="list"
                   aria-expanded={showResults}
                   aria-controls={showResults ? 'site-collaborator-search-results' : undefined}
@@ -277,7 +285,7 @@ function SiteCollaboratorsDialogContent({
               <div
                 id="site-collaborator-search-results"
                 role="listbox"
-                aria-label={t('collaborator_username', '协作者用户名')}
+                aria-label={t('collaborator_search_label', '搜索或添加协作者')}
                 data-testid="site-collaborator-search-results"
                 className="mt-2 max-h-[min(13rem,32dvh)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 shadow-sm"
               >
@@ -349,7 +357,7 @@ function SiteCollaboratorsDialogContent({
               className="mt-1 text-xs text-text-muted"
               data-testid="site-collaborator-search-hint"
             >
-              {t('collaborator_search_hint', '请从搜索结果中选择成员')}
+              {t('collaborator_search_hint', '选择搜索结果可添加成员，下方列表会同步筛选')}
             </p>
           ) : null}
         </div>
@@ -386,15 +394,22 @@ function SiteCollaboratorsDialogContent({
             <p className="flex min-h-24 items-center justify-center text-sm text-text-secondary">
               {t('no_collaborators', '暂无协作者')}
             </p>
+          ) : visibleItems.length === 0 ? (
+            <p
+              className="flex min-h-24 items-center justify-center text-sm text-text-secondary"
+              data-testid="site-collaborators-no-matches"
+            >
+              {t('no_matching_collaborators', '没有匹配的协作者')}
+            </p>
           ) : (
             <ul
               className="min-h-0 flex-1 divide-y divide-border overflow-y-auto overscroll-contain"
               data-testid="site-collaborators-list"
             >
-              {items.map(item => (
+              {visibleItems.map(item => (
                 <li
                   key={item.subject}
-                  className="flex h-11 items-center justify-between gap-3 px-3"
+                  className="flex min-h-11 items-center justify-between gap-3 px-3 md:min-h-9"
                 >
                   <span className="truncate text-sm">{item.subject}</span>
                   <DeleteIconButton
