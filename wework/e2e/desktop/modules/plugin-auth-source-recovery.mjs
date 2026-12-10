@@ -52,6 +52,17 @@ export async function verifyPluginAuthSourceRecovery({
     )
     return typeof row.recovery === 'string' ? JSON.parse(row.recovery) : row.recovery
   }
+  const expireClaim = async claim => {
+    const changed = await cloud.executeDatabase(
+      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
+       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.request_id'))=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.claim_id'))=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.state'))='claimed'`,
+      [account.id, claim.request_id, claim.claim_id]
+    )
+    assert.equal(changed.affected, 1, 'Only the currently held recovery claim may expire')
+  }
   const call = (action, data) =>
     observer.timeout(10_000).emitWithAck('plugin.auth.recovery', { action, ...data })
   const notificationLog = await observeSourceNotification(join(resultDir, 'executor.log'))
@@ -176,13 +187,12 @@ export async function verifyPluginAuthSourceRecovery({
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
     // Expire the same source's held claim without waiting for wall-clock lease expiry.
     // Its eventual needs_auth receipt must not clear the durable recovery request.
-    await cloud.queryDatabase(
-      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
-       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
-      [account.id]
-    )
+    await expireClaim(claimed)
     await writeFile(join(homePath, 'account-auth-export-rejected'), 'reject held source export')
-    await rm(gate)
+    // Release A while holding any replacement export until its durable state is checked.
+    // The coordinator may legitimately reclaim after A's rejected finish returns.
+    await writeFile(`${gate}.next`, 'hold replacement after expired source receipt')
+    await rename(`${gate}.next`, gate)
     await until(
       () =>
         notificationLog.received(
@@ -195,7 +205,21 @@ export async function verifyPluginAuthSourceRecovery({
     )
     const expired = await slot()
     assert.equal(expired.state, 'claimed', 'An expired same-source receipt ended recovery')
-    assert.equal(expired.claim_id, claimed.claim_id)
+    assert.equal(expired.request_id, claimed.request_id)
+    assert.equal(expired.connection_id, claimed.connection_id)
+    assert.equal(expired.account_id, claimed.account_id)
+    assert.equal(expired.queue_name, claimed.queue_name)
+    assert.equal(expired.credential_generation, claimed.credential_generation)
+    assert.deepEqual(expired.source, claimed.source)
+    if (expired.claim_id === claimed.claim_id) {
+      assert.equal(expired.attempts, claimed.attempts)
+      assert.equal(expired.expected_revision, claimed.expected_revision)
+      assert.equal(expired.claim_expires_at, 1)
+    } else {
+      assert.ok(expired.attempts > claimed.attempts, 'A replacement must be a newer claim')
+      assert.ok(expired.expected_revision > claimed.expected_revision)
+      assert.notEqual(expired.migration_id, claimed.migration_id)
+    }
     const [queued] = await cloud.queryDatabase(
       `SELECT COUNT(*) AS n FROM kinds WHERE user_id=1 AND kind='ConnectorRecoveryPending'
        AND namespace='plugin-auth' AND name=%s`,
@@ -203,6 +227,7 @@ export async function verifyPluginAuthSourceRecovery({
     )
     assert.equal(Number(queued.n), 1, 'An expired same-source receipt deleted the pending queue')
     await rm(join(homePath, 'account-auth-export-rejected'))
+    await rm(gate)
     await signalAutomaticRetry()
     await until(
       slot,
@@ -325,15 +350,7 @@ export async function verifyPluginAuthSourceRecovery({
     )
     assert.equal(Number(stillQueued.n), 1, 'Foreground QR enrollment deleted the recovery queue')
     // Advance only this durable claim's clock before asking the real source to resume.
-    const expiredClaim = await cloud.executeDatabase(
-      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
-       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s
-       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.request_id'))=%s
-       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.claim_id'))=%s
-       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.state'))='claimed'`,
-      [account.id, foregroundClaim.request_id, foregroundClaim.claim_id]
-    )
-    assert.equal(expiredClaim.affected, 1, 'Only the held foreground recovery claim may expire')
+    await expireClaim(foregroundClaim)
     await rm(gate)
     await signalAutomaticRetry()
     let lastForegroundRecovery = deferred

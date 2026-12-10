@@ -20,10 +20,78 @@ import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
 import {
   archiveRendererAssets,
+  createSingleTaskCpuProfiling,
   readRendererCatalogActivity,
   resolveRendererLongFrames,
   summarizeRendererPhaseTrace,
 } from './renderer-profile-diagnostics.mjs'
+
+test.each(['completed', 'interrupted', 'lost-start-ack', 'lost-stop-ack', 'unconfirmed-shutdown'])(
+  'releases single CPU profiling and preserves the %s capture outcome',
+  async outcome => {
+    let enabled = false
+    let recording = false
+    let profilesCollected = 0
+    const profile = {
+      startTime: 100,
+      endTime: 200,
+      nodes: [{ id: 1, callFrame: { functionName: '(idle)' } }],
+      samples: [1],
+      timeDeltas: [100],
+    }
+    const profiler = createSingleTaskCpuProfiling(async method => {
+      if (method === 'Profiler.enable') enabled = true
+      else if (method === 'Profiler.setSamplingInterval') expect(recording).toBe(false)
+      else if (method === 'Profiler.start') {
+        recording = true
+        if (outcome === 'lost-start-ack') throw new Error('The start acknowledgement was lost')
+      } else if (method === 'Profiler.stop') {
+        expect(recording).toBe(true)
+        if (outcome === 'unconfirmed-shutdown') throw new Error('The profiler is unreachable')
+        recording = false
+        profilesCollected++
+        if (outcome === 'lost-stop-ack') throw new Error('The stop acknowledgement was lost')
+        return { profile }
+      } else if (method === 'Profiler.disable') {
+        if (outcome === 'unconfirmed-shutdown') throw new Error('The profiler is unreachable')
+        enabled = false
+      } else throw new Error(`Unexpected CPU profiler operation: ${method}`)
+      return {}
+    })
+    await profiler.prepare()
+    if (outcome === 'lost-start-ack') await expect(profiler.start()).rejects.toThrow('lost')
+    else await profiler.start()
+    const cpuWindow = { start: { time: performance.now() }, end: { time: performance.now() } }
+    if (outcome !== 'interrupted' && outcome !== 'lost-start-ack') {
+      const stopped = profiler.stop()
+      expect(profiler.stop()).toBe(stopped)
+      await stopped
+    }
+    expect(await profiler.cleanup()).toBe(outcome !== 'unconfirmed-shutdown')
+    await profiler.cleanup()
+    const result = profiler.report('http://127.0.0.1:5000', cpuWindow, { start: 110, end: 190 })
+    expect(enabled).toBe(outcome === 'unconfirmed-shutdown')
+    expect(recording).toBe(outcome === 'unconfirmed-shutdown')
+    expect(profilesCollected).toBe(outcome === 'unconfirmed-shutdown' ? 0 : 1)
+    expect(result.closed).toBe(outcome !== 'unconfirmed-shutdown')
+    expect(result.complete).toBe(outcome === 'completed')
+    expect(result.instrumented).toBe(true)
+    const profileUnavailable = outcome === 'lost-stop-ack' || outcome === 'unconfirmed-shutdown'
+    expect(result.traceOverlapUs).toBe(profileUnavailable ? null : 80)
+    expect(result.parentBoundsCoverCpuWindow).toBe(outcome !== 'lost-start-ack')
+    if (profileUnavailable) expect(result.profile).toBeUndefined()
+    else {
+      expect(result.profile.samples).toEqual(profile.samples)
+      expect(result.profile.startTime).toBe(100)
+    }
+    if (outcome === 'unconfirmed-shutdown') {
+      expect(result.disableAcknowledged).toBeUndefined()
+      expect(result.failure.stage).toBe('disable')
+    } else expect(result.disableAcknowledged).toBeDefined()
+    if (outcome === 'lost-start-ack') expect(result.failure.stage).toBe('start')
+    if (outcome === 'lost-stop-ack') expect(result.failure.stage).toBe('stop')
+  }
+)
 
 test('preserves the idle window without exporting the gap before the task', () => {
   const event = { pid: 10, tid: 2 }
