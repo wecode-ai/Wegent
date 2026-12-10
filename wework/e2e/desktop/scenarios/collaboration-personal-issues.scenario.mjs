@@ -828,13 +828,22 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         await wait(control, `${projectSection} [data-virtualized="true"]`)
         await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
-        await control.command('scrollIntoViewAsUser', '[data-testid="personal-home-load-more"]')
+        // Opening detail can already bring the list boundary into view and finish
+        // the next page. Scroll to the stable list region even after its footer is removed.
+        await control.command(
+          'scrollIntoViewAsUser',
+          '[data-testid="personal-home-items-region"]',
+          {
+            value: 'end',
+          }
+        )
         await waitForBoardValue(
           async () => (await loadedCount()) > initialRowCount,
           true,
           'Narrow Personal Home must auto-load the next page on scroll while detail is open',
           uiTimeoutMs
         )
+        await wait(control, '[data-testid="work-item-context-panel"]')
         const viewport = '[data-testid="personal-home"]'
         const [viewportMetrics] = JSON.parse(await control.command('getElementMetrics', viewport))
         assert.ok(
