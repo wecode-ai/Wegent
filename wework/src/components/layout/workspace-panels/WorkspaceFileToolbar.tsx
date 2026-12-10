@@ -177,7 +177,11 @@ export function WorkspaceFileToolbar({
     systemOpenersResource.getSnapshot,
     systemOpenersResource.getSnapshot
   )
-  const systemApplicationPaths = systemOpeners.data?.applications.map(app => app.path).join('\0')
+  const systemApplications = systemOpeners.data?.applications
+  const systemApplicationPaths = useMemo(
+    () => systemApplications?.map(app => app.path).join('\0'),
+    [systemApplications]
+  )
   const systemIconsResource = useMemo(
     () =>
       createAsyncResource(systemApplicationPaths ?? '', async () => {
@@ -187,7 +191,7 @@ export function WorkspaceFileToolbar({
     [contextPath, systemApplicationPaths]
   )
   const systemIcons = useSyncExternalStore(
-    showSystemOpeners && systemOpeners.status === 'ready' && systemOpeners.data?.applications.length
+    showSystemOpeners && systemApplications?.length
       ? systemIconsResource.subscribe
       : subscribeIdleResource,
     systemIconsResource.getSnapshot,
@@ -328,32 +332,7 @@ export function WorkspaceFileToolbar({
       }
     })
   const systemApplicationItems = (): ActionMenuItem[] => {
-    if (systemOpeners.status === 'error') {
-      return [
-        {
-          testId: 'workspace-file-opener-retry',
-          icon: RefreshCw,
-          label: t('workbench.workspace_openers_refresh'),
-          description: t('workbench.workspace_openers_load_failed'),
-          onSelect: () => systemOpenersResource.reload(),
-        },
-      ]
-    }
-    if (systemOpeners.status !== 'ready' || !systemOpeners.data?.applications.length) {
-      return [
-        {
-          testId: 'workspace-file-system-openers-status',
-          label: t(
-            systemOpeners.status === 'ready'
-              ? 'workbench.workspace_file_no_openers'
-              : 'workbench.workspace_file_loading_openers'
-          ),
-          disabled: true,
-        },
-      ]
-    }
-    const { applications, default_path: defaultPath } = systemOpeners.data
-    return applications.map(application => {
+    const items: ActionMenuItem[] = (systemApplications ?? []).map(application => {
       const icon = systemIcons?.get(application.path)
       return {
         id: application.path,
@@ -373,10 +352,30 @@ export function WorkspaceFileToolbar({
             <span className="min-w-0 truncate">{application.name}</span>
           </span>
         ),
-        checked: application.path === defaultPath,
+        checked: application.path === systemOpeners.data?.default_path,
         onSelect: () => run(() => openLocalFileWithApplication(application.path, contextPath)),
       }
     })
+    if (systemOpeners.status === 'error') {
+      items.push({
+        testId: 'workspace-file-opener-retry',
+        icon: RefreshCw,
+        label: t('workbench.workspace_openers_refresh'),
+        description: t('workbench.workspace_openers_load_failed'),
+        onSelect: () => systemOpenersResource.reload(),
+      })
+    } else if (systemOpeners.status !== 'ready' || items.length === 0) {
+      items.push({
+        testId: 'workspace-file-system-openers-status',
+        label: t(
+          systemOpeners.status === 'ready'
+            ? 'workbench.workspace_file_no_openers'
+            : 'workbench.workspace_file_loading_openers'
+        ),
+        disabled: true,
+      })
+    }
+    return items
   }
   const contextItems: ActionMenuItem[] = [
     ...(context && (openSystemContextFile || (local && activeOpener))
