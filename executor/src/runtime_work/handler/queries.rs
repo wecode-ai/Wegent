@@ -530,6 +530,7 @@ impl RuntimeWorkRpcHandler {
         ]
         .iter()
         .any(|key| payload[*key] == true);
+        let interaction_history_only = payload["interactionHistoryOnly"] == true;
         let mut response = self.read_transcript(payload).await?;
         if presentation_read {
             if let Some(link) = self.store.get_task_summary(&task_id).filter(|link| {
@@ -553,6 +554,9 @@ impl RuntimeWorkRpcHandler {
             .flatten()
         {
             response["origin"] = origin;
+        }
+        if interaction_history_only {
+            project_interaction_history(&mut response);
         }
         if !versioned {
             return Ok(response);

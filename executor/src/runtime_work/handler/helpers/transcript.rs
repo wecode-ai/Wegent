@@ -661,6 +661,58 @@ fn transcript_navigation_response(
     })
 }
 
+/// Keep the history needed to discover questions and match their replies.
+fn project_interaction_history(response: &mut Value) {
+    fn interaction(block: &Value) -> bool {
+        block["render_payload"]["kind"] == "request_user_input"
+            || block["renderPayload"]["kind"] == "request_user_input"
+    }
+
+    fn keep_item(item: &Value) -> bool {
+        item["type"] == "user_message" || interaction(&item["block"])
+    }
+
+    if let Some(messages) = response.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.retain_mut(|message| {
+            let Some(object) = message.as_object_mut() else {
+                return false;
+            };
+            let keep_items = object
+                .get_mut("runtimeItems")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|items| {
+                    items.retain(keep_item);
+                    !items.is_empty()
+                });
+            if object.get("role").and_then(Value::as_str) == Some("user") {
+                return true;
+            }
+            let keep_blocks = object
+                .get_mut("blocks")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|blocks| {
+                    blocks.retain(interaction);
+                    !blocks.is_empty()
+                });
+            keep_items || keep_blocks
+        });
+    }
+    for field in ["turns", "runtimeTurns"] {
+        if let Some(turns) = response.get_mut(field).and_then(Value::as_array_mut) {
+            for turn in turns {
+                if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                    items.retain(keep_item);
+                }
+            }
+        }
+    }
+    if let Some(response) = response.as_object_mut() {
+        for field in ["turnNavigation", "contextUsage"] {
+            response.remove(field);
+        }
+    }
+}
+
 fn project_conversation_context_messages(messages: &mut Vec<Value>) {
     const KEYS: &[&str] = &[
         "id",

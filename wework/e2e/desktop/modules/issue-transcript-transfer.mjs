@@ -284,6 +284,27 @@ export async function verifyIssueTranscriptTransfer({
     projectSession: { projectId: fixture.project.id, issueId: fixture.issue.id },
     transcriptProtocolVersion: 2,
   }
+  const interactions = await readRuntimeTranscript(
+    { ...query, beforeCursor: undefined, includeFullContent: true, interactionHistoryOnly: true },
+    async params => {
+      const packet = await request('/api/runtime-work/transcript', params)
+      assert.ok(
+        !packet.transfer?.nextOffset,
+        'Interaction discovery should fit in one transport packet without unrelated command output'
+      )
+      return packet
+    }
+  )
+  const interactionItems = interactions.turns.flatMap(turn => turn.items)
+  assert.ok(
+    interactionItems.some(item => item.id === 'issue-large-history-turn-user'),
+    'Interaction discovery must keep user messages needed to match answers'
+  )
+  assert.ok(
+    interactionItems.every(item => item.id !== 'issue-large-history-tool'),
+    'Interaction discovery must exclude the unrelated large tool output'
+  )
+
   // Older HTTP clients still expect one canonical JSON response. Backend must
   // use device chunks internally instead of asking Socket.IO to carry the page.
   const legacy = await request('/api/runtime-work/transcript', {

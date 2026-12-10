@@ -832,3 +832,29 @@ async fn goal_continuation_events_do_not_reuse_initial_user_presentation() {
     }
     let _ = fs::remove_file(index_path);
 }
+
+#[test]
+fn interaction_history_keeps_replies_and_runtime_approval_overlays() {
+    let user = json!({"id":"reply","role":"user","content":"Use the second option"});
+    let question = json!({"id":"question","render_payload":{"kind":"request_user_input"}});
+    let tool = json!({"id":"large-tool","tool_output":"unrelated command output"});
+    let mut response = json!({
+        "beforeCursor": "older",
+        "hasMoreBefore": true,
+        "messages": [
+            {"id":"assistant","role":"assistant","blocks":[question,tool]},
+            user,
+        ],
+        "turns": [{"id":"turn","items":[{"type":"block","block":tool}]}],
+        "runtimeTurns": [{"id":"turn","items":[{"type":"block","block":question}]}],
+    });
+
+    project_interaction_history(&mut response);
+
+    assert_eq!(response["beforeCursor"], "older");
+    assert_eq!(response["hasMoreBefore"], true);
+    assert_eq!(response["messages"][1], user);
+    assert_eq!(response["messages"][0]["blocks"], json!([question]));
+    assert_eq!(response["turns"][0]["items"], json!([]));
+    assert_eq!(response["runtimeTurns"][0]["items"][0]["block"], question);
+}
