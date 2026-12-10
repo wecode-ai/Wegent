@@ -581,7 +581,30 @@ fn archive_permissions(root: &Path) -> Result<String, CapabilitySyncError> {
 
     let mut entries = BTreeMap::new();
     visit(root, root, &mut entries)?;
-    Ok(sha256_digest(&serde_json::to_vec(&entries)?))
+    Ok(archive_permissions_digest(entries))
+}
+
+fn archive_permissions_digest(entries: BTreeMap<PathBuf, (bool, u32)>) -> String {
+    let mut encoded = Vec::new();
+    for (path, (is_dir, permissions)) in entries {
+        #[cfg(windows)]
+        let wide_bytes = {
+            use std::os::windows::ffi::OsStrExt;
+            path.as_os_str()
+                .encode_wide()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        #[cfg(windows)]
+        let path_bytes = wide_bytes.as_slice();
+        #[cfg(not(windows))]
+        let path_bytes = path.as_os_str().as_encoded_bytes();
+        encoded.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
+        encoded.extend_from_slice(path_bytes);
+        encoded.push(u8::from(is_dir));
+        encoded.extend_from_slice(&permissions.to_le_bytes());
+    }
+    sha256_digest(&encoded)
 }
 
 fn sync_directory(path: &Path) -> Result<(), CapabilitySyncError> {

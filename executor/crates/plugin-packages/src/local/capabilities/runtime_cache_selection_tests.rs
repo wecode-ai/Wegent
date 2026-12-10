@@ -4,6 +4,19 @@
 use super::super::tests::{archive_payload, payload, store, Packages};
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn archive_permissions_distinguish_non_utf8_directory_names() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let digest = |name| {
+        let path = PathBuf::from(OsStr::from_bytes(name));
+        archive_permissions_digest(BTreeMap::from([(path, (true, 0o755))]))
+    };
+    assert_ne!(digest(b"entry-\xff"), digest(b"entry-\xfe"));
+}
+
 async fn install(store: &GlobalCapabilityStore, version: &str) -> Value {
     let handler = CapabilitySyncHandler::with_package_provider(
         "",
