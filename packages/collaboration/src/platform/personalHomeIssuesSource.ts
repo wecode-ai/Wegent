@@ -57,13 +57,52 @@ interface LiveSnapshot<Source> extends Snapshot<Source> {
 
 type IssuePage = readonly WorkspaceMyWorkItem[]
 type IndexedPage = { index: number; items: IssuePage }
+type ProjectPages = { key: string; pages: OrderedItemList<IndexedPage> }
+
+const comparePageIndex = (left: IndexedPage, right: IndexedPage) => left.index - right.index
+const emptyProjectPages = new OrderedItemList(comparePageIndex)
+const compareProjectKey = (left: ProjectPages, right: ProjectPages) =>
+  left.key < right.key ? -1 : left.key > right.key ? 1 : 0
+
+function partitionPage(items: IssuePage): Map<string, WorkspaceMyWorkItem[]> {
+  const projects = new Map<string, WorkspaceMyWorkItem[]>()
+  for (const item of items) {
+    if (!item.cloud_project_id) continue
+    const key = item.cloud_project_id
+    const project = projects.get(key)
+    if (project) project.push(item)
+    else projects.set(key, [item])
+  }
+  return projects
+}
+
+function replaceProjectPage(
+  projects: OrderedItemList<ProjectPages>,
+  index: number,
+  before: IssuePage,
+  after: IssuePage
+) {
+  const previous = partitionPage(before)
+  const next = partitionPage(after)
+  for (const key of new Set([...previous.keys(), ...next.keys()])) {
+    const probe = { key, pages: emptyProjectPages }
+    const existing = projects.getAt(projects.indexOf(probe))
+    const pages = existing?.pages.snapshot() ?? new OrderedItemList(comparePageIndex)
+    const items = next.get(key)
+    if (items) pages.insert({ index, items })
+    else pages.remove({ index, items: [] })
+    if (pages.size) projects.insert({ key, pages })
+    else if (existing) projects.remove(existing)
+  }
+}
 
 /** Page references are path-copied only where an append or replacement changes them. */
 export class PersonalHomePageList implements Iterable<IssuePage> {
   private pages: OrderedItemList<IndexedPage>
+  private projects?: OrderedItemList<ProjectPages>
 
   constructor(pages: readonly IssuePage[] = []) {
-    this.pages = new OrderedItemList((left, right) => left.index - right.index)
+    this.pages = new OrderedItemList(comparePageIndex)
     pages.forEach((items, index) => this.pages.insert({ index, items }))
   }
 
@@ -75,14 +114,33 @@ export class PersonalHomePageList implements Iterable<IssuePage> {
     return this.pages.getAt(index)?.items
   }
 
+  *projectItems(key: string): IterableIterator<WorkspaceMyWorkItem> {
+    if (!this.projects) {
+      this.projects = new OrderedItemList(compareProjectKey)
+      for (const page of this.pages) {
+        replaceProjectPage(this.projects, page.index, [], page.items)
+      }
+    }
+    const projects = this.projects
+    const project = projects.getAt(projects.indexOf({ key, pages: emptyProjectPages }))
+    if (project) for (const page of project.pages) yield* page.items
+  }
+
   withChanges(
     replacements: ReadonlyMap<number, IssuePage>,
     appended?: IssuePage
   ): PersonalHomePageList {
     const next = new PersonalHomePageList()
     next.pages = this.pages.snapshot()
-    for (const [index, items] of replacements) next.pages.insert({ index, items })
-    if (appended?.length) next.pages.insert({ index: this.length, items: appended })
+    next.projects = this.projects?.snapshot()
+    for (const [index, items] of replacements) {
+      next.pages.insert({ index, items })
+      if (next.projects) replaceProjectPage(next.projects, index, this.getAt(index) ?? [], items)
+    }
+    if (appended?.length) {
+      next.pages.insert({ index: this.length, items: appended })
+      if (next.projects) replaceProjectPage(next.projects, this.length, [], appended)
+    }
     return next
   }
 

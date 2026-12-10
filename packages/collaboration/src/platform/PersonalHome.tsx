@@ -7,6 +7,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
 import { usePersonalHomeGroups } from './personalHomeGroups'
+import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 import type { PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 
 export function PersonalHome({
@@ -42,10 +43,10 @@ export function PersonalHome({
   const { assignedOnly, showCompleted, order, state, translate: t } = list
   const [collapseState, setCollapseState] = useState<{
     defaultCollapsed: boolean
-    overrides: ReadonlySet<string>
+    overrides: PersonalHomeGroupOverrides
   }>(() => ({
     defaultCollapsed: false,
-    overrides: new Set(),
+    overrides: new PersonalHomeGroupOverrides(),
   }))
   const [expandedRecentIssueId, setExpandedRecentIssueId] = useState<string>()
   const recentIssueGroupKey = list.recentIssue
@@ -60,27 +61,22 @@ export function PersonalHome({
         ? !collapseState.overrides.has(recentIssueGroupKey)
         : collapseState.overrides.has(recentIssueGroupKey)
       if (isRecentCollapsed) {
-        const nextOverrides = new Set(collapseState.overrides)
-        if (collapseState.defaultCollapsed) nextOverrides.add(recentIssueGroupKey)
-        else nextOverrides.delete(recentIssueGroupKey)
         setCollapseState({
           defaultCollapsed: collapseState.defaultCollapsed,
-          overrides: nextOverrides,
+          overrides: collapseState.overrides.toggle(recentIssueGroupKey),
         })
       }
     }
   }
-  const { groups, visibleCount } = usePersonalHomeGroups({
+  const { groups, visibleCount, visibleOverrides } = usePersonalHomeGroups({
     ...list,
     pages: state.pages,
     changeLog: state.changeLog,
+    defaultCollapsed: collapseState.defaultCollapsed,
+    collapseOverrides: collapseState.overrides,
   })
   const isGroupCollapsed = (key: string) =>
     collapseState.defaultCollapsed !== collapseState.overrides.has(key)
-  let visibleOverrides = 0
-  for (const key of collapseState.overrides) {
-    if (groups.hasKey(key)) visibleOverrides++
-  }
   const countFilterKey = `${list.userId}:${showCompleted}:${state.revision}`
   const activeScopeKey = assignedOnly ? 'assigned' : 'participating'
   const settledCountText =
@@ -111,16 +107,14 @@ export function PersonalHome({
     groups.length > 0 &&
     (collapseState.defaultCollapsed ? visibleOverrides === 0 : visibleOverrides === groups.length)
   const toggleGroup = (key: string) =>
-    setCollapseState(current => {
-      const nextOverrides = new Set(current.overrides)
-      if (nextOverrides.has(key)) nextOverrides.delete(key)
-      else nextOverrides.add(key)
-      return { defaultCollapsed: current.defaultCollapsed, overrides: nextOverrides }
-    })
+    setCollapseState(current => ({
+      defaultCollapsed: current.defaultCollapsed,
+      overrides: current.overrides.toggle(key),
+    }))
   const toggleAllGroups = () =>
     setCollapseState({
       defaultCollapsed: !allGroupsCollapsed,
-      overrides: new Set(),
+      overrides: new PersonalHomeGroupOverrides(),
     })
   const handleScroll = (event: UIEvent<HTMLElement>) => {
     if (!state.hasMore || !state.canAutoLoadMore) return

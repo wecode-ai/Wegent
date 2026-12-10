@@ -8,6 +8,8 @@ import type { IssueHumanRequest } from '../issueParticipation'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import {
   createPersonalHomeIssuesSource,
+  PersonalHomePageList,
+  type PersonalHomeIssuesChangeNode,
   flattenPersonalHomeRowItems,
   type PersonalHomeIssueSource,
 } from './personalHomeIssuesSource'
@@ -15,6 +17,9 @@ import { createPersonalIssuesApi } from './personalIssuesApi'
 import { parseIssueDescriptionSummary } from './PersonalIssueList'
 import { parseChangeRequestUrl } from '../changeRequestUrl'
 import { PersonalHomeGroupStore } from './personalHomeGroups'
+import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
+import { PersonalIssueGroupsViewport } from './PersonalIssueGroupsViewport'
+import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
 import type { CollaborationProject } from '../types'
 
 function issue(id: string): WorkspaceMyWorkItem {
@@ -200,9 +205,11 @@ it('keeps pending snapshots immutable and does not restore a resolved request fr
     unblock = resolve
   })
   let unblockActivity: () => void = () => {}
-  const blockedActivity = new Promise<{ items: WorkspaceMyWorkItem[]; nextCursor: null }>(resolve => {
-    unblockActivity = () => resolve({ items: [], nextCursor: null })
-  })
+  const blockedActivity = new Promise<{ items: WorkspaceMyWorkItem[]; nextCursor: null }>(
+    resolve => {
+      unblockActivity = () => resolve({ items: [], nextCursor: null })
+    }
+  )
   const api: PersonalHomeIssueSource = {
     myWork: {
       async page(input) {
@@ -339,6 +346,192 @@ it('updates only affected group views on page append and keeps earlier snapshots
   }
 })
 
+it('indexes changed project pages in source order without changing earlier snapshots', () => {
+  const a = { ...issue('a'), cloud_project_id: 'one' }
+  const b = { ...issue('b'), cloud_project_id: 'two' }
+  const c = { ...issue('c'), cloud_project_id: 'one' }
+  const d = { ...issue('d'), cloud_project_id: 'one' }
+  const original = new PersonalHomePageList([[a, b], [c]])
+  expect([...original.projectItems('one')]).toEqual([a, c])
+  const changed = original.withChanges(new Map([[0, [{ ...a, title: 'updated' }]]]), [d])
+  expect([...changed.projectItems('one')]).toEqual([{ ...a, title: 'updated' }, c, d])
+  expect([...changed.projectItems('two')]).toEqual([])
+  expect([...original.projectItems('one')]).toEqual([a, c])
+  expect([...original.projectItems('two')]).toEqual([b])
+})
+
+it('keeps weighted group ranges and collapse membership consistent across updates', () => {
+  const items = Array.from({ length: 80 }, (_, index) => ({
+    ...issue(String(index)),
+    cloud_project_id: String(index),
+    assignee_user_id: 1,
+  }))
+  const projects = items.map(
+    item => ({ id: item.cloud_project_id, current_user_id: 1 }) as CollaborationProject
+  )
+  const store = new PersonalHomeGroupStore({
+    projects,
+    userId: 1,
+    assignedOnly: true,
+    showCompleted: false,
+    order: 'attention',
+  })
+  let change: PersonalHomeIssuesChangeNode = { kind: 'reset' }
+  let overrides = new PersonalHomeGroupOverrides().toggle('79')
+  const read = (collapsed = false) =>
+    store.sync([items.slice(0, 79)], change, undefined, collapsed, overrides)
+  const first = read()
+  expect(first.visibleOverrides).toBe(0)
+  const layout = first.groups.layout
+  const initial = layout.getSnapshot()
+  expect(initial.length).toBe(79)
+  expect(initial.indexAt(initial.offsetAt(40))).toBe(40)
+  const measured = initial.getAt(0)!
+  const previousHeight = initial.totalHeight
+  layout.measure(measured.view, false, measured.height + 40)
+  const resized = layout.getSnapshot()
+  expect(resized.totalHeight).toBe(previousHeight + 40)
+  expect(resized.offsetAt(1)).toBe(initial.offsetAt(1) + 40)
+  expect(initial.totalHeight).toBe(previousHeight)
+
+  change = { kind: 'upsert', prev: change, items: [items[79]] }
+  expect(read().visibleOverrides).toBe(1)
+  const added = layout.getSnapshot()
+  const index = added.indexOfKey('79')
+  expect(added.getAt(index)?.collapsed).toBe(true)
+  expect(added.indexAt(added.offsetAt(index))).toBe(index)
+  overrides = overrides.toggle('0')
+  expect(read().visibleOverrides).toBe(2)
+  change = {
+    kind: 'upsert',
+    prev: change,
+    items: items.slice(0, 60).map(item => ({ ...item, status: 'completed' })),
+  }
+  expect(read().visibleOverrides).toBe(1)
+  const removed = layout.getSnapshot()
+  expect(removed.length).toBe(20)
+  expect(removed.indexOfKey('0')).toBe(-1)
+  expect(removed.indexAt(removed.offsetAt(10))).toBe(10)
+  overrides = new PersonalHomeGroupOverrides()
+  expect(read(true).visibleOverrides).toBe(0)
+  const collapsed = layout.getSnapshot()
+  expect(collapsed.totalHeight).toBeLessThan(removed.totalHeight)
+  expect(collapsed.getAt(10)?.collapsed).toBe(true)
+})
+
+it('preserves a focused issue when independently loaded groups trigger virtualization', async () => {
+  const items = Array.from({ length: 40 }, (_, index) => ({
+    ...issue(String(index)),
+    cloud_project_id: String(index),
+    assignee_user_id: 1,
+  }))
+  const projects = items.map(
+    item => ({ id: item.cloud_project_id, current_user_id: 1 }) as CollaborationProject
+  )
+  const store = new PersonalHomeGroupStore({
+    projects,
+    userId: 1,
+    assignedOnly: true,
+    showCompleted: false,
+    order: 'attention',
+  })
+  const first = { kind: 'reset' as const }
+  const container = document.body.appendChild(document.createElement('div'))
+  container.style.overflowY = 'auto'
+  const root = createRoot(container)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const render = (groups: ReturnType<typeof store.sync>['groups']) =>
+    root.render(
+      createElement(PersonalIssueGroupsViewport, {
+        groups,
+        renderGroup: (group, pinFirst, pinLast) =>
+          createElement(PersonalIssueGroupRows, {
+            group,
+            pinFirst,
+            pinLast,
+            virtualized: groups.visibleCount > 30,
+            issueLabel: 'Issue',
+            emptyLabel: 'Empty',
+            statusLabel: 'Status',
+            assignmentsLabel: 'Assignee',
+            updatedLabel: 'Updated',
+            onOpen: vi.fn(),
+            selectable: false,
+            showControls: false,
+            getRowOptions: item => ({ buttonTestId: 'issue-' + item.id }),
+          }),
+      })
+    )
+  try {
+    await act(async () => render(store.sync([items.slice(0, 20)], first).groups))
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="issue-15"]')!
+    expect(button).not.toBeNull()
+    await act(async () => button.focus())
+    await act(async () =>
+      render(store.sync([items], { kind: 'upsert', items: items.slice(20), prev: first }).groups)
+    )
+    expect(document.activeElement).toBe(button)
+    expect(container.querySelector('[data-testid="issue-15"]')).toBe(button)
+    expect(container.querySelectorAll('[data-personal-home-group-key]').length).toBeLessThan(40)
+    expect(container.querySelector('[data-personal-home-group-key="39"]')).not.toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
+it('keeps the shared scroll position when an inactive issue virtualizer attaches', async () => {
+  const items = Array.from({ length: 35 }, (_, index) => issue(String(index)))
+  const group = {
+    key: 'unassigned',
+    project: null,
+    count: items.length,
+    slice: (start: number, end: number) => items.slice(start, end),
+    getAt: (index: number) => items[index],
+  }
+  const container = document.body.appendChild(document.createElement('div'))
+  container.style.overflowY = 'auto'
+  Object.defineProperty(container, 'offsetHeight', { value: 300 })
+  Object.defineProperty(container, 'clientHeight', { value: 300 })
+  Object.defineProperty(container, 'scrollHeight', { value: 3000 })
+  container.scrollTop = 500
+  container.scrollTo = vi.fn((options: ScrollToOptions) => {
+    if (options.top !== undefined) container.scrollTop = options.top
+  }) as typeof container.scrollTo
+  const root = createRoot(container)
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const render = (pinFirst: boolean) =>
+    root.render(
+      createElement(PersonalIssueGroupRows, {
+        group,
+        virtualized: true,
+        pinFirst,
+        issueLabel: 'Issue',
+        emptyLabel: 'Empty',
+        statusLabel: 'Status',
+        assignmentsLabel: 'Assignee',
+        updatedLabel: 'Updated',
+        onOpen: vi.fn(),
+        selectable: false,
+        showControls: false,
+      })
+    )
+  try {
+    await act(async () => render(false))
+    expect(container.scrollTop).toBe(500)
+    await act(async () => render(true))
+    expect(container.scrollTo).toHaveBeenCalled()
+    expect(container.scrollTop).toBe(500)
+    await act(async () => render(false))
+    container.scrollTop = 1000
+    await act(async () => render(true))
+    expect(container.scrollTop).toBe(1000)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
+
 it('extracts PR/MR badges from Markdown named links and disambiguates colliding repositories', () => {
   const named = parseIssueDescriptionSummary(
     '标题\n\n请查看 [修复链接](https://github.com/org-a/repo/pull/42) 与 [另一个 PR](https://github.com/org-b/repo/pull/42)，已就绪',
@@ -349,6 +542,12 @@ it('extracts PR/MR badges from Markdown named links and disambiguates colliding 
     { key: 'github.com/org-b/repo:PR:42', label: 'org-b/repo#42' },
   ])
   expect(named.cleaned).toBe('请查看 修复链接 与 另一个 PR，已就绪')
+  expect(
+    parseIssueDescriptionSummary(
+      '![Status PR:](status.png)[https://github.com/a/b/pull/1](https://github.com/a/b/pull/1)',
+      ''
+    ).cleaned
+  ).toBe('Status PR:')
   expect(
     parseIssueDescriptionSummary(
       'PR review is blocked. See [fix](https://github.com/org/repo/pull/42)',

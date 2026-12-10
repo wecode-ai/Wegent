@@ -1,19 +1,35 @@
 import {
   useVirtualizer,
   defaultRangeExtractor,
+  observeElementOffset,
   type VirtualItem,
   type Virtualizer,
 } from '@tanstack/react-virtual'
-import { useCallback, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
 import { useElementGeometry, useIntersectionEvent, useWindowEvent } from '../dom-events'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { PersonalHomeGroupView } from './personalHomeGroups'
 import { ProjectIssueTable } from './ProjectIssueTable'
+import { ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT } from './personalHomeGroupLayout'
 
 const ROWS_PER_BLOCK = 5
-const ESTIMATED_ROW_HEIGHT = 76
 
-function scrollOwner(node: HTMLElement | null): HTMLElement | null {
+const savedGroupMeasurements = new WeakMap<
+  PersonalHomeGroupView,
+  {
+    blocks: VirtualItem[]
+    height: number
+  }
+>()
+
+export function personalHomeScrollOwner(node: HTMLElement | null): HTMLElement | null {
   for (let parent = node?.parentElement; parent; parent = parent.parentElement) {
     if (/^(auto|scroll)$/.test(getComputedStyle(parent).overflowY)) return parent
   }
@@ -24,29 +40,54 @@ function scrollOwner(node: HTMLElement | null): HTMLElement | null {
 export function PersonalIssueGroupRows({
   group,
   revealFirst,
+  pinFirst,
+  pinLast,
   virtualized,
   ...table
 }: Omit<ComponentProps<typeof ProjectIssueTable<WorkspaceMyWorkItem>>, 'issues'> & {
   group: PersonalHomeGroupView
   revealFirst?: boolean
+  pinFirst?: boolean
+  pinLast?: boolean
   virtualized: boolean
 }) {
-  return virtualized ? (
-    <VirtualGroupRows group={group} revealFirst={revealFirst}>
-      {items => <ProjectIssueTable {...table} issues={items} />}
-    </VirtualGroupRows>
-  ) : (
-    <ProjectIssueTable {...table} issues={group.slice(0, group.count)} />
+  const [focused, setFocused] = useState(false)
+  const [mode, setMode] = useState(virtualized)
+  if (!focused && mode !== virtualized) setMode(virtualized)
+  return (
+    <div
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
+      }}
+    >
+      {mode ? (
+        <VirtualGroupRows
+          group={group}
+          revealFirst={revealFirst}
+          pinFirst={pinFirst}
+          pinLast={pinLast}
+        >
+          {items => <ProjectIssueTable {...table} issues={items} />}
+        </VirtualGroupRows>
+      ) : (
+        <ProjectIssueTable {...table} issues={group.slice(0, group.count)} />
+      )}
+    </div>
   )
 }
 
 function VirtualGroupRows({
   group,
   revealFirst,
+  pinFirst,
+  pinLast,
   children,
 }: {
   group: PersonalHomeGroupView
   revealFirst?: boolean
+  pinFirst?: boolean
+  pinLast?: boolean
   children(items: WorkspaceMyWorkItem[]): ReactNode
 }) {
   const region = useRef<HTMLDivElement>(null)
@@ -54,7 +95,7 @@ function VirtualGroupRows({
   const ownerRef = useRef<HTMLElement>(null)
   const [owner, setOwner] = useState<HTMLElement | null>(null)
   const updateOwner = useCallback(() => {
-    const next = scrollOwner(region.current)
+    const next = personalHomeScrollOwner(region.current)
     ownerRef.current = next
     setOwner(next)
   }, [])
@@ -68,7 +109,8 @@ function VirtualGroupRows({
   )
   const [nearViewport, setNearViewport] = useState(false)
   const [focusedBlock, setFocusedBlock] = useState<number | null>(null)
-  const measurements = useRef<VirtualItem[]>([])
+  const saved = savedGroupMeasurements.get(group)
+  const measurements = useRef<VirtualItem[]>(saved?.blocks ?? [])
   const virtualizerRef = useRef<Virtualizer<HTMLElement, HTMLDivElement> | null>(null)
   const onIntersection = useCallback<IntersectionObserverCallback>(
     entries => {
@@ -82,7 +124,8 @@ function VirtualGroupRows({
     [updateOwner]
   )
   useIntersectionEvent(region, onIntersection, { rootMargin: '400px' })
-  const observe = nearViewport || Boolean(revealFirst) || focusedBlock !== null
+  const observe =
+    nearViewport || Boolean(revealFirst || pinFirst || pinLast) || focusedBlock !== null
   useWindowEvent('resize', updateOwner, { enabled: observe })
   // Capture both the scroll offset and bounds in the same observation. The content
   // coordinate must remain constant as the user scrolls within the viewport.
@@ -107,15 +150,26 @@ function VirtualGroupRows({
     count: blockCount,
     getItemKey: blockKey,
     getScrollElement: () => owner,
+    // Each group borrows the same scrolling element. Attaching an observer must
+    // start at its live offset, including after an offscreen group reactivates.
+    initialOffset: () => ownerRef.current?.scrollTop ?? 0,
+    observeElementOffset(instance, onOffset) {
+      const unsubscribe = observeElementOffset(instance, onOffset)
+      if (instance.scrollElement) onOffset(instance.scrollElement.scrollTop, false)
+      return unsubscribe
+    },
     estimateSize: index =>
-      Math.min(ROWS_PER_BLOCK, group.count - index * ROWS_PER_BLOCK) * ESTIMATED_ROW_HEIGHT,
+      Math.min(ROWS_PER_BLOCK, group.count - index * ROWS_PER_BLOCK) *
+      ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT,
     scrollMargin,
     overscan: 1,
     enabled,
     initialMeasurementsCache: measurements.current,
     rangeExtractor: range => {
       const indices = defaultRangeExtractor(range)
-      if (revealFirst && !indices.includes(0)) indices.unshift(0)
+      if ((revealFirst || pinFirst) && !indices.includes(0)) indices.unshift(0)
+      if (pinLast && blockCount > 0 && !indices.includes(blockCount - 1))
+        indices.push(blockCount - 1)
       // Keep the focused block and its adjacent blocks in DOM order so native
       // Tab / Shift+Tab can reach the next or previous row across block boundaries.
       if (focusedBlock !== null) {
@@ -133,15 +187,29 @@ function VirtualGroupRows({
     useAnimationFrameWithResizeObserver: true,
   })
   virtualizerRef.current = virtualizer
-  const lastHeight = useRef(0)
-  const lastCount = useRef(0)
+  const lastHeight = useRef(saved?.height ?? 0)
+  const lastCount = useRef(saved ? group.count : 0)
   const blocks = enabled ? virtualizer.getVirtualItems() : []
-  const estimate = lastHeight.current + (group.count - lastCount.current) * ESTIMATED_ROW_HEIGHT
+  const estimate =
+    lastHeight.current + (group.count - lastCount.current) * ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT
   const height = enabled ? virtualizer.getTotalSize() : Math.max(0, estimate)
   if (enabled && height > 0) {
     lastHeight.current = height
     lastCount.current = group.count
   }
+  useLayoutEffect(
+    () => () => {
+      // The outer group range may unmount this table while its immutable view is
+      // still loaded. Reuse measured rows when it returns to the viewport.
+      const activeVirtualizer = virtualizerRef.current
+      if (lastCount.current !== group.count || lastHeight.current <= 0) return
+      const blocks = activeVirtualizer?.options.enabled
+        ? activeVirtualizer.takeSnapshot()
+        : measurements.current
+      savedGroupMeasurements.set(group, { blocks, height: lastHeight.current })
+    },
+    [group]
+  )
   return (
     <div
       ref={bindRegion}

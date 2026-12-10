@@ -7,6 +7,7 @@ import type {
 } from './personalHomeIssuesSource'
 
 import { OrderedItemList } from './orderedItemList'
+import { PersonalHomeGroupLayout, type PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 
 export function personalHomeGroupKey(project: CollaborationProject | null): string {
   return project ? String(project.id) : 'unassigned'
@@ -144,13 +145,14 @@ interface GroupEntry {
   bucket: GroupBucket
   view: PersonalHomeGroupView
   hasUrgent: boolean
-  leadItem: WorkspaceMyWorkItem
+  leadItem: WorkspaceMyWorkItem | undefined
   isRecentProject: boolean
 }
 
 export interface PersonalHomeGroupList extends Iterable<PersonalHomeGroupView> {
   readonly length: number
   readonly visibleCount: number
+  readonly layout: PersonalHomeGroupLayout<GroupEntry>
   hasKey(key: string): boolean
   getAt(index: number): PersonalHomeGroupView | undefined
   slice(start: number, end: number): PersonalHomeGroupView[]
@@ -159,6 +161,7 @@ export interface PersonalHomeGroupList extends Iterable<PersonalHomeGroupView> {
 export interface PersonalHomeGroupSnapshot {
   readonly groups: PersonalHomeGroupList
   readonly visibleCount: number
+  readonly visibleOverrides: number
 }
 
 /** Incrementally maintains project-grouped, sorted Personal Home issues in O(k log n) per page. */
@@ -169,10 +172,7 @@ export class PersonalHomeGroupStore {
   private readonly unassignedOrder = new Map<string, number>()
   private readonly dirtyBuckets = new Set<GroupBucket>()
   private readonly groupEntries = new Map<string, GroupEntry>()
-  private readonly orderedGroups: OrderedItemList<GroupEntry>
-  private readonly groupKeys = new OrderedItemList<string>((left, right) =>
-    left < right ? -1 : left > right ? 1 : 0
-  )
+  private readonly layout: PersonalHomeGroupLayout<GroupEntry>
   private visibleCount = 0
   private unassignedView?: PersonalHomeGroupView
   private readonly unassignedBucket: GroupBucket
@@ -183,15 +183,19 @@ export class PersonalHomeGroupStore {
   constructor(config: PersonalHomeGroupConfig) {
     this.config = config
     this.compare = (left, right) => comparePersonalHomeItems(left, right, config.order)
-    this.orderedGroups = new OrderedItemList((left, right) =>
+    const compareGroups = (left: GroupEntry, right: GroupEntry) =>
       left.bucket.key === right.bucket.key
         ? 0
-        : Number(right.isRecentProject) - Number(left.isRecentProject) ||
-          (config.order === 'attention'
-            ? Number(right.hasUrgent) - Number(left.hasUrgent)
-            : this.compare(left.leadItem, right.leadItem)) ||
-          left.bucket.orderIndex - right.bucket.orderIndex
-    )
+        : left.bucket.key === 'unassigned'
+          ? -1
+          : right.bucket.key === 'unassigned'
+            ? 1
+            : Number(right.isRecentProject) - Number(left.isRecentProject) ||
+              (config.order === 'attention'
+                ? Number(right.hasUrgent) - Number(left.hasUrgent)
+                : this.compare(left.leadItem!, right.leadItem!)) ||
+              left.bucket.orderIndex - right.bucket.orderIndex
+    this.layout = new PersonalHomeGroupLayout(compareGroups)
     this.unassignedBucket = {
       key: 'unassigned',
       project: null,
@@ -222,8 +226,7 @@ export class PersonalHomeGroupStore {
 
   private resetBuckets(): void {
     this.unassignedOrder.clear()
-    this.orderedGroups.clear()
-    this.groupKeys.clear()
+    this.layout.clear()
     this.groupEntries.clear()
     this.visibleCount = 0
     this.unassignedView = undefined
@@ -289,13 +292,22 @@ export class PersonalHomeGroupStore {
   sync(
     pages: Iterable<readonly WorkspaceMyWorkItem[]>,
     changeLog: PersonalHomeIssuesChangeNode,
-    recentIssue?: WorkspaceMyWorkItem
+    recentIssue?: WorkspaceMyWorkItem,
+    defaultCollapsed = false,
+    overrides?: PersonalHomeGroupOverrides
   ): PersonalHomeGroupSnapshot {
+    this.layout.setCollapse(defaultCollapsed, overrides)
     if (
       this.cachedSnapshot &&
       this.lastChangeNode === changeLog &&
       this.lastRecentIssue === recentIssue
     ) {
+      if (this.cachedSnapshot.visibleOverrides !== this.layout.visibleOverrides) {
+        this.cachedSnapshot = {
+          ...this.cachedSnapshot,
+          visibleOverrides: this.layout.visibleOverrides,
+        }
+      }
       return this.cachedSnapshot
     }
 
@@ -366,16 +378,26 @@ export class PersonalHomeGroupStore {
       if (!bucket.project) {
         this.visibleCount += view.count - (this.unassignedView?.count ?? 0)
         this.unassignedView = view
+        if (this.config.showUnassignedEmpty || view.count) {
+          this.layout.upsert({
+            bucket,
+            view,
+            hasUrgent: false,
+            leadItem: view.getAt(0),
+            isRecentProject,
+          })
+        } else this.layout.remove(bucket.key)
         continue
       }
       const previous = this.groupEntries.get(bucket.key)
       if (previous) {
-        this.orderedGroups.remove(previous)
-        this.groupKeys.remove(bucket.key)
         this.groupEntries.delete(bucket.key)
         this.visibleCount -= previous.view.count
       }
-      if (view.count === 0) continue
+      if (view.count === 0) {
+        this.layout.remove(bucket.key)
+        continue
+      }
       const entry: GroupEntry = {
         bucket,
         view,
@@ -383,36 +405,28 @@ export class PersonalHomeGroupStore {
         leadItem: view.getAt(0)!,
         isRecentProject,
       }
-      this.orderedGroups.insert(entry)
-      this.groupKeys.insert(bucket.key)
+      this.layout.upsert(entry)
       this.groupEntries.set(bucket.key, entry)
       this.visibleCount += view.count
     }
     this.dirtyBuckets.clear()
-    const ordered = this.orderedGroups.snapshot()
-    const keys = this.groupKeys.snapshot()
-    const unassigned =
-      this.unassignedView && (this.config.showUnassignedEmpty || this.unassignedView.count)
-        ? this.unassignedView
-        : undefined
-    const offset = unassigned ? 1 : 0
+    const layout = this.layout.getSnapshot()
     const groups: PersonalHomeGroupList = {
-      length: ordered.size + offset,
+      length: layout.length,
       visibleCount: this.visibleCount,
-      hasKey: key => unassigned?.key === key || keys.indexOf(key) >= 0,
-      getAt: index =>
-        index === 0 && unassigned ? unassigned : ordered.getAt(index - offset)?.view,
-      slice(start, end) {
-        const views = ordered.slice(start - offset, end - offset).map(entry => entry.view)
-        if (unassigned && start <= 0 && end > 0) views.unshift(unassigned)
-        return views
-      },
+      layout: this.layout,
+      hasKey: layout.hasKey,
+      getAt: index => layout.getAt(index)?.view,
+      slice: (start, end) => layout.slice(start, end).map(item => item.view),
       *[Symbol.iterator]() {
-        if (unassigned) yield unassigned
-        for (const entry of ordered) yield entry.view
+        for (const item of layout) yield item.view
       },
     }
-    return { groups, visibleCount: this.visibleCount }
+    return {
+      groups,
+      visibleCount: this.visibleCount,
+      visibleOverrides: this.layout.visibleOverrides,
+    }
   }
 }
 
@@ -452,10 +466,14 @@ export function usePersonalHomeGroups({
   showUnassignedEmpty,
   recentIssue,
   order,
+  defaultCollapsed,
+  collapseOverrides,
 }: PersonalHomeGroupConfig & {
   pages: Iterable<readonly WorkspaceMyWorkItem[]>
   changeLog: PersonalHomeIssuesChangeNode
   recentIssue?: WorkspaceMyWorkItem
+  defaultCollapsed?: boolean
+  collapseOverrides?: PersonalHomeGroupOverrides
 }): PersonalHomeGroupSnapshot {
   const [owner, setOwner] = useState(() => ({
     projects,
@@ -508,7 +526,7 @@ export function usePersonalHomeGroups({
   }
 
   return useMemo(
-    () => store.sync(pages, changeLog, recentIssue),
-    [store, pages, changeLog, recentIssue]
+    () => store.sync(pages, changeLog, recentIssue, defaultCollapsed, collapseOverrides),
+    [store, pages, changeLog, recentIssue, defaultCollapsed, collapseOverrides]
   )
 }

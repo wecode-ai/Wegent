@@ -8,6 +8,7 @@ import { AvatarMark } from '../issue-detail/IssueEditorControls'
 import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
 import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
+import { PersonalIssueGroupsViewport } from './PersonalIssueGroupsViewport'
 import { usePersonalHomeGroups, type PersonalHomeGroupList } from './personalHomeGroups'
 export { personalHomeGroupKey } from './personalHomeGroups'
 import { Button as ControlButton } from '../markdown/Button'
@@ -131,9 +132,13 @@ function parseSegmentsChangeRequests(
     return chunk.slice(index)
   }
 
-  const outputParts: string[] = []
+  const outputParts: Array<{ text: string; ordinary?: boolean }> = []
   const stripReferencePrefix = (text: string) =>
     text.replace(/(^|[\s(（])(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+)$/i, '$1')
+  const stripPreviousPrefix = () => {
+    const previous = outputParts.at(-1)
+    if (previous?.ordinary) previous.text = stripReferencePrefix(previous.text)
+  }
   const processBareText = (chunk: string) => {
     let text = ''
     let cursor = 0
@@ -155,24 +160,22 @@ function parseSegmentsChangeRequests(
         const matched = registerParsed(segment.url)
         const visibleLabel = sliceAfterTitle(segment.label)
         if (matched && segment.label.trim() === segment.url) {
-          if (outputParts.length)
-            outputParts[outputParts.length - 1] = stripReferencePrefix(outputParts.at(-1)!)
+          stripPreviousPrefix()
         } else {
-          outputParts.push(visibleLabel)
+          outputParts.push({ text: visibleLabel })
         }
       } else {
         const token = segment.url.match(SUMMARY_URL_TOKEN_PATTERN)?.[0] ?? segment.url
         const trailing = token.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
         const matched = registerParsed(trailing ? token.slice(0, -trailing.length) : token)
-        if (matched && outputParts.length)
-          outputParts[outputParts.length - 1] = stripReferencePrefix(outputParts.at(-1)!)
+        if (matched) stripPreviousPrefix()
         const visibleLabel = sliceAfterTitle(segment.label)
-        outputParts.push(processBareText(visibleLabel))
+        outputParts.push({ text: processBareText(visibleLabel) })
       }
       continue
     }
     if (segment.code) {
-      outputParts.push(sliceAfterTitle(segment.text))
+      outputParts.push({ text: sliceAfterTitle(segment.text) })
       continue
     }
     // Register any bare URLs even if they sit inside the duplicate leading title,
@@ -182,11 +185,15 @@ function parseSegmentsChangeRequests(
     }
     const visibleText = sliceAfterTitle(segment.text)
     if (visibleText) {
-      outputParts.push(processBareText(visibleText))
+      outputParts.push({ text: processBareText(visibleText), ordinary: true })
     }
   }
 
-  const joined = outputParts.join('').replace(/\s+/g, ' ').trim()
+  const joined = outputParts
+    .map(part => part.text)
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
   if (!parsedRefs.length) {
     return { refs: [], cleaned: joined }
   }
@@ -356,283 +363,301 @@ function PersonalIssueListContent({
         (emptyState ?? (
           <p className="py-8 text-sm text-text-secondary">{t('personalHome.empty')}</p>
         ))}
-      {Array.from(groups, group => {
-        const { project, count, key: groupKey } = group
-        const groupName = project?.name ?? t('independentIssues.independent')
-        const GroupIcon = project && project.project_store !== 'local' ? Cloud : FolderOpen
-        const collapsed = Boolean(isGroupCollapsed?.(groupKey))
-        const panelId = `personal-home-group-panel-${groupKey}`
-        const toggleTestId = project
-          ? `personal-home-project-toggle-${project.id}`
-          : 'independent-issue-list-toggle'
-        return (
-          <section
-            key={groupKey}
-            className="mb-4"
-            data-collapsed={collapsed ? 'true' : undefined}
-            data-issue-count={count}
-            data-testid={project ? `personal-home-project-${project.id}` : 'independent-issue-list'}
-          >
-            <h3 className="mb-1 flex items-center gap-1 text-xs font-medium text-text-secondary">
-              {project && onOpenProject ? (
-                <>
-                  {onToggleGroup ? (
+      <PersonalIssueGroupsViewport
+        groups={groups}
+        recentGroupKey={recentGroupKey}
+        renderGroup={(group, pinFirst, pinLast) => {
+          const { project, count, key: groupKey } = group
+          const groupName = project?.name ?? t('independentIssues.independent')
+          const GroupIcon = project && project.project_store !== 'local' ? Cloud : FolderOpen
+          const collapsed = Boolean(isGroupCollapsed?.(groupKey))
+          const panelId = `personal-home-group-panel-${groupKey}`
+          const toggleTestId = project
+            ? `personal-home-project-toggle-${project.id}`
+            : 'independent-issue-list-toggle'
+          return (
+            <section
+              key={groupKey}
+              className="mb-4"
+              data-collapsed={collapsed ? 'true' : undefined}
+              data-issue-count={count}
+              data-testid={
+                project ? `personal-home-project-${project.id}` : 'independent-issue-list'
+              }
+            >
+              <h3 className="mb-1 flex items-center gap-1 text-xs font-medium text-text-secondary">
+                {project && onOpenProject ? (
+                  <>
+                    {onToggleGroup ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        data-testid={toggleTestId}
+                        aria-expanded={!collapsed}
+                        aria-controls={panelId}
+                        aria-label={t('personalHome.toggleGroup', { name: groupName })}
+                        onClick={() => onToggleGroup(groupKey)}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
+                      >
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={`h-3.5 w-3.5 transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                        />
+                      </ControlButton>
+                    ) : null}
+                    <GroupIcon
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                    />
                     <ControlButton
                       variant="unstyled"
                       type="button"
-                      data-testid={toggleTestId}
-                      aria-expanded={!collapsed}
-                      aria-controls={panelId}
-                      aria-label={t('personalHome.toggleGroup', { name: groupName })}
-                      onClick={() => onToggleGroup(groupKey)}
-                      className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-primary md:h-7 md:w-7"
+                      data-testid={`personal-issues-project-${project.id}`}
+                      className="min-h-11 min-w-11 truncate text-left text-xs font-medium text-text-secondary hover:text-text-primary hover:underline md:min-h-0 md:min-w-0"
+                      onClick={() => onOpenProject(project)}
                     >
-                      <ChevronDown
-                        aria-hidden="true"
-                        className={`h-3.5 w-3.5 transition-transform ${collapsed ? '-rotate-90' : ''}`}
-                      />
+                      {groupName}
                     </ControlButton>
-                  ) : null}
-                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                    <span className="ml-1 rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                      {count}
+                    </span>
+                  </>
+                ) : onToggleGroup ? (
                   <ControlButton
                     variant="unstyled"
                     type="button"
-                    data-testid={`personal-issues-project-${project.id}`}
-                    className="min-h-11 min-w-11 truncate text-left text-xs font-medium text-text-secondary hover:text-text-primary hover:underline md:min-h-0 md:min-w-0"
-                    onClick={() => onOpenProject(project)}
+                    data-testid={toggleTestId}
+                    aria-expanded={!collapsed}
+                    aria-controls={panelId}
+                    onClick={() => onToggleGroup(groupKey)}
+                    className="-mx-1.5 flex min-h-11 w-[calc(100%+12px)] items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs font-medium text-text-secondary transition-colors hover:bg-muted/70 hover:text-text-primary md:min-h-7"
                   >
-                    {groupName}
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 shrink-0 text-text-muted transition-transform ${collapsed ? '-rotate-90' : ''}`}
+                    />
+                    <GroupIcon
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                    />
+                    <span className="min-w-0 truncate">{groupName}</span>
+                    <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                      {count}
+                    </span>
                   </ControlButton>
-                  <span className="ml-1 rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {count}
-                  </span>
-                </>
-              ) : onToggleGroup ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid={toggleTestId}
-                  aria-expanded={!collapsed}
-                  aria-controls={panelId}
-                  onClick={() => onToggleGroup(groupKey)}
-                  className="-mx-1.5 flex min-h-11 w-[calc(100%+12px)] items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs font-medium text-text-secondary transition-colors hover:bg-muted/70 hover:text-text-primary md:min-h-7"
-                >
-                  <ChevronDown
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 shrink-0 text-text-muted transition-transform ${collapsed ? '-rotate-90' : ''}`}
-                  />
-                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-                  <span className="min-w-0 truncate">{groupName}</span>
-                  <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {count}
-                  </span>
-                </ControlButton>
-              ) : (
-                <>
-                  <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
-                  <span className="min-w-0 truncate">{groupName}</span>
-                  <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {count}
-                  </span>
-                </>
-              )}
-            </h3>
-            <div id={panelId} hidden={collapsed}>
-              {!collapsed && !count && !state.loading && !state.error ? (
-                <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
-              ) : null}
-              {!collapsed && !!count && (
-                <PersonalIssueGroupRows
-                  group={group}
-                  virtualized={virtualized}
-                  revealFirst={groupKey === recentGroupKey && revealedIssue !== recentIssue?.id}
-                  emptyLabel={t('personalHome.empty')}
-                  issueLabel={t('todo.issue_column')}
-                  statusLabel={t('todo.status')}
-                  assignmentsLabel={t('todo.assignee')}
-                  tagLabel={t('todo.tags')}
-                  startAtLabel={t('todo.start_date')}
-                  dueAtLabel={t('todo.end_date')}
-                  updatedLabel={t('todo.updated_at')}
-                  showIssueKey={Boolean(project)}
-                  selectable={false}
-                  showControls={false}
-                  statusName={status => {
-                    const name = project?.board_config?.statuses.find(
-                      entry => entry.id === status
-                    )?.name
-                    return name
-                      ? localizeStandardStatusName(status, name, (key, fallback) =>
-                          t(key, { defaultValue: fallback ?? status })
-                        )
-                      : t(`todo.status_${status}`, { defaultValue: status })
-                  }}
-                  onOpen={onOpenIssue}
-                  getRowOptions={item => {
-                    const viewerIds =
-                      project?.project_store === 'local'
-                        ? (localUserIds ?? [userId])
-                        : [
-                            project
-                              ? (project.current_user_id ?? userId)
-                              : (unassignedUserId ?? userId),
-                          ]
-                    const assignedAt = personalHomeAssignmentAt(item, viewerIds)
-                    const waiting =
-                      pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                    const parsedSummary = getCachedIssueSummary(summaryCache, item)
-                    const summary = parsedSummary.cleaned ? (
-                      <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
-                        {parsedSummary.cleaned}
-                      </p>
-                    ) : null
-                    const resolvedAssignee = resolveIssueCardAssignee(item)
-                    const assignedToViewer =
-                      item.assignee_user_id != null &&
-                      viewerIds.some(id => String(id) === String(item.assignee_user_id))
-                    const isAgentAssignee = resolvedAssignee.assigneeKind === 'agent'
-                    const canFallbackToViewer =
-                      assignedToViewer &&
-                      (resolvedAssignee.assigneeKind === null ||
-                        resolvedAssignee.assigneeKind === 'user')
-                    const trimmedCurrentUser = currentUserName?.trim() || ''
-                    const assigneeName =
-                      resolvedAssignee.assigneeName ??
-                      (canFallbackToViewer ? trimmedCurrentUser || t('personalHome.me') : null)
-                    const assigneeAvatar = assigneeName ? (
-                      isAgentAssignee ? (
-                        <span
-                          aria-hidden="true"
-                          className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
-                        >
-                          <Bot className="h-3 w-3" />
-                        </span>
-                      ) : (
-                        <AvatarMark name={assigneeName} size="xs" />
-                      )
-                    ) : undefined
-                    const showPriority = item.priority === 'urgent' || item.priority === 'high'
-                    const metaItems: ReactNode[] = []
-                    if (project) {
-                      metaItems.push(
-                        <span
-                          key="ref"
-                          data-testid={`cloud-todo-card-reference-${item.id}`}
-                          className="font-mono text-xs tabular-nums text-text-muted"
-                        >
-                          #{item.sequence_number}
-                        </span>
-                      )
-                    }
-                    if (showPriority) {
-                      metaItems.push(
-                        <span
-                          key="priority"
-                          className="inline-flex items-center gap-1 text-xs font-medium"
-                        >
-                          <IssuePriorityIcon priority={item.priority} size={12} />
-                          <span className="issue-priority-label" data-priority={item.priority}>
-                            {t(`todo.priority_${item.priority}`, {
-                              defaultValue: item.priority,
-                            })}
-                          </span>
-                        </span>
-                      )
-                    }
-                    if (waiting) {
-                      metaItems.push(
-                        <span
-                          key="waiting"
-                          className="inline-flex items-center gap-1 text-xs font-medium text-text-primary"
-                        >
-                          <Bell aria-hidden="true" className="h-3 w-3" />
-                          {t('personalHome.needsInput')}
-                        </span>
-                      )
-                    }
-                    if (assignedAt) {
-                      metaItems.push(
-                        <time
-                          key="assigned"
-                          dateTime={assignedAt}
-                          data-testid={`personal-home-assignment-age-${item.id}`}
-                          title={new Date(assignedAt).toLocaleString(language)}
-                          className="text-xs text-text-secondary"
-                        >
-                          {t('personalHome.assignedFor', {
-                            duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
-                          })}
-                        </time>
-                      )
-                    }
-                    if (item.created_at) {
-                      metaItems.push(
-                        <time
-                          key="created"
-                          dateTime={item.created_at}
-                          className="text-xs tabular-nums text-text-muted"
-                        >
-                          {formatIssueTimestamp(item.created_at)}
-                        </time>
-                      )
-                    }
-                    const meta = (
-                      <>
-                        {metaItems.map((entry, index) => (
-                          <span key={index} className="inline-flex items-center gap-1.5">
-                            {index > 0 ? (
-                              <span aria-hidden="true" className="text-text-muted/60">
-                                ·
-                              </span>
-                            ) : null}
-                            {entry}
-                          </span>
-                        ))}
-                        {parsedSummary.refs.map(ref => (
+                ) : (
+                  <>
+                    <GroupIcon
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                    />
+                    <span className="min-w-0 truncate">{groupName}</span>
+                    <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
+                      {count}
+                    </span>
+                  </>
+                )}
+              </h3>
+              <div id={panelId} hidden={collapsed}>
+                {!collapsed && !count && !state.loading && !state.error ? (
+                  <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
+                ) : null}
+                {!collapsed && !!count && (
+                  <PersonalIssueGroupRows
+                    group={group}
+                    virtualized={virtualized}
+                    pinFirst={pinFirst}
+                    pinLast={pinLast}
+                    revealFirst={groupKey === recentGroupKey && revealedIssue !== recentIssue?.id}
+                    emptyLabel={t('personalHome.empty')}
+                    issueLabel={t('todo.issue_column')}
+                    statusLabel={t('todo.status')}
+                    assignmentsLabel={t('todo.assignee')}
+                    tagLabel={t('todo.tags')}
+                    startAtLabel={t('todo.start_date')}
+                    dueAtLabel={t('todo.end_date')}
+                    updatedLabel={t('todo.updated_at')}
+                    showIssueKey={Boolean(project)}
+                    selectable={false}
+                    showControls={false}
+                    statusName={status => {
+                      const name = project?.board_config?.statuses.find(
+                        entry => entry.id === status
+                      )?.name
+                      return name
+                        ? localizeStandardStatusName(status, name, (key, fallback) =>
+                            t(key, { defaultValue: fallback ?? status })
+                          )
+                        : t(`todo.status_${status}`, { defaultValue: status })
+                    }}
+                    onOpen={onOpenIssue}
+                    getRowOptions={item => {
+                      const viewerIds =
+                        project?.project_store === 'local'
+                          ? (localUserIds ?? [userId])
+                          : [
+                              project
+                                ? (project.current_user_id ?? userId)
+                                : (unassignedUserId ?? userId),
+                            ]
+                      const assignedAt = personalHomeAssignmentAt(item, viewerIds)
+                      const waiting =
+                        pendingIssueHumanRequests(item).length > 0 &&
+                        issueNeedsUser(item, viewerIds)
+                      const parsedSummary = getCachedIssueSummary(summaryCache, item)
+                      const summary = parsedSummary.cleaned ? (
+                        <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
+                          {parsedSummary.cleaned}
+                        </p>
+                      ) : null
+                      const resolvedAssignee = resolveIssueCardAssignee(item)
+                      const assignedToViewer =
+                        item.assignee_user_id != null &&
+                        viewerIds.some(id => String(id) === String(item.assignee_user_id))
+                      const isAgentAssignee = resolvedAssignee.assigneeKind === 'agent'
+                      const canFallbackToViewer =
+                        assignedToViewer &&
+                        (resolvedAssignee.assigneeKind === null ||
+                          resolvedAssignee.assigneeKind === 'user')
+                      const trimmedCurrentUser = currentUserName?.trim() || ''
+                      const assigneeName =
+                        resolvedAssignee.assigneeName ??
+                        (canFallbackToViewer ? trimmedCurrentUser || t('personalHome.me') : null)
+                      const assigneeAvatar = assigneeName ? (
+                        isAgentAssignee ? (
                           <span
-                            key={ref.key}
-                            className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
+                            aria-hidden="true"
+                            className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
                           >
-                            <GitPullRequest
-                              aria-hidden="true"
-                              className="h-3 w-3 shrink-0 text-text-muted"
-                            />
-                            {ref.label}
+                            <Bot className="h-3 w-3" />
                           </span>
-                        ))}
-                      </>
-                    )
-                    return {
-                      buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
-                      assigneeName,
-                      assigneeAvatar,
-                      statusIcon: <PersonalIssueStatusIcon status={item.status} />,
-                      hideInlineReference: true,
-                      meta,
-                      active:
-                        selectedIssue?.id === item.id &&
-                        selectedIssue.cloud_project_id === item.cloud_project_id,
-                      ref:
-                        item.id === recentIssue?.id && groupKey === recentGroupKey
-                          ? revealRecentCard
-                          : undefined,
-                      details:
-                        renderActivity?.({
-                          summary,
-                          assignment: item.assignment_context,
-                          bindings: item.task_bindings,
-                          onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
-                          issueId: item.id,
-                          active,
-                        }) ?? summary,
-                    }
-                  }}
-                />
-              )}
-            </div>
-          </section>
-        )
-      })}
+                        ) : (
+                          <AvatarMark name={assigneeName} size="xs" />
+                        )
+                      ) : undefined
+                      const showPriority = item.priority === 'urgent' || item.priority === 'high'
+                      const metaItems: ReactNode[] = []
+                      if (project) {
+                        metaItems.push(
+                          <span
+                            key="ref"
+                            data-testid={`cloud-todo-card-reference-${item.id}`}
+                            className="font-mono text-xs tabular-nums text-text-muted"
+                          >
+                            #{item.sequence_number}
+                          </span>
+                        )
+                      }
+                      if (showPriority) {
+                        metaItems.push(
+                          <span
+                            key="priority"
+                            className="inline-flex items-center gap-1 text-xs font-medium"
+                          >
+                            <IssuePriorityIcon priority={item.priority} size={12} />
+                            <span className="issue-priority-label" data-priority={item.priority}>
+                              {t(`todo.priority_${item.priority}`, {
+                                defaultValue: item.priority,
+                              })}
+                            </span>
+                          </span>
+                        )
+                      }
+                      if (waiting) {
+                        metaItems.push(
+                          <span
+                            key="waiting"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-text-primary"
+                          >
+                            <Bell aria-hidden="true" className="h-3 w-3" />
+                            {t('personalHome.needsInput')}
+                          </span>
+                        )
+                      }
+                      if (assignedAt) {
+                        metaItems.push(
+                          <time
+                            key="assigned"
+                            dateTime={assignedAt}
+                            data-testid={`personal-home-assignment-age-${item.id}`}
+                            title={new Date(assignedAt).toLocaleString(language)}
+                            className="text-xs text-text-secondary"
+                          >
+                            {t('personalHome.assignedFor', {
+                              duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
+                            })}
+                          </time>
+                        )
+                      }
+                      if (item.created_at) {
+                        metaItems.push(
+                          <time
+                            key="created"
+                            dateTime={item.created_at}
+                            className="text-xs tabular-nums text-text-muted"
+                          >
+                            {formatIssueTimestamp(item.created_at)}
+                          </time>
+                        )
+                      }
+                      const meta = (
+                        <>
+                          {metaItems.map((entry, index) => (
+                            <span key={index} className="inline-flex items-center gap-1.5">
+                              {index > 0 ? (
+                                <span aria-hidden="true" className="text-text-muted/60">
+                                  ·
+                                </span>
+                              ) : null}
+                              {entry}
+                            </span>
+                          ))}
+                          {parsedSummary.refs.map(ref => (
+                            <span
+                              key={ref.key}
+                              className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
+                            >
+                              <GitPullRequest
+                                aria-hidden="true"
+                                className="h-3 w-3 shrink-0 text-text-muted"
+                              />
+                              {ref.label}
+                            </span>
+                          ))}
+                        </>
+                      )
+                      return {
+                        buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
+                        assigneeName,
+                        assigneeAvatar,
+                        statusIcon: <PersonalIssueStatusIcon status={item.status} />,
+                        hideInlineReference: true,
+                        meta,
+                        active:
+                          selectedIssue?.id === item.id &&
+                          selectedIssue.cloud_project_id === item.cloud_project_id,
+                        ref:
+                          item.id === recentIssue?.id && groupKey === recentGroupKey
+                            ? revealRecentCard
+                            : undefined,
+                        details:
+                          renderActivity?.({
+                            summary,
+                            assignment: item.assignment_context,
+                            bindings: item.task_bindings,
+                            onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
+                            issueId: item.id,
+                            active,
+                          }) ?? summary,
+                      }
+                    }}
+                  />
+                )}
+              </div>
+            </section>
+          )
+        }}
+      />
     </>
   )
 }

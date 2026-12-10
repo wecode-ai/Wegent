@@ -5,6 +5,7 @@ type LeafNode<T> = {
   leaf: true
   items: T[]
   count: number
+  weight: number
 }
 
 type InternalNode<T> = {
@@ -12,6 +13,7 @@ type InternalNode<T> = {
   children: BPlusNode<T>[]
   maxKeys: T[]
   count: number
+  weight: number
 }
 
 type BPlusNode<T> = LeafNode<T> | InternalNode<T>
@@ -39,11 +41,73 @@ function lowerBound<T>(items: readonly T[], target: T, compare: (a: T, b: T) => 
 
 /** Order-statistic B+ tree: O(log n) insert/remove/getAt/indexOf and O(log n + k) slice. */
 export class OrderedItemList<T> {
-  private root: BPlusNode<T> = { leaf: true, items: [], count: 0 }
+  private root: BPlusNode<T> = { leaf: true, items: [], count: 0, weight: 0 }
   private readonly compare: (left: T, right: T) => number
+  private readonly weightOf?: (item: T) => number
 
-  constructor(compare: (left: T, right: T) => number) {
+  constructor(compare: (left: T, right: T) => number, weightOf?: (item: T) => number) {
     this.compare = compare
+    this.weightOf = weightOf
+  }
+
+  get totalWeight(): number {
+    return this.root.weight
+  }
+
+  /** Sum the weights of all entries before this index. */
+  weightBefore(index: number): number {
+    let remaining = Math.max(0, Math.min(index, this.root.count))
+    if (!this.weightOf) return remaining
+    let weight = 0
+    let node = this.root
+    while (!node.leaf) {
+      let child = node.children[node.children.length - 1]
+      for (const candidate of node.children) {
+        child = candidate
+        if (remaining <= candidate.count) break
+        remaining -= candidate.count
+        weight += candidate.weight
+      }
+      node = child
+    }
+    for (let i = 0; i < remaining; i++) weight += this.weightOf(node.items[i])
+    return weight
+  }
+
+  /** Find the entry containing a weighted offset, clamping to the tree bounds. */
+  indexAtWeight(offset: number): number {
+    if (this.root.count === 0) return -1
+    if (!this.weightOf) return Math.max(0, Math.min(this.root.count - 1, Math.floor(offset)))
+    if (offset >= this.root.weight) return this.root.count - 1
+    let remaining = Math.max(0, offset)
+    let index = 0
+    let node = this.root
+    while (!node.leaf) {
+      let child = node.children[node.children.length - 1]
+      for (const candidate of node.children) {
+        child = candidate
+        if (remaining < candidate.weight) break
+        remaining -= candidate.weight
+        index += candidate.count
+      }
+      node = child
+    }
+    for (const item of node.items) {
+      const weight = this.weightOf(item)
+      if (remaining < weight) return index
+      remaining -= weight
+      index++
+    }
+    return Math.min(index, this.root.count - 1)
+  }
+
+  private updateWeight(node: BPlusNode<T>): void {
+    const weightOf = this.weightOf
+    node.weight = !weightOf
+      ? node.count
+      : node.leaf
+        ? node.items.reduce((weight, item) => weight + weightOf(item), 0)
+        : node.children.reduce((weight, child) => weight + child.weight, 0)
   }
 
   get size(): number {
@@ -51,11 +115,11 @@ export class OrderedItemList<T> {
   }
 
   clear(): void {
-    this.root = { leaf: true, items: [], count: 0 }
+    this.root = { leaf: true, items: [], count: 0, weight: 0 }
   }
 
   snapshot(): OrderedItemList<T> {
-    const view = new OrderedItemList(this.compare)
+    const view = new OrderedItemList(this.compare, this.weightOf)
     view.root = this.root
     return view
   }
@@ -69,6 +133,7 @@ export class OrderedItemList<T> {
         children: [this.root, split],
         maxKeys: [nodeMaxKey(this.root), nodeMaxKey(split)],
         count: this.root.count + split.count,
+        weight: this.root.weight + split.weight,
       }
     }
   }
@@ -82,7 +147,7 @@ export class OrderedItemList<T> {
       this.root = this.root.children[0]
     }
     if (!this.root.leaf && this.root.children.length === 0) {
-      this.root = { leaf: true, items: [], count: 0 }
+      this.root = { leaf: true, items: [], count: 0, weight: 0 }
     }
     return true
   }
@@ -149,15 +214,25 @@ export class OrderedItemList<T> {
       const index = lowerBound(node.items, item, this.compare)
       if (index < node.items.length && this.compare(node.items[index], item) === 0) {
         node.items[index] = item
+        this.updateWeight(node)
         return null
       }
       node.items.splice(index, 0, item)
       node.count = node.items.length
+      this.updateWeight(node)
       if (node.items.length <= MAX_NODE_SIZE) return null
       const mid = node.items.length >>> 1
       const rightItems = node.items.splice(mid)
       node.count = node.items.length
-      return { leaf: true, items: rightItems, count: rightItems.length }
+      this.updateWeight(node)
+      const right: LeafNode<T> = {
+        leaf: true,
+        items: rightItems,
+        count: rightItems.length,
+        weight: 0,
+      }
+      this.updateWeight(right)
+      return right
     }
 
     let childIndex = lowerBound(node.maxKeys, item, this.compare)
@@ -174,6 +249,7 @@ export class OrderedItemList<T> {
     } else {
       node.count += child.count - beforeCount
     }
+    this.updateWeight(node)
     if (node.children.length <= MAX_NODE_SIZE) return null
     const mid = node.children.length >>> 1
     const rightChildren = node.children.splice(mid)
@@ -181,12 +257,16 @@ export class OrderedItemList<T> {
     let rightCount = 0
     for (const rightChild of rightChildren) rightCount += rightChild.count
     node.count -= rightCount
-    return {
+    this.updateWeight(node)
+    const right: InternalNode<T> = {
       leaf: false,
       children: rightChildren,
       maxKeys: rightMaxKeys,
       count: rightCount,
+      weight: 0,
     }
+    this.updateWeight(right)
+    return right
   }
 
   private removeNode(node: BPlusNode<T>, item: T): boolean {
@@ -197,6 +277,7 @@ export class OrderedItemList<T> {
       }
       node.items.splice(index, 1)
       node.count = node.items.length
+      this.updateWeight(node)
       return true
     }
 
@@ -210,6 +291,7 @@ export class OrderedItemList<T> {
     if (child.count === 0) {
       node.children.splice(childIndex, 1)
       node.maxKeys.splice(childIndex, 1)
+      this.updateWeight(node)
       return true
     }
     node.maxKeys[childIndex] = nodeMaxKey(child)
@@ -217,6 +299,7 @@ export class OrderedItemList<T> {
     if (childLen < MIN_NODE_SIZE && node.children.length > 1) {
       this.rebalanceChild(node, childIndex)
     }
+    this.updateWeight(node)
     return true
   }
 
@@ -242,6 +325,7 @@ export class OrderedItemList<T> {
         parent.children.splice(childIndex, 1)
         parent.maxKeys.splice(childIndex, 1)
         parent.maxKeys[childIndex - 1] = nodeMaxKey(leftSibling)
+        this.updateWeight(leftSibling)
         return
       }
     }
@@ -261,6 +345,7 @@ export class OrderedItemList<T> {
         parent.children.splice(childIndex + 1, 1)
         parent.maxKeys.splice(childIndex + 1, 1)
         parent.maxKeys[childIndex] = nodeMaxKey(child)
+        this.updateWeight(child)
       }
     }
   }
