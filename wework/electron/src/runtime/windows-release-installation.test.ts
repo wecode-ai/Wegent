@@ -1,9 +1,24 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ReleaseStore, type DesktopRelease } from './release-store.js'
-import { currentCoreProfile } from './release-profile.js'
+import {
+  cloneReleaseProfile,
+  currentCoreProfile,
+  retainReleaseProfile,
+  selectReleaseProfile,
+} from './release-profile.js'
 import { settleReleaseBeforeStartup } from './release-startup-recovery.js'
 import {
   acknowledgeWindowsInstallation,
@@ -56,8 +71,14 @@ test('settles an unstarted update, then stages a copy of the healthy profile for
     schemaVersion: 1,
   }
   const target = { ...source, id: 'target', version: '0.6.6' }
-  await mkdir(source.profileRoot, { recursive: true })
+  await mkdir(join(source.profileRoot, 'nested', 'real-dir'), { recursive: true })
   await writeFile(join(source.profileRoot, 'package.json'), '{"name":"preserved-profile"}')
+  await writeFile(join(source.profileRoot, 'nested', 'real-dir', 'data.txt'), 'v1-data')
+  await symlink(
+    join('real-dir'),
+    join(source.profileRoot, 'nested', 'alias'),
+    process.platform === 'win32' ? 'junction' : 'dir'
+  )
   await store.save(source)
   await store.save(target)
   await writeFile(join(store.root, 'active'), source.id)
@@ -70,11 +91,43 @@ test('settles an unstarted update, then stages a copy of the healthy profile for
   const installed = windowsInstallationId('0.6.7', token)
   await prepareWindowsInstallationProfile(store, root, installed)
   const profile = join(store.slot(installed), 'profile')
+  // Add an absolute internal junction inside the installed slot (matching unprivileged Windows
+  // staging relocation) so retainReleaseProfile must relocate it on online update.
+  await symlink(
+    join(profile, 'nested', 'real-dir'),
+    join(profile, 'nested', 'abs-alias'),
+    process.platform === 'win32' ? 'junction' : 'dir'
+  )
   expect(await realpath(currentCoreProfile(root))).toBe(await realpath(profile))
   await expect(readFile(join(profile, 'package.json'), 'utf8')).resolves.toContain(
     'preserved-profile'
   )
+  await expect(
+    readFile(join(currentCoreProfile(root), 'nested', 'abs-alias', 'data.txt'), 'utf8')
+  ).resolves.toBe('v1-data')
   await expect(prepareWindowsInstallationProfile(store, root, installed)).resolves.toBeUndefined()
+
+  // Simulate online update after installer takeover: clone to new slot, retain installed profile
+  // as retained-profile-*, switch live to online slot, mutate it, then roll back to retained-profile-*.
+  const onlineProfile = join(store.slot('online-0.6.8'), 'profile')
+  await cloneReleaseProfile(currentCoreProfile(root), onlineProfile)
+  await writeFile(join(onlineProfile, 'nested', 'real-dir', 'data.txt'), 'v2-online-data')
+  const retainedProfile = join(store.slot(installed), 'retained-profile-rollback')
+  await retainReleaseProfile(root, retainedProfile)
+  await selectReleaseProfile(root, onlineProfile, join(store.root, 'legacy-profile'))
+  await expect(
+    readFile(join(currentCoreProfile(root), 'nested', 'alias', 'data.txt'), 'utf8')
+  ).resolves.toBe('v2-online-data')
+
+  await selectReleaseProfile(root, retainedProfile, join(store.root, 'legacy-profile'))
+  await rm(onlineProfile, { recursive: true, force: true })
+  await expect(
+    readFile(join(currentCoreProfile(root), 'nested', 'abs-alias', 'data.txt'), 'utf8')
+  ).resolves.toBe('v1-data')
+  const retainedAbsTarget = (await readlink(join(retainedProfile, 'nested', 'abs-alias')))
+    .replace(/^\\\\\?\\/, '')
+    .replace(/[\\/]+$/, '')
+  expect(retainedAbsTarget).toBe(join(retainedProfile, 'nested', 'real-dir'))
 })
 
 test('keeps the transaction when a data restore requires explicit consent', async () => {

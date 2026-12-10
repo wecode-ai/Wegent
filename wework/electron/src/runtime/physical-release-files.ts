@@ -376,7 +376,10 @@ const WINDOWS_PROBE = `function createWindowsProbe() {
       clearTimeout(current.timer)
       current.reject(error)
     }
-    child.on('error', rejectPending)
+    child.on('error', error => {
+      child = null
+      rejectPending(error)
+    })
     child.on('exit', code => {
       child = null
       rejectPending(new Error('Windows link probe exited unexpectedly with code ' + code))
