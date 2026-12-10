@@ -646,6 +646,41 @@ describe('cloud runtime sync state', () => {
     expect(filtered.chats).toEqual([{ ...offlineRemoteWorkspace, workspaceKind: 'chat' }])
     expect(filtered.totalTasks).toBe(3)
     expect(hasUnknownRemoteRuntimeWork(filtered, devices)).toBe(false)
+
+    const mergedLocalWithCloudAlias = device({
+      id: 99,
+      device_id: 'local-device',
+      device_type: 'local',
+      runtime_instance_id: 'shared-runtime',
+      app_device_id: 'merged-app-alias',
+      socket_device_id: 'merged-socket-alias',
+      runtime_routes: [
+        {
+          kind: 'local-ipc',
+          device_id: 'local-device',
+          runtime_device_id: 'local-device',
+          device_type: 'local',
+          name: 'Local',
+          status: 'online',
+        },
+        {
+          kind: 'cloud-relay',
+          device_id: 'merged-cloud-route',
+          runtime_device_id: 'merged-cloud-runtime',
+          device_type: 'cloud',
+          name: 'Merged Cloud',
+          status: 'online',
+        },
+      ],
+    })
+    expect(getRetainedRemoteHostIds([mergedLocalWithCloudAlias])).toEqual([
+      'merged-app-alias',
+      'merged-cloud-route',
+      'merged-cloud-runtime',
+      'merged-socket-alias',
+      'shared-runtime',
+    ])
+    expect(getRetainedRemoteHostIds([mergedLocalWithCloudAlias])).not.toContain('local-device')
   })
 
   test('canonicalizes cloud runtime workspaces to the local route for the same runtime', () => {

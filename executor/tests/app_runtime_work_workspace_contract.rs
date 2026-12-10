@@ -272,6 +272,39 @@ async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
     assert_eq!(state["pinned-thread-ids"], json!(["t2", "t1"]));
     assert_eq!(state["unknown-codex-setting"], json!({"keep": true}));
 
+    let invalid_type_error = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": [7]
+            }
+        }))
+        .await
+        .expect_err("non-string retainedHostIds element must be rejected");
+    assert_eq!(invalid_type_error.code, "bad_request");
+
+    let blank_host_error = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.sidebar.projects.sync_remote",
+            "payload": {
+                "projects": [],
+                "retainedHostIds": ["   "]
+            }
+        }))
+        .await
+        .expect_err("blank retainedHostIds element must be rejected");
+    assert_eq!(blank_host_error.code, "bad_request");
+
+    let state_after_invalid = read_json_file(&codex_home.join(".codex-global-state.json"));
+    assert_eq!(
+        state_after_invalid["remote-projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
     let prune_response = handler
         .handle_runtime_rpc(json!({
             "method": "runtime.sidebar.projects.sync_remote",

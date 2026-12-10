@@ -12753,6 +12753,13 @@ describe('WorkbenchProvider runtime tasks', () => {
       )
     )
     const callsAfterInitialPrune = runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls.length
+    const listCloudRuntimeWork = services.cloudBackgroundApi!.listRuntimeWork as ReturnType<
+      typeof vi.fn
+    >
+    const listCloudDevices = services.cloudBackgroundApi!.listDevices as ReturnType<typeof vi.fn>
+    await waitFor(() => expect(listCloudRuntimeWork.mock.calls.length).toBeGreaterThanOrEqual(2))
+    const cloudDevicesCallsBeforeEmptyPrune = listCloudDevices.mock.calls.length
+    const cloudRuntimeWorkCallsBeforeEmptyPrune = listCloudRuntimeWork.mock.calls.length
 
     cloudDevices = []
     await userEvent.click(screen.getByText('refresh cloud devices'))
@@ -12773,6 +12780,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       },
       { localSidebarIdentity: localIdentity }
     )
+    expect(listCloudDevices).toHaveBeenCalledTimes(cloudDevicesCallsBeforeEmptyPrune + 1)
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudRuntimeWorkCallsBeforeEmptyPrune)
   })
 
   test('does not hide or prune remote projects when cloud device discovery fails', async () => {

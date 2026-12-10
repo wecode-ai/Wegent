@@ -94,7 +94,7 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         activationRevision: refs.remoteProjectSyncActivationRevisionRef.current,
       }
       refs.remoteProjectSyncAttemptRef.current = attempt
-      const synced = await input.enqueueRemoteProjectStateMutation(async () => {
+      const syncResult = await input.enqueueRemoteProjectStateMutation(async () => {
         const current = () =>
           owner.isHeld() &&
           refs.remoteProjectSyncAttemptRef.current === attempt &&
@@ -122,16 +122,20 @@ export function createWorkbenchSessionProjects(owner: Owner) {
           { localSidebarIdentity: identity }
         )
         if (!response.accepted) throw new Error(response.error || 'Failed to sync remote projects')
-        return true
+        return { synced: true, mirroredProjectCount: currentProjects.length }
       })
-      if (synced && owner.isHeld()) {
+      if (syncResult?.synced && owner.isHeld()) {
         if (pruneSignature) {
           lastPrunedSignature = pruneSignature
           if (refs.remoteProjectSyncSignatureRef.current === signature) {
             refs.remoteProjectSyncSignatureRef.current = projects.length ? projectsSignature : ''
           }
         }
-        await owner.operations.stableRefreshWorkLists({ refreshDevices: false, syncCloud: false })
+        if (pruneSignature && syncResult.mirroredProjectCount === 0) {
+          await owner.operations.stableRefreshWorkLists({ refreshDevices: false, syncCloud: false })
+        } else {
+          await owner.operations.stableRefreshWorkLists()
+        }
       }
     })().catch(error => {
       if (!owner.isHeld()) return

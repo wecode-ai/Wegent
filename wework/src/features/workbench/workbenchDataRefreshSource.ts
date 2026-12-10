@@ -29,7 +29,6 @@ import {
   filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
   getPrunableRetainedRemoteHostIds,
-  hasAuthoritativeCloudDevices,
   hasUnknownRemoteRuntimeWork,
   nowMs,
   resolveDeviceListWithCache,
@@ -226,7 +225,7 @@ export function createWorkbenchDataRefreshSource(
     const runtimeWork = selectRuntimeWorkView(localRuntimeWork, nextCloudState, devices)
     const visibleRuntimeWork = !transport.cloudBackgroundApi
       ? filterDisconnectedRemoteRuntimeWork(runtimeWork)
-      : hasAuthoritativeCloudDevices(nextCloudState)
+      : canPruneUnknownRemoteHosts(nextCloudState)
         ? filterUnknownRemoteRuntimeWork(runtimeWork, devices ?? [])
         : runtimeWork
     return removeRuntimeTasks(visibleRuntimeWork, archivedRuntimeTaskAddresses)

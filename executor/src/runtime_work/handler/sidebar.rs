@@ -122,18 +122,24 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| payload.get("retained_host_ids"))
             .filter(|value| !value.is_null())
             .map(|value| {
-                value
-                    .as_array()
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "retainedHostIds must be an array")
-                    })
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
+                let items = value.as_array().ok_or_else(|| {
+                    AppIpcError::new("bad_request", "retainedHostIds must be an array")
+                })?;
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .map(str::trim)
+                            .filter(|host_id| !host_id.is_empty())
                             .map(str::to_owned)
-                            .collect::<Vec<_>>()
+                            .ok_or_else(|| {
+                                AppIpcError::new(
+                                    "bad_request",
+                                    "retainedHostIds items must be non-empty strings",
+                                )
+                            })
                     })
+                    .collect::<Result<Vec<_>, AppIpcError>>()
             })
             .transpose()?;
         sync_codex_global_remote_projects(&projects, retained_host_ids.as_deref())

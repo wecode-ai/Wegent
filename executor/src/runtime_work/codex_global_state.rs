@@ -591,7 +591,7 @@ pub(crate) fn register_codex_global_thread_workspace_root(
         return Ok(None);
     }
     let state_path = codex_global_state_path();
-    let mut payload = read_state_payload(&state_path).unwrap_or_default();
+    let mut payload = read_state_payload_for_write(&state_path)?;
     // Resuming a session must preserve later sidebar moves, including pending operations.
     let project_key = project_index
         .sidebar_project_key_for_thread(thread_id)
@@ -770,7 +770,7 @@ fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
     }
 
     let state_path = codex_global_state_path();
-    let mut payload = read_state_payload(&state_path).unwrap_or_default();
+    let mut payload = read_state_payload_for_write(&state_path)?;
     apply_codex_global_state_ops(&mut payload, &ops);
     write_state_payload(&state_path, &payload)?;
     fs::remove_file(oplog_path)
@@ -1166,6 +1166,20 @@ fn read_state_payload(path: &Path) -> Option<Map<String, Value>> {
     diagnostics::trace("state_parse", || serde_json::from_str::<Value>(&content))
         .ok()
         .and_then(|value| value.as_object().cloned())
+}
+
+fn read_state_payload_for_write(path: &Path) -> Result<Map<String, Value>, String> {
+    let content = match diagnostics::trace("state_read", || fs::read_to_string(path)) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(error) => return Err(format!("failed to read Codex global state: {error}")),
+    };
+    let parsed = diagnostics::trace("state_parse", || serde_json::from_str::<Value>(&content))
+        .map_err(|error| format!("failed to parse Codex global state: {error}"))?;
+    parsed
+        .as_object()
+        .cloned()
+        .ok_or_else(|| "Codex global state root must be a JSON object".to_owned())
 }
 
 fn write_state_payload(path: &Path, payload: &Map<String, Value>) -> Result<(), String> {
@@ -2038,12 +2052,14 @@ fn is_codex_gui_process_command(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_codex_global_state_ops, index_from_payload, CodexGlobalStateOplogRecord,
-        OPLOG_KIND_UPSERT_LOCAL_PROJECT, OPLOG_KIND_UPSERT_REMOTE_PROJECTS,
+        apply_codex_global_state_ops, index_from_payload, read_state_payload_for_write,
+        CodexGlobalStateOplogRecord, OPLOG_KIND_UPSERT_LOCAL_PROJECT,
+        OPLOG_KIND_UPSERT_REMOTE_PROJECTS,
     };
     use crate::runtime_work::remote_projects::CodexGlobalRemoteProject;
-    use crate::runtime_work::util::normalize_workspace_path;
+    use crate::runtime_work::util::{normalize_workspace_path, now_ms};
     use serde_json::{json, Map, Value};
+    use std::{env, fs};
 
     fn payload(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("object payload")
@@ -2373,6 +2389,27 @@ mod tests {
         assert_eq!(payload["remote-projects"], json!([]));
         assert_eq!(payload["project-order"], json!(["local"]));
         assert!(payload.get("selected-remote-host-id").is_none());
+    }
+
+    #[test]
+    fn read_state_payload_for_write_distinguishes_missing_from_corrupt_file() {
+        let dir = env::temp_dir().join(format!("wegent-codex-state-write-read-test-{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let missing_path = dir.join("missing.json");
+        assert_eq!(
+            read_state_payload_for_write(&missing_path).unwrap(),
+            Map::new()
+        );
+
+        let corrupt_path = dir.join("corrupt.json");
+        fs::write(&corrupt_path, "{not valid json").unwrap();
+        assert!(read_state_payload_for_write(&corrupt_path).is_err());
+
+        let non_object_path = dir.join("array.json");
+        fs::write(&non_object_path, "[]").unwrap();
+        assert!(read_state_payload_for_write(&non_object_path).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

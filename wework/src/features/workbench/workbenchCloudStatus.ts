@@ -426,11 +426,28 @@ function isRemoteRuntimeProject(project: RuntimeProjectWork): boolean {
 
 function collectKnownRemoteDeviceIds(devices: DeviceInfo[]): Set<string> {
   const knownIds = new Set<string>()
+  const addId = (id: string | null | undefined) => {
+    const normalized = id?.trim()
+    if (normalized) knownIds.add(normalized)
+  }
   for (const device of devices) {
-    if (device.device_type === 'local') continue
+    if (device.device_type === 'local') {
+      const remoteRoutes = (device.runtime_routes ?? []).filter(route => route.kind !== 'local-ipc')
+      const hasMergedRemoteAlias = Boolean(
+        device.app_device_id?.trim() || device.socket_device_id?.trim() || remoteRoutes.length > 0
+      )
+      if (!hasMergedRemoteAlias) continue
+      addId(device.app_device_id)
+      addId(device.socket_device_id)
+      addId(device.runtime_instance_id)
+      for (const route of remoteRoutes) {
+        addId(route.device_id)
+        addId(route.runtime_device_id)
+      }
+      continue
+    }
     for (const id of getWorkbenchDeviceIds(device)) {
-      const normalized = id.trim()
-      if (normalized) knownIds.add(normalized)
+      addId(id)
     }
   }
   return knownIds
