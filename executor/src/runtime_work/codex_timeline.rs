@@ -271,9 +271,8 @@ fn bounded_timeline_page(
     let mut bytes = 0;
     for entry in entries.iter().rev().skip(offset) {
         cancellation.check()?;
-        let size = serde_json::to_vec(entry)
-            .map_err(|error| AppIpcError::new("codex_error", error.to_string()))?
-            .len();
+        let size = super::transcript_transport::json_byte_len(entry)
+            .map_err(|error| AppIpcError::new("codex_error", error.to_string()))?;
         if (previous_items || consumed > 0) && previous_bytes + bytes + size > 2 * 1024 * 1024 {
             break;
         }

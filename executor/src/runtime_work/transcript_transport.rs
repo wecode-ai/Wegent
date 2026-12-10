@@ -121,6 +121,27 @@ impl TranscriptDecoder {
 const CHUNK_BYTES: usize = 360 * 1024;
 const STRING_BYTES: usize = 1024;
 const SNAPSHOT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(super) fn json_byte_len(value: &Value) -> Result<usize, serde_json::Error> {
+    #[derive(Default)]
+    struct ByteCounter(usize);
+
+    impl Write for ByteCounter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = ByteCounter::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
 pub(super) fn requested(payload: &Value) -> Result<bool, AppIpcError> {
     match payload.get("transcriptProtocolVersion") {
         None => Ok(false),
