@@ -7,7 +7,9 @@ import { resolveIssueCardAssignee } from '../issue-card/model'
 import { AvatarMark } from '../issue-detail/IssueEditorControls'
 import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
 import { formatIssueTimestamp } from '../issue-detail/issueTimestamp'
-import { ProjectIssueTable } from './ProjectIssueTable'
+import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
+import { usePersonalHomeGroups, type PersonalHomeGroupView } from './personalHomeGroups'
+export { personalHomeGroupKey } from './personalHomeGroups'
 import { Button as ControlButton } from '../markdown/Button'
 import {
   Bell,
@@ -23,7 +25,7 @@ import {
   FolderOpen,
   GitPullRequest,
 } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
 import type { PersonalHomeIssueOrder, usePersonalHomeIssues } from './usePersonalHomeIssues'
@@ -36,100 +38,6 @@ type IssueActivityProps = {
   onOpenTask?(binding: WorkspaceTaskBinding): void
   issueId: string
   active: boolean
-}
-
-export function personalHomeGroupKey(project: CollaborationProject | null): string {
-  return project ? String(project.id) : 'unassigned'
-}
-
-export function collectPersonalHomeGroups({
-  items,
-  projects,
-  userId,
-  localUserIds,
-  assignedOnly,
-  showCompleted,
-  showUnassignedEmpty,
-  recentIssue,
-  order,
-}: {
-  items: readonly WorkspaceMyWorkItem[]
-  projects: readonly CollaborationProject[]
-  userId: number
-  localUserIds?: readonly (string | number)[]
-  assignedOnly: boolean
-  showCompleted: boolean
-  showUnassignedEmpty?: boolean
-  recentIssue?: WorkspaceMyWorkItem
-  order: PersonalHomeIssueOrder
-}): Array<{ project: CollaborationProject | null; items: WorkspaceMyWorkItem[] }> {
-  const visibleItems = recentIssue
-    ? [
-        items.find(
-          item =>
-            item.id === recentIssue.id && item.cloud_project_id === recentIssue.cloud_project_id
-        ) ?? recentIssue,
-        ...items.filter(
-          item =>
-            item.id !== recentIssue.id || item.cloud_project_id !== recentIssue.cloud_project_id
-        ),
-      ]
-    : [...items]
-  const compareItems = (left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem) => {
-    if (left.id === right.id && left.cloud_project_id === right.cloud_project_id) return 0
-    if (left.id === recentIssue?.id) return -1
-    if (right.id === recentIssue?.id) return 1
-    const a = left.attention_order
-    const b = right.attention_order
-    return (
-      (a?.[0] ?? 3) - (b?.[0] ?? 3) ||
-      (a?.[1] ?? 4) - (b?.[1] ?? 4) ||
-      ((Date.parse(b?.[2] ?? right.updated_at) || 0) -
-        (Date.parse(a?.[2] ?? left.updated_at) || 0)) *
-        (order === 'assignment' ? -1 : 1) ||
-      right.id.localeCompare(left.id)
-    )
-  }
-  const orderedItems = visibleItems.filter(item => item.cloud_project_id).sort(compareItems)
-  const itemsByProject = new Map<string, WorkspaceMyWorkItem[]>()
-  for (const item of orderedItems) {
-    const key = String(item.cloud_project_id)
-    const bucket = itemsByProject.get(key) ?? []
-    bucket.push(item)
-    itemsByProject.set(key, bucket)
-  }
-  const groups: Array<{ project: CollaborationProject | null; items: WorkspaceMyWorkItem[] }> =
-    projects
-      .map(project => ({
-        project,
-        items: (itemsByProject.get(String(project.id)) ?? []).filter(
-          item =>
-            String(item.cloud_project_id) === String(project.id) &&
-            (item.id === recentIssue?.id ||
-              !assignedOnly ||
-              (item.assignee_user_id != null &&
-                (project.project_store === 'local'
-                  ? (localUserIds ?? [userId])
-                  : [project.current_user_id ?? userId]
-                ).some(id => String(item.assignee_user_id) === String(id)))) &&
-            !item.archived_at &&
-            (showCompleted || !['completed', 'cancelled'].includes(item.status))
-        ),
-      }))
-      .filter(group => group.items.length)
-      .sort(
-        (left, right) =>
-          Number(right.project.id === recentIssue?.cloud_project_id) -
-            Number(left.project.id === recentIssue?.cloud_project_id) ||
-          (order === 'attention'
-            ? Number(right.items.some(item => item.attention_order?.[0] === 0)) -
-              Number(left.items.some(item => item.attention_order?.[0] === 0))
-            : compareItems(left.items[0], right.items[0]))
-      )
-  const unassignedItems = visibleItems.filter(item => !item.cloud_project_id)
-  if (showUnassignedEmpty || unassignedItems.length)
-    groups.unshift({ project: null, items: unassignedItems })
-  return groups
 }
 
 const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()，。；：！？、（）【】「」『』]+/gi
@@ -295,48 +203,23 @@ type CachedIssueSummaryEntry = {
   summary: ParsedIssueSummary
 }
 
-type VisibleSummaryStore = {
-  firstPage: readonly WorkspaceMyWorkItem[] | undefined
-  entries: Map<string, CachedIssueSummaryEntry>
-}
-
-const visibleSummaryStores = new WeakMap<object, VisibleSummaryStore>()
-
-function summaryItemKey(item: Pick<WorkspaceMyWorkItem, 'cloud_project_id' | 'id'>): string {
-  return `${item.cloud_project_id}\0${item.id}`
-}
+const MAX_CACHED_SUMMARIES = 240
 
 function getCachedIssueSummary(
-  token: object,
-  firstPage: readonly WorkspaceMyWorkItem[] | undefined,
-  liveItems: readonly WorkspaceMyWorkItem[],
+  cache: Map<string, CachedIssueSummaryEntry>,
   item: Pick<WorkspaceMyWorkItem, 'cloud_project_id' | 'id' | 'title' | 'description'>
 ): ParsedIssueSummary {
-  let store = visibleSummaryStores.get(token)
-  if (!store) {
-    store = { firstPage, entries: new Map() }
-    visibleSummaryStores.set(token, store)
-  } else if (store.firstPage !== firstPage || store.entries.size > liveItems.length + 1) {
-    store.firstPage = firstPage
-    if (store.entries.size > 0) {
-      const liveKeys = new Set<string>()
-      for (const liveItem of liveItems) liveKeys.add(summaryItemKey(liveItem))
-      for (const key of store.entries.keys()) {
-        if (!liveKeys.has(key)) store.entries.delete(key)
-      }
-    }
-  }
-  const key = summaryItemKey(item)
-  const cached = store.entries.get(key)
+  const key = JSON.stringify([item.cloud_project_id, item.id])
+  const cached = cache.get(key)
   if (cached && cached.title === item.title && cached.description === item.description) {
+    cache.delete(key)
+    cache.set(key, cached)
     return cached.summary
   }
   const summary = parseIssueDescriptionSummary(item.description, item.title)
-  store.entries.set(key, {
-    title: item.title,
-    description: item.description,
-    summary,
-  })
+  cache.delete(key)
+  cache.set(key, { title: item.title, description: item.description, summary })
+  if (cache.size > MAX_CACHED_SUMMARIES) cache.delete(cache.keys().next().value!)
   return summary
 }
 
@@ -362,32 +245,7 @@ function PersonalIssueStatusIcon({ status }: { status: string }) {
   )
 }
 
-export function PersonalIssueList({
-  userId,
-  currentUserName,
-  localUserIds,
-  state,
-  unassignedUserId,
-  showUnassignedEmpty,
-  projects,
-  showCompleted,
-  assignedOnly,
-  onOpenIssue,
-  onOpenProject,
-  selectedIssue,
-  active,
-  onOpenTask,
-  recentIssue,
-  hideEmpty = false,
-  emptyState,
-  order,
-  language,
-  translate: t,
-  renderActivity,
-  groups: precomputedGroups,
-  collapsedGroupKeys,
-  onToggleGroup,
-}: {
+type PersonalIssueListProps = {
   userId: number
   currentUserName?: string
   localUserIds?: readonly (string | number)[]
@@ -409,48 +267,70 @@ export function PersonalIssueList({
   language: string
   translate(key: string, options?: Record<string, string | number>): string
   renderActivity?(props: IssueActivityProps): ReactNode
-  groups?: ReturnType<typeof collectPersonalHomeGroups>
+  groups?: readonly PersonalHomeGroupView[]
   collapsedGroupKeys?: ReadonlySet<string>
   onToggleGroup?(groupKey: string): void
-}) {
+}
+
+export function PersonalIssueList(props: PersonalIssueListProps) {
+  return props.groups ? (
+    <PersonalIssueListContent {...props} groups={props.groups} />
+  ) : (
+    <PersonalIssueListWithGroups {...props} />
+  )
+}
+
+function PersonalIssueListWithGroups(props: PersonalIssueListProps) {
+  const { groups } = usePersonalHomeGroups({
+    ...props,
+    pages: props.state.pages,
+    changeLog: props.state.changeLog,
+  })
+  return <PersonalIssueListContent {...props} groups={groups} />
+}
+
+function PersonalIssueListContent({
+  userId,
+  currentUserName,
+  localUserIds,
+  state,
+  unassignedUserId,
+  onOpenIssue,
+  onOpenProject,
+  selectedIssue,
+  active,
+  onOpenTask,
+  recentIssue,
+  hideEmpty = false,
+  emptyState,
+  language,
+  translate: t,
+  renderActivity,
+  groups,
+  collapsedGroupKeys,
+  onToggleGroup,
+}: PersonalIssueListProps & { groups: readonly PersonalHomeGroupView[] }) {
   const nowMs = useClock(active, { resolutionMs: 60_000 })
-  const recentCard = useRef<HTMLTableRowElement>(null)
-  const revealedIssue = useRef<string | null>(null)
+  const [revealedIssue, setRevealedIssue] = useState<string | null>(null)
   const recentGroupKey = recentIssue
     ? recentIssue.cloud_project_id
       ? String(recentIssue.cloud_project_id)
       : 'unassigned'
     : undefined
-  const recentGroupCollapsed = Boolean(recentGroupKey && collapsedGroupKeys?.has(recentGroupKey))
-  useLayoutEffect(() => {
-    if (!recentIssue || recentGroupCollapsed || !recentCard.current || revealedIssue.current === recentIssue.id) {
-      return
-    }
-    revealedIssue.current = recentIssue.id
-    recentCard.current.scrollIntoView?.({ block: 'nearest' })
-    recentCard.current.animate?.(
+  const revealRecentCard = (row: HTMLTableRowElement | null) => {
+    if (!row || !recentIssue || revealedIssue === recentIssue.id) return
+    setRevealedIssue(recentIssue.id)
+    row.scrollIntoView?.({ block: 'nearest' })
+    row.animate?.(
       [
         { backgroundColor: 'color-mix(in srgb, currentColor 8%, transparent)' },
         { backgroundColor: 'transparent' },
       ],
       { duration: 1600 }
     )
-  }, [recentIssue, recentGroupCollapsed])
-  const groups =
-    precomputedGroups ??
-    collectPersonalHomeGroups({
-      items: state.items,
-      projects,
-      userId,
-      localUserIds,
-      assignedOnly,
-      showCompleted,
-      showUnassignedEmpty,
-      recentIssue,
-      order,
-    })
-  const [summaryCacheToken] = useState(() => ({}))
-  const firstPage = state.pages[0]
+  }
+  const [summaryCache] = useState(() => new Map<string, CachedIssueSummaryEntry>())
+  const virtualized = state.hasMore || groups.reduce((count, group) => count + group.count, 0) > 30
   return (
     <>
       {!hideEmpty &&
@@ -460,8 +340,8 @@ export function PersonalIssueList({
         (emptyState ?? (
           <p className="py-8 text-sm text-text-secondary">{t('personalHome.empty')}</p>
         ))}
-      {groups.map(({ project, items }) => {
-        const groupKey = personalHomeGroupKey(project)
+      {groups.map(group => {
+        const { project, count, key: groupKey } = group
         const groupName = project?.name ?? t('independentIssues.independent')
         const GroupIcon = project && project.project_store !== 'local' ? Cloud : FolderOpen
         const collapsed = Boolean(collapsedGroupKeys?.has(groupKey))
@@ -474,6 +354,7 @@ export function PersonalIssueList({
             key={groupKey}
             className="mb-4"
             data-collapsed={collapsed ? 'true' : undefined}
+            data-issue-count={count}
             data-testid={project ? `personal-home-project-${project.id}` : 'independent-issue-list'}
           >
             <h3 className="mb-1 flex items-center gap-1 text-xs font-medium text-text-secondary">
@@ -507,7 +388,7 @@ export function PersonalIssueList({
                     {groupName}
                   </ControlButton>
                   <span className="ml-1 rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {items.length}
+                    {count}
                   </span>
                 </>
               ) : onToggleGroup ? (
@@ -527,7 +408,7 @@ export function PersonalIssueList({
                   <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
                   <span className="min-w-0 truncate">{groupName}</span>
                   <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {items.length}
+                    {count}
                   </span>
                 </ControlButton>
               ) : (
@@ -535,206 +416,203 @@ export function PersonalIssueList({
                   <GroupIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
                   <span className="min-w-0 truncate">{groupName}</span>
                   <span className="rounded-full bg-muted px-1.5 py-px text-xs font-normal tabular-nums text-text-secondary">
-                    {items.length}
+                    {count}
                   </span>
                 </>
               )}
             </h3>
             <div id={panelId} hidden={collapsed}>
-            {!collapsed && !items.length && !state.loading && !state.error ? (
-              <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
-            ) : null}
-            {!collapsed && !!items.length && (
-              <ProjectIssueTable
-                issues={items}
-                emptyLabel={t('personalHome.empty')}
-                issueLabel={t('todo.issue_column')}
-                statusLabel={t('todo.status')}
-                assignmentsLabel={t('todo.assignee')}
-                tagLabel={t('todo.tags')}
-                startAtLabel={t('todo.start_date')}
-                dueAtLabel={t('todo.end_date')}
-                updatedLabel={t('todo.updated_at')}
-                showIssueKey={Boolean(project)}
-                selectable={false}
-                showControls={false}
-                statusName={status => {
-                  const name = project?.board_config?.statuses.find(
-                    entry => entry.id === status
-                  )?.name
-                  return name
-                    ? localizeStandardStatusName(status, name, (key, fallback) =>
-                        t(key, { defaultValue: fallback ?? status })
-                      )
-                    : t(`todo.status_${status}`, { defaultValue: status })
-                }}
-                onOpen={onOpenIssue}
-                getRowOptions={item => {
-                  const viewerIds =
-                    project?.project_store === 'local'
-                      ? (localUserIds ?? [userId])
-                      : [
-                          project
-                            ? (project.current_user_id ?? userId)
-                            : (unassignedUserId ?? userId),
-                        ]
-                  const assignedAt = personalHomeAssignmentAt(item, viewerIds)
-                  const waiting =
-                    pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                  const parsedSummary = getCachedIssueSummary(
-                    summaryCacheToken,
-                    firstPage,
-                    state.items,
-                    item
-                  )
-                  const summary = parsedSummary.cleaned ? (
-                    <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
-                      {parsedSummary.cleaned}
-                    </p>
-                  ) : null
-                  const resolvedAssignee = resolveIssueCardAssignee(item)
-                  const assignedToViewer =
-                    item.assignee_user_id != null &&
-                    viewerIds.some(id => String(id) === String(item.assignee_user_id))
-                  const isAgentAssignee = resolvedAssignee.assigneeKind === 'agent'
-                  const canFallbackToViewer =
-                    assignedToViewer &&
-                    (resolvedAssignee.assigneeKind === null ||
-                      resolvedAssignee.assigneeKind === 'user')
-                  const trimmedCurrentUser = currentUserName?.trim() || ''
-                  const assigneeName =
-                    resolvedAssignee.assigneeName ??
-                    (canFallbackToViewer ? trimmedCurrentUser || t('personalHome.me') : null)
-                  const assigneeAvatar = assigneeName ? (
-                    isAgentAssignee ? (
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
-                      >
-                        <Bot className="h-3 w-3" />
-                      </span>
-                    ) : (
-                      <AvatarMark name={assigneeName} size="xs" />
-                    )
-                  ) : undefined
-                  const showPriority = item.priority === 'urgent' || item.priority === 'high'
-                  const metaItems: ReactNode[] = []
-                  if (project) {
-                    metaItems.push(
-                      <span
-                        key="ref"
-                        data-testid={`cloud-todo-card-reference-${item.id}`}
-                        className="font-mono text-xs tabular-nums text-text-muted"
-                      >
-                        #{item.sequence_number}
-                      </span>
-                    )
-                  }
-                  if (showPriority) {
-                    metaItems.push(
-                      <span
-                        key="priority"
-                        className="inline-flex items-center gap-1 text-xs font-medium"
-                      >
-                        <IssuePriorityIcon priority={item.priority} size={12} />
-                        <span className="issue-priority-label" data-priority={item.priority}>
-                          {t(`todo.priority_${item.priority}`, { defaultValue: item.priority })}
-                        </span>
-                      </span>
-                    )
-                  }
-                  if (waiting) {
-                    metaItems.push(
-                      <span
-                        key="waiting"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-text-primary"
-                      >
-                        <Bell aria-hidden="true" className="h-3 w-3" />
-                        {t('personalHome.needsInput')}
-                      </span>
-                    )
-                  }
-                  if (assignedAt) {
-                    metaItems.push(
-                      <time
-                        key="assigned"
-                        dateTime={assignedAt}
-                        data-testid={`personal-home-assignment-age-${item.id}`}
-                        title={new Date(assignedAt).toLocaleString(language)}
-                        className="text-xs text-text-secondary"
-                      >
-                        {t('personalHome.assignedFor', {
-                          duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
-                        })}
-                      </time>
-                    )
-                  }
-                  if (item.created_at) {
-                    metaItems.push(
-                      <time
-                        key="created"
-                        dateTime={item.created_at}
-                        className="text-xs tabular-nums text-text-muted"
-                      >
-                        {formatIssueTimestamp(item.created_at)}
-                      </time>
-                    )
-                  }
-                  const meta = (
-                    <>
-                      {metaItems.map((entry, index) => (
-                        <span key={index} className="inline-flex items-center gap-1.5">
-                          {index > 0 ? (
-                            <span aria-hidden="true" className="text-text-muted/60">
-                              ·
-                            </span>
-                          ) : null}
-                          {entry}
-                        </span>
-                      ))}
-                      {parsedSummary.refs.map(ref => (
+              {!collapsed && !count && !state.loading && !state.error ? (
+                <p className="py-3 text-sm text-text-secondary">{t('personalHome.empty')}</p>
+              ) : null}
+              {!collapsed && !!count && (
+                <PersonalIssueGroupRows
+                  group={group}
+                  virtualized={virtualized}
+                  revealFirst={groupKey === recentGroupKey && revealedIssue !== recentIssue?.id}
+                  emptyLabel={t('personalHome.empty')}
+                  issueLabel={t('todo.issue_column')}
+                  statusLabel={t('todo.status')}
+                  assignmentsLabel={t('todo.assignee')}
+                  tagLabel={t('todo.tags')}
+                  startAtLabel={t('todo.start_date')}
+                  dueAtLabel={t('todo.end_date')}
+                  updatedLabel={t('todo.updated_at')}
+                  showIssueKey={Boolean(project)}
+                  selectable={false}
+                  showControls={false}
+                  statusName={status => {
+                    const name = project?.board_config?.statuses.find(
+                      entry => entry.id === status
+                    )?.name
+                    return name
+                      ? localizeStandardStatusName(status, name, (key, fallback) =>
+                          t(key, { defaultValue: fallback ?? status })
+                        )
+                      : t(`todo.status_${status}`, { defaultValue: status })
+                  }}
+                  onOpen={onOpenIssue}
+                  getRowOptions={item => {
+                    const viewerIds =
+                      project?.project_store === 'local'
+                        ? (localUserIds ?? [userId])
+                        : [
+                            project
+                              ? (project.current_user_id ?? userId)
+                              : (unassignedUserId ?? userId),
+                          ]
+                    const assignedAt = personalHomeAssignmentAt(item, viewerIds)
+                    const waiting =
+                      pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
+                    const parsedSummary = getCachedIssueSummary(summaryCache, item)
+                    const summary = parsedSummary.cleaned ? (
+                      <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
+                        {parsedSummary.cleaned}
+                      </p>
+                    ) : null
+                    const resolvedAssignee = resolveIssueCardAssignee(item)
+                    const assignedToViewer =
+                      item.assignee_user_id != null &&
+                      viewerIds.some(id => String(id) === String(item.assignee_user_id))
+                    const isAgentAssignee = resolvedAssignee.assigneeKind === 'agent'
+                    const canFallbackToViewer =
+                      assignedToViewer &&
+                      (resolvedAssignee.assigneeKind === null ||
+                        resolvedAssignee.assigneeKind === 'user')
+                    const trimmedCurrentUser = currentUserName?.trim() || ''
+                    const assigneeName =
+                      resolvedAssignee.assigneeName ??
+                      (canFallbackToViewer ? trimmedCurrentUser || t('personalHome.me') : null)
+                    const assigneeAvatar = assigneeName ? (
+                      isAgentAssignee ? (
                         <span
-                          key={ref.key}
-                          className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
+                          aria-hidden="true"
+                          className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
                         >
-                          <GitPullRequest
-                            aria-hidden="true"
-                            className="h-3 w-3 shrink-0 text-text-muted"
-                          />
-                          {ref.label}
+                          <Bot className="h-3 w-3" />
                         </span>
-                      ))}
-                    </>
-                  )
-                  return {
-                    buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
-                    assigneeName,
-                    assigneeAvatar,
-                    statusIcon: <PersonalIssueStatusIcon status={item.status} />,
-                    hideInlineReference: true,
-                    meta,
-                    active:
-                      selectedIssue?.id === item.id &&
-                      selectedIssue.cloud_project_id === item.cloud_project_id,
-                    ref:
-                      item.id === recentIssue?.id
-                        ? row => {
-                            recentCard.current = row
-                          }
-                        : undefined,
-                    details:
-                      renderActivity?.({
-                        summary,
-                        assignment: item.assignment_context,
-                        bindings: item.task_bindings,
-                        onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
-                        issueId: item.id,
-                        active,
-                      }) ?? summary,
-                  }
-                }}
-              />
-            )}
+                      ) : (
+                        <AvatarMark name={assigneeName} size="xs" />
+                      )
+                    ) : undefined
+                    const showPriority = item.priority === 'urgent' || item.priority === 'high'
+                    const metaItems: ReactNode[] = []
+                    if (project) {
+                      metaItems.push(
+                        <span
+                          key="ref"
+                          data-testid={`cloud-todo-card-reference-${item.id}`}
+                          className="font-mono text-xs tabular-nums text-text-muted"
+                        >
+                          #{item.sequence_number}
+                        </span>
+                      )
+                    }
+                    if (showPriority) {
+                      metaItems.push(
+                        <span
+                          key="priority"
+                          className="inline-flex items-center gap-1 text-xs font-medium"
+                        >
+                          <IssuePriorityIcon priority={item.priority} size={12} />
+                          <span className="issue-priority-label" data-priority={item.priority}>
+                            {t(`todo.priority_${item.priority}`, {
+                              defaultValue: item.priority,
+                            })}
+                          </span>
+                        </span>
+                      )
+                    }
+                    if (waiting) {
+                      metaItems.push(
+                        <span
+                          key="waiting"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-text-primary"
+                        >
+                          <Bell aria-hidden="true" className="h-3 w-3" />
+                          {t('personalHome.needsInput')}
+                        </span>
+                      )
+                    }
+                    if (assignedAt) {
+                      metaItems.push(
+                        <time
+                          key="assigned"
+                          dateTime={assignedAt}
+                          data-testid={`personal-home-assignment-age-${item.id}`}
+                          title={new Date(assignedAt).toLocaleString(language)}
+                          className="text-xs text-text-secondary"
+                        >
+                          {t('personalHome.assignedFor', {
+                            duration: personalHomeAssignmentDuration(assignedAt, language, nowMs),
+                          })}
+                        </time>
+                      )
+                    }
+                    if (item.created_at) {
+                      metaItems.push(
+                        <time
+                          key="created"
+                          dateTime={item.created_at}
+                          className="text-xs tabular-nums text-text-muted"
+                        >
+                          {formatIssueTimestamp(item.created_at)}
+                        </time>
+                      )
+                    }
+                    const meta = (
+                      <>
+                        {metaItems.map((entry, index) => (
+                          <span key={index} className="inline-flex items-center gap-1.5">
+                            {index > 0 ? (
+                              <span aria-hidden="true" className="text-text-muted/60">
+                                ·
+                              </span>
+                            ) : null}
+                            {entry}
+                          </span>
+                        ))}
+                        {parsedSummary.refs.map(ref => (
+                          <span
+                            key={ref.key}
+                            className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-px text-xs text-text-secondary"
+                          >
+                            <GitPullRequest
+                              aria-hidden="true"
+                              className="h-3 w-3 shrink-0 text-text-muted"
+                            />
+                            {ref.label}
+                          </span>
+                        ))}
+                      </>
+                    )
+                    return {
+                      buttonTestId: `${project ? 'personal-home-issue' : 'independent-issue'}-${item.id}`,
+                      assigneeName,
+                      assigneeAvatar,
+                      statusIcon: <PersonalIssueStatusIcon status={item.status} />,
+                      hideInlineReference: true,
+                      meta,
+                      active:
+                        selectedIssue?.id === item.id &&
+                        selectedIssue.cloud_project_id === item.cloud_project_id,
+                      ref:
+                        item.id === recentIssue?.id && groupKey === recentGroupKey
+                          ? revealRecentCard
+                          : undefined,
+                      details:
+                        renderActivity?.({
+                          summary,
+                          assignment: item.assignment_context,
+                          bindings: item.task_bindings,
+                          onOpenTask: onOpenTask && (binding => onOpenTask(item, binding)),
+                          issueId: item.id,
+                          active,
+                        }) ?? summary,
+                    }
+                  }}
+                />
+              )}
             </div>
           </section>
         )

@@ -21,7 +21,7 @@ export function useExperienceSharing(
   catalog: readonly { source: ExperienceSource; projects: CollaborationProject[] }[],
   work: readonly {
     api: SharedWorkspaceApi
-    pages: readonly (readonly WorkspaceMyWorkItem[])[]
+    pages: Iterable<readonly WorkspaceMyWorkItem[]>
   }[],
   viewerIds: readonly (string | number)[],
   active: boolean,
@@ -32,7 +32,7 @@ export function useExperienceSharing(
       const projects = catalog.find(row => row.source === source)?.projects ?? []
       return [
         ...new Set(
-          (work.find(row => row.api === source.api)?.pages ?? []).flatMap(page =>
+          Array.from(work.find(row => row.api === source.api)?.pages ?? []).flatMap(page =>
             page.flatMap(issue => {
               const project = projects.find(candidate => candidate.id === issue.cloud_project_id)
               return project &&

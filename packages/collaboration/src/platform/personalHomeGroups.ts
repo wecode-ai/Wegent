@@ -1,0 +1,481 @@
+import { useMemo, useState } from 'react'
+import type { CollaborationProject } from '../types'
+import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
+import type {
+  PersonalHomeIssueOrder,
+  PersonalHomeIssuesChangeNode,
+} from './personalHomeIssuesSource'
+
+import { OrderedItemList } from './orderedItemList'
+
+export function personalHomeGroupKey(project: CollaborationProject | null): string {
+  return project ? String(project.id) : 'unassigned'
+}
+
+export function comparePersonalHomeItems(
+  left: WorkspaceMyWorkItem,
+  right: WorkspaceMyWorkItem,
+  order: PersonalHomeIssueOrder
+): number {
+  if (left.id === right.id && left.cloud_project_id === right.cloud_project_id) return 0
+  const a = left.attention_order
+  const b = right.attention_order
+  return (
+    (a?.[0] ?? 3) - (b?.[0] ?? 3) ||
+    (a?.[1] ?? 4) - (b?.[1] ?? 4) ||
+    ((Date.parse(b?.[2] ?? right.updated_at) || 0) - (Date.parse(a?.[2] ?? left.updated_at) || 0)) *
+      (order === 'assignment' ? -1 : 1) ||
+    right.id.localeCompare(left.id) ||
+    (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)
+  )
+}
+
+export interface PersonalHomeGroupView {
+  readonly key: string
+  readonly project: CollaborationProject | null
+  readonly count: number
+  slice(start: number, end: number): WorkspaceMyWorkItem[]
+  getAt(index: number): WorkspaceMyWorkItem | undefined
+}
+
+export interface PersonalHomeGroupConfig {
+  projects: readonly CollaborationProject[]
+  userId: number
+  localUserIds?: readonly (string | number)[]
+  assignedOnly: boolean
+  showCompleted: boolean
+  showUnassignedEmpty?: boolean
+  order: PersonalHomeIssueOrder
+}
+
+interface GroupBucket {
+  readonly key: string
+  readonly project: CollaborationProject | null
+  readonly orderIndex: number
+  readonly itemsById: Map<string, WorkspaceMyWorkItem>
+  readonly visibleItemsById: Map<string, WorkspaceMyWorkItem>
+  readonly ordered: OrderedItemList<WorkspaceMyWorkItem>
+  urgentAttentionCount: number
+}
+
+function isProjectItemVisible(
+  item: WorkspaceMyWorkItem,
+  project: CollaborationProject,
+  userId: number,
+  localUserIds: readonly (string | number)[] | undefined,
+  assignedOnly: boolean,
+  showCompleted: boolean
+): boolean {
+  if (item.archived_at) return false
+  if (!showCompleted && (item.status === 'completed' || item.status === 'cancelled')) return false
+  if (!assignedOnly) return true
+  if (item.assignee_user_id == null) return false
+  const viewerIds =
+    project.project_store === 'local'
+      ? (localUserIds ?? [userId])
+      : [project.current_user_id ?? userId]
+  return viewerIds.some(id => String(item.assignee_user_id) === String(id))
+}
+
+function createGroupView(
+  bucket: GroupBucket,
+  pinnedItem: WorkspaceMyWorkItem | undefined,
+  pinnedDuplicateInTree: WorkspaceMyWorkItem | undefined
+): PersonalHomeGroupView {
+  const { key, project } = bucket
+  const ordered = bucket.ordered.snapshot()
+  if (!pinnedItem) {
+    return {
+      key,
+      project,
+      count: ordered.size,
+      slice: (start, end) => ordered.slice(start, end),
+      getAt: index => ordered.getAt(index),
+    }
+  }
+  const duplicateIndex = pinnedDuplicateInTree ? ordered.indexOf(pinnedDuplicateInTree) : -1
+  const count = duplicateIndex >= 0 ? ordered.size : ordered.size + 1
+  const getAt = (index: number): WorkspaceMyWorkItem | undefined => {
+    if (index < 0 || index >= count) return undefined
+    if (index === 0) return pinnedItem
+    if (duplicateIndex < 0) return ordered.getAt(index - 1)
+    const shifted = index - 1
+    return ordered.getAt(shifted < duplicateIndex ? shifted : shifted + 1)
+  }
+  const slice = (start: number, end: number): WorkspaceMyWorkItem[] => {
+    const from = Math.max(0, start)
+    const to = Math.min(count, end)
+    if (from >= to) return []
+    const result: WorkspaceMyWorkItem[] = []
+    let cursor = from
+    if (cursor === 0) {
+      result.push(pinnedItem)
+      cursor = 1
+    }
+    if (cursor >= to) return result
+    const treeFrom = cursor - 1
+    const treeTo = to - 1
+    if (duplicateIndex < 0) {
+      result.push(...ordered.slice(treeFrom, treeTo))
+      return result
+    }
+    if (treeTo <= duplicateIndex) {
+      result.push(...ordered.slice(treeFrom, treeTo))
+      return result
+    }
+    if (treeFrom >= duplicateIndex) {
+      result.push(...ordered.slice(treeFrom + 1, treeTo + 1))
+      return result
+    }
+    result.push(...ordered.slice(treeFrom, duplicateIndex))
+    result.push(...ordered.slice(duplicateIndex + 1, treeTo + 1))
+    return result
+  }
+  return {
+    key,
+    project,
+    count,
+    slice,
+    getAt,
+  }
+}
+
+interface GroupEntry {
+  bucket: GroupBucket
+  view: PersonalHomeGroupView
+  hasUrgent: boolean
+  leadItem: WorkspaceMyWorkItem
+  isRecentProject: boolean
+}
+
+export interface PersonalHomeGroupSnapshot {
+  readonly groups: readonly PersonalHomeGroupView[]
+  readonly visibleCount: number
+}
+
+/** Incrementally maintains project-grouped, sorted Personal Home issues in O(k log n) per page. */
+export class PersonalHomeGroupStore {
+  private readonly config: PersonalHomeGroupConfig
+  private readonly compare: (left: WorkspaceMyWorkItem, right: WorkspaceMyWorkItem) => number
+  private readonly buckets = new Map<string, GroupBucket>()
+  private readonly unassignedOrder = new Map<string, number>()
+  private readonly dirtyBuckets = new Set<GroupBucket>()
+  private readonly groupEntries = new Map<string, GroupEntry>()
+  private readonly orderedGroups: OrderedItemList<GroupEntry>
+  private visibleCount = 0
+  private unassignedView?: PersonalHomeGroupView
+  private readonly unassignedBucket: GroupBucket
+  private lastChangeNode: PersonalHomeIssuesChangeNode | null = null
+  private lastRecentIssue: WorkspaceMyWorkItem | undefined = undefined
+  private cachedSnapshot: PersonalHomeGroupSnapshot | null = null
+
+  constructor(config: PersonalHomeGroupConfig) {
+    this.config = config
+    this.compare = (left, right) => comparePersonalHomeItems(left, right, config.order)
+    this.orderedGroups = new OrderedItemList((left, right) =>
+      left.bucket.key === right.bucket.key
+        ? 0
+        : Number(right.isRecentProject) - Number(left.isRecentProject) ||
+          (config.order === 'attention'
+            ? Number(right.hasUrgent) - Number(left.hasUrgent)
+            : this.compare(left.leadItem, right.leadItem)) ||
+          left.bucket.orderIndex - right.bucket.orderIndex
+    )
+    this.unassignedBucket = {
+      key: 'unassigned',
+      project: null,
+      orderIndex: -1,
+      itemsById: new Map(),
+      visibleItemsById: new Map(),
+      ordered: new OrderedItemList(
+        (left, right) => this.unassignedOrder.get(left.id)! - this.unassignedOrder.get(right.id)!
+      ),
+      urgentAttentionCount: 0,
+    }
+    this.dirtyBuckets.add(this.unassignedBucket)
+    config.projects.forEach((project, index) => {
+      const key = String(project.id)
+      if (!this.buckets.has(key)) {
+        this.buckets.set(key, {
+          key,
+          project,
+          orderIndex: index,
+          itemsById: new Map(),
+          visibleItemsById: new Map(),
+          ordered: new OrderedItemList(this.compare),
+          urgentAttentionCount: 0,
+        })
+      }
+    })
+  }
+
+  private resetBuckets(): void {
+    this.unassignedOrder.clear()
+    this.orderedGroups.clear()
+    this.groupEntries.clear()
+    this.visibleCount = 0
+    this.unassignedView = undefined
+    this.dirtyBuckets.clear()
+    this.dirtyBuckets.add(this.unassignedBucket)
+    this.unassignedBucket.itemsById.clear()
+    this.unassignedBucket.visibleItemsById.clear()
+    this.unassignedBucket.ordered.clear()
+    this.unassignedBucket.urgentAttentionCount = 0
+    for (const bucket of this.buckets.values()) {
+      bucket.itemsById.clear()
+      bucket.visibleItemsById.clear()
+      bucket.ordered.clear()
+      bucket.urgentAttentionCount = 0
+    }
+  }
+
+  private upsertItem(item: WorkspaceMyWorkItem): void {
+    const projectKey = item.cloud_project_id ? String(item.cloud_project_id) : ''
+    const bucket = projectKey ? this.buckets.get(projectKey) : this.unassignedBucket
+    if (!bucket) return
+    this.dirtyBuckets.add(bucket)
+
+    if (!projectKey && !this.unassignedOrder.has(item.id)) {
+      this.unassignedOrder.set(item.id, this.unassignedOrder.size)
+    }
+    bucket.itemsById.set(item.id, item)
+    const previousVisible = bucket.visibleItemsById.get(item.id)
+    if (previousVisible) {
+      bucket.ordered.remove(previousVisible)
+      bucket.visibleItemsById.delete(item.id)
+      if (previousVisible.attention_order?.[0] === 0) {
+        bucket.urgentAttentionCount -= 1
+      }
+    }
+
+    const visible = bucket.project
+      ? isProjectItemVisible(
+          item,
+          bucket.project,
+          this.config.userId,
+          this.config.localUserIds,
+          this.config.assignedOnly,
+          this.config.showCompleted
+        )
+      : true
+    if (visible) {
+      bucket.ordered.insert(item)
+      bucket.visibleItemsById.set(item.id, item)
+      if (item.attention_order?.[0] === 0) {
+        bucket.urgentAttentionCount += 1
+      }
+    }
+  }
+
+  private rebuild(pages: Iterable<readonly WorkspaceMyWorkItem[]>): void {
+    this.resetBuckets()
+    for (const page of pages) {
+      for (const item of page) this.upsertItem(item)
+    }
+  }
+
+  sync(
+    pages: Iterable<readonly WorkspaceMyWorkItem[]>,
+    changeLog: PersonalHomeIssuesChangeNode,
+    recentIssue?: WorkspaceMyWorkItem
+  ): PersonalHomeGroupSnapshot {
+    if (
+      this.cachedSnapshot &&
+      this.lastChangeNode === changeLog &&
+      this.lastRecentIssue === recentIssue
+    ) {
+      return this.cachedSnapshot
+    }
+
+    if (this.lastChangeNode !== changeLog) {
+      const pendingDeltas: Array<readonly WorkspaceMyWorkItem[]> = []
+      let cursor: PersonalHomeIssuesChangeNode | null = changeLog
+      let matchedPrevious = false
+      while (cursor !== null) {
+        if (cursor === this.lastChangeNode) {
+          matchedPrevious = true
+          break
+        }
+        if (cursor.kind === 'reset') {
+          break
+        }
+        pendingDeltas.push(cursor.items)
+        cursor = cursor.prev
+      }
+
+      if (matchedPrevious && this.lastChangeNode !== null) {
+        for (let i = pendingDeltas.length - 1; i >= 0; i -= 1) {
+          for (const item of pendingDeltas[i]) this.upsertItem(item)
+        }
+      } else {
+        this.rebuild(pages)
+      }
+      this.lastChangeNode = changeLog
+    }
+
+    if (this.lastRecentIssue !== recentIssue) {
+      for (const item of [this.lastRecentIssue, recentIssue]) {
+        if (!item) continue
+        const bucket = item.cloud_project_id
+          ? this.buckets.get(String(item.cloud_project_id))
+          : this.unassignedBucket
+        if (bucket) this.dirtyBuckets.add(bucket)
+      }
+    }
+    this.lastRecentIssue = recentIssue
+    this.cachedSnapshot = this.buildSnapshot(recentIssue)
+    return this.cachedSnapshot
+  }
+
+  private buildSnapshot(recentIssue?: WorkspaceMyWorkItem): PersonalHomeGroupSnapshot {
+    const recentProjectKey = recentIssue
+      ? recentIssue.cloud_project_id
+        ? String(recentIssue.cloud_project_id)
+        : 'unassigned'
+      : undefined
+    for (const bucket of this.dirtyBuckets) {
+      const isRecentProject = recentProjectKey === bucket.key
+      const candidate =
+        isRecentProject && recentIssue
+          ? (bucket.itemsById.get(recentIssue.id) ?? recentIssue)
+          : undefined
+      const pinnedItem =
+        candidate &&
+        (!bucket.project ||
+          (!candidate.archived_at &&
+            (this.config.showCompleted || !['completed', 'cancelled'].includes(candidate.status))))
+          ? candidate
+          : undefined
+      const view = createGroupView(
+        bucket,
+        pinnedItem,
+        pinnedItem && bucket.visibleItemsById.get(pinnedItem.id)
+      )
+      if (!bucket.project) {
+        this.visibleCount += view.count - (this.unassignedView?.count ?? 0)
+        this.unassignedView = view
+        continue
+      }
+      const previous = this.groupEntries.get(bucket.key)
+      if (previous) {
+        this.orderedGroups.remove(previous)
+        this.groupEntries.delete(bucket.key)
+        this.visibleCount -= previous.view.count
+      }
+      if (view.count === 0) continue
+      const entry: GroupEntry = {
+        bucket,
+        view,
+        hasUrgent: bucket.urgentAttentionCount > 0 || pinnedItem?.attention_order?.[0] === 0,
+        leadItem: view.getAt(0)!,
+        isRecentProject,
+      }
+      this.orderedGroups.insert(entry)
+      this.groupEntries.set(bucket.key, entry)
+      this.visibleCount += view.count
+    }
+    this.dirtyBuckets.clear()
+    const groups = this.orderedGroups.toArray().map(entry => entry.view)
+    if (this.unassignedView && (this.config.showUnassignedEmpty || this.unassignedView.count)) {
+      groups.unshift(this.unassignedView)
+    }
+    return { groups, visibleCount: this.visibleCount }
+  }
+}
+
+function sameLocalUserIds(
+  left: readonly (string | number)[] | undefined,
+  right: readonly (string | number)[] | undefined
+): boolean {
+  if (left === right) return true
+  if (!left || !right || left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (String(left[i]) !== String(right[i])) return false
+  }
+  return true
+}
+
+function sameProjects(
+  left: readonly CollaborationProject[],
+  right: readonly CollaborationProject[]
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+/** Incrementally maintains grouped Personal Home views across paginated loads. */
+export function usePersonalHomeGroups({
+  pages,
+  changeLog,
+  projects,
+  userId,
+  localUserIds,
+  assignedOnly,
+  showCompleted,
+  showUnassignedEmpty,
+  recentIssue,
+  order,
+}: PersonalHomeGroupConfig & {
+  pages: Iterable<readonly WorkspaceMyWorkItem[]>
+  changeLog: PersonalHomeIssuesChangeNode
+  recentIssue?: WorkspaceMyWorkItem
+}): PersonalHomeGroupSnapshot {
+  const [owner, setOwner] = useState(() => ({
+    projects,
+    userId,
+    localUserIds,
+    assignedOnly,
+    showCompleted,
+    showUnassignedEmpty,
+    order,
+    store: new PersonalHomeGroupStore({
+      projects,
+      userId,
+      localUserIds,
+      assignedOnly,
+      showCompleted,
+      showUnassignedEmpty,
+      order,
+    }),
+  }))
+
+  let store = owner.store
+  if (
+    !sameProjects(owner.projects, projects) ||
+    owner.userId !== userId ||
+    !sameLocalUserIds(owner.localUserIds, localUserIds) ||
+    owner.assignedOnly !== assignedOnly ||
+    owner.showCompleted !== showCompleted ||
+    owner.showUnassignedEmpty !== showUnassignedEmpty ||
+    owner.order !== order
+  ) {
+    store = new PersonalHomeGroupStore({
+      projects,
+      userId,
+      localUserIds,
+      assignedOnly,
+      showCompleted,
+      showUnassignedEmpty,
+      order,
+    })
+    setOwner({
+      projects,
+      userId,
+      localUserIds,
+      assignedOnly,
+      showCompleted,
+      showUnassignedEmpty,
+      order,
+      store,
+    })
+  }
+
+  return useMemo(
+    () => store.sync(pages, changeLog, recentIssue),
+    [store, pages, changeLog, recentIssue]
+  )
+}

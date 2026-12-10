@@ -93,10 +93,9 @@ export function useExperienceTasks(
         .filter(row => row.source === source && (JSON.parse(row.key) as string[])[0] === project.id)
         .flatMap(row => row.value ?? []),
       issues: [
-        ...(related
-          .find(row => row.api === source.api)
-          ?.pages.flatMap(page => page.filter(issue => issue.cloud_project_id === project.id)) ??
-          []),
+        ...Array.from(related.find(row => row.api === source.api)?.pages ?? []).flatMap(page =>
+          page.filter(issue => issue.cloud_project_id === project.id)
+        ),
         ...(relevance === 'all'
           ? (all.find(row => row.source === source && row.project.id === project.id)?.issues ?? [])
           : []),

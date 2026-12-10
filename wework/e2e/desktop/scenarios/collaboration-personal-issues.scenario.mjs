@@ -622,8 +622,15 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
             201
           )
           assert.equal(
-            (await request(`/api/v1/loop-items/${issue.id}`, 'GET', undefined, participantToken, 200))
-              .can_view_detail,
+            (
+              await request(
+                `/api/v1/loop-items/${issue.id}`,
+                'GET',
+                undefined,
+                participantToken,
+                200
+              )
+            ).can_view_detail,
             true,
             'Invited collaborator must have detail access before removal'
           )
@@ -646,8 +653,15 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           })
           await wait(control, '[data-testid="issue-participant-undo-banner"]', { visible: false })
           assert.equal(
-            (await request(`/api/v1/loop-items/${issue.id}`, 'GET', undefined, participantToken, 200))
-              .can_view_detail,
+            (
+              await request(
+                `/api/v1/loop-items/${issue.id}`,
+                'GET',
+                undefined,
+                participantToken,
+                200
+              )
+            ).can_view_detail,
             true,
             'Undoing participant removal must restore collaborator detail access'
           )
@@ -776,6 +790,20 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           201
         )
       }
+      const query =
+        '/api/v1/cloud-work-items/my-work?scope=participating&order=attention&include_completed=false&limit=30'
+      const firstPage = await request(query)
+      assert.ok(firstPage.next_cursor, 'Narrow pagination fixture must span two pages')
+      const secondPage = await request(
+        `${query}&cursor=${encodeURIComponent(firstPage.next_cursor)}`
+      )
+      const nextProjectRows = secondPage.items
+        .filter(item => String(item.cloud_project_id) === String(project.id))
+        .map(
+          item =>
+            `[data-testid="personal-home-project-${project.id}"] [data-testid="personal-home-issue-${item.id}"]`
+        )
+      assert.ok(nextProjectRows.length, 'The second page must contain the fixture project')
       await navigate(control, 'collaboration-primary-home')
       await wait(control, '[data-testid="personal-home"]')
       const previousWindowSize = await control.command('setMainWindowSize', 'body', {
@@ -788,19 +816,43 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         const projectRows = `${projectSection} [data-testid^="personal-home-issue-"]`
         await wait(control, projectSection)
         await wait(control, '[data-testid="personal-home-load-more"]')
-        const initialRowCount = Number(await control.command('getElementCount', projectRows))
+        const loadedCount = async () =>
+          Number(
+            await control.command('getAttribute', projectSection, { value: 'data-issue-count' })
+          )
+        const initialRowCount = await loadedCount()
         assert.ok(
           initialRowCount > 0 && initialRowCount <= 30,
-          `First page should render at most 30 rows before scrolling, got ${initialRowCount}`
+          `First page should contain at most 30 rows before scrolling, got ${initialRowCount}`
         )
+        await wait(control, `${projectSection} [data-virtualized="true"]`)
         await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
         await control.command('scrollIntoViewAsUser', '[data-testid="personal-home-load-more"]')
         await waitForBoardValue(
-          async () => Number(await control.command('getElementCount', projectRows)) > initialRowCount,
+          async () => (await loadedCount()) > initialRowCount,
           true,
           'Narrow Personal Home must auto-load the next page on scroll while detail is open',
           uiTimeoutMs
+        )
+        const viewport = '[data-testid="personal-home"]'
+        const [viewportMetrics] = JSON.parse(await control.command('getElementMetrics', viewport))
+        const [groupMetrics] = JSON.parse(
+          await control.command('getElementMetrics', projectSection)
+        )
+        const maxScroll = viewportMetrics.scrollHeight - viewportMetrics.clientHeight
+        assert.ok(maxScroll > 0, 'Narrow Personal Home viewport must remain scrollable')
+        const groupBottom = viewportMetrics.scrollTop + groupMetrics.bottom - viewportMetrics.top
+        const ratio = Math.max(
+          0,
+          Math.min(1, (groupBottom - viewportMetrics.clientHeight / 2) / maxScroll)
+        )
+        await control.command('scrollToRatioAsUser', viewport, { value: String(ratio) })
+        await wait(control, nextProjectRows.join(', '), { visible: true })
+        const mountedCount = Number(await control.command('getElementCount', projectRows))
+        assert.ok(
+          mountedCount > 0 && mountedCount < (await loadedCount()),
+          'The expanded project must keep only viewport rows mounted after paging'
         )
       } finally {
         await control.command('setMainWindowSize', 'body', { value: previousWindowSize })

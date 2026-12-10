@@ -1,15 +1,19 @@
 import { ArrowUpDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
-import { useMemo, useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
+import {
+  useMemo,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type Ref,
+  type UIEvent,
+} from 'react'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
-import {
-  collectPersonalHomeGroups,
-  personalHomeGroupKey,
-  PersonalIssueList,
-} from './PersonalIssueList'
+import { PersonalIssueList } from './PersonalIssueList'
+import { usePersonalHomeGroups } from './personalHomeGroups'
 import type { PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 
 export function PersonalHome({
@@ -73,39 +77,12 @@ export function PersonalHome({
       }
     }
   }
-  const groups = useMemo(
-    () =>
-      collectPersonalHomeGroups({
-        items: state.items,
-        projects: list.projects,
-        userId: list.userId,
-        localUserIds: list.localUserIds,
-        assignedOnly,
-        showCompleted,
-        showUnassignedEmpty: list.showUnassignedEmpty,
-        recentIssue: list.recentIssue,
-        order,
-      }),
-    [
-      assignedOnly,
-      list.localUserIds,
-      list.projects,
-      list.recentIssue,
-      list.showUnassignedEmpty,
-      list.userId,
-      order,
-      showCompleted,
-      state.items,
-    ]
-  )
-  const visibleCount = useMemo(
-    () => groups.reduce((total, group) => total + group.items.length, 0),
-    [groups]
-  )
-  const visibleGroupKeys = useMemo(
-    () => groups.map(group => personalHomeGroupKey(group.project)),
-    [groups]
-  )
+  const { groups, visibleCount } = usePersonalHomeGroups({
+    ...list,
+    pages: state.pages,
+    changeLog: state.changeLog,
+  })
+  const visibleGroupKeys = useMemo(() => groups.map(group => group.key), [groups])
   const collapsedGroupKeys = useMemo(() => {
     const collapsed = new Set<string>()
     for (const key of visibleGroupKeys) {

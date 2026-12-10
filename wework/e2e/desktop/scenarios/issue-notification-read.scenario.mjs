@@ -14,6 +14,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
   let project
   let issues
   let notices
+  let owner
+  let memberToken
 
   async function api(path, { method = 'GET', body, token = ownerToken, expectedStatus } = {}) {
     const response = await fetch(`${backendUrl}${path}`, {
@@ -60,13 +62,42 @@ export function createDesktopScenario({ uiTimeoutMs }) {
     async prepareCloud({ backendUrl: url, authToken }) {
       backendUrl = url
       ownerToken = authToken
-      const workspace = await request('/api/v1/workspaces', { name: `Issue read ${process.pid}` })
-      project = await request(`/api/v1/workspaces/${workspace.id}/projects`, {
-        projectKey: 'READ',
-        name: 'Issue notification read',
-        taskProvider: 'local',
-        providerConfig: {},
-        visibility: 'private',
+      owner = await api('/api/users/me')
+      await api('/api/admin/users', {
+        method: 'POST',
+        body: {
+          user_name: MEMBER_NAME,
+          password: MEMBER_PASSWORD,
+          role: 'user',
+          auth_source: 'password',
+        },
+      })
+      const login = await api('/api/auth/login', {
+        method: 'POST',
+        body: { user_name: MEMBER_NAME, password: MEMBER_PASSWORD },
+        token: null,
+      })
+      memberToken = login.access_token
+      const workspace = await api('/api/v1/workspaces', {
+        method: 'POST',
+        body: { name: `Issue read ${process.pid}` },
+        token: memberToken,
+      })
+      project = await api(`/api/v1/workspaces/${workspace.id}/projects`, {
+        method: 'POST',
+        token: memberToken,
+        body: {
+          projectKey: 'READ',
+          name: 'Issue notification read',
+          taskProvider: 'local',
+          providerConfig: {},
+          visibility: 'private',
+        },
+      })
+      await api(`/api/v1/cloud-projects/${project.id}/members`, {
+        method: 'POST',
+        body: { user_id: owner.id, role: 'Developer' },
+        token: memberToken,
       })
       issues = []
       notices = []
@@ -141,91 +172,35 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await waitForInbox(value => value.items.find(item => item.id === later.id)?.read_at != null)
       await control.command('waitFor', BADGE, { visible: false })
 
-      // Seed collaborator & multi-comment fixtures after the 3+1 badge checks so comment
-      // notifications cannot alter the initial inbox counts above.
-      const owner = await api('/api/users/me')
-      const member = await api('/api/admin/users', {
+      // The earliest long-discussion collapse occurs after 20 activities. Use a later
+      // draft anchor and earlier notification anchor to exercise two windows with one thread.
+      const longIssue = await api(`/api/v1/cloud-projects/${project.id}/loop-items`, {
         method: 'POST',
+        token: memberToken,
         body: {
-          user_name: MEMBER_NAME,
-          password: MEMBER_PASSWORD,
-          role: 'user',
-          auth_source: 'password',
+          title: 'Long unread discussion dual-anchor and explicit read',
+          notify_assignee: false,
         },
-      })
-      const login = await api('/api/auth/login', {
-        method: 'POST',
-        body: { user_name: MEMBER_NAME, password: MEMBER_PASSWORD },
-        token: null,
-      })
-      const memberToken = login.access_token
-      await api(`/api/v1/cloud-projects/${project.id}/members`, {
-        method: 'POST',
-        body: { user_id: member.id, role: 'Developer' },
-      })
-
-      // Seed a 36-comment unread thread so middle comments collapse (indices 2..25).
-      const longIssue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        title: 'Long unread discussion dual-anchor and explicit read',
-        notify_assignee: false,
       })
       const longComments = []
-      for (let index = 1; index <= 36; index += 1) {
-        const posted = await api(
-          `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
-          {
-            method: 'POST',
-            body: { body: `Long discussion comment #${index}` },
-            token: memberToken,
-          }
-        )
-        longComments.push(posted)
-      }
-
-      // Seed a member-owned private project Issue before reloadMainWindow so it is loaded in
-      // desktop state before Story 2b revokes membership to trigger a real 404 on /read.
-      const memberWorkspace = await api('/api/v1/workspaces', {
-        method: 'POST',
-        body: { name: `Member read failure ${process.pid}` },
-        token: memberToken,
-      })
-      const memberProject = await api(`/api/v1/workspaces/${memberWorkspace.id}/projects`, {
-        method: 'POST',
-        body: {
-          projectKey: 'READFAIL',
-          name: 'Read failure project',
-          taskProvider: 'local',
-          providerConfig: {},
-          visibility: 'private',
-        },
-        token: memberToken,
-      })
-      await api(`/api/v1/cloud-projects/${memberProject.id}/members`, {
-        method: 'POST',
-        body: { user_id: owner.id, role: 'Developer' },
-        token: memberToken,
-      })
-      const failReadIssue = await api(`/api/v1/cloud-projects/${memberProject.id}/loop-items`, {
-        method: 'POST',
-        body: { title: 'Explicit read failure preserves unread' },
-        token: memberToken,
-      })
-      for (let index = 1; index <= 24; index += 1) {
-        await api(
-          `/api/v1/cloud-projects/${memberProject.id}/loop-items/${failReadIssue.id}/activity-comments`,
-          {
-            method: 'POST',
-            body: { body: `Failure thread comment #${index}` },
-            token: memberToken,
-          }
+      for (let index = 1; index <= 21; index += 1) {
+        longComments.push(
+          await api(
+            `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
+            {
+              method: 'POST',
+              body: { body: `Long discussion comment #${index}` },
+              token: memberToken,
+            }
+          )
         )
       }
 
       // Story 1: Collapsed unread comments must remain unread; focusing a far comment via
       // notification while keeping a reply draft must unfold both anchors without losing the draft.
-      const draftAnchor = longComments[2]
-      const deepLinkTarget = longComments[24]
-      const latestComment = longComments[35]
+      const draftAnchor = longComments[7]
+      const deepLinkTarget = longComments[2]
+      const latestComment = longComments.at(-1)
       const longActivity = `${ACTIVE} [data-testid="cloud-task-activity-${longIssue.id}"]`
       const longMarkRead = `${longActivity} [data-testid="issue-discussion-mark-read"]`
       await control.command('openWeworkScheme', 'body', {
@@ -256,7 +231,56 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         'Opening an Issue with collapsed unread messages must not auto-clear unread state'
       )
 
-      // Focus comment #3, open reply composer and keep an unsent draft.
+      // Revoke and restore the desktop user's project grant on the same unread thread.
+      // The member owns the project and Issue, so the desktop user cannot retain creator access.
+      const unreadBefore = await request(`/api/v1/loop-items/${longIssue.id}`)
+      const firstHiddenSequence = Number(
+        await control.command(
+          'getAttribute',
+          `${longActivity} [data-testid="issue-collapsed-activity"]`,
+          { value: 'data-activity-collapsed-first-sequence' }
+        )
+      )
+      assert.ok(firstHiddenSequence > unreadBefore.activity_read_sequence)
+      await api(`/api/v1/cloud-projects/${project.id}/members/${owner.id}`, {
+        method: 'DELETE',
+        token: memberToken,
+        expectedStatus: 204,
+      })
+      await api(`/api/v1/loop-items/${longIssue.id}`, { expectedStatus: 404 })
+      await control.command('scrollIntoView', longMarkRead)
+      await control.command('clickWhenEnabled', longMarkRead, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${longActivity} [role="alert"]`, { timeoutMs: uiTimeoutMs })
+      assert.equal(
+        Number(await control.command('getElementCount', longMarkRead)),
+        1,
+        'Failed explicit mark-read must keep the unread action mounted instead of clearing it'
+      )
+      await api(`/api/v1/cloud-projects/${project.id}/members`, {
+        method: 'POST',
+        token: memberToken,
+        body: { user_id: owner.id, role: 'Developer' },
+      })
+      const unreadAfter = await request(`/api/v1/loop-items/${longIssue.id}`)
+      assert.equal(
+        unreadAfter.is_unread,
+        true,
+        'Failed explicit mark-read must preserve backend unread state'
+      )
+      // A previously queued automatic acknowledgement may still finish before the revoke.
+      // It cannot cross the first hidden message, while explicit mark-read would.
+      assert.ok(
+        unreadAfter.activity_read_sequence >= unreadBefore.activity_read_sequence &&
+          unreadAfter.activity_read_sequence < firstHiddenSequence,
+        'Failed explicit mark-read must leave the hidden activity unread on the backend'
+      )
+      await reloadMainWindow(control, 'The desktop did not reconnect after restoring Issue access')
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${longIssue.id}`,
+      })
+      await control.command('waitFor', longMarkRead, { timeoutMs: uiTimeoutMs })
+
+      // Focus comment #8, open reply composer and keep an unsent draft.
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${longIssue.id}/comments/${draftAnchor.id}`,
       })
@@ -276,15 +300,15 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           )
         ),
         0,
-        'Comment #25 must still sit outside the single-anchor window of comment #3'
+        'Comment #3 must still sit before the single-anchor window of comment #8'
       )
 
-      // Activate a notification pointing to far-away comment #25 while preserving the draft for #3.
+      // Activate a notification pointing to earlier collapsed comment #3 while preserving the draft for #8.
       const commentNotice = await request('/api/v1/wework-notifications', {
         project_id: String(project.id),
         item_id: longIssue.id,
         title: 'Far collapsed comment notification',
-        body: 'Jump to comment #25',
+        body: 'Jump to comment #3',
         url: `wework://boards/${project.id}/issues/${longIssue.id}/comments/${deepLinkTarget.id}`,
       })
       await control.command('activateSystemNotification', 'body', { value: commentNotice.url })
@@ -339,33 +363,6 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         Number(await control.command('getElementCount', longMarkRead)),
         0,
         'Explicit mark-read must remain cleared after reloading the window'
-      )
-
-      // Story 2b: When explicit mark-read fails (real 404 after access revocation), surface alert
-      // and preserve the unread state instead of optimistically clearing it.
-      const failActivity = `${ACTIVE} [data-testid="cloud-task-activity-${failReadIssue.id}"]`
-      const failMarkRead = `${failActivity} [data-testid="issue-discussion-mark-read"]`
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${memberProject.id}/issues/${failReadIssue.id}`,
-      })
-      await control.command('waitFor', `${failActivity} [data-testid="issue-collapsed-activity"]`, {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('waitFor', failMarkRead, { timeoutMs: uiTimeoutMs })
-      await api(`/api/v1/cloud-projects/${memberProject.id}/members/${owner.id}`, {
-        method: 'DELETE',
-        token: memberToken,
-        expectedStatus: 204,
-      })
-      await control.command('scrollIntoView', failMarkRead)
-      await control.command('clickWhenEnabled', failMarkRead, { timeoutMs: uiTimeoutMs })
-      await control.command('waitFor', `${failActivity} [role="alert"]`, {
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(
-        Number(await control.command('getElementCount', failMarkRead)),
-        1,
-        'Failed explicit mark-read must keep the unread action mounted instead of clearing it'
       )
     },
   }

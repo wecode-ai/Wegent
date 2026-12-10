@@ -10,6 +10,8 @@ import {
 import { createPersonalIssuesApi } from './personalIssuesApi'
 import { parseIssueDescriptionSummary } from './PersonalIssueList'
 import { parseChangeRequestUrl } from '../changeRequestUrl'
+import { PersonalHomeGroupStore } from './personalHomeGroups'
+import type { CollaborationProject } from '../types'
 
 function issue(id: string): WorkspaceMyWorkItem {
   return {
@@ -92,13 +94,13 @@ it('paginates Issues without a project while a project source is still loading',
   try {
     await expect.poll(() => source.getSnapshot().rows[1].nextCursor).toBe('next')
     expect(source.getSnapshot().rows[0].loading).toBe(true)
-    const firstPageRef = source.getSnapshot().rows[1].pages[0]
+    const firstPageRef = source.getSnapshot().rows[1].pages.getAt(0)
 
     await source.loadMore()
 
     const [pending, loaded] = source.getSnapshot().rows
     expect(pending.loading).toBe(true)
-    expect(loaded.pages[0]).toBe(firstPageRef)
+    expect(loaded.pages.getAt(0)).toBe(firstPageRef)
     expect(loaded.pages).toHaveLength(2)
     expect(flattenPersonalHomeRowItems(loaded).map(item => item.id)).toEqual(['first', 'second'])
     expect(loaded.nextCursor).toBeNull()
@@ -155,11 +157,73 @@ it('preserves loaded pages and retries failed pagination with the original curso
       loading: false,
       nextCursor: null,
     })
-    expect(source.getSnapshot().rows[0].pages[0]).toBe(pagesBeforeLoadMore[0])
+    expect(source.getSnapshot().rows[0].pages.getAt(0)).toBe([...pagesBeforeLoadMore][0])
     expect(flattenPersonalHomeRowItems(source.getSnapshot().rows[0]).map(item => item.id)).toEqual([
       'first',
       'second',
     ])
+  } finally {
+    unsubscribe()
+  }
+})
+
+it('updates only affected group views on page append and keeps earlier snapshots readable', async () => {
+  const inProject = (id: string, project: string, rank: number) => ({
+    ...issue(id),
+    cloud_project_id: project,
+    assignee_user_id: 1,
+    attention_order: [rank, 0, '2026-11-24T00:00:00Z'] as [number, number, string],
+  })
+  const first = Array.from({ length: 29 }, (_, index) => inProject(`a-${index}`, 'a', 3))
+  const second = Array.from({ length: 29 }, (_, index) => inProject(`b-${index}`, 'a', 3))
+  const unchanged = inProject('only', 'b', 2)
+  const incoming = inProject('a-4', 'a', 0)
+  const source = createPersonalHomeIssuesSource(
+    [
+      {
+        myWork: {
+          async page(input) {
+            return input?.cursor
+              ? { items: [...second, incoming], nextCursor: null }
+              : { items: [...first, unchanged], nextCursor: 'next' }
+          },
+        },
+      },
+    ],
+    { scope: 'assigned', order: 'attention', viewerIds: [1], includeCompleted: false }
+  )
+  const projects = ['a', 'b'].map(id => ({ id, current_user_id: 1 }) as CollaborationProject)
+  const groups = new PersonalHomeGroupStore({
+    projects,
+    userId: 1,
+    assignedOnly: true,
+    showCompleted: false,
+    order: 'attention',
+  })
+  const read = () => {
+    const snapshot = source.getSnapshot()
+    return groups.sync(snapshot.pages, snapshot.changeLog)
+  }
+  const unsubscribe = source.subscribe(() => {})
+  try {
+    await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('next')
+    const initial = read()
+    const oldGroup = initial.groups.find(group => group.key === 'a')!
+    const untouched = initial.groups.find(group => group.key === 'b')!
+    const oldItems = oldGroup.slice(0, oldGroup.count)
+    await source.loadMore()
+    const paginated = read()
+    expect(paginated.visibleCount).toBe(59)
+    expect(paginated.groups[0].getAt(0)).toEqual(incoming)
+    expect(paginated.groups.find(group => group.key === 'b')).toBe(untouched)
+    expect(oldGroup.slice(0, oldGroup.count)).toEqual(oldItems)
+    expect(read()).toBe(paginated)
+    source.replaceIssue({ ...incoming, status: 'completed' })
+    expect(read().visibleCount).toBe(58)
+    expect(paginated.groups[0].getAt(0)).toEqual(incoming)
+    source.reload()
+    await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('next')
+    expect(read().visibleCount).toBe(30)
   } finally {
     unsubscribe()
   }
@@ -214,7 +278,9 @@ it('extracts PR/MR badges from Markdown named links and disambiguates colliding 
     { key: 'github.com/example-org/example-repo:PR:5448', label: 'PR #5448' },
   ])
   expect(
-    parseChangeRequestUrl('https://github.com/example-org/example-repo/pull/5448/commits/d5addc8763')
+    parseChangeRequestUrl(
+      'https://github.com/example-org/example-repo/pull/5448/commits/d5addc8763'
+    )
   ).toMatchObject({
     provider: 'github',
     kind: 'PR',

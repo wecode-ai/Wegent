@@ -1,7 +1,8 @@
-import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import {
   createPersonalHomeIssuesSource,
+  PersonalHomePageList,
   type PersonalHomeIssueOrder,
   type PersonalHomeIssueSource,
   type PersonalHomeCreationNotice,
@@ -14,7 +15,7 @@ const MAX_CACHED_ITEMS_PER_SOURCE = 30
 const MAX_CACHED_TOTAL_ROWS = 240
 
 function snapshotRowCount<Source extends PersonalHomeIssueSource>(
-  snapshot: ReturnType<ReturnType<typeof createPersonalHomeIssuesSource<Source>>['getSnapshot']>
+  snapshot: NonNullable<Parameters<typeof createPersonalHomeIssuesSource<Source>>[2]>
 ): number {
   let count = 0
   for (const row of snapshot.rows) count += row.itemCount
@@ -22,19 +23,22 @@ function snapshotRowCount<Source extends PersonalHomeIssueSource>(
 }
 
 function capRowPages(
-  pages: readonly (readonly WorkspaceMyWorkItem[])[],
+  pages: Iterable<readonly WorkspaceMyWorkItem[]>,
   limit: number
-): { pages: readonly (readonly WorkspaceMyWorkItem[])[]; itemCount: number } {
+): { pages: PersonalHomePageList; itemCount: number } {
   const capped: WorkspaceMyWorkItem[] = []
   for (const page of pages) {
     for (const item of page) {
       capped.push(item)
       if (capped.length >= limit) {
-        return { pages: [capped], itemCount: capped.length }
+        return { pages: new PersonalHomePageList([capped]), itemCount: capped.length }
       }
     }
   }
-  return { pages: capped.length > 0 ? [capped] : [], itemCount: capped.length }
+  return {
+    pages: new PersonalHomePageList(capped.length > 0 ? [capped] : []),
+    itemCount: capped.length,
+  }
 }
 
 /** Each store publishes one bounded page independently; cards never fetch their own context. */
@@ -49,9 +53,7 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   creation?: PersonalHomeCreationNotice,
   subscribeChanges?: SubscribePersonalIssueChanges
 ) {
-  type SourceSnapshot = ReturnType<
-    ReturnType<typeof createPersonalHomeIssuesSource<Source>>['getSnapshot']
-  >
+  type SourceSnapshot = NonNullable<Parameters<typeof createPersonalHomeIssuesSource<Source>>[2]>
   const queryKey = JSON.stringify([scope, includeCompleted, viewerIds, order])
   const [owner, setOwner] = useState(() => ({
     sources: [...sources],
@@ -89,7 +91,6 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
         nextCache.delete(owner.queryKey)
         nextCache.set(owner.queryKey, {
           rows: validRows,
-          pages: validRows.flatMap(row => row.pages),
           revision: previous.revision,
         })
         let totalRows = 0
@@ -115,10 +116,9 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
         : cached
           ? {
               rows: cached.rows.map(row => ({ ...row, loading: true, error: false })),
-              pages: cached.pages,
               revision: previous.revision,
             }
-          : { rows: [], pages: [], revision: previous.revision }
+          : { rows: [], revision: previous.revision }
     setOwner({
       sources: [...sources],
       queryKey,
@@ -148,7 +148,6 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     owner.source.getSnapshot
   )
   const current = snapshot.rows.map(row => ({ ...row, loading: active && row.loading }))
-  const items = useMemo(() => snapshot.pages.flat(), [snapshot.pages])
   const replaceIssue = useCallback(
     (updated: Parameters<typeof owner.source.replaceIssue>[0]) => {
       owner.source.replaceIssue(updated)
@@ -162,7 +161,8 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     sourceSnapshots: current,
     revision: snapshot.revision,
     pages: snapshot.pages,
-    items,
+    changeLog: snapshot.changeLog,
+    pendingItems: snapshot.pendingItems,
     loading: current.some(row => row.loading),
     loadingMore: current.some(row => row.nextCursor !== null && row.loading),
     error: current.some(row => row.error),

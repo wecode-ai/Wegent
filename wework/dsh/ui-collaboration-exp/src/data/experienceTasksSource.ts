@@ -152,15 +152,14 @@ export function createExperienceTasksSource(
         .resource.getSnapshot()
         .data?.map(project => project.id)
     )
-    return [
-      ...new Set(
-        personal
-          .getSnapshot()
-          .rows.find(row => row.api === source.api)
-          ?.pages.flatMap(page => page.map(issue => issue.cloud_project_id))
-          .filter(id => id && !known.has(id)) ?? []
-      ),
-    ]
+    const pages = personal.getSnapshot().rows.find(row => row.api === source.api)?.pages ?? []
+    const missingIds = new Set<string>()
+    for (const page of pages) {
+      for (const { cloud_project_id: id } of page) {
+        if (id && !known.has(id)) missingIds.add(id)
+      }
+    }
+    return [...missingIds]
   }
   const hydratedSnapshot = (): HydratedProject[] =>
     sources.flatMap(source =>
