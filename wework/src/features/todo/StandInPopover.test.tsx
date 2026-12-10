@@ -862,4 +862,54 @@ describe('StandInOverviewPage create entry onboarding bypass', () => {
       expect(screen.queryByTestId('stand-in-welcome-templates')).not.toBeInTheDocument()
     )
   })
+
+  it('preserves assistant creation mode across overview remounts when the bound device refreshes', async () => {
+    const user = userEvent.setup()
+    const { props } = standInOverviewFixture([])
+    props.services.standInApi!.readTask = vi.fn(async (_deviceId: string, taskId: string) => ({
+      task: null,
+      conversationTaskId: taskId,
+    }))
+    let createModeOpen = false
+    const onCreateModeChange = vi.fn((open: boolean) => {
+      createModeOpen = open
+    })
+    const store = new RuntimeTaskLifecycleStore()
+    const view = renderConnected(
+      <RuntimeTaskLifecycleProvider store={store}>
+        <StandInOverviewPage
+          key="device-a"
+          {...props}
+          initialDeviceId="device-a"
+          primaryDeviceId="device-a"
+          initialWorkView="work"
+          onCreateModeChange={onCreateModeChange}
+        />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    await user.click(await screen.findByTestId('stand-in-create-role'))
+    await screen.findByTestId('stand-in-welcome-create-form')
+    expect(onCreateModeChange).toHaveBeenLastCalledWith(true)
+    expect(createModeOpen).toBe(true)
+
+    // Simulate PersonalStandInWorkspace remounting StandInOverviewPage onto a newly bound Executor.
+    view.rerender(
+      <RuntimeTaskLifecycleProvider store={store}>
+        <StandInOverviewPage
+          key="device-b"
+          {...props}
+          initialDeviceId="device-b"
+          primaryDeviceId="device-b"
+          initialWorkView={createModeOpen ? 'create' : 'work'}
+          onCreateModeChange={onCreateModeChange}
+        />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    await screen.findByTestId('stand-in-welcome-create-form')
+    await user.click(screen.getByTestId('stand-in-welcome-close'))
+    expect(onCreateModeChange).toHaveBeenLastCalledWith(false)
+    expect(createModeOpen).toBe(false)
+  })
 })

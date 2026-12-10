@@ -366,6 +366,12 @@ function AccountStandInWorkspace({
   const [pendingStarter, setPendingStarter] = useState<StandInStarterRequest>()
   // The workspace survives account updates that remount the overview on a new Executor.
   const [openedSettingsRequest, setOpenedSettingsRequest] = useState<string>()
+  const [pendingCreateRoute, setPendingCreateRoute] = useState<string | null>(null)
+  const pendingCreate = pendingCreateRoute === contentRoute
+  const handleCreateModeChange = useCallback(
+    (open: boolean) => setPendingCreateRoute(open ? contentRoute : null),
+    [contentRoute]
+  )
   const starterHome = !embedded && !scheduled && !creating && entry.kind === 'home'
   const showAssistantExperience =
     experienceEnabled &&
@@ -777,7 +783,10 @@ function AccountStandInWorkspace({
             entryRoute={contentRoute}
             settingsRequestKey={pendingSettingsRequest}
             onSettingsRequestOpened={setOpenedSettingsRequest}
-            initialWorkView={scheduled ? 'scheduled' : creating ? 'create' : 'work'}
+            initialWorkView={
+              scheduled ? 'scheduled' : creating || pendingCreate ? 'create' : 'work'
+            }
+            onCreateModeChange={handleCreateModeChange}
             onSelectLocation={
               independentRole
                 ? (device, role, openSettings) => {
