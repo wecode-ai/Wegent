@@ -118,6 +118,12 @@ async function retainedReleases(
   physicalSlots: string
 ): Promise<Set<string>> {
   const retained = new Set<string>()
+  const preservedByOwner = new Map<string, PreservedOwner[]>()
+  for (const marker of owners) {
+    const markers = preservedByOwner.get(marker.owner)
+    if (markers) markers.push(marker)
+    else preservedByOwner.set(marker.owner, [marker])
+  }
   // Set iteration includes new dependencies and terminates even for shared or cyclic owners.
   for (const id of roots) {
     if (retained.has(id)) continue
@@ -127,11 +133,9 @@ async function retainedReleases(
     for (const path of releasePaths(release))
       for (const owner of await pathOwners(join(store.root, 'slots'), physicalSlots, path))
         roots.add(owner)
-    for (const owner of owners) {
-      if (retained.has(owner.owner)) {
-        roots.add(owner.slot)
-        snapshots.add(owner.snapshot)
-      }
+    for (const marker of preservedByOwner.get(id) ?? []) {
+      roots.add(marker.slot)
+      snapshots.add(marker.snapshot)
     }
   }
   return retained
