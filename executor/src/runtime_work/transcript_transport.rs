@@ -190,7 +190,7 @@ pub(super) fn store_native_page(
     cancellation.check()?;
     let bytes = writer.inner.finish().map_err(transport_error)?;
     let id = format!("{:x}", Sha256::digest(&bytes));
-    publish_snapshot(directory, &format!("{id}.native.gz"), &bytes)?;
+    publish_snapshot(directory, &format!("{id}.native.gz"), &bytes, &checkpoint)?;
     Ok(id)
 }
 
@@ -234,8 +234,13 @@ impl<R: Read> Read for CheckedReader<'_, R> {
     }
 }
 
-fn publish_snapshot(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), AppIpcError> {
-    if retain_unexpired_snapshot(&directory.join(name))? {
+fn publish_snapshot(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+    checkpoint: &dyn Fn() -> Result<(), AppIpcError>,
+) -> Result<(), AppIpcError> {
+    if retain_unexpired_snapshot(&directory.join(name), checkpoint)? {
         return Ok(());
     }
     // Once the temporary file exists a concurrent sweep cannot remove its directory.
@@ -298,7 +303,7 @@ fn encode_checked(
         // the existing directory so long snapshot paths retain the verbatim prefix.
         // Content-addressed snapshots are immutable. Reuse an existing publication
         // instead of replacing a file another request may already be reading.
-        publish_snapshot(directory, &format!("{id}.gz"), &bytes)?;
+        publish_snapshot(directory, &format!("{id}.gz"), &bytes, checkpoint)?;
     }
     log_snapshot_encoding(started_at, packed_at, compressed_at, bytes.len());
     Ok(chunk(
@@ -549,14 +554,28 @@ fn expired(metadata: &fs::Metadata) -> bool {
 
 // Retire only the addressed snapshot on the read path. Maintenance handles
 // the rest of the directory independently of request rate.
-fn retain_unexpired_snapshot(path: &Path) -> Result<bool, AppIpcError> {
+fn retain_unexpired_snapshot(
+    path: &Path,
+    checkpoint: &dyn Fn() -> Result<(), AppIpcError>,
+) -> Result<bool, AppIpcError> {
     match snapshot_expired(path)? {
-        Some(true) => retire_expired_snapshot(path)?.ok_or_else(|| {
-            AppIpcError::new(
+        Some(true) => {
+            // A different scope may be retiring an expired file under the same
+            // root. Give that metadata operation a short window to finish.
+            for attempt in 0..=4 {
+                checkpoint()?;
+                if let Some(keep) = retire_expired_snapshot(path)? {
+                    return Ok(keep);
+                }
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            Err(AppIpcError::new(
                 "runtime_read_busy",
                 "Transcript snapshot expiration is in progress",
-            )
-        }),
+            ))
+        }
         Some(false) => Ok(true),
         None => Ok(false),
     }

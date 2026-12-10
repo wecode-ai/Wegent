@@ -249,7 +249,9 @@ fn expired_snapshots_fail_explicitly_and_can_be_republished() {
     fs2::FileExt::lock_exclusive(&gate).unwrap();
     assert_eq!(retire_expired_snapshot(&path).unwrap(), None);
     assert_eq!(
-        retain_unexpired_snapshot(&path).unwrap_err().code,
+        retain_unexpired_snapshot(&path, &|| Ok(()))
+            .unwrap_err()
+            .code,
         "runtime_read_busy"
     );
     assert!(path.exists());
