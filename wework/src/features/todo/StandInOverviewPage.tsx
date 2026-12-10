@@ -20,14 +20,17 @@ import type { WorkspaceNavigationDetail } from '@/lib/navigation'
 import { navigateTo, WORKSPACE_NAVIGATION_EVENT } from '@/lib/navigation'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
+import {
+  isStandInConversationInstance,
+  isStandInMemoryReviewTask,
+} from '@/lib/runtime-task-visibility'
 import { findWorkbenchDevice, getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
-import { PanelRight, SlidersHorizontal } from 'lucide-react'
+import { PanelRight, SlidersHorizontal, Workflow } from 'lucide-react'
 import type { ComponentProps, ReactNode, Ref } from 'react'
 import {
   useCallback,
@@ -93,6 +96,7 @@ export function StandInOverviewPage({
   onSelectLocation,
   initialSelectedRoleId,
   headerActions,
+  rightWorkspaceAction,
   primarySettingsActions,
   roleLifecycleActions,
   directoryError,
@@ -122,6 +126,7 @@ export function StandInOverviewPage({
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
   initialSelectedRoleId?: string
   headerActions?: ReactNode
+  rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
@@ -434,10 +439,14 @@ export function StandInOverviewPage({
       setReview(null)
       setProfile(null)
       setDetailsAnchor(null)
+      setDelegationTarget(null)
       open()
     })
   const openMemory = useStableEvent(() => leavePanel(() => openProfile('memory')))
-  const [delegationPanelScope, setDelegationPanelScope] = useState<string | null>(null)
+  const [delegationTarget, setDelegationTarget] = useState<{
+    scope: string
+    anchor: HTMLElement
+  } | null>(null)
   const detailsScope = JSON.stringify([
     props.userId,
     deviceId,
@@ -445,7 +454,14 @@ export function StandInOverviewPage({
     conversationScope,
     active,
   ])
-  const delegationPanelOpen = !deviceStopped && delegationPanelScope === detailsScope
+  const delegationAvailable = !deviceStopped && !shared && api && deviceId && saved
+  const delegationAnchor =
+    delegationAvailable &&
+    active &&
+    delegationTarget?.scope === detailsScope &&
+    delegationTarget.anchor.isConnected
+      ? delegationTarget.anchor
+      : null
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
   const rolesById = new Map(state.draft?.roles.map(role => [role.id, role]))
   if (primaryDeviceId) {
@@ -477,7 +493,10 @@ export function StandInOverviewPage({
     state.draft?.roles.find(value => value.id === roleId)
   const activityRoleId = roleId ?? '@primary'
   const roleInbox = inbox.items.filter(
-    work => work.roleId === activityRoleId && (work.messageCount > 0 || work.task)
+    work =>
+      work.roleId === activityRoleId &&
+      (work.messageCount > 0 || work.task) &&
+      !(work.task && isStandInMemoryReviewTask(work.task))
   )
   const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
     .filter(item => {
@@ -963,23 +982,34 @@ export function StandInOverviewPage({
               }}
             />
           )}
-          {!deviceStopped && !shared && api && deviceId && saved && (
+          {delegationAvailable && (
             <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
                 type="button"
                 data-testid="stand-in-delegation-panel-toggle"
                 aria-label={t('standIn.delegation.title')}
-                aria-expanded={delegationPanelOpen}
-                aria-controls={delegationPanelOpen ? 'stand-in-delegation-panel' : undefined}
-                onClick={() => setDelegationPanelScope(delegationPanelOpen ? null : detailsScope)}
-                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${team ? 'px-2' : 'w-11 md:w-8'} ${delegationPanelOpen ? 'bg-muted' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={Boolean(delegationAnchor)}
+                aria-controls={delegationAnchor ? 'stand-in-delegation-panel' : undefined}
+                onClick={event => {
+                  setDetailsAnchor(null)
+                  setDelegationTarget(
+                    delegationAnchor ? null : { scope: detailsScope, anchor: event.currentTarget }
+                  )
+                }}
+                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${team ? 'px-2' : 'w-11 md:w-8'} ${delegationAnchor ? 'bg-muted' : ''}`}
               >
-                <PanelRight aria-hidden="true" className="size-4" />
+                {rightWorkspaceAction ? (
+                  <Workflow aria-hidden="true" className="size-4" />
+                ) : (
+                  <PanelRight aria-hidden="true" className="size-4" />
+                )}
                 {team && t('standIn.delegation.title')}
               </ControlButton>
             </Tooltip>
           )}
+          {rightWorkspaceAction}
           {!team && !shared && (
             <Tooltip label={t('standIn.workspace.details_title')} side="bottom" align="end">
               <ControlButton
@@ -997,6 +1027,7 @@ export function StandInOverviewPage({
                 disabled={(!state.saved && state.loading) || state.saving}
                 onClick={event => {
                   const anchor = event.currentTarget
+                  setDelegationTarget(null)
                   setDetailsTarget(detailsAnchor ? null : { anchor, scope: detailsScope })
                 }}
                 className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${feedbackSummary ? 'px-2' : 'w-11 md:w-8'}`}
@@ -1047,8 +1078,12 @@ export function StandInOverviewPage({
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
                 readOnly={stoppedConversation}
-                delegationPanelOpen={delegationPanelOpen}
-                sidebarTasks={
+                delegationPopover={
+                  delegationAnchor
+                    ? { anchor: delegationAnchor, onClose: () => setDelegationTarget(null) }
+                    : undefined
+                }
+                delegationTasks={
                   team || shared
                     ? undefined
                     : {

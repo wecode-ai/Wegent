@@ -26,7 +26,7 @@ import {
 } from './messageTextSelectionState'
 import { createMessageListViewportPort } from './messageListViewportPort'
 import { defaultRangeExtractor, type Range as VirtualRange } from '@tanstack/react-virtual'
-import type { CSSProperties, ReactNode, RefObject } from 'react'
+import type { CSSProperties, ReactNode, RefCallback, RefObject } from 'react'
 import type { RequestUserInputResponse, TurnFileChangesSummary } from '@wegent/chat-core/runtime'
 import {
   isFailedClaudeEdit,
@@ -86,6 +86,7 @@ export interface MessageListProps {
   conversationKey?: string | number | null
   isWaitingForAssistant?: boolean
   waitingIndicatorStyle?: 'dots'
+  animatedUserMessage?: { id: string; ref: RefCallback<HTMLElement> }
   disableContentVisibility?: boolean
   forceVirtualMessageId?: string | null
   searchMessageId?: string
@@ -175,6 +176,7 @@ export const MessageList = memo(function MessageList({
   conversationKey,
   isWaitingForAssistant = false,
   waitingIndicatorStyle,
+  animatedUserMessage,
   disableContentVisibility = false,
   forceVirtualMessageId = null,
   searchMessageId,
@@ -680,6 +682,11 @@ export const MessageList = memo(function MessageList({
                 '[content-visibility:auto]',
               message.role === 'user' && 'flex justify-end'
             )}
+            ref={
+              message.role === 'user' && animatedUserMessage?.id === message.id
+                ? animatedUserMessage.ref
+                : undefined
+            }
             data-message-id={message.id}
             data-testid={`message-${message.role}`}
           >

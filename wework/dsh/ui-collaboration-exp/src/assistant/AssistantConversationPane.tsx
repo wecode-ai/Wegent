@@ -1,3 +1,4 @@
+import type { AssistantMessageMotion } from '@/components/layout/workspace-panels/assistantMessageMotion'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -54,7 +55,7 @@ function AssistantConversationContent({
             inboxDeviceId: source.deviceId,
             inbox: source.inbox.items,
             runtimeWork: state.runtimeWork,
-            accepted,
+            accepted: accepted?.conversation ?? null,
           },
           address
         )
@@ -99,6 +100,7 @@ function AssistantConversationContent({
       active={active}
       accountKey={accountKey}
       conversation={conversation}
+      initialMessageMotion={accepted?.motion}
       stoppedContent={stoppedContent}
       roleStopped={Boolean(
         conversation.assistantRoleId && stoppedRoleIds?.includes(conversation.assistantRoleId)
@@ -112,12 +114,14 @@ function VerifiedAssistantConversation({
   accountKey,
   conversation,
   roleStopped,
+  initialMessageMotion,
   stoppedContent,
 }: {
   active: boolean
   accountKey: string
   conversation: ExperiencePrivateConversation
   roleStopped: boolean
+  initialMessageMotion?: AssistantMessageMotion
   stoppedContent?: ReactNode
 }) {
   const { t } = useTranslation('collaborationExp')
@@ -155,6 +159,7 @@ function VerifiedAssistantConversation({
         nativeConversation
         isAssistantView
         readOnly={roleStopped || Boolean(stoppedContent)}
+        initialAssistantMessageMotion={initialMessageMotion}
         active={active}
         emptyStateText={t('assistant.conversationEmpty')}
         placeholder={t('assistant.placeholder')}

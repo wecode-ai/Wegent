@@ -130,7 +130,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const localHarnessPreferences =
     paneContext.appPreferences?.preferences.localHarnesses ?? defaultLocalHarnessPreferences
   const { enabledLocalHarnesses, localHarnesses } = useLocalHarnessCatalog(
-    paneContext.experimentalFeaturesEnabled,
+    paneContext.experimentalFeaturesEnabled && props.pane.surface !== 'assistant',
     localHarnessPreferences
   )
   const claudeConfigured =
@@ -1004,7 +1004,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT,
     event => {
       if (event.detail === 'right') panelActions.toggleRightPanel()
-      else if (event.detail === 'bottom') panelActions.toggleBottomPanel()
+      else if (event.detail === 'bottom' && props.pane.surface !== 'assistant')
+        panelActions.toggleBottomPanel()
     },
     { enabled: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible }
   )

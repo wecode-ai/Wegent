@@ -95,6 +95,7 @@ interface TemporaryChatSendContext extends Pick<
   setAcceptedSourceMessageIds: TemporaryChatSessionCommands['setAcceptedSourceMessageIds']
   sessionCommands: TemporaryChatSessionCommands
   onValidSubmit?(): void
+  onComposerMessageAdmitted?(id: string): void
 }
 
 export async function sendTemporaryChatMessage(
@@ -243,6 +244,7 @@ export async function sendTemporaryChatMessage(
       const guideCurrentTurn =
         !queuedMessage.startNewSession && paneStatus.isBusy && options.guideWhenBusy
       conversationQueue.enqueue(queuedMessage)
+      if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
       const interrupt =
         !queuedMessage.startNewSession && paneStatus.isBusy && options.interruptWhenBusy
       const sent = guideCurrentTurn
@@ -297,6 +299,7 @@ export async function sendTemporaryChatMessage(
       id: queuedMessage.id,
     })
     setMessages(current => [...current, optimisticUserMessage])
+    if (!standalone) context.onComposerMessageAdmitted?.(queuedMessage.id)
     const handleOptimisticOpen = (nextAddress: RuntimeTaskAddress) => {
       if (!sessionCommands.isCurrent()) return
       optimisticAddress = nextAddress

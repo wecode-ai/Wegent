@@ -387,9 +387,10 @@ export function createTemporaryChatSession() {
       availabilityCallback = requested.onHistorySourceAvailabilityChange
       availabilityCallback?.(scoped.available)
     }
-    const presentation = requested.hideProcessing
-      ? conversationOutcomePresentation(scoped.messages, scoped.turns)
-      : scoped
+    const presentation =
+      requested.sourceMessageIds?.length && requested.hideProcessing
+        ? conversationOutcomePresentation(scoped.messages, scoped.turns)
+        : scoped
     const targeted = requested.sourceMessageIds?.some(id =>
       presentation.messages.some(message => message.id === id)
     )

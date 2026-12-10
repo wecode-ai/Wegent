@@ -9,6 +9,7 @@ import { type RequestUserInputPayload } from '@/components/chat/RequestUserInput
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import type { ProjectWithTasks, RuntimeSendRequest, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeTaskComposerCreateOptions } from '@/types/workbench'
+import type { AssistantMessageMotion } from './assistantMessageMotion'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
@@ -53,6 +54,7 @@ export interface TemporaryChatPanelProps {
   showModelSelector?: boolean
   hideProcessing?: boolean
   isAssistantView?: boolean
+  initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean
   allowExecutionToolSwitch?: boolean

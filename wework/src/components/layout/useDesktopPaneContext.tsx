@@ -39,7 +39,7 @@ import {
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
-  sanitizeEmbeddedBrowserLabelSegment,
+  getWorkbenchPaneBrowserLabel,
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
@@ -102,9 +102,11 @@ export function useDesktopPaneContext({
   const { t: tChat } = useTranslation('chat')
   const currentRuntimeTask = pane.currentRuntimeTask
   const currentProject = pane.currentProject
-  const currentRuntimeProjectWork = state.runtimeWork?.projects.find(
-    projectWork => currentProject && runtimeProjectUiId(projectWork.project) === currentProject.id
-  )
+  const currentRuntimeProjectWork = currentProject
+    ? state.runtimeWork?.projects.find(
+        projectWork => runtimeProjectUiId(projectWork.project) === currentProject.id
+      )
+    : undefined
   const currentRuntimeProject = currentRuntimeProjectWork?.project
   const defaultProjectSpace = currentRuntimeProject?.defaultProjectSpace ?? null
   const paneKey = getWorkbenchPaneKey(pane)
@@ -405,9 +407,7 @@ export function useDesktopPaneContext({
     [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
   )
   const supervisor = runtimeTaskSummary?.supervisor ?? null
-  const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
-    ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
-    : `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(paneKey)}`
+  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
   const currentRuntimeTaskSupportsSupervisor = ['codex', 'claude_code', 'acp'].includes(
     runtimeTaskSummary?.runtime?.toLowerCase() ?? ''
   )
