@@ -79,10 +79,13 @@ fn retain_reply_fields(result: &mut Map<String, Value>) {
 
 /// Plain output chunks contain no information beyond their text. Match the
 /// stored reply in order without allocating another copy of it.
-fn output_chunks_match_reply<'a>(blocks: impl Iterator<Item = &'a Value>, mut reply: &str) -> bool {
+fn output_chunks_match_reply<'a>(blocks: impl Iterator<Item = &'a Value>, reply: &str) -> bool {
     if reply.is_empty() {
         return false;
     }
+    let mut streamed = Some(reply);
+    let mut block_only = Some(reply);
+    let mut need_separator = false;
     let mut count = 0;
     for block in blocks {
         let key = reply_text_key(block);
@@ -93,17 +96,30 @@ fn output_chunks_match_reply<'a>(blocks: impl Iterator<Item = &'a Value>, mut re
         {
             return false;
         }
-        let Some(rest) = block
-            .get(key)
-            .and_then(Value::as_str)
-            .and_then(|text| reply.strip_prefix(text))
-        else {
+        let Some(text) = block.get(key).and_then(Value::as_str) else {
             return false;
         };
-        reply = rest;
+        streamed = streamed.and_then(|rest| rest.strip_prefix(text));
+        // The terminal collector also renders block-only output as trimmed
+        // paragraphs separated by newlines, omitting empty paragraphs.
+        let paragraph = text.trim();
+        if !paragraph.is_empty() {
+            block_only = block_only.and_then(|rest| {
+                let rest = if need_separator {
+                    rest.strip_prefix('\n')?
+                } else {
+                    rest
+                };
+                rest.strip_prefix(paragraph)
+            });
+            need_separator = true;
+        }
+        if streamed.is_none() && block_only.is_none() {
+            return false;
+        }
         count += 1;
     }
-    count > 1 && reply.is_empty()
+    count > 1 && (streamed == Some("") || block_only == Some(""))
 }
 
 /// Reduce a rejected write to reply text and its failure classification, if any.
@@ -457,6 +473,27 @@ mod tests {
             Value::Object(compact_reply_for_retry(input.as_object().unwrap())),
             input,
         );
+    }
+
+    #[test]
+    fn size_retry_preserves_the_block_only_paragraph_reply() {
+        let first = "首段".repeat(100);
+        let last = "last paragraph".repeat(100);
+        let reply = format!("{first}\n{last}");
+        let input = json!({
+            "value": reply,
+            "blocks": [
+                {"type": "output_text", "text": format!(" {first}\t")},
+                {"type": "output_text", "text": "  \n"},
+                {"type": "output_text", "content": format!("\n{last} ")}
+            ]
+        });
+        let compact = json!({"value": reply});
+        let packet_budget = python_dumps(&compact).len();
+        assert!(python_dumps(&input).len() > packet_budget);
+        let reduced = Value::Object(compact_reply_for_retry(input.as_object().unwrap()));
+        assert!(python_dumps(&reduced).len() <= packet_budget);
+        assert_eq!(reduced, compact);
     }
 
     #[test]
