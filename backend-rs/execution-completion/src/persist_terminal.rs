@@ -12,10 +12,10 @@
 use std::sync::Arc;
 
 use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{local_datetime, sql, subtask_column};
-use wegent_python_compat::py_json::python_dumps;
+use wegent_python_compat::py_json::{python_dumps, python_dumps_size};
 use wegent_task_store::result_cap::{
     SUBTASK_RESULT_MAX_BYTES, cap_result_size, compact_reply_for_retry,
 };
@@ -40,18 +40,19 @@ fn stored_result(
     };
     // A size retry trims the new payload, not metadata from the running row.
     stored.shift_remove("_chat_metrics");
+    let mut metadata = Map::new();
     if let Some(Value::Object(mut existing)) = existing {
         // Execution labels belong to the server's guarded startup transition.
-        if let Some(metadata) = existing.shift_remove("_chat_metrics") {
-            stored.insert("_chat_metrics".into(), metadata);
+        if let Some(labels) = existing.shift_remove("_chat_metrics") {
+            metadata.insert("_chat_metrics".into(), labels);
         }
         if let Some(silent_exit) = existing
             .shift_remove("silent_exit")
             .filter(|v| !v.is_null())
         {
-            stored.insert("silent_exit".into(), silent_exit);
+            metadata.insert("silent_exit".into(), silent_exit);
             if let Some(reason) = existing.shift_remove("silent_exit_reason") {
-                stored.insert("silent_exit_reason".into(), reason);
+                metadata.insert("silent_exit_reason".into(), reason);
             }
         }
     }
@@ -61,10 +62,46 @@ fn stored_result(
             step.shift_remove("output");
         }
     }
-    Some(cap_result_size(
-        Value::Object(stored),
+    Some(cap_with_running_metadata(
+        stored,
+        metadata,
         SUBTASK_RESULT_MAX_BYTES,
     ))
+}
+
+fn cap_with_running_metadata(
+    mut payload: Map<String, Value>,
+    metadata: Map<String, Value>,
+    max_bytes: usize,
+) -> Value {
+    if metadata.is_empty() {
+        return cap_result_size(Value::Object(payload), max_bytes);
+    }
+    let metadata = Value::Object(metadata);
+    let metadata_bytes = python_dumps_size(&metadata);
+    let remaining = max_bytes.checked_sub(metadata_bytes);
+    if remaining.is_some_and(|bytes| bytes < 2) {
+        return metadata;
+    }
+    let Value::Object(metadata) = metadata else {
+        unreachable!("running metadata is an object");
+    };
+    let Some(payload_budget) = remaining else {
+        // Even the metadata alone cannot fit. Keep the existing hard cap.
+        payload.extend(metadata);
+        return cap_result_size(Value::Object(payload), max_bytes);
+    };
+    for key in metadata.keys() {
+        payload.shift_remove(key);
+    }
+    // Joining two nonempty Python JSON objects replaces two braces with
+    // a comma and a space; their encoded lengths add exactly.
+    let mut result = cap_result_size(Value::Object(payload), payload_budget);
+    result
+        .as_object_mut()
+        .expect("capped object")
+        .extend(metadata);
+    result
 }
 
 pub(super) async fn lock_subtask<T: MysqlTransaction>(
@@ -281,6 +318,47 @@ mod tests {
             stored_result(Some(&input), None, true),
             Some(json!({"value": "partial answer", "error_type": "EXECUTOR_DISPATCH_FAILED"})),
         );
+    }
+
+    #[test]
+    fn oversized_result_preserves_metadata_when_untrusted_fields_are_shed() {
+        let existing = json!({
+            "silent_exit": true,
+            "silent_exit_reason": "max_steps",
+            "_chat_metrics": {"shell": "Chat"},
+        });
+        let input = json!({
+            "value": "answer",
+            "sources": ["x".repeat(SUBTASK_RESULT_MAX_BYTES)],
+            "_chat_metrics": {"shell": "caller supplied"},
+        });
+        let result = stored_result(Some(&input), Some(existing), false).expect("result");
+        assert!(python_dumps(&result).len() <= SUBTASK_RESULT_MAX_BYTES);
+        assert_eq!(
+            result,
+            json!({
+                "value": "answer",
+                "silent_exit": true,
+                "silent_exit_reason": "max_steps",
+                "_chat_metrics": {"shell": "Chat"},
+            }),
+        );
+    }
+
+    #[test]
+    fn metadata_reservation_counts_escaped_fields_against_the_combined_cap() {
+        let payload = json!({"value": "内容\n".repeat(100)});
+        let metadata = json!({"silent_exit": true, "silent_exit_reason": "段落\n结束"});
+        let max_bytes = 200;
+        let result = cap_with_running_metadata(
+            payload.as_object().unwrap().clone(),
+            metadata.as_object().unwrap().clone(),
+            max_bytes,
+        );
+        assert!(python_dumps(&result).len() <= max_bytes);
+        assert_eq!(result["silent_exit"], metadata["silent_exit"]);
+        assert_eq!(result["silent_exit_reason"], metadata["silent_exit_reason"]);
+        assert!(result["value"].as_str().unwrap().contains("truncated"));
     }
 
     #[test]
