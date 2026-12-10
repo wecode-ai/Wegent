@@ -1,5 +1,5 @@
-import { useCallback } from 'react'
-import { isSameModelSelection } from '@/lib/model-ui'
+import { useCallback, useMemo } from 'react'
+import { modelSelectionKey } from '@/lib/model-ui'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
 import type {
@@ -10,7 +10,7 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
-import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
+import { createModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 
 interface RuntimeTaskModelStore {
@@ -66,6 +66,18 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
+  const modelIndex = useMemo(() => {
+    const byKey = new Map<string, UnifiedModel>()
+    for (const model of models) {
+      const key = modelSelectionKey(model)
+      if (!byKey.has(key)) byKey.set(key, model)
+    }
+    return {
+      selection: createModelSelectionIndex(models),
+      byKey,
+      automatic: resolveAutomaticModel(models),
+    }
+  }, [models])
   const resolveRuntimeTaskModelSelection = useCallback(
     (
       address: RuntimeTaskAddress,
@@ -75,7 +87,7 @@ export function useRuntimeTaskModelSelection({
       const selectionResolved = Boolean(task || handleSelection)
       // A loaded summary without a selection uses the runtime's native model.
       const taskSelection = task ? (task.modelSelection ?? null) : (handleSelection ?? null)
-      const catalogTaskModel = findModelForSelection(models, taskSelection)
+      const catalogTaskModel = modelIndex.selection.find(taskSelection)
       const taskModel = catalogTaskModel ?? modelFromTaskSnapshot(taskSelection)
       const scopeKey = runtimeTaskModelScopeKey(userId, address)
       // Read the ref-backed value, not the last rendered state: a retry sent
@@ -90,9 +102,7 @@ export function useRuntimeTaskModelSelection({
       // unrelated native configuration. This catalog choice is shared by every
       // pane; it never borrows the focused pane's conversation selection.
       const automaticModel =
-        selectionResolved && !taskSelection && !hasScopedModel
-          ? resolveAutomaticModel(models)
-          : null
+        selectionResolved && !taskSelection && !hasScopedModel ? modelIndex.automatic : null
       const effectiveModel = scopedModel ?? taskModel ?? automaticModel
       const hasUsableSelection = selectionResolved || hasScopedModel
       // Validate the saved selection, including its provider identity, rather
@@ -100,7 +110,7 @@ export function useRuntimeTaskModelSelection({
       // catalog copy's compatibility flag but do not require the catalog to
       // contain it yet: a just-created model can be missing from a stale list.
       const scopedCatalogModel = scopedModel
-        ? models.find(model => isSameModelSelection(model, scopedModel))
+        ? (modelIndex.byKey.get(modelSelectionKey(scopedModel)) ?? null)
         : null
       const selectedModelAvailable = hasScopedModel
         ? Boolean(
@@ -142,7 +152,7 @@ export function useRuntimeTaskModelSelection({
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
-      models,
+      modelIndex,
       resolveActiveTaskSelectionReady,
       resolveTask,
       userId,
