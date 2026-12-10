@@ -78,6 +78,11 @@ import {
   openFileInWorkspaceApp,
   saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
+import {
+  getDefaultMacFileOpenerIcon,
+  listMacFileOpeners,
+  openMacFileWithApplication,
+} from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
@@ -1595,6 +1600,21 @@ export function createElectronCapabilityRouter(
     })
   )
   registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.listFileOpeners', params =>
+    listMacFileOpeners(stringParam(params, 'path'), booleanParam(params, 'includeIcons') ?? false)
+  )
+  router.register('workspace.getDefaultFileOpenerIcon', params =>
+    getDefaultMacFileOpenerIcon(stringParam(params, 'path'))
+  )
+  router.register('workspace.openFileWithApplication', async params => {
+    const path = stringParam(params, 'path')
+    const applicationPath = stringParam(params, 'applicationPath')
+    try {
+      await openMacFileWithApplication(path, applicationPath)
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', applicationPath, path, error)
+    }
+  })
   router.register('workspace.openFile', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')

@@ -149,8 +149,11 @@ function createStandInModelCatalog(
       'native',
       async () => {
         const response = await services.standInApi!.catalog(deviceId, { includeCodex })
-        const runtimes = new Set(response.runtimes ?? response.models.map(model => model.runtime))
-        const code = !runtimes.size ? response.errors?.[0] : undefined
+        const reportedRuntimes =
+          response.runtimes ??
+          (response.models.length ? response.models.map(model => model.runtime) : undefined)
+        const runtimes = reportedRuntimes && new Set(reportedRuntimes)
+        const code = !runtimes?.size ? response.errors?.[0] : undefined
         return {
           nativeModels: response.models,
           runtimes,
@@ -242,7 +245,7 @@ export function useStandInModels(
     (preferredRuntime === 'codex' || preferredRuntime === 'claude_code') &&
     (!runtimes || runtimes.has(preferredRuntime))
       ? preferredRuntime
-      : runtimes?.has('codex')
+      : !runtimes || runtimes.has('codex')
         ? 'codex'
         : backgroundPurpose !== 'review' && runtimes?.has('claude_code')
           ? 'claude_code'
@@ -337,18 +340,8 @@ export function useStandInModels(
     }
     return bySelection.get(modelSelectionKey(model))?.identity ?? null
   }
-  const isLoadingModel = (model: UnifiedModel | null) => {
+  const isSourceLoading = (source: CatalogSource) => {
     if (!active) return true
-    if (!model && !draft.model && waitingForCloud) return true
-    if (model && resolve(model)) return false
-    const source =
-      model === selectedModel
-        ? identity?.source === 'cloud'
-          ? 'cloud'
-          : 'native'
-        : model?.type === 'runtime'
-          ? 'native'
-          : 'cloud'
     const state = readyCatalog?.[source]
     const native = readyCatalog?.native
     const waitingForRunner = source === 'cloud' && native && !native.valid && !native.error
@@ -357,6 +350,20 @@ export function useStandInModels(
       deviceId &&
       (!state || state.pending || (!state.valid && !state.error) || waitingForRunner)
     )
+  }
+  const isLoadingModel = (model: UnifiedModel | null) => {
+    if (!active) return true
+    if (!model && !draft.model && waitingForCloud) return true
+    if (model && resolve(model)) return false
+    const source: CatalogSource =
+      model === selectedModel
+        ? identity?.source === 'cloud'
+          ? 'cloud'
+          : 'native'
+        : model?.type === 'runtime'
+          ? 'native'
+          : 'cloud'
+    return isSourceLoading(source)
   }
   const errors = {
     native: readyCatalog?.native.error ?? null,
@@ -376,6 +383,7 @@ export function useStandInModels(
       store.openPicker(revalidateCloud),
     loading: isLoadingModel(selectedModel),
     isLoadingModel,
+    isSourceLoading,
     models,
     selectedModel,
     defaultIdentity,

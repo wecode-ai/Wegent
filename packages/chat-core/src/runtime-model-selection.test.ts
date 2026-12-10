@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  createModelSelectionIndex,
   findModelForSelection,
   modelFromTaskSnapshot,
 } from "./runtime-model-selection";
 import type { UnifiedModel } from "./models";
+import type { ModelSelectionConfig } from "./runtime-stream-types";
 
 describe("runtime task model identity", () => {
   it("matches desktop Codex providers independently of the local transport", () => {
@@ -159,5 +161,136 @@ describe("runtime task model identity", () => {
       resourceUserId: 7,
     });
     expect(modelFromTaskSnapshot({ modelName: "unknown" })).toBeNull();
+  });
+
+  it("indexes same-name models with identical full and legacy partial matching semantics", () => {
+    const models: UnifiedModel[] = [
+      {
+        name: "shared",
+        type: "public",
+        provider: "openai",
+        namespace: "default",
+        resourceUserId: 0,
+      },
+      {
+        name: "shared",
+        type: "public",
+        provider: "openai",
+        namespace: "team-a",
+        resourceUserId: 9,
+      },
+      {
+        name: "shared",
+        type: "user",
+        provider: "openai",
+        namespace: "default",
+        resourceUserId: 42,
+      },
+      {
+        name: "shared",
+        type: "runtime",
+        provider: "local",
+        config: { codexProviderId: "openai" },
+        runtime: { family: "codex", provider: "openai" },
+      },
+      {
+        name: "shared",
+        type: "runtime",
+        provider: "local",
+        runtime: { family: "codex", provider: "company" },
+      },
+    ];
+    const index = createModelSelectionIndex(models);
+    const queries: Array<ModelSelectionConfig | null | undefined> = [
+      null,
+      undefined,
+      { modelName: "" },
+      { modelName: "missing" },
+      // Legacy records missing all or some identity fields
+      { modelName: "shared" },
+      { modelName: "shared", modelType: "public" },
+      { modelName: "shared", modelType: "user" },
+      { modelName: "shared", modelType: "runtime" },
+      {
+        modelName: "shared",
+        modelType: "public",
+        options: { weworkCloudModelNamespace: "team-a" },
+      },
+      {
+        modelName: "shared",
+        modelType: "public",
+        options: { weworkCloudModelResourceUserId: "0" },
+      },
+      {
+        modelName: "shared",
+        options: { weworkCloudModelResourceUserId: "42" },
+      },
+      {
+        modelName: "shared",
+        options: { codexProviderId: "openai" },
+      },
+      {
+        modelName: "shared",
+        modelType: "runtime",
+        options: { runnerModelProvider: "company" },
+      },
+      // Full identity records
+      {
+        modelName: "shared",
+        modelType: "public",
+        options: {
+          weworkCloudModelNamespace: "team-a",
+          weworkCloudModelResourceUserId: "9",
+        },
+      },
+      {
+        modelName: "shared",
+        modelType: "runtime",
+        options: { codexProviderId: "openai", runnerModelProvider: "openai" },
+      },
+      // Conflicting criteria must return null
+      {
+        modelName: "shared",
+        modelType: "public",
+        options: {
+          weworkCloudModelNamespace: "default",
+          weworkCloudModelResourceUserId: "9",
+        },
+      },
+      {
+        modelName: "shared",
+        modelType: "runtime",
+        options: { codexProviderId: "company" },
+      },
+    ];
+
+    for (const query of queries) {
+      expect(index.find(query)).toBe(findModelForSelection(models, query));
+    }
+    expect(index.find({ modelName: "shared" })).toBe(models[0]);
+    expect(
+      index.find({
+        modelName: "shared",
+        modelType: "public",
+        options: { weworkCloudModelNamespace: "team-a" },
+      }),
+    ).toBe(models[1]);
+    expect(
+      index.find({
+        modelName: "shared",
+        modelType: "runtime",
+        options: { runnerModelProvider: "company" },
+      }),
+    ).toBe(models[4]);
+    expect(
+      index.find({
+        modelName: "shared",
+        modelType: "public",
+        options: {
+          weworkCloudModelNamespace: "default",
+          weworkCloudModelResourceUserId: "9",
+        },
+      }),
+    ).toBeNull();
   });
 });

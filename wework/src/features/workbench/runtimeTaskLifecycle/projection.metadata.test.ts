@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'vitest'
 import type { RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
+import { compareRuntimeTaskSnapshotFreshness } from './projection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
+import { resolveConversationActiveModelState } from '@/components/layout/workspace-panels/conversationModelControls'
 
 const address = { deviceId: 'device', taskId: 'task', workspacePath: '/work' }
 const previous: RuntimeTaskSummary = {
@@ -125,5 +127,142 @@ describe('persistent metadata and native lifecycle ownership', () => {
     ].flatMap(workspace => workspace.tasks)
     expect(tasks).toHaveLength(1)
     assertRecovered(tasks[0])
+  })
+  test('unifies conversation active thread and model state by snapshot freshness', () => {
+    const olderDetailTask: RuntimeTaskSummary = {
+      ...address,
+      title: 'Shared',
+      runtime: 'codex',
+      threadId: 'thread-1',
+      snapshotRevision: '10',
+      modelSelection: { modelName: 'gpt-6.1-sol', modelType: 'runtime' },
+      runtimeHandle: {
+        threadId: 'thread-1',
+        activeModelProvider: { threadId: 'thread-1', provider: 'openai' },
+      },
+    }
+    const newerLifecycleTask: RuntimeTaskSummary = {
+      ...address,
+      title: 'Shared',
+      runtime: 'codex',
+      threadId: 'thread-2',
+      snapshotRevision: '11',
+      modelSelection: { modelName: 'Huoshan', modelType: 'public' },
+      runtimeHandle: {
+        threadId: 'thread-2',
+        activeModelProvider: { threadId: 'thread-2', provider: 'router' },
+      },
+    }
+    const detailState = {
+      taskId: address.taskId,
+      selection: olderDetailTask.modelSelection ?? null,
+      runtimeHandle: olderDetailTask.runtimeHandle,
+      threadId: olderDetailTask.threadId,
+      task: olderDetailTask,
+      revalidatedLifecycleTask: olderDetailTask,
+    }
+    expect(resolveConversationActiveModelState(detailState, newerLifecycleTask)).toMatchObject({
+      threadId: 'thread-2',
+      selection: { modelName: 'Huoshan', modelType: 'public' },
+      needsRevalidation: false,
+    })
+    // A newer confirmed detail read (even with explicit null modelSelection) beats an older lifecycle task.
+    const newerEmptyDetail = {
+      taskId: address.taskId,
+      selection: null,
+      runtimeHandle: { threadId: 'thread-2' },
+      threadId: 'thread-2',
+      task: { ...newerLifecycleTask, snapshotRevision: '12', modelSelection: null },
+      revalidatedLifecycleTask: olderDetailTask,
+    }
+    expect(resolveConversationActiveModelState(newerEmptyDetail, newerLifecycleTask)).toBe(
+      newerEmptyDetail
+    )
+    // Closed conversationSessions causally proves thread-2 succeeded thread-1 even without revisions/timestamps.
+    const legacyDetail = {
+      taskId: address.taskId,
+      selection: olderDetailTask.modelSelection ?? null,
+      runtimeHandle: { threadId: 'thread-1' },
+      threadId: 'thread-1',
+      task: {
+        ...olderDetailTask,
+        snapshotRevision: undefined,
+        runtimeHandle: { threadId: 'thread-1' },
+      },
+      revalidatedLifecycleTask: null,
+    }
+    const causalLifecycleTask: RuntimeTaskSummary = {
+      ...newerLifecycleTask,
+      snapshotRevision: undefined,
+      runtimeHandle: {
+        threadId: 'thread-2',
+        conversationSessions: [{ threadId: 'thread-1', startedAt: 1, closedAt: 2 }],
+      },
+    }
+    expect(resolveConversationActiveModelState(legacyDetail, causalLifecycleTask)).toMatchObject({
+      threadId: 'thread-2',
+      needsRevalidation: false,
+    })
+    // Without verifiable ordering, a conflicting thread does not overwrite confirmed detail; it triggers revalidation.
+    const unverifiedStaleTask: RuntimeTaskSummary = {
+      ...olderDetailTask,
+      snapshotRevision: undefined,
+      runtimeHandle: { threadId: 'thread-1' },
+    }
+    const unverifiedCurrentDetail = {
+      taskId: address.taskId,
+      selection: newerLifecycleTask.modelSelection ?? null,
+      runtimeHandle: { threadId: 'thread-2' },
+      threadId: 'thread-2',
+      task: {
+        ...newerLifecycleTask,
+        snapshotRevision: undefined,
+        runtimeHandle: { threadId: 'thread-2' },
+      },
+      revalidatedLifecycleTask: null,
+    }
+    expect(
+      resolveConversationActiveModelState(unverifiedCurrentDetail, unverifiedStaleTask)
+    ).toMatchObject({
+      threadId: 'thread-2',
+      needsRevalidation: true,
+    })
+    // Optimistic or cached projections never override confirmed detail.
+    expect(
+      resolveConversationActiveModelState(detailState, {
+        ...newerLifecycleTask,
+        optimistic: true,
+      })
+    ).toBe(detailState)
+
+    // Same active thread skips scanning closed conversationSessions, and repeated cross-thread checks reuse the cached index.
+    let sessionReads = 0
+    const trackedSessions = [
+      new Proxy(
+        { threadId: 'thread-1', startedAt: 1, closedAt: 2 },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'threadId') sessionReads += 1
+            return Reflect.get(target, prop, receiver)
+          },
+        }
+      ),
+    ]
+    const sameThreadA = {
+      threadId: 'thread-2',
+      runtimeHandle: { threadId: 'thread-2', conversationSessions: trackedSessions },
+    }
+    const sameThreadB = {
+      threadId: 'thread-2',
+      runtimeHandle: { threadId: 'thread-2', conversationSessions: trackedSessions },
+    }
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, sameThreadB)).toBe(0)
+    expect(sessionReads).toBe(0)
+
+    const earlierThread = { threadId: 'thread-1', runtimeHandle: { threadId: 'thread-1' } }
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, earlierThread)).toBe(1)
+    expect(sessionReads).toBe(1)
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, earlierThread)).toBe(1)
+    expect(sessionReads).toBe(1)
   })
 })

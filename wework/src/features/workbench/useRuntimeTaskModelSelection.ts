@@ -1,5 +1,6 @@
 import { protectedTaskModelName } from '../../../dsh/ui-core-settings/src/providers'
-import { useCallback } from 'react'
+import { useCallback, useMemo } from 'react'
+import { modelSelectionKey } from '@/lib/model-ui'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import {
   modelFromTaskSnapshot,
@@ -13,9 +14,8 @@ import type {
   UnifiedModel,
 } from '@/types/api'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
-import { findModelForSelection, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
+import { createModelSelectionIndex, modelSelectionFromRuntimeHandle } from './runtimeContextUsage'
 import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
-import { findEquivalentModel } from './workbenchModelSelection'
 
 interface RuntimeTaskModelStore {
   models: UnifiedModel[]
@@ -71,6 +71,18 @@ export function useRuntimeTaskModelSelection({
     setSelectedModelOptionForScope,
     setSelectionForScope,
   } = modelStore
+  const modelIndex = useMemo(() => {
+    const byKey = new Map<string, UnifiedModel>()
+    for (const model of models) {
+      const key = modelSelectionKey(model)
+      if (!byKey.has(key)) byKey.set(key, model)
+    }
+    return {
+      selection: createModelSelectionIndex(models),
+      byKey,
+      automatic: resolveAutomaticModel(models),
+    }
+  }, [models])
   const resolveRuntimeTaskModelSelection = useCallback(
     (
       address: RuntimeTaskAddress,
@@ -93,7 +105,7 @@ export function useRuntimeTaskModelSelection({
           selectedModelOptions: restoreNativeModelOptions(snapshot, taskSelection?.options ?? {}),
         }
       }
-      const catalogTaskModel = findModelForSelection(models, taskSelection)
+      const catalogTaskModel = modelIndex.selection.find(taskSelection)
       const taskModel = catalogTaskModel ?? modelFromTaskSnapshot(taskSelection)
       const scopeKey = runtimeTaskModelScopeKey(userId, address)
       // Read the ref-backed value, not the last rendered state: a retry sent
@@ -108,15 +120,21 @@ export function useRuntimeTaskModelSelection({
       // unrelated native configuration. This catalog choice is shared by every
       // pane; it never borrows the focused pane's conversation selection.
       const automaticModel =
-        selectionResolved && !taskSelection && !hasScopedModel
-          ? resolveAutomaticModel(models)
-          : null
+        selectionResolved && !taskSelection && !hasScopedModel ? modelIndex.automatic : null
       const effectiveModel = scopedModel ?? taskModel ?? automaticModel
       const hasUsableSelection = selectionResolved || hasScopedModel
-      // A just-picked model is usable until a catalog result marks it incompatible.
-      const scopedCatalogModel = scopedModel && findEquivalentModel(models, scopedModel)
-      const selectedModelAvailable = scopedModel
-        ? !(scopedCatalogModel?.compatibilityDisabled ?? scopedModel.compatibilityDisabled)
+      // Validate the saved selection, including its provider identity, rather
+      // than the synthesized snapshot. For a picked model, prefer the refreshed
+      // catalog copy's compatibility flag but do not require the catalog to
+      // contain it yet: a just-created model can be missing from a stale list.
+      const scopedCatalogModel = scopedModel
+        ? (modelIndex.byKey.get(modelSelectionKey(scopedModel)) ?? null)
+        : null
+      const selectedModelAvailable = hasScopedModel
+        ? Boolean(
+            scopedModel &&
+            !(scopedCatalogModel?.compatibilityDisabled ?? scopedModel.compatibilityDisabled)
+          )
         : catalogTaskModel
           ? !catalogTaskModel.compatibilityDisabled
           : Boolean(automaticModel)
@@ -153,7 +171,7 @@ export function useRuntimeTaskModelSelection({
       getSelectedModelForScope,
       getSelectedModelOptionsForScope,
       hasSelectionForScope,
-      models,
+      modelIndex,
       resolveActiveTaskSelectionReady,
       resolveTask,
       userId,
