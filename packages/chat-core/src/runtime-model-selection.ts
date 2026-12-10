@@ -1,6 +1,96 @@
 import type { ModelSelectionConfig } from "./runtime-stream-types";
 import type { ModelType, UnifiedModel } from "./models";
 
+export interface ModelSelectionIndex {
+  find(selection?: ModelSelectionConfig | null): UnifiedModel | null;
+}
+
+function modelSelectionLookupKey(
+  modelName: string,
+  modelType: string | null,
+  codexProviderId: string | null,
+  runnerModelProvider: string | null,
+  modelNamespace: string | null,
+  resourceUserId: string | null,
+): string {
+  return JSON.stringify([
+    modelName,
+    modelType,
+    codexProviderId,
+    runnerModelProvider,
+    modelNamespace,
+    resourceUserId,
+  ]);
+}
+
+/**
+ * Index a model catalog once so repeated selection lookups stay O(1),
+ * including legacy records missing any subset of identity fields.
+ */
+export function createModelSelectionIndex(
+  models: UnifiedModel[],
+): ModelSelectionIndex {
+  const byCriteria = new Map<string, UnifiedModel>();
+  for (const model of models) {
+    const configuredProviderId = stringConfigValue(
+      model.config,
+      "codexProviderId",
+    );
+    const runnerProvider =
+      configuredProviderId ?? (model.runtime?.provider || null);
+    const modelNamespace = model.namespace || null;
+    const resourceUserId =
+      model.resourceUserId !== undefined && model.resourceUserId !== null
+        ? String(model.resourceUserId)
+        : null;
+    const types = model.type ? [null, model.type] : [null];
+    const codexProviders = configuredProviderId
+      ? [null, configuredProviderId]
+      : [null];
+    const runnerProviders = runnerProvider ? [null, runnerProvider] : [null];
+    const namespaces = modelNamespace ? [null, modelNamespace] : [null];
+    const owners = resourceUserId ? [null, resourceUserId] : [null];
+    for (const type of types) {
+      for (const codexProvider of codexProviders) {
+        for (const provider of runnerProviders) {
+          for (const namespace of namespaces) {
+            for (const owner of owners) {
+              const key = modelSelectionLookupKey(
+                model.name,
+                type,
+                codexProvider,
+                provider,
+                namespace,
+                owner,
+              );
+              if (!byCriteria.has(key)) {
+                byCriteria.set(key, model);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return {
+    find(selection?: ModelSelectionConfig | null): UnifiedModel | null {
+      if (!selection?.modelName) {
+        return null;
+      }
+      const options = selection.options ?? {};
+      const key = modelSelectionLookupKey(
+        selection.modelName,
+        selection.modelType || null,
+        options.codexProviderId || null,
+        options.runnerModelProvider || null,
+        options.weworkCloudModelNamespace || null,
+        options.weworkCloudModelResourceUserId || null,
+      );
+      return byCriteria.get(key) ?? null;
+    },
+  };
+}
+
 export function findModelForSelection(
   models: UnifiedModel[],
   selection?: ModelSelectionConfig | null,
