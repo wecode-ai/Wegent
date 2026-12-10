@@ -10,9 +10,11 @@ import {
   rename,
   lstat,
   realpath,
+  readlink,
   rm,
   symlink,
 } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
@@ -100,11 +102,21 @@ const PROMPT = 'WEWORK_UPGRADE_PERSISTENCE'
 const ANSWER = 'WEWORK_UPGRADE_REAL_RUNTIME_OK'
 const STORAGE_KEY = 'wework:upgrade-regression-marker'
 
-async function seedLegacyUpdaterCache(home, environment, namespace) {
+async function seedLegacyUpdaterCache(home, environment, namespace, resources) {
   const workbench = environment.WEGENT_WORKBENCH_HOME || join(home, '.wegent', 'workbench')
   const desktop = join(workbench, 'wework', namespace || 'default')
   const target = join(desktop, 'updater-cache')
   const journal = join(desktop, 'migrations', 'desktop-updater-cache-v1.json')
+  let source = join(home, 'retired-native-updater-cache')
+  const usesNativeBridge = process.platform === 'darwin'
+  if (usesNativeBridge) {
+    const { parse } = createRequire(join(import.meta.dirname, '../../../electron/package.json'))(
+      process.env.WEWORK_E2E_YAML_PARSER || 'yaml'
+    )
+    const { updaterCacheDirName } = parse(await readFile(join(resources, 'app-update.yml'), 'utf8'))
+    assert.match(updaterCacheDirName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+    source = join(home, 'Library', 'Caches', updaterCacheDirName)
+  }
   const marker = join(target, 'pending', 'retained-download')
   const payload = randomUUID()
   await mkdir(dirname(marker), { recursive: true })
@@ -112,7 +124,7 @@ async function seedLegacyUpdaterCache(home, environment, namespace) {
   await writeFile(marker, payload)
   const identity = await stat(target, { bigint: true })
   const record = JSON.stringify({
-    source: join(home, 'retired-native-updater-cache'),
+    source,
     target,
     journal,
     version: 1,
@@ -122,9 +134,25 @@ async function seedLegacyUpdaterCache(home, environment, namespace) {
     completed: true,
   })
   await writeFile(journal, record)
+  if (usesNativeBridge) {
+    await mkdir(dirname(source), { recursive: true })
+    await symlink(target, source, 'dir')
+    assert.equal(await readFile(join(source, 'pending', 'retained-download'), 'utf8'), payload)
+  }
   return async stage => {
     assert.equal(await readFile(marker, 'utf8'), payload, `${stage} modified the old updater cache`)
     assert.equal(await readFile(journal, 'utf8'), record, `${stage} modified the cache receipt`)
+    if (usesNativeBridge) {
+      const entry = await lstat(source).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      // Historical packages can detach the bridge and recreate a native directory.
+      if (entry?.isSymbolicLink()) {
+        assert.equal(resolve(dirname(source), await readlink(source)), target)
+      } else if (entry) {
+        assert.ok(entry.isDirectory(), `${stage} replaced the native cache with a non-directory`)
+      }
+    }
   }
 }
 
@@ -570,6 +598,13 @@ export async function createDesktopScenario(options) {
           '[upgrade-e2e] Reproduced the shipped unstarted activation with a usable source'
         )
       }
+      if (checkpoint === 'app-rollback')
+        verifyLegacyUpdaterCache = await seedLegacyUpdaterCache(
+          options.homePath,
+          launchEnvironment,
+          namespace,
+          sourceResources
+        )
       await about()
       const updateButton = '[data-testid="about-check-update-button"]'
       if (verifiesRefreshedUpdate) {
@@ -689,12 +724,6 @@ export async function createDesktopScenario(options) {
         checkpoint === 'app-rollback' || verifiesRetry
           ? await seedSupersededRollbackSnapshot(root)
           : null
-      if (checkpoint === 'app-rollback')
-        verifyLegacyUpdaterCache = await seedLegacyUpdaterCache(
-          options.homePath,
-          launchEnvironment,
-          namespace
-        )
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
       const captureStoppedQueue = await goalContinuity.beforeRestart()

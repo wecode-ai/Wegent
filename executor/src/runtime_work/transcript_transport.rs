@@ -560,8 +560,8 @@ fn retain_unexpired_snapshot(
 ) -> Result<bool, AppIpcError> {
     match snapshot_expired(path)? {
         Some(true) => {
-            // A different scope may be retiring an expired file under the same
-            // root. Give that metadata operation a short window to finish.
+            // Another executor may be retiring an expired file in this bucket.
+            // Give that metadata operation a short window to finish.
             for attempt in 0..=4 {
                 checkpoint()?;
                 if let Some(keep) = retire_expired_snapshot(path)? {
@@ -592,16 +592,24 @@ fn snapshot_expired(path: &Path) -> Result<Option<bool>, AppIpcError> {
 
 fn snapshot_expiration_gate(path: &Path) -> Result<File, AppIpcError> {
     // Keep the lock outside the per-task scope so empty scopes can be removed.
-    let root = path
+    let scope = path
         .parent()
-        .and_then(Path::parent)
         .ok_or_else(|| transport_error("Snapshot is missing its scope directory"))?;
+    let root = scope
+        .parent()
+        .ok_or_else(|| transport_error("Snapshot is missing its transfer directory"))?;
+    let address = scope
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|address| is_snapshot_address(address))
+        .ok_or_else(|| transport_error("Snapshot scope is missing its address"))?;
+    let bucket = &address[..2];
     File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(root.join(".snapshot-expiration.lock"))
+        .open(root.join(format!(".snapshot-expiration-{bucket}.lock")))
         .map_err(transport_error)
 }
 

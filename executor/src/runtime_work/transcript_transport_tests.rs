@@ -248,6 +248,27 @@ fn expired_snapshots_fail_explicitly_and_can_be_republished() {
     let gate = snapshot_expiration_gate(&path).unwrap();
     fs2::FileExt::lock_exclusive(&gate).unwrap();
     assert_eq!(retire_expired_snapshot(&path).unwrap(), None);
+    let other_bucket = if scope
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("00")
+    {
+        "11"
+    } else {
+        "00"
+    };
+    let other_scope = scope.with_file_name(other_bucket.repeat(32));
+    fs::create_dir(&other_scope).unwrap();
+    let other_path = other_scope.join(format!("{id}.gz"));
+    let other_file = File::create(&other_path).unwrap();
+    other_file
+        .set_modified(SystemTime::now() - SNAPSHOT_LIFETIME - Duration::from_secs(1))
+        .unwrap();
+    drop(other_file);
+    assert_eq!(retire_expired_snapshot(&other_path).unwrap(), Some(false));
+    assert!(!other_path.exists());
     assert_eq!(
         retain_unexpired_snapshot(&path, &|| Ok(()))
             .unwrap_err()
