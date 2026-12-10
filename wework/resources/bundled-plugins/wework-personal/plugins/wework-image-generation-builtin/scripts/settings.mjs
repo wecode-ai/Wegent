@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import {
   configPath,
   exampleConfig,
+  imageAdapters as ADAPTERS,
   loadConfig,
   configStatus,
   resolveProvider,
@@ -16,7 +17,6 @@ import {
 } from '../mcp/config.mjs'
 
 const SETUP_TIMEOUT_MS = 5 * 60 * 1000
-const ADAPTERS = new Set(['openai-images', 'seedream', 'json'])
 const STORAGE_REASONS = {
   EACCES: 'file_permissions',
   EPERM: 'file_permissions',
