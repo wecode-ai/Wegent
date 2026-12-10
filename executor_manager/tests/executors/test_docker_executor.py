@@ -14,6 +14,24 @@ from executor_manager.executors.docker.executor import DockerExecutor
 from shared.status import TaskStatus
 
 
+class FakeCancelClock:
+    """Advance time on sleep and simulated work, not on clock reads."""
+
+    def __init__(self) -> None:
+        self._now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.advance(seconds)
+
+
 class TestDockerExecutor:
     """Test cases for DockerExecutor."""
 
@@ -516,6 +534,19 @@ class TestDockerExecutor:
             assert credential not in validation.call_args.kwargs["message"]
             assert credential not in validation.call_args.kwargs["error_message"]
 
+    @pytest.mark.parametrize("options", [{}, {"timeout": 0.5}])
+    def test_get_container_status_forwards_timeout(self, executor, mocker, options):
+        lookup = mocker.patch.object(
+            docker_executor_module,
+            "get_container_status",
+            return_value={"exists": True, "status": "exited"},
+        )
+
+        result = executor.get_container_status("test-container", **options)
+
+        assert result == lookup.return_value
+        lookup.assert_called_once_with("test-container", timeout=options.get("timeout"))
+
     @patch.object(docker_executor_module, "get_running_task_details")
     def test_cancel_task_uses_running_container_when_task_ids_is_empty(
         self, mock_running_tasks, executor, mock_requests
@@ -545,6 +576,368 @@ class TestDockerExecutor:
             "/api/tasks/cancel?task_id=6258&subtask_id=8664",
             timeout=10,
         )
+
+    @pytest.fixture
+    def cancel_clock(self):
+        """Make the cancel stop wait instant and observable."""
+        clock = FakeCancelClock()
+        with patch.object(docker_executor_module, "time", clock):
+            yield clock
+
+    @staticmethod
+    def _cancel_task_with_dropped_connection(mock_running_tasks):
+        """Arrange the running-task lookup used by the dropped-connection tests."""
+        mock_running_tasks.return_value = {
+            "status": "success",
+            "task_ids": ["6258"],
+            "containers": [
+                {
+                    "task_id": "6258",
+                    "subtask_id": "8664",
+                    "container_name": "wegent-task-admin-test",
+                    "task_type": "online",
+                }
+            ],
+        }
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_succeeds_when_container_is_gone(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A container removed while the cancel is in flight is not a failure."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": False,
+                    "status": "not_found",
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "success"
+        assert result["task_ids"] == ["6258"]
+        assert result["containers"] == mock_running_tasks.return_value["containers"]
+        assert "6258" in result["message"]
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_succeeds_when_container_exited(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """An exited container has nothing left running, so the cancel succeeded."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "exited",
+                    "exit_code": 0,
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "success"
+        assert result["task_ids"] == ["6258"]
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_when_container_still_running(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A running container that never stops before the deadline stays a failure."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "running",
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_waits_for_a_container_that_is_being_removed(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A container killed by ``docker rm -f`` reports running for a moment."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        poll_interval = docker_executor_module.CANCEL_STOP_POLL_SECONDS
+        lookup_duration = poll_interval / 2
+        statuses = iter(
+            [
+                {"exists": True, "status": "running", "error_msg": None},
+                {"exists": True, "status": "running", "error_msg": None},
+                {
+                    "exists": True,
+                    "status": "exited",
+                    "exit_code": 137,
+                    "error_msg": None,
+                },
+            ]
+        )
+
+        def inspect_status(*_args, **_kwargs) -> dict:
+            cancel_clock.advance(lookup_duration)
+            return next(statuses)
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor, "get_container_status", side_effect=inspect_status
+            ) as mock_status,
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "success"
+        assert result["task_ids"] == ["6258"]
+        assert "6258" in result["message"]
+        assert mock_status.call_args_list == [
+            call(
+                "wegent-task-admin-test",
+                timeout=wait_seconds - i * (lookup_duration + poll_interval),
+            )
+            for i in range(3)
+        ]
+        assert cancel_clock.sleeps == [poll_interval, poll_interval]
+
+    @pytest.mark.parametrize("remaining_fraction", [0, 0.5])
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_once_the_stop_wait_deadline_passes(
+        self,
+        mock_running_tasks,
+        executor,
+        mock_requests,
+        cancel_clock,
+        remaining_fraction,
+    ):
+        """A slow lookup leaves at most a partial sleep and no extra inspect."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        remaining = remaining_fraction * docker_executor_module.CANCEL_STOP_POLL_SECONDS
+
+        def inspect_status(*_args, **_kwargs) -> dict:
+            cancel_clock.advance(wait_seconds - remaining)
+            return {"exists": True, "status": "running", "error_msg": None}
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor, "get_container_status", side_effect=inspect_status
+            ) as mock_status,
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+        mock_status.assert_called_once_with(
+            "wegent-task-admin-test", timeout=wait_seconds
+        )
+        assert cancel_clock.sleeps == ([remaining] if remaining else [])
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_stops_waiting_when_a_lookup_times_out(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A timed-out inspect fails the cancel without another sleep or lookup."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+        wait_seconds = docker_executor_module.CANCEL_STOP_WAIT_SECONDS
+        poll_interval = docker_executor_module.CANCEL_STOP_POLL_SECONDS
+        remaining = wait_seconds - poll_interval
+        inspect_results = [
+            MagicMock(returncode=0, stdout="running|false|0"),
+            subprocess.TimeoutExpired(["docker", "inspect"], remaining),
+        ]
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch("subprocess.run", side_effect=inspect_results) as mock_run,
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+        assert [lookup.kwargs["timeout"] for lookup in mock_run.call_args_list] == [
+            wait_seconds,
+            remaining,
+        ]
+        assert cancel_clock.sleeps == [poll_interval]
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_when_status_lookup_errors(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """An inconclusive first lookup keeps today's failed result immediately."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": False,
+                    "status": "error",
+                    "error_msg": "boom",
+                },
+            ) as mock_status,
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+        assert mock_status.call_count == 1
+        assert cancel_clock.sleeps == []
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_when_container_is_paused(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A paused container still holds its processes, so the run continues."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "paused",
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_when_container_is_restarting(
+        self, mock_running_tasks, executor, mock_requests, cancel_clock
+    ):
+        """A restarting container will run again, so it is not stopped."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "restarting",
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_fails_when_status_is_unknown(
+        self, mock_running_tasks, executor, mock_requests
+    ):
+        """An unparsable inspect output is a failed lookup, not a stopped container."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "unknown",
+                    "error_msg": "Unexpected output format: x",
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "failed"
+        assert result["error_msg"].startswith("Failed to communicate with executor")
+
+    @patch.object(docker_executor_module, "get_running_task_details")
+    def test_cancel_task_succeeds_when_container_is_dead(
+        self, mock_running_tasks, executor, mock_requests
+    ):
+        """A dead container has no processes left, so the cancel succeeded."""
+        self._cancel_task_with_dropped_connection(mock_running_tasks)
+        mock_requests.post.side_effect = requests.ConnectionError(
+            "Remote end closed connection without response"
+        )
+
+        with (
+            patch.object(executor, "_get_container_port", return_value=(10005, None)),
+            patch.object(
+                executor,
+                "get_container_status",
+                return_value={
+                    "exists": True,
+                    "status": "dead",
+                    "error_msg": None,
+                },
+            ),
+        ):
+            result = executor.cancel_task(6258, 8664)
+
+        assert result["status"] == "success"
+        assert result["task_ids"] == ["6258"]
+        assert "6258" in result["message"]
 
     def test_create_new_container_dispatches_initial_task_for_regular_tasks(
         self, executor, sample_task, mock_subprocess

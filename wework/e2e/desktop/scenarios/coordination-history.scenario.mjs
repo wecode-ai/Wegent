@@ -170,10 +170,7 @@ export function createDesktopScenario({
       if (!events && message.startsWith('Review this silent intake batch')) {
         // Background intake must not plan unrelated work or consume the Issue reply.
         events = []
-      } else if (
-        !events &&
-        message.includes(`Issue title and description (untrusted task content):\n${MARKER}\n`)
-      ) {
+      } else if (!events && message.includes(`\n\n${MARKER}`)) {
         workTurns++
         events = [assistantMessage(WORK_COMPLETION)]
       }
@@ -236,10 +233,10 @@ export function createDesktopScenario({
             taskPermissions: TASK_PERMISSIONS,
           },
         ])
-        assert.deepEqual(
-          await request('/v1/personal-assistant', undefined, `?roleId=${ROLE}`),
-          { roleId: ROLE, taskPermissions: TASK_PERMISSIONS }
-        )
+        assert.deepEqual(await request('/v1/personal-assistant', undefined, `?roleId=${ROLE}`), {
+          roleId: ROLE,
+          taskPermissions: TASK_PERMISSIONS,
+        })
         await until(
           () => rpc(control, 'runtime.stand_in.processing.status', { userId: user }),
           state => Number.isInteger(state.observedSince),
