@@ -1643,6 +1643,17 @@ class DesktopE2EServer {
       return
     }
 
+    if (request.method === 'GET' && url.pathname === '/api/users/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      const users = [
+        { id: 9002, user_name: 'e2e-collaborator', email: null },
+        { id: 9003, user_name: 'e2e-viewer-a', email: null },
+        { id: 9004, user_name: 'e2e-viewer-b', email: null },
+      ].filter(user => query && user.user_name.includes(query))
+      json(response, 200, { users, total: users.length })
+      return
+    }
+
     if (request.method === 'GET' && url.pathname === '/api/apps/installed') {
       json(response, 200, { apps: [] })
       return
