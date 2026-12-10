@@ -32,6 +32,7 @@ mod tests;
 mod persist_running_tests;
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use brz_mysql::{Mysql, MysqlResult};
 use brz_redis::Redis;
@@ -102,6 +103,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         tracing::warn!(%error, task_id, subtask_id, "executor failure table read failed");
     })
     .ok()?;
+    let result = result.map(Arc::new);
     let (row, metrics_message, labels) = persist::persist_executor_failure(
         mysql,
         &task_table,
@@ -121,7 +123,7 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
         "FAILED",
         Some(code),
         Some(message),
-        result.as_ref(),
+        result.as_deref(),
         labels,
     );
     if let Some(ctx) = ctx {
@@ -143,12 +145,12 @@ pub(crate) async fn complete_executor_failure<M: Mysql, R: Redis>(
             task_id,
             subtask_id,
             "FAILED",
-            result.as_ref(),
+            result.as_deref(),
             Some(message),
         )
         .await;
     }
-    result
+    result.map(Arc::unwrap_or_clone)
 }
 
 /// The deployment inputs one completion flow renders.
@@ -377,7 +379,8 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
         error,
         error_code,
     )
-    .await?;
+    .await?
+    .map(Arc::new);
 
     let committed = Box::pin(persist::persist_terminal_transition(
         &ctx.storage(),
@@ -407,7 +410,9 @@ async fn finish_terminal_event<M: Mysql, R: Redis>(
     };
 
     let (task, final_result, replay_error, replay_source) = match transition {
-        persist::Transition::Committed(task) => (task, final_result, None, None),
+        persist::Transition::Committed(task) => {
+            (task, final_result.map(Arc::unwrap_or_clone), None, None)
+        }
         persist::Transition::Replay {
             task,
             result,

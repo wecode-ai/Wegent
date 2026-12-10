@@ -24,12 +24,14 @@
 //! generalised rule.
 use brz_mysql::{MysqlError, MysqlRow};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use crate::ChatHistoryState;
 use crate::chat_repository::ChatHistoryRepository;
 use wegent_identity::internal_auth::http_error::HttpError;
-use wegent_python_compat::json_compat::{python_json_value, python_json_value_no_ascii};
+use wegent_python_compat::json_compat::python_json_value_no_ascii;
+use wegent_python_compat::py_json::python_dumps;
+use wegent_task_store::result_cap::{SUBTASK_RESULT_MAX_BYTES, cap_result_size};
 use wegent_task_store::task_store::{SubtaskContentField, subtask_column_index};
 
 /// `SubtaskRole.USER` — the only role whose content lands in `prompt`.
@@ -57,7 +59,7 @@ async fn update_message(
     #[auth] _service: wegent_identity::internal_auth::InternalService,
     update: MessageUpdate,
 ) -> Result<SuccessResponse, wegent_http_compat::FastApiError> {
-    update_message_value(state, session_id, message_id, &update)
+    update_message_value(state, session_id, message_id, update)
         .await
         .map_err(wegent_http_compat::FastApiError::from)
 }
@@ -68,7 +70,7 @@ pub async fn update_message_value(
     app: &ChatHistoryState,
     session_id: &str,
     message_id: &str,
-    update: &MessageUpdate,
+    update: MessageUpdate,
 ) -> Result<SuccessResponse, HttpError> {
     let subtask_id = message_id
         .parse::<i64>()
@@ -85,13 +87,27 @@ pub async fn update_message_value(
     // batch context read runs whenever the row exists. The update consumes none
     // of its rows, but the recorded topology includes it.
     let repository = ChatHistoryRepository::new(&app.mysql, &*app.task_store);
-    let _contexts = repository
+    repository
         .list_contexts_by_subtask_ids(&[subtask_id])
         .await
         .map_err(HttpError::internal)?;
 
     let role: String = decode_column(&row, "role")?;
-    let field = subtask_content_field(&role, update, &row)?;
+    let content = update.content;
+    let field = if role == USER_ROLE {
+        user_prompt_field(content, &row)?
+    } else {
+        drop(row);
+        // Non-USER edits always write result, even when the new value is unchanged.
+        Some(
+            tokio::task::spawn_blocking(move || assistant_result(message_content_text(content)))
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "assistant result preparation failed");
+                    HttpError::internal_unhandled()
+                })?,
+        )
+    };
     // `update_fields` stamps `datetime.now()` when it marks `updated_at` dirty.
     let updated_at = wegent_task_store::task_store::task_update_timestamp();
 
@@ -104,36 +120,31 @@ pub async fn update_message_value(
     Ok(SuccessResponse { success: true })
 }
 
-/// `_build_subtask_content_fields`: select the dirty content column and render
-/// its value. `None` means only `updated_at` is written.
-fn subtask_content_field(
-    role: &str,
-    update: &MessageUpdate,
+/// SQLAlchemy omits prompt from the UPDATE if the loaded value is unchanged.
+fn user_prompt_field(
+    content: Value,
     row: &MysqlRow,
 ) -> Result<Option<SubtaskContentField>, HttpError> {
-    let content = message_content_text(&update.content);
-    if role == USER_ROLE {
-        // SQLAlchemy's attribute history omits `prompt` when the loaded value
-        // already equals the new one, so an unchanged prompt is not written.
-        let current: Option<String> = decode_column(row, "prompt")?;
-        if current.as_deref() == Some(content.as_str()) {
-            return Ok(None);
-        }
-        return Ok(Some(SubtaskContentField::Prompt(content)));
-    }
-    // Any non-USER role stores `{"value": <content>}` and `flag_modified`
-    // writes the column regardless of the loaded value.
-    Ok(Some(SubtaskContentField::Result(python_json_value(
-        &json!({ "value": content }),
-    ))))
+    let content = message_content_text(content);
+    let current: Option<String> = decode_column(row, "prompt")?;
+    Ok((current.as_deref() != Some(content.as_str()))
+        .then_some(SubtaskContentField::Prompt(content)))
+}
+
+fn assistant_result(content: String) -> SubtaskContentField {
+    let result = Value::Object(Map::from_iter([("value".into(), Value::String(content))]));
+    SubtaskContentField::Result(python_dumps(&cap_result_size(
+        result,
+        SUBTASK_RESULT_MAX_BYTES,
+    )))
 }
 
 /// `message.content if isinstance(message.content, str) else
 /// json.dumps(message.content, ensure_ascii=False)`.
-fn message_content_text(content: &Value) -> String {
+fn message_content_text(content: Value) -> String {
     match content {
-        Value::String(text) => text.clone(),
-        other => python_json_value_no_ascii(other),
+        Value::String(text) => text,
+        other => python_json_value_no_ascii(&other),
     }
 }
 
@@ -149,6 +160,7 @@ fn decode_column<T: brz_mysql::FromMysqlCol>(row: &MysqlRow, column: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use wegent_task_store::task_store::{
         subtask_by_id_statement, subtask_content_update_statement,
     };
@@ -200,24 +212,35 @@ mod tests {
 
     #[test]
     fn string_content_is_used_verbatim() {
-        assert_eq!(message_content_text(&json!("你好")), "你好");
+        assert_eq!(message_content_text(json!("你好")), "你好");
     }
 
     #[test]
     fn non_string_content_renders_like_python_ensure_ascii_false() {
         assert_eq!(
-            message_content_text(&json!([1, "a", "严"])),
+            message_content_text(json!([1, "a", "严"])),
             "[1, \"a\", \"严\"]"
         );
     }
 
     #[test]
     fn assistant_content_wraps_the_value_and_escapes_like_sqlalchemy() {
-        // `python_json_value` (ensure_ascii=True) is SQLAlchemy's JSON
-        // serializer, so the non-ASCII content of `{"value": ...}` is escaped.
-        assert_eq!(
-            python_json_value(&json!({ "value": "严" })),
-            "{\"value\": \"\\u4e25\"}"
-        );
+        let SubtaskContentField::Result(encoded) = assistant_result("严".into()) else {
+            panic!("expected a result write");
+        };
+        assert_eq!(encoded, "{\"value\": \"\\u4e25\"}");
+    }
+
+    #[test]
+    fn oversized_assistant_content_is_capped_as_written() {
+        let reply = format!("头{}尾", "x".repeat(SUBTASK_RESULT_MAX_BYTES));
+        let SubtaskContentField::Result(encoded) = assistant_result(reply) else {
+            panic!("expected a result write");
+        };
+        assert!(encoded.len() <= SUBTASK_RESULT_MAX_BYTES);
+        let result: Value = serde_json::from_str(&encoded).unwrap();
+        let value = result["value"].as_str().unwrap();
+        assert!(value.starts_with('头') && value.ends_with('尾'));
+        assert!(value.contains("truncated to fit the storage limit"));
     }
 }

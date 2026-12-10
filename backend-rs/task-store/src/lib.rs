@@ -43,6 +43,7 @@ pub mod message_pair;
 pub mod owned_statements;
 pub mod projection;
 pub mod prompt;
+pub mod result_cap;
 pub mod subscription_workspaces;
 
 /// Maximum number of ancestors visited while resolving fork history.
