@@ -80,7 +80,7 @@ async function exportRetentionSnapshot(rpc, taskId, nativeThreadId, sequence) {
     taskId,
     nativeThreadId,
     sequence,
-    baseSequence: 0,
+    baseSequence: sequence - 1,
     snapshot: true,
     encryptionKey: RETENTION_ENCRYPTION_KEY,
   })
@@ -123,9 +123,10 @@ async function verifyRetentionOnFreshDevice({
   assert.equal(restored.available, true)
   assert.equal(restored.importedThrough, afterPrune.sequence)
   const readHistory = () => rpc('runtime.tasks.transcript', { taskId: RETENTION_TRANSCRIPT_ID })
-  const readWatermark = async () =>
-    (await rpc('runtime.tasks.get', { taskId: RETENTION_TRANSCRIPT_ID })).task.runtimeHandle
-      .conversationHistoryPrunedThrough
+  const readWatermark = async () => {
+    const index = JSON.parse(await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8'))
+    return index.tasks[RETENTION_TRANSCRIPT_ID]?.runtime_handle?.conversationHistoryPrunedThrough
+  }
   const before = await readHistory()
   assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
   assert.ok(JSON.stringify(before.messages).includes(SEGMENT_PRESSURE_REPLY))
