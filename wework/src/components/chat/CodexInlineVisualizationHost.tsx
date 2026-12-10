@@ -4,7 +4,7 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { useWindowEvent } from '@wegent/collaboration/dom-events'
+import { subscribeFrameMessages } from '@/lib/frameMessages'
 import { localHtmlBrowserUrl } from './assistantMarkdownLinks'
 import { forwardVisualizationWheel, withVisualizationWheel } from './inlineVisualizationScroll'
 import { joinDevicePath } from '@/lib/device-workspace-path'
@@ -92,8 +92,6 @@ export function CodexInlineVisualizationHost({
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [resizeToken] = useState(() => crypto.randomUUID())
 
-  useFrameMessages(frameRef, resizeToken, setFrameHeight)
-
   const [themeObservation] = useState(() => createVisualizationThemeObservation(theme))
   const subscribeTheme = useCallback(
     (listener: () => void) => themeObservation.subscribe(listener, theme),
@@ -154,9 +152,24 @@ export function CodexInlineVisualizationHost({
   const attachFrame = useCallback(
     (frame: HTMLIFrameElement | null) => {
       frameRef.current = frame
-      if (frame) updateFrameTheme()
+      const source = frame?.contentWindow
+      if (!frame || !source) return
+      updateFrameTheme()
+      const unsubscribe = subscribeFrameMessages(source, event => {
+        if (isResizeMessage(event.data, resizeToken)) {
+          setFrameHeight(
+            Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height)))
+          )
+        } else {
+          forwardVisualizationWheel(frame, event.data, resizeToken)
+        }
+      })
+      return () => {
+        unsubscribe()
+        frameRef.current = null
+      }
     },
-    [updateFrameTheme]
+    [resizeToken, updateFrameTheme]
   )
   if (!sourceUrl) return null
   const currentDocument =
@@ -214,24 +227,6 @@ export function CodexInlineVisualizationHost({
       />
     </div>
   )
-}
-
-function useFrameMessages(
-  frameRef: React.RefObject<HTMLIFrameElement | null>,
-  token: string,
-  setHeight: (height: number) => void
-) {
-  useWindowEvent('message', event => {
-    const frame = frameRef.current
-    if (!frame || event.source !== frame.contentWindow) return
-    if (isResizeMessage(event.data, token)) {
-      setHeight(
-        Math.min(MAX_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, Math.ceil(event.data.height)))
-      )
-    } else {
-      forwardVisualizationWheel(frame, event.data, token)
-    }
-  })
 }
 
 function isResizeMessage(

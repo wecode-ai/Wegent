@@ -133,6 +133,8 @@ export function applyModelContextWindowOverride(
 }
 
 export {
+  createModelSelectionIndex,
   findModelForSelection,
   modelSelectionFromRuntimeHandle,
+  type ModelSelectionIndex,
 } from '@wegent/chat-core/runtime-model-selection'

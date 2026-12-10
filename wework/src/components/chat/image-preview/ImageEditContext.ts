@@ -48,6 +48,8 @@ export function useScopedImageEditor(scope?: string): ImageEditActions | null {
 export interface ImageEditActions {
   scope?: string
   hasDraftAttachment?(attachmentId: number): boolean
+  saveDrawing?(attachmentId: number, file: File, signal: AbortSignal): Promise<boolean>
+  insertDrawing?(file: File, signal: AbortSignal): Promise<void>
   saveMarkup?(
     attachmentId: number,
     loadFile: () => Promise<File>,
@@ -66,12 +68,15 @@ export interface ImageEditActions {
 }
 
 export const ImageEditContext = createContext<ImageEditActions | null>(null)
+export const ImageEditScopeContext = createContext<string | undefined>(undefined)
 
 export function ImageEditProvider({
   actions,
+  scope = actions?.scope,
   children,
 }: {
   actions: ImageEditActions | null
+  scope?: string
   children: ReactNode
 }) {
   const register = useCallback(
@@ -83,9 +88,13 @@ export function ImageEditProvider({
     [actions]
   )
   return createElement(
-    ImageEditContext.Provider,
-    { value: actions },
-    createElement('span', { hidden: true, 'aria-hidden': true, ref: register }),
-    children
+    ImageEditScopeContext.Provider,
+    { value: scope },
+    createElement(
+      ImageEditContext.Provider,
+      { value: actions },
+      createElement('span', { hidden: true, 'aria-hidden': true, ref: register }),
+      children
+    )
   )
 }

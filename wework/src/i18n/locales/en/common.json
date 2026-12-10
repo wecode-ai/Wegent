@@ -1018,6 +1018,8 @@
     "workspace_file_open": "Open",
     "workspace_file_open_in": "Open in {{app}}",
     "workspace_file_open_with": "Open with",
+    "workspace_file_loading_openers": "Finding compatible apps…",
+    "workspace_file_no_openers": "No compatible apps found",
     "workspace_file_git": "Open in Git",
     "workspace_file_github": "Open in GitHub",
     "workspace_file_gitlab": "Open in GitLab",
@@ -2079,6 +2081,9 @@
       "loading": "Loading canvas…",
       "cancel": "Cancel drawing",
       "attach": "Add to chat",
+      "edit": "Edit drawing",
+      "save": "Save drawing",
+      "save_error": "The drawing could not be saved. Your edits are preserved; try again.",
       "load_error": "The canvas could not load. Close and reopen it to try again.",
       "export_error": "The drawing could not be attached. Your sketch is preserved; try again."
     },

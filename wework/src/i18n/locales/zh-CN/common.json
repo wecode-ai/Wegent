@@ -1016,6 +1016,8 @@
     "workspace_file_open": "打开",
     "workspace_file_open_in": "在 {{app}} 中打开",
     "workspace_file_open_with": "打开方式",
+    "workspace_file_loading_openers": "正在查找可用应用…",
+    "workspace_file_no_openers": "未找到可用应用",
     "workspace_file_git": "在 Git 中打开",
     "workspace_file_github": "在 GitHub 中打开",
     "workspace_file_gitlab": "在 GitLab 中打开",
@@ -2076,6 +2078,9 @@
       "loading": "正在加载画布…",
       "cancel": "取消绘图",
       "attach": "添加到对话",
+      "edit": "编辑草图",
+      "save": "保存草图",
+      "save_error": "无法保存草图，本次编辑已保留，请重试。",
       "load_error": "画布加载失败，请关闭后重新打开。",
       "export_error": "无法添加绘图，草图已保留，请重试。"
     },
