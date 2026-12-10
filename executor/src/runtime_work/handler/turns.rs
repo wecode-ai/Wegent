@@ -4198,9 +4198,8 @@ impl RuntimeWorkRpcHandler {
                 if turn.goal_status_observed {
                     self.observe_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
                 }
-                if matches!(&turn.outcome, ExecutionOutcome::Completed { .. }) {
-                    self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
-                }
+                // Failed and interrupted native turns can still grow the rollout.
+                self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
                 self.register_thread_event_route(
                     &thread_id,
                     local_task_id.to_owned(),
