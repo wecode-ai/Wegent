@@ -16,6 +16,7 @@ patchedDependencies:
   '@ui-sdk/core@0.1.0-beta.10': cf5c842cad6e4c4551395e3201412789dc7e71eb8eed938c72dda053e79143d5
   '@xterm/xterm@6.0.0': b38db80fd1709677fc969ffc8691a371d0fa4131a20c4a6f46968c2279918cdb
   mermaid@11.15.0: 4942cd6c7680950e5d9b659c31069ee65bbe8a3a8274d1be4669202e1cc30a1e
+  setimmediate@1.0.5: c4b5bc165877d4bebc52d45e6827ab05c70814b6de45b10db3ba63d6dfd7a789
 
 importers:
 
@@ -17804,14 +17805,14 @@ snapshots:
       lie: 3.3.0
       pako: 1.0.11
       readable-stream: 2.3.8
-      setimmediate: 1.0.5
+      setimmediate: 1.0.5(patch_hash=c4b5bc165877d4bebc52d45e6827ab05c70814b6de45b10db3ba63d6dfd7a789)
 
   jszip@3.10.2:
     dependencies:
       lie: 3.3.0
       pako: 1.0.11
       readable-stream: 2.3.8
-      setimmediate: 1.0.5
+      setimmediate: 1.0.5(patch_hash=c4b5bc165877d4bebc52d45e6827ab05c70814b6de45b10db3ba63d6dfd7a789)
 
   katex@0.16.47:
     dependencies:
@@ -19928,7 +19929,7 @@ snapshots:
       es-errors: 1.3.0
       es-object-atoms: 1.1.2
 
-  setimmediate@1.0.5: {}
+  setimmediate@1.0.5(patch_hash=c4b5bc165877d4bebc52d45e6827ab05c70814b6de45b10db3ba63d6dfd7a789): {}
 
   sharp@0.34.5:
     dependencies:

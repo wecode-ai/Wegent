@@ -272,7 +272,7 @@ fn completed_assistant_text(params: &Value) -> Option<String> {
     extract_text(item).filter(|content| !content.is_empty())
 }
 
-fn is_assistant_text_item(item: &Value) -> bool {
+pub(super) fn is_assistant_text_item(item: &Value) -> bool {
     match item_type(item).as_str() {
         "agentmessage" | "agentmessageevent" => true,
         "message" => string_field(item, "role")
