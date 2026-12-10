@@ -444,7 +444,7 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
     ) -> Result<(), AppIpcError> {
-        self.persist_turn_queue_with_owner(turns, previous, starting, None, &[])
+        self.persist_turn_queue_with_owner(turns, previous, starting, None)
             .await
     }
 
@@ -454,7 +454,6 @@ impl RuntimeWorkRpcHandler {
         previous: Option<&RuntimeTurnScheduler>,
         starting: &[SpawnTurnRequest],
         scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
-        cancellations: &[platform_turns::QueuedCancellation],
     ) -> Result<(), AppIpcError> {
         for turn in starting {
             self.queue_isolation
@@ -535,15 +534,6 @@ impl RuntimeWorkRpcHandler {
         };
         let mut commands = journal;
         command_journal::project_queue(&mut commands, &changed_turns, starting)?;
-        for cancellation in cancellations {
-            let key = command_journal::key(&cancellation.key.0, &cancellation.key.1);
-            let command = commands
-                .get_mut(&key)
-                .ok_or_else(|| AppIpcError::new("command_missing", "Missing queued command"))?;
-            command.pending_terminal = Some(command_journal::TerminalDelivery::Pending(Box::new(
-                cancellation.event.clone(),
-            )));
-        }
         changes.removed.extend(old.into_keys());
         // Command-free quota checks leave an encrypted queue record until
         // they are parked again, cancelled, or admitted to the native runner.
@@ -3779,62 +3769,6 @@ impl RuntimeWorkRpcHandler {
         Ok(removed.is_some())
     }
 
-    pub(super) async fn remove_queued_platform_session_locked(
-        &self,
-        session: &str,
-    ) -> Result<Vec<platform_turns::QueuedCancellation>, AppIpcError> {
-        let (previous, remaining, deliveries) = {
-            let mut scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            if !scheduler.has_queued_platform_task(session) {
-                return Ok(Default::default());
-            }
-            let previous = scheduler.clone();
-            let mut keys = Vec::new();
-            scheduler.retain_queued(|turn| {
-                if turn.local_task_id == session {
-                    if let Some(command) = &turn.platform_command {
-                        let key = (session.to_owned(), command.clone());
-                        if previous
-                            .platform_turns
-                            .get(&key)
-                            .is_none_or(|binding| binding.job.authorized())
-                        {
-                            keys.push(key);
-                            return false;
-                        }
-                    }
-                }
-                true
-            });
-            if keys.is_empty() {
-                return Ok(Default::default());
-            }
-            let deliveries: Vec<_> = keys
-                .into_iter()
-                .filter_map(|key| {
-                    scheduler
-                        .platform_turns
-                        .remove(&key)
-                        .map(|binding| (key, binding))
-                })
-                .map(|(key, delivery)| platform_turns::QueuedCancellation {
-                    event: delivery.job.queued_cancellation(),
-                    key,
-                    delivery,
-                })
-                .collect();
-            (previous, scheduler.queued_turns.clone(), deliveries)
-        };
-        if let Err(error) = self
-            .persist_turn_queue_with_owner(remaining, Some(&previous), &[], None, &deliveries)
-            .await
-        {
-            *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;
-            return Err(error);
-        }
-        Ok(deliveries)
-    }
-
     async fn remove_queued_turn_matching(
         &self,
         session: &str,
@@ -3904,7 +3838,7 @@ impl RuntimeWorkRpcHandler {
         scoped_owner: Option<(String, stand_in_tasks::ScopedFollowupAdmission)>,
     ) -> Result<(), AppIpcError> {
         if let Err(error) = self
-            .persist_turn_queue_with_owner(remaining, Some(&previous), starting, scoped_owner, &[])
+            .persist_turn_queue_with_owner(remaining, Some(&previous), starting, scoped_owner)
             .await
         {
             *self.turn_scheduler.lock().expect("turn scheduler poisoned") = previous;

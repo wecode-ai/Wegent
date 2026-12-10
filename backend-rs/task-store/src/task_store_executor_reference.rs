@@ -62,16 +62,23 @@ pub fn task_for_update_first_statement(table: &str) -> String {
 /// The fallback read `create_assistant_subtask` issues when the task carried no
 /// executor reference: the newest assistant executor of the task.
 ///
-/// The indexed flag selects eligible rows directly. A current read finds the
-/// executor written by a continuation that committed while we took the lock.
+/// Recorded: `SELECT subtasks_0438.executor_namespace AS
+/// subtasks_0438_executor_namespace, subtasks_0438.executor_name AS
+/// subtasks_0438_executor_name, subtasks_0438.executor_deleted_at AS
+/// subtasks_0438_executor_deleted_at \nFROM subtasks_0438 \nWHERE
+/// subtasks_0438.task_id = 904623193040349 AND subtasks_0438.`role` =
+/// 'ASSISTANT' AND subtasks_0438.executor_name != '' AND
+/// subtasks_0438.executor_name IS NOT NULL ORDER BY subtasks_0438.id DESC
+/// \n LIMIT 1`.
 pub fn latest_assistant_executor_statement(table: &str) -> String {
     format!(
         "SELECT {table}.executor_namespace AS {table}_executor_namespace, \
          {table}.executor_name AS {table}_executor_name, \
          {table}.executor_deleted_at AS {table}_executor_deleted_at \n\
-         FROM {table} FORCE INDEX (idx_subtasks_assistant_executor) \n\
-         WHERE {table}.task_id = ? AND {table}.has_assistant_executor = 1 \
-         ORDER BY {table}.id DESC \n LIMIT 1 FOR SHARE"
+         FROM {table} \n\
+         WHERE {table}.task_id = ? AND {table}.`role` = 'ASSISTANT' \
+         AND {table}.executor_name != '' AND {table}.executor_name IS NOT NULL \
+         ORDER BY {table}.id DESC \n LIMIT 1"
     )
 }
 
@@ -427,10 +434,11 @@ mod tests {
         assert!(sql.starts_with(
             "SELECT subtasks_0438.executor_namespace AS subtasks_0438_executor_namespace, "
         ));
-        assert!(
-            sql.contains("subtasks_0438.has_assistant_executor = 1 ORDER BY subtasks_0438.id DESC")
-        );
-        assert!(sql.ends_with("\n LIMIT 1 FOR SHARE"));
+        assert!(sql.contains(
+            "subtasks_0438.`role` = 'ASSISTANT' AND subtasks_0438.executor_name != '' \
+             AND subtasks_0438.executor_name IS NOT NULL ORDER BY subtasks_0438.id DESC"
+        ));
+        assert!(sql.ends_with("\n LIMIT 1"));
     }
 
     #[test]

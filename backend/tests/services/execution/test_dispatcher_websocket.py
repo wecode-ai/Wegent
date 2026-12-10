@@ -9,8 +9,6 @@ import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.services.execution.device_socketio import (
     close_device_task_session,
@@ -23,7 +21,6 @@ from app.services.execution.router import (
     ExecutionTarget,
 )
 from shared.models import ExecutionRequest
-from shared.models.db import device_session_closes
 from shared.models.execution import (
     GIT_AUTH_TRANSPORT_DEVICE_LOCAL,
     GIT_AUTH_TRANSPORT_ENCRYPTED_REQUEST_TOKEN,
@@ -31,89 +28,36 @@ from shared.models.execution import (
 
 
 @pytest.mark.parametrize(
-    ("reply", "closed", "deferred"),
+    ("reply", "closed"),
     [
-        ({"success": True}, True, True),
-        ({"success": False, "closed": False}, False, False),
-        ({"success": True, "closed": True}, True, False),
-        (None, True, True),
+        ({"success": True}, False),
+        ({"success": False, "closed": False}, False),
+        ({"success": True, "closed": True}, True),
     ],
 )
-async def test_device_close_requires_confirmation_or_durable_replay(
-    reply, closed, deferred
-):
+async def test_device_close_requires_target_confirmation(reply, closed):
     with (
         patch(
             "app.services.device_service.device_service.get_device_online_info",
             new_callable=AsyncMock,
-            return_value={"socket_id": "target"} if reply is not None else None,
+            return_value={"socket_id": "target"},
         ) as online,
         patch(
             "app.core.cache.cache_manager.set_or_raise", new_callable=AsyncMock
         ) as fence,
         patch("app.core.socketio.get_sio") as get_sio,
-        patch(
-            "app.services.execution.device_session_cleanup.defer_device_session_close",
-            new_callable=AsyncMock,
-        ) as defer,
     ):
         call = get_sio.return_value.call = AsyncMock(return_value=reply)
         assert await close_device_task_session(9, "device", 123, 5.0) is closed
     online.assert_awaited_once_with(9, "device")
     fence.assert_awaited_once_with("task:delete-fence:123", 1, expire=900)
-    if reply is None:
-        call.assert_not_awaited()
-    else:
-        call.assert_awaited_once_with(
-            "task:close-session",
-            {"task_id": "123", "require_close_confirmation": True},
-            to="target",
-            namespace="/local-executor",
-            timeout=2.5,
-        )
-    if deferred:
-        defer.assert_awaited_once_with(9, "device", 123)
-    else:
-        defer.assert_not_awaited()
-
-
-async def test_deferred_device_close_is_retained_until_the_target_confirms():
-    from app.services.execution import device_session_cleanup as cleanup
-
-    engine = create_async_engine("sqlite+aiosqlite://")
-    factory = async_sessionmaker(engine)
-    try:
-        async with engine.begin() as connection:
-            await connection.run_sync(device_session_closes.create)
-        with (
-            patch.object(cleanup, "AsyncSessionLocal", side_effect=factory),
-            patch.object(
-                cleanup, "device_session_socket", AsyncMock(return_value="target")
-            ) as socket,
-            patch.object(
-                cleanup,
-                "request_device_session_close",
-                AsyncMock(side_effect=[None, True]),
-            ),
-        ):
-            await cleanup.defer_device_session_close(9, "old-device", 123)
-            await cleanup.defer_device_session_close(9, "old-device", 123)
-            (record,) = await cleanup._claim_due_closes()
-            assert not await cleanup._claim_due_closes()
-            routes = {}
-            await cleanup._replay_close(record, routes)
-            async with factory() as db:
-                assert (
-                    await db.scalars(select(device_session_closes.c.task_id))
-                ).all() == [123]
-            await cleanup._replay_close(record, routes)
-            socket.assert_awaited_once_with(9, "old-device", resolve_alias=True)
-            async with factory() as db:
-                assert (
-                    await db.scalars(select(device_session_closes.c.task_id))
-                ).all() == []
-    finally:
-        await engine.dispose()
+    call.assert_awaited_once_with(
+        "task:close-session",
+        {"task_id": "123", "require_close_confirmation": True},
+        to="target",
+        namespace="/local-executor",
+        timeout=5.0,
+    )
 
 
 @pytest.mark.asyncio

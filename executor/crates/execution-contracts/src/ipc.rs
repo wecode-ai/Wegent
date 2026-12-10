@@ -28,7 +28,6 @@ pub trait PlatformTurn: Send + Sync {
     fn backend_origin(&self) -> Option<&str>;
     fn starting(&self, observer: Option<TurnObserver>);
     fn created(&self) -> BoxFuture<'_, Result<(), String>>;
-    fn queued_cancellation(&self) -> crate::emitter::EventEnvelope;
     fn terminal(
         &self,
         outcome: crate::ExecutionOutcome,
