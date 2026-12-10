@@ -12,6 +12,7 @@ import {
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import {
   applyRuntimeConversationAction,
   removeRuntimeConversationTurn,
@@ -136,6 +137,7 @@ export function StandInConversation({
     )
   }
   const resource = owner.resource
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const showModelSelector = scope === 'collaboration' || isSharedConversation
@@ -491,6 +493,7 @@ export function StandInConversation({
         )}
         onOpenRuntimeTask={onOpenTask}
         createTask={async (message, options) => {
+          remindOnUse?.(deviceId)
           const target = { deviceId, taskId }
           applyRuntimeConversationAction(target, {
             type: 'user_added',

@@ -1,5 +1,5 @@
 import type { DeviceInfo } from '@/types/api'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
+import { getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import { isVersionAtLeast } from '@/lib/device-capabilities'
 import { claimDailyCloudUpgradeReminder, cloudUpgradeReminder } from './cloudDeviceUpgradeReminder'
 import { createDeviceOfflineLifecycleSource } from './deviceOfflineLifecycleSource'
@@ -38,6 +38,7 @@ export function createCloudDeviceRestartSource() {
     progress: {},
   }
   let input: Input | undefined
+  const devicesByAlias = new Map<string, DeviceInfo | null>()
   const requests = new Map<string, Request>()
   const listeners = new Set<() => void>()
   let observation = 0
@@ -97,6 +98,16 @@ export function createCloudDeviceRestartSource() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: Input) {
+      if (input?.devices !== next.devices) {
+        devicesByAlias.clear()
+        // The workbench inventory has already merged records for each runtime.
+        for (const device of next.devices) {
+          for (const alias of getWorkbenchDeviceIds(device)) {
+            const previous = devicesByAlias.get(alias)
+            devicesByAlias.set(alias, previous === undefined || previous === device ? device : null)
+          }
+        }
+      }
       input = next
       const revision = ++observation
       listeners.add(listener)
@@ -114,8 +125,8 @@ export function createCloudDeviceRestartSource() {
     },
     remindOnUse(deviceId: string | null | undefined) {
       const scope = input?.reminderScope
-      if (!input || !scope || !listeners.size) return
-      const device = findWorkbenchDevice(input.devices, deviceId)
+      if (!scope || !listeners.size || !deviceId) return
+      const device = devicesByAlias.get(deviceId.trim())
       if (!device || !cloudUpgradeReminder(device)) return
       const key = cloudDeviceRestartKey(device)
       const storageKey = `wework:cloud-upgrade-reminder:${JSON.stringify([scope, key])}`
@@ -130,7 +141,7 @@ export function createCloudDeviceRestartSource() {
             locked(key)
           )
             return
-          const current = findWorkbenchDevice(input.devices, device.device_id)
+          const current = devicesByAlias.get(device.device_id.trim())
           if (!current || cloudDeviceRestartKey(current) !== key || !cloudUpgradeReminder(current))
             return
           if (!claimDailyCloudUpgradeReminder(localStorage, storageKey)) return
