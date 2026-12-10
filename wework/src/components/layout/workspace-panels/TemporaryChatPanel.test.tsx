@@ -40,7 +40,10 @@ import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbenc
 import { WorkbenchContext, type WorkbenchContextValue } from '@/features/workbench/useWorkbench'
 import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchContexts'
 import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
 import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
@@ -746,7 +749,7 @@ it('keeps Dots acknowledgements independent while projecting a newer streamed tu
   const block = { subtaskId: 'first', status: 'done', createdAt: Date.parse(createdAt) } as const
   const first: RuntimeConversationTurn = {
     id: 'first',
-    status: 'done',
+    status: 'streaming',
     items: [
       {
         id: 'tool',
@@ -782,6 +785,18 @@ it('keeps Dots acknowledgements independent while projecting a newer streamed tu
   expect(after.messages[0]?.blocks).toEqual([])
   expect(after.messages[0]).toBe(before.messages[0])
   expect(after.messages[1]).toBe(before.messages[1])
+
+  const updatedTurn = reduceRuntimeConversationTurns([first], {
+    type: 'assistant_chunk',
+    subtaskId: 'first',
+    itemId: 'result',
+    content: ' I checked the mounted volumes too.',
+  })
+  const updated = conversationOutcomePresentation([], updatedTurn)
+  expect(updated.messages[0]).toBe(before.messages[0])
+  expect(updated.messages[1]?.content).toBe(
+    'The disk has free space. I checked the mounted volumes too.'
+  )
 })
 
 describe('TemporaryChatPanel', () => {

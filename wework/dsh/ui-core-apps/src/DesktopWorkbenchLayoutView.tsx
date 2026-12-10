@@ -640,6 +640,7 @@ export function DesktopWorkbenchLayoutView({
               aria-hidden={routeWorkItemsOpen || taskBoardOpen}
             >
               <DesktopWorkbenchMain
+                retainTaskPanes={!routeWorkItemsOpen}
                 visible={routeActive && !settingsOpen && !taskBoardOpen && !routeWorkItemsOpen}
                 assistantSurface={
                   standInRetention.visited

@@ -366,6 +366,7 @@ export interface DesktopWorkbenchMainProps {
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
   visible?: boolean
+  retainTaskPanes?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
   presentation?: 'workbench' | 'popout'

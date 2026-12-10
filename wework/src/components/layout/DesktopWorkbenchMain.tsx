@@ -59,7 +59,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const assistantSurface = props.assistantSurface
   const assistantRetained = assistantSurface !== undefined
   const assistantVisible = props.visible !== false && assistantSurface?.active === true
-  const taskVisible = props.visible !== false && !assistantVisible
+  const retainTaskPanes = props.retainTaskPanes !== false
+  const taskVisible = retainTaskPanes && props.visible !== false && !assistantVisible
   const splitMode = !assistantVisible && (splitGroups?.splitMode ?? false)
   const [environmentInfoVisibilityByPane, setEnvironmentInfoVisibilityByPane] = useState<
     Record<string, EnvironmentInfoVisibilityState>
@@ -377,13 +378,15 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       data-testid="desktop-workbench-pane-stack-container"
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      <div
-        className={assistantVisible ? 'hidden' : 'contents'}
-        aria-hidden={assistantVisible}
-        inert={assistantVisible}
-      >
-        {paneStack}
-      </div>
+      {retainTaskPanes && (
+        <div
+          className={assistantVisible ? 'hidden' : 'contents'}
+          aria-hidden={assistantVisible}
+          inert={assistantVisible}
+        >
+          {paneStack}
+        </div>
+      )}
       {assistantSurface && (
         <div
           className={assistantVisible ? 'contents' : 'hidden'}
@@ -407,7 +410,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
       popout={props.presentation === 'popout'}
       testId={assistantVisible ? 'stand-in-workbench-frame' : undefined}
     >
-      {!assistantVisible && !splitMode && props.presentation !== 'popout' ? (
+      {retainTaskPanes && !assistantVisible && !splitMode && props.presentation !== 'popout' ? (
         <header
           id={WORKBENCH_MAIN_HEADER_PORTAL_ID}
           data-testid="workbench-main-header"
