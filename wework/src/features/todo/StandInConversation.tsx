@@ -4,6 +4,10 @@ import { standInConversationTaskId, type StandInConversationScope } from '@/api/
 import { useWorkbenchTaskReminders } from '@/features/workbench/runtimeTaskReminders'
 import type { PersonalAssistantDefinition } from '@/api/personalAssistantAccount'
 import type { StandInExecutorApi } from '@/api/standIn'
+import {
+  resolveConversationActiveModelState,
+  type ConversationActiveModelState,
+} from '@/components/layout/workspace-panels/conversationModelControls'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -11,7 +15,10 @@ import {
   applyRuntimeConversationAction,
   removeRuntimeConversationTurn,
 } from '@/features/workbench/runtimeConversationCache'
-import { useRuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import {
+  useRuntimeTaskLifecycle,
+  useRuntimeTaskLifecycleStore,
+} from '@/features/workbench/runtimeTaskLifecycle'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -20,7 +27,7 @@ import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
 import { createStandInOpenedReceipt } from '@/telemetry/standInOpenedReceipt'
 import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
-import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
+import type { ModelSelectionConfig, RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -104,21 +111,29 @@ export function StandInConversation({
   const readOnly = deviceReadOnly || Boolean(roleStopped)
   const { t } = useTranslation('common')
   const identityTaskId = standInConversationTaskId(userId, roleId, scope)
-  const [owner, setOwner] = useState(() => createConversationSource(api, deviceId, identityTaskId))
-  if (owner.api !== api || owner.deviceId !== deviceId || owner.taskId !== identityTaskId) {
+  const workbench = useContext(WorkbenchContext)
+  const lifecycleStore = useRuntimeTaskLifecycleStore()
+  const [owner, setOwner] = useState(() =>
+    createConversationSource(api, deviceId, identityTaskId, lifecycleStore)
+  )
+  if (
+    owner.api !== api ||
+    owner.deviceId !== deviceId ||
+    owner.taskId !== identityTaskId ||
+    owner.lifecycleStore !== lifecycleStore
+  ) {
     const sameConversation = owner.deviceId === deviceId && owner.taskId === identityTaskId
     setOwner(
       createConversationSource(
         api,
         deviceId,
         identityTaskId,
+        lifecycleStore,
         sameConversation ? owner.resource.getSnapshot().data : undefined
       )
     )
   }
   const resource = owner.resource
-  const workbench = useContext(WorkbenchContext)
-  const lifecycleStore = useRuntimeTaskLifecycleStore()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const showModelSelector = scope === 'collaboration' || isSharedConversation
@@ -172,25 +187,46 @@ export function StandInConversation({
     snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
       ? null
       : snapshot.data?.address
+  const lifecycleSnapshot = useRuntimeTaskLifecycle(address ?? null)
   const hasConfirmedDetail = snapshot.data !== undefined
-  const persistedModelSelection =
+  const detailModelSelection =
     snapshot.data?.modelSelection ?? modelSelectionFromRuntimeHandle(address?.runtimeHandle) ?? null
-  const confirmedThreadId =
+  const detailThreadId =
     address?.threadId ??
     (typeof address?.runtimeHandle?.threadId === 'string'
       ? address.runtimeHandle.threadId
       : undefined)
-  const confirmedActiveModel = useMemo(
+  const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
       hasConfirmedDetail
         ? {
-            selection: persistedModelSelection,
+            taskId,
+            selection: detailModelSelection,
             runtimeHandle: address?.runtimeHandle ?? null,
-            threadId: confirmedThreadId ?? null,
+            threadId: detailThreadId ?? null,
+            task: snapshot.data?.task ?? null,
+            lifecycleTaskAtRead: snapshot.data?.lifecycleTaskAtRead ?? null,
           }
         : undefined,
-    [hasConfirmedDetail, persistedModelSelection, address?.runtimeHandle, confirmedThreadId]
+    [
+      hasConfirmedDetail,
+      taskId,
+      detailModelSelection,
+      address?.runtimeHandle,
+      detailThreadId,
+      snapshot.data?.task,
+      snapshot.data?.lifecycleTaskAtRead,
+    ]
   )
+  const confirmedActiveModel = useMemo(
+    () =>
+      resolveConversationActiveModelState(
+        detailActiveModel,
+        address ? lifecycleSnapshot?.task : null
+      ),
+    [detailActiveModel, address, lifecycleSnapshot?.task]
+  )
+  const persistedModelSelection = confirmedActiveModel?.selection ?? null
   const hasComposerModel = showModelSelector || Boolean(settings?.model)
   const modelControls = useStandInConversationModel(
     services ?? workbench?.services,
@@ -256,16 +292,21 @@ export function StandInConversation({
   const setAddress = useCallback(
     (value: RuntimeTaskAddress | null) => {
       const previousAddress = resource.getSnapshot().data?.address
+      const lifecycleTaskAtRead = value ? (lifecycleStore.getTask(value)?.task ?? null) : null
       resource.update(previous => ({
         taskId: value?.taskId ?? previous?.taskId ?? identityTaskId,
         address: value,
+        task: null,
+        lifecycleTaskAtRead,
         modelSelection: value
-          ? (modelSelectionFromRuntimeHandle(value.runtimeHandle) ?? previous?.modelSelection)
+          ? (modelSelectionFromRuntimeHandle(value.runtimeHandle) ??
+            previous?.modelSelection ??
+            null)
           : null,
       }))
       if (!value && previousAddress) void resource.reload()
     },
-    [resource, identityTaskId]
+    [resource, identityTaskId, lifecycleStore]
   )
   const failureNotice = error ? (
     <div role="alert" className="p-5 text-sm text-error">
@@ -526,33 +567,33 @@ export function StandInConversation({
   )
 }
 
+interface ConversationSourceSnapshot {
+  taskId: string
+  address: RuntimeTaskAddress | null
+  modelSelection: ModelSelectionConfig | null
+  task: RuntimeTaskSummary | null
+  lifecycleTaskAtRead: RuntimeTaskSummary | null
+}
+
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */
 function createConversationSource(
   api: StandInExecutorApi,
   deviceId: string,
   taskId: string,
-  initialData?: {
-    taskId: string
-    address: RuntimeTaskAddress | null
-    modelSelection?: ModelSelectionConfig | null
-  }
+  lifecycleStore: ReturnType<typeof useRuntimeTaskLifecycleStore>,
+  initialData?: ConversationSourceSnapshot
 ) {
-  const resource = createAsyncResource<{
-    taskId: string
-    address: RuntimeTaskAddress | null
-    modelSelection?: ModelSelectionConfig | null
-  }>(
-    JSON.stringify(['stand-in-conversation', deviceId, taskId]),
-    async () => {
-      const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
-      const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
-      return {
-        taskId: resolvedTaskId,
-        modelSelection: result.task
-          ? (result.task.modelSelection ??
-            modelSelectionFromRuntimeHandle(result.task.runtimeHandle))
-          : null,
-        address: result.task
+  const resource: ReturnType<typeof createAsyncResource<ConversationSourceSnapshot>> =
+    createAsyncResource<ConversationSourceSnapshot>(
+      JSON.stringify(['stand-in-conversation', deviceId, taskId]),
+      async () => {
+        const previous = resource.getSnapshot().data
+        const lifecycleTaskBeforeRead = previous?.address
+          ? (lifecycleStore.getTask(previous.address)?.task ?? null)
+          : (lifecycleStore.getTask({ deviceId, taskId })?.task ?? null)
+        const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
+        const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
+        const resolvedAddress = result.task
           ? {
               deviceId: result.deviceId ?? deviceId,
               taskId: resolvedTaskId,
@@ -562,10 +603,24 @@ function createConversationSource(
               workspaceKind: result.task.workspaceKind,
               runtimeHandle: result.task.runtimeHandle,
             }
-          : null,
-      }
-    },
-    { initialData }
-  )
-  return { api, deviceId, taskId, resource }
+          : null
+        const lifecycleTaskAtRead =
+          previous === undefined && resolvedAddress
+            ? (lifecycleStore.getTask(resolvedAddress)?.task ?? lifecycleTaskBeforeRead)
+            : lifecycleTaskBeforeRead
+        return {
+          taskId: resolvedTaskId,
+          modelSelection: result.task
+            ? (result.task.modelSelection ??
+              modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
+              null)
+            : null,
+          address: resolvedAddress,
+          task: result.task ?? null,
+          lifecycleTaskAtRead,
+        }
+      },
+      { initialData }
+    )
+  return { api, deviceId, taskId, lifecycleStore, resource }
 }

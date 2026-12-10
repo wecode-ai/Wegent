@@ -17,6 +17,7 @@ import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
+import { resolveConversationActiveModelState } from './conversationModelControls'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
 import { StandInIssueDelegatedWork } from '@/features/todo/StandInIssueDelegatedWork'
@@ -246,7 +247,10 @@ export function TemporaryChatPanel({
     refreshWorkLists,
     active && !readOnly
   )
-  const confirmedActiveModel = modelControls?.confirmedActiveModel
+  const confirmedActiveModel = resolveConversationActiveModelState(
+    modelControls?.confirmedActiveModel,
+    address ? taskLifecycle?.task : null
+  )
   const activeThreadId = confirmedActiveModel
     ? (confirmedActiveModel.threadId ?? undefined)
     : (taskLifecycle?.task?.threadId ?? address?.threadId)

@@ -158,7 +158,10 @@ const mocks = vi.hoisted(() => ({
   conversationListeners: [] as Array<() => void>,
   lifecycleSnapshot: null as {
     task?: {
+      taskId?: string
       threadId?: string
+      snapshotRevision?: string
+      updatedAt?: string | number | null
       modelSelection?: ModelSelectionConfig
       runtimeHandle?: Record<string, unknown>
     }
@@ -5217,5 +5220,243 @@ describe('TemporaryChatPanel', () => {
     await waitFor(() => expect(result.current.error).toBeTruthy())
     expect(result.current.models).toBe(initialModels)
     expect(result.current.findModel).toBe(initialFindModel)
+  })
+
+  it('adopts a newer lifecycle thread after a legacy cross-provider switch while detail reload is delayed or fails', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const nativeModel = {
+      runtime: 'codex' as const,
+      provider: 'openai',
+      model_id: 'gpt-6.1-sol',
+      label: 'ChatGPT Sol',
+      is_default: true,
+    }
+    const cloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const nativeSelection: ModelSelectionConfig = {
+      modelName: nativeModel.model_id,
+      modelType: 'runtime',
+      options: { codexProviderId: 'openai' },
+    }
+    const cloudSelection: ModelSelectionConfig = {
+      modelName: cloudModel.name,
+      modelType: 'public',
+      options: {
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    const initialTask = {
+      taskId,
+      runtime: 'codex' as const,
+      threadId: 'thread-1',
+      workspacePath: '/tmp/shared-workspace',
+      modelSelection: nativeSelection,
+      runtimeHandle: {
+        threadId: 'thread-1',
+        activeModelProvider: { threadId: 'thread-1', provider: 'openai' },
+        modelSelection: nativeSelection,
+      },
+    }
+    mocks.lifecycleSnapshot = {
+      task: initialTask,
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    }
+    const reminderItem = {
+      key: `${address.deviceId}\0${taskId}`,
+      address: { deviceId: address.deviceId, taskId },
+      task: initialTask,
+      workspace: {
+        deviceId: address.deviceId,
+        workspacePath: '/tmp/shared-workspace',
+        tasks: [],
+      },
+      projectName: 'Shared',
+    } as unknown as (typeof EMPTY_RUNTIME_TASK_REMINDERS.items)[number]
+
+    let deferNextRead = false
+    let rejectPendingReload: ((error: Error) => void) | null = null
+    const workChangedHandlers: Array<(event: { taskId: string; deviceId?: string }) => void> = []
+    const readTask = vi.fn(async () => {
+      if (deferNextRead) {
+        return await new Promise<never>((_, reject) => {
+          rejectPendingReload = reject
+        })
+      }
+      return {
+        success: true,
+        deviceId: address.deviceId,
+        task: initialTask,
+      }
+    })
+    const standInApi = {
+      readTask,
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [nativeModel] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [cloudModel] })) },
+      chatStream: {
+        subscribe: (handlers: {
+          onRuntimeWorkChanged?: (event: { taskId: string; deviceId?: string }) => void
+        }) => {
+          if (handlers.onRuntimeWorkChanged) workChangedHandlers.push(handlers.onRuntimeWorkChanged)
+          return () => {
+            const index = workChangedHandlers.indexOf(handlers.onRuntimeWorkChanged!)
+            if (index >= 0) workChangedHandlers.splice(index, 1)
+          }
+        },
+      },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    const selectModel = async (name: string) => {
+      await user.click(screen.getByTestId('model-selector-button'))
+      const advanced = screen.queryByTestId('model-advanced-toggle')
+      if (advanced) await user.click(advanced)
+      await user.click(await screen.findByTestId(`model-option-${name}`))
+      if (screen.queryByTestId('model-switch-warning-confirm-button')) {
+        await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
+      }
+      if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
+    }
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <RuntimeTaskRemindersContext.Provider
+          value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items: [reminderItem] }}
+        >
+          <WorkbenchContext.Provider
+            value={
+              {
+                services,
+                state: {
+                  devices: [],
+                  user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+                },
+              } as unknown as WorkbenchContextValue
+            }
+          >
+            <StandInConversation
+              api={standInApi}
+              services={services}
+              userId={42}
+              deviceId={address.deviceId}
+              scope="shared:17:team:weekly"
+              settings={undefined}
+            />
+          </WorkbenchContext.Provider>
+        </RuntimeTaskRemindersContext.Provider>
+      </I18nextProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('model-selector-button')).toHaveTextContent('ChatGPT Sol')
+    )
+
+    // Switch across providers (openai -> router) and send Turn 1; starts a new session from thread-1.
+    await selectModel('Huoshan')
+    setComposerValue(screen.getByTestId('chat-message-input'), '切换到云端模型发送')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(1))
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+      modelId: 'Huoshan',
+      modelType: 'public',
+      startNewSession: true,
+      expectedThreadId: 'thread-1',
+    })
+
+    // Lifecycle receives the rotated thread-2 snapshot while readTask reload stays delayed (pending).
+    deferNextRead = true
+    const readsBeforeReload = readTask.mock.calls.length
+    await act(async () => {
+      mocks.lifecycleSnapshot = {
+        task: {
+          taskId,
+          threadId: 'thread-2',
+          modelSelection: cloudSelection,
+          runtimeHandle: {
+            threadId: 'thread-2',
+            activeModelProvider: { threadId: 'thread-2', provider: 'router' },
+            modelSelection: cloudSelection,
+          },
+        },
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+      workChangedHandlers.forEach(handler => handler({ taskId, deviceId: address.deviceId }))
+    })
+    await waitFor(() => expect(readTask.mock.calls.length).toBeGreaterThan(readsBeforeReload))
+    await waitFor(() => expect(rejectPendingReload).not.toBeNull())
+
+    // Immediate follow-up on Huoshan while readTask reload is pending must stay on thread-2 without startNewSession.
+    setComposerValue(screen.getByTestId('chat-message-input'), '详情刷新延迟时立即续发')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(2))
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+      modelId: 'Huoshan',
+      modelType: 'public',
+    })
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty('startNewSession')
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty('expectedThreadId')
+
+    // Now the delayed readTask reload fails; switching back to openai must target thread-2, never stale thread-1.
+    await act(async () => {
+      rejectPendingReload?.(new Error('detail reload failed'))
+      mocks.lifecycleSnapshot = {
+        task: {
+          taskId,
+          threadId: 'thread-2',
+          modelSelection: cloudSelection,
+          runtimeHandle: {
+            threadId: 'thread-2',
+            activeModelProvider: { threadId: 'thread-2', provider: 'router' },
+            modelSelection: cloudSelection,
+          },
+        },
+        derived: { isRunning: false, isTurnActive: false },
+        turn: { id: null },
+      }
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getByTestId('stand-in-conversation-retry')).toBeVisible())
+
+    await selectModel('gpt-6.1-sol')
+    setComposerValue(screen.getByTestId('chat-message-input'), '详情刷新失败后再切回 openai')
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
+    await user.click(screen.getByTestId('send-message-button'))
+    await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledTimes(3))
+    expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).toMatchObject({
+      modelId: 'gpt-6.1-sol',
+      modelType: 'runtime',
+      startNewSession: true,
+      expectedThreadId: 'thread-2',
+    })
   })
 })

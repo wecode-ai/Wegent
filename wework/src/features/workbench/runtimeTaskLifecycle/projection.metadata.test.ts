@@ -3,6 +3,7 @@ import type { RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
+import { resolveConversationActiveModelState } from '@/components/layout/workspace-panels/conversationModelControls'
 
 const address = { deviceId: 'device', taskId: 'task', workspacePath: '/work' }
 const previous: RuntimeTaskSummary = {
@@ -125,5 +126,62 @@ describe('persistent metadata and native lifecycle ownership', () => {
     ].flatMap(workspace => workspace.tasks)
     expect(tasks).toHaveLength(1)
     assertRecovered(tasks[0])
+  })
+  test('unifies conversation active thread and model state by snapshot freshness', () => {
+    const olderDetailTask: RuntimeTaskSummary = {
+      ...address,
+      title: 'Shared',
+      runtime: 'codex',
+      threadId: 'thread-1',
+      snapshotRevision: '10',
+      modelSelection: { modelName: 'gpt-6.1-sol', modelType: 'runtime' },
+      runtimeHandle: {
+        threadId: 'thread-1',
+        activeModelProvider: { threadId: 'thread-1', provider: 'openai' },
+      },
+    }
+    const newerLifecycleTask: RuntimeTaskSummary = {
+      ...address,
+      title: 'Shared',
+      runtime: 'codex',
+      threadId: 'thread-2',
+      snapshotRevision: '11',
+      modelSelection: { modelName: 'Huoshan', modelType: 'public' },
+      runtimeHandle: {
+        threadId: 'thread-2',
+        activeModelProvider: { threadId: 'thread-2', provider: 'router' },
+      },
+    }
+    const detailState = {
+      taskId: address.taskId,
+      selection: olderDetailTask.modelSelection ?? null,
+      runtimeHandle: olderDetailTask.runtimeHandle,
+      threadId: olderDetailTask.threadId,
+      task: olderDetailTask,
+      lifecycleTaskAtRead: olderDetailTask,
+    }
+    expect(resolveConversationActiveModelState(detailState, newerLifecycleTask)).toMatchObject({
+      threadId: 'thread-2',
+      selection: { modelName: 'Huoshan', modelType: 'public' },
+    })
+    // A newer confirmed detail read (even with explicit null modelSelection) beats an older lifecycle task.
+    const newerEmptyDetail = {
+      taskId: address.taskId,
+      selection: null,
+      runtimeHandle: { threadId: 'thread-2' },
+      threadId: 'thread-2',
+      task: { ...newerLifecycleTask, snapshotRevision: '12', modelSelection: null },
+      lifecycleTaskAtRead: olderDetailTask,
+    }
+    expect(resolveConversationActiveModelState(newerEmptyDetail, newerLifecycleTask)).toBe(
+      newerEmptyDetail
+    )
+    // Optimistic or cached projections never override confirmed detail.
+    expect(
+      resolveConversationActiveModelState(detailState, {
+        ...newerLifecycleTask,
+        optimistic: true,
+      })
+    ).toBe(detailState)
   })
 })
