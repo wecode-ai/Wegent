@@ -131,6 +131,20 @@ async fn manual_pin_retains_higher_runtime_data_and_survives_home_relocation() {
 
 #[tokio::test]
 async fn alternating_managed_versions_reuses_an_identical_archive() {
+    const PEER_ROOT: &str = "WEGENT_TEST_RETAINED_ARCHIVE_PEER_ROOT";
+    if let Some(root) = std::env::var_os(PEER_ROOT) {
+        let peer = store(Path::new(&root), true);
+        let before = peer.manifest.load().unwrap();
+        let previous = &before["plugins"]["demo@wegent"]["previous"];
+        assert_eq!(previous["version"], "2.0.0");
+        let retained = previous["runtime"]["codex_link"].as_str().unwrap();
+        assert!(Path::new(retained).is_dir());
+        assert_eq!(before["plugin_runtime_owners"][retained], "demo@wegent");
+        install(&peer, "2.0.0").await;
+        install(&peer, "1.0.0").await;
+        return;
+    }
+
     let temp = tempfile::tempdir().unwrap();
     let current = store(temp.path(), true);
     install(&current, "1.0.0").await;
@@ -147,8 +161,18 @@ async fn alternating_managed_versions_reuses_an_identical_archive() {
     let first = archived_path();
     let fingerprint = tree_fingerprint(&first).unwrap();
 
-    install(&current, "2.0.0").await;
-    install(&current, "1.0.0").await;
+    let thread = std::thread::current();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--nocapture"])
+        .env(PEER_ROOT, temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "The peer must switch versions from the persisted manifest: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 
     assert_eq!(archived_path(), first);
     assert_eq!(tree_fingerprint(&first).unwrap(), fingerprint);
