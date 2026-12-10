@@ -4682,6 +4682,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         composerSelector,
         control,
         otherTaskRowTestId: secondTaskRowTestId,
+        resultDir,
       })
       if (desktopScenario) {
         phase = 'conversation-mention-switch-restore'

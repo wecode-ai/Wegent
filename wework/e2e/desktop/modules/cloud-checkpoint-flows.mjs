@@ -1661,6 +1661,7 @@ async function verifyCloudCheckpoint({
         control,
         otherTaskRowTestId,
         newChatSelector,
+        resultDir,
         verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-foreground-guidance')
