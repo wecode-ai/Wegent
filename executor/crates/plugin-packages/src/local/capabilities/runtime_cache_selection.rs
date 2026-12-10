@@ -330,6 +330,15 @@ impl Selection {
                         "Reused native cache changed; preserving the staged copy",
                     ));
                 }
+                if version
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|expected| expected != &permissions)
+                {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Reused native cache permissions changed; preserving the journal",
+                    ));
+                }
                 Some(permissions)
             } else {
                 None
@@ -339,12 +348,7 @@ impl Selection {
                 .filter(|(fingerprint, _)| fingerprint == &version.fingerprint)
                 .map(|(_, permissions)| permissions);
             if let Some(retained_permissions) = retained_permissions {
-                if staged_permissions.as_ref() != Some(&retained_permissions)
-                    || version
-                        .permissions
-                        .as_ref()
-                        .is_some_and(|expected| expected != &retained_permissions)
-                {
+                if staged_permissions.as_ref() != Some(&retained_permissions) {
                     crate::logging::log_executor_event(
                         "changed staged plugin cache preserved",
                         &[

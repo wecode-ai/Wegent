@@ -208,6 +208,15 @@ async fn committed_reuse_recovers_missing_archive_and_preserves_changed_stage() 
         if missing_archive {
             fs::remove_dir_all(reuse).unwrap();
         } else {
+            let original = fs::metadata(reuse).unwrap().permissions();
+            let mut changed = original.clone();
+            changed.set_readonly(!original.readonly());
+            fs::set_permissions(reuse, changed).unwrap();
+            let error = recover(&current, "demo@wegent", &manifest).unwrap_err();
+            assert!(error.to_string().contains("permissions changed"));
+            assert!(version.archive.is_dir());
+            assert!(pending(&current, "demo@wegent"));
+            fs::set_permissions(reuse, original).unwrap();
             fs::write(&added, "preserve runtime data").unwrap();
         }
 
