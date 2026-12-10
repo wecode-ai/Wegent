@@ -471,16 +471,15 @@ export function createProjectChatClient(
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
           if (notify) onMessage(current)
-          // The page supersedes the pending access check. An equally recent
-          // row can also omit the completed reply, so authorize it again.
+          // A snapshot can supersede an exact read or arrive after reconnect
+          // cleared it. A live completion still needs its authorized reply.
           if (
             current.status === 'completed' &&
             previous?.status === 'completed' &&
             previous.traceState === 'restricted' &&
             current.traceRef === previous.traceRef &&
             (current.traceState === 'available' || current.traceState === 'restricted') &&
-            typeof current.metadata.public_execution_reply !== 'string' &&
-            sourceReads.has(key)
+            typeof current.metadata.public_execution_reply !== 'string'
           )
             resolveSource(previous, revision)
         }
