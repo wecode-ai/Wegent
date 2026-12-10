@@ -292,6 +292,54 @@ fn device_identities_project_onto_the_logical_id() {
 }
 
 #[test]
+fn assistant_profile_round_trips_the_target_device_alias() {
+    let settings = json!({
+        "executionDeviceId": "runtime-1",
+        "roles": [{"executionDeviceId": "runtime-1"}, {"executionDeviceId": "peer"}]
+    });
+    let mut projected = project_response_device_ids(
+        settings.as_object().unwrap(),
+        "runtime.stand_in.personal.get",
+        "runtime-1",
+        "logical-1",
+    );
+    assert_eq!(projected["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][0]["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][1]["executionDeviceId"], "peer");
+    route_stand_in_settings_device(&mut projected, "logical-1", "runtime-1");
+    assert_eq!(&projected, settings.as_object().unwrap());
+}
+
+#[test]
+fn assistant_owner_payload_rejects_cross_account_settings_and_generic_login() {
+    assert!(stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":7})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.local_connector_auth.start",
+        7,
+        &json!({"pluginKey":"other"})
+    ));
+}
+
+#[test]
 fn worktree_responses_project_nested_device_identities() {
     let result =
         json!({"worktrees": [{"deviceId": "runtime-1", "meta": {"device_id": "runtime-1"}}]});

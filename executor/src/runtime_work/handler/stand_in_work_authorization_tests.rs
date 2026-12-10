@@ -139,6 +139,18 @@ fn source_confirmation_fixture() -> (
     Value,
     ExecutionRequest,
 ) {
+    source_confirmation_fixture_for("default")
+}
+
+fn source_confirmation_fixture_for(
+    role_id: &str,
+) -> (
+    tempfile::TempDir,
+    RuntimeWorkRpcHandler,
+    LocalTaskStore,
+    Value,
+    ExecutionRequest,
+) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -146,15 +158,22 @@ fn source_confirmation_fixture() -> (
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let source = |id, ask| json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
-    settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
-    settings["roles"][0]["enabled"] = json!(true);
-    settings["roles"][0]["connections"] =
-        json!([source("group-a", false), source("group-b", true)]);
+    let role = if role_id == "@primary" {
+        settings["primary"] = json!({
+            "prompt":"", "preferences":"", "dingTalkConnectionMode":"confirmed"
+        });
+        &mut settings["primary"]
+    } else {
+        settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+        &mut settings["roles"][0]
+    };
+    role["enabled"] = json!(true);
+    role["connections"] = json!([source("group-a", false), source("group-b", true)]);
     let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     let work = store
         .ingest_stand_in_message(
             7,
-            "default",
+            role_id,
             &source("group-a", false),
             &json!({"id":"a-message","text":"Please reply"}),
             None,
@@ -166,7 +185,7 @@ fn source_confirmation_fixture() -> (
         task_id: id.into(),
         ..Default::default()
     };
-    request.extra.insert("origin".into(), json!({"initiatedBy":"stand_in","type":"connection_work","userId":7,"deviceId":"mac","standInId":"default","workId":id,"askBeforeAct":true}));
+    request.extra.insert("origin".into(), json!({"initiatedBy":"stand_in","type":"connection_work","userId":7,"deviceId":"mac","standInId":role_id,"workId":id,"askBeforeAct":true}));
     request.extra.insert("standInAutomatic".into(), json!(true));
     request.extra.insert(
         "standInDelegation".into(),
@@ -177,6 +196,24 @@ fn source_confirmation_fixture() -> (
         json!([{"recordId":messages[0]["recordId"],"source":messages[0]["source"]}]),
     );
     (root, handler, store, settings, request)
+}
+
+#[test]
+fn primary_source_confirmation_tracks_the_live_scope_policy() {
+    let (_root, handler, store, mut settings, mut request) =
+        source_confirmation_fixture_for("@primary");
+    let task_id = request.task_id.clone();
+    handler
+        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .unwrap();
+    assert_eq!(request.extra["origin"]["askBeforeAct"], false);
+
+    settings["primary"]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    handler
+        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .unwrap();
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
 }
 
 #[test]
