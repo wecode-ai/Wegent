@@ -17,6 +17,7 @@ import { selectPrivateHistory } from '@/lib/privateConversationHistory'
 import { useRuntimeInteractionInputHost } from '@/features/notifications/useRuntimeInteractionInputHost'
 
 import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
+import { resolveConversationActiveModelState } from './conversationModelControls'
 import { useStandInActiveModelProvider } from './useStandInActiveModelProvider'
 import { StandInNotificationPrompt } from '@/features/todo/StandInNotificationPrompt'
 import { StandInIssueDelegatedWork } from '@/features/todo/StandInIssueDelegatedWork'
@@ -74,7 +75,10 @@ import {
 } from '@/features/workbench/runtimeModelSelection'
 import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
-import { findModelForSelection } from '@/features/workbench/runtimeContextUsage'
+import {
+  createModelSelectionIndex,
+  modelSelectionFromRuntimeHandle,
+} from '@/features/workbench/runtimeContextUsage'
 import {
   deriveRuntimePaneStatus,
   isRuntimeTaskBusyError,
@@ -243,14 +247,40 @@ export function TemporaryChatPanel({
     refreshWorkLists,
     active && !readOnly
   )
-  const activeThreadId = taskLifecycle?.task?.threadId ?? address?.threadId
-  const taskModelSelection = address ? projectChat.resolveRuntimeTaskModelSelection(address) : null
-  const activeModelSelection =
-    taskLifecycle?.task?.modelSelection ?? taskModelSelection?.taskSelection
+  const confirmedActiveModel = resolveConversationActiveModelState(
+    modelControls?.confirmedActiveModel,
+    address ? taskLifecycle?.task : null
+  )
+  const activeThreadId = confirmedActiveModel
+    ? (confirmedActiveModel.threadId ?? undefined)
+    : (taskLifecycle?.task?.threadId ?? address?.threadId)
+  const taskModelSelection =
+    address && !confirmedActiveModel ? projectChat.resolveRuntimeTaskModelSelection(address) : null
+  const activeModelSelection = confirmedActiveModel
+    ? confirmedActiveModel.selection
+    : (taskLifecycle?.task?.modelSelection ??
+      (modelControls ? modelSelectionFromRuntimeHandle(address?.runtimeHandle) : null) ??
+      taskModelSelection?.taskSelection)
+  const activeRuntimeHandle = confirmedActiveModel
+    ? confirmedActiveModel.runtimeHandle
+    : (taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle)
+  const modelControlsFindModel = modelControls?.findModel
+  const modelControlsModels = modelControls?.models
+  const fallbackModelIndex = useMemo(
+    () =>
+      modelControlsModels && !modelControlsFindModel
+        ? createModelSelectionIndex(modelControlsModels)
+        : null,
+    [modelControlsFindModel, modelControlsModels]
+  )
   const activeModel = modelControls
-    ? findModelForSelection(modelControls.models, activeModelSelection)
+    ? modelControlsFindModel
+      ? modelControlsFindModel(activeModelSelection)
+      : (fallbackModelIndex?.find(activeModelSelection) ?? null)
     : taskModelSelection?.activeModel
-  const supportsModelProviderSwitch = taskModelSelection?.supportsModelProviderSwitch === true
+  const supportsModelProviderSwitch = confirmedActiveModel
+    ? activeRuntimeHandle?.modelProviderRouting === 'thread'
+    : taskModelSelection?.supportsModelProviderSwitch === true
   const {
     provider: activeModelProvider,
     pending: activeProviderPending,
@@ -263,7 +293,7 @@ export function TemporaryChatPanel({
     address,
     threadId: activeThreadId,
     selection: activeModelSelection,
-    runtimeHandle: taskLifecycle?.task?.runtimeHandle ?? address?.runtimeHandle,
+    runtimeHandle: activeRuntimeHandle,
   })
   const activeSessionKey =
     address && activeThreadId
@@ -320,6 +350,7 @@ export function TemporaryChatPanel({
   const taskModelIdentityPending = modelControls
     ? modelControls.loading ||
       Boolean(modelControls.unavailable) ||
+      Boolean(confirmedActiveModel?.needsRevalidation) ||
       needsSessionConfirmation ||
       (activeProviderPending && !explicitNewSession)
     : Boolean(address && !taskModelSelection?.selectionResolved)
@@ -410,7 +441,11 @@ export function TemporaryChatPanel({
               if (open && activeProviderPending) refreshActiveProvider()
             },
           }
-        : {}),
+        : !showModelSelector && !address
+          ? {
+              isModelSelectionReady: true,
+            }
+          : {}),
       hasConversationContext: Boolean(address),
       attachments: attachmentSelection.attachments,
       uploadingFiles: attachmentSelection.uploadingFiles,
@@ -433,6 +468,7 @@ export function TemporaryChatPanel({
       instanceId,
       trialGuide,
       modelControls,
+      showModelSelector,
       taskModelIdentityPending,
       activeThreadId,
       activeModel,
