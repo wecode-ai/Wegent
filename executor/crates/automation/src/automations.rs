@@ -356,6 +356,7 @@ impl AutomationStore {
         if stand_in_review::duplicate_review(&state, &automation) {
             return Err("This stand-in review template already exists for the account".into());
         }
+        state.calendar_index.take();
         state
             .automations
             .insert(automation.id.clone(), automation.clone());
@@ -394,6 +395,11 @@ impl AutomationStore {
         } else {
             initial_next_run_checked(&next.schedule, &next.timezone, now)?
         };
+        if existing.task_request["standInOwner"]["userId"]
+            != next.task_request["standInOwner"]["userId"]
+        {
+            state.calendar_index.take();
+        }
         state.automations.insert(next.id.clone(), next.clone());
         if let Err(error) = self.write_state(&state) {
             state.automations.insert(existing.id.clone(), existing);
@@ -407,11 +413,15 @@ impl AutomationStore {
         if let Some(item) = state.automations.get(automation_id) {
             self.require_permitted(item)?;
         }
-        let removed = state.automations.remove(automation_id).is_some();
-        if removed {
-            self.write_state(&state)?;
+        let Some(existing) = state.automations.remove(automation_id) else {
+            return Ok(false);
+        };
+        state.calendar_index.take();
+        if let Err(error) = self.write_state(&state) {
+            state.automations.insert(automation_id.to_owned(), existing);
+            return Err(error);
         }
-        Ok(removed)
+        Ok(true)
     }
 
     pub fn toggle(&self, automation_id: &str, enabled: bool) -> Result<Automation, String> {
@@ -523,6 +533,7 @@ impl AutomationStore {
                 }
             }
             state.automations.insert(automation_id, updated.clone());
+            state.calendar_index.take();
             state.runs.push(run.clone());
             if status == AutomationRunStatus::Pending {
                 due.push((updated, run));
@@ -572,6 +583,7 @@ impl AutomationStore {
             updated_at: now,
             coordination,
         };
+        state.calendar_index.take();
         state.runs.push(run.clone());
         prune_runs(&mut state);
         self.write_state(&state)?;
@@ -817,13 +829,9 @@ impl AutomationStore {
     }
 
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, AutomationState>, String> {
-        let mut state = self
-            .state
+        self.state
             .lock()
-            .map_err(|_| "automation store lock is poisoned".to_owned())?;
-        // The mutable guard is the single entry point for store changes.
-        state.calendar_index.take();
-        Ok(state)
+            .map_err(|_| "automation store lock is poisoned".to_owned())
     }
 
     fn write_state(&self, state: &AutomationState) -> Result<(), String> {
@@ -1054,6 +1062,15 @@ fn validate_automation(automation: &Automation) -> Result<(), String> {
 }
 
 fn prune_runs(state: &mut AutomationState) {
+    let run_count = state.runs.len();
+    if state.calendar_index.get().is_some()
+        && state
+            .runs
+            .windows(2)
+            .any(|runs| runs[0].created_at < runs[1].created_at)
+    {
+        state.calendar_index.take();
+    }
     let mut counts = HashMap::<String, usize>::new();
     state
         .runs
@@ -1069,6 +1086,9 @@ fn prune_runs(state: &mut AutomationState) {
         *count += 1;
         *count <= MAX_RUNS_PER_AUTOMATION
     });
+    if state.runs.len() != run_count {
+        state.calendar_index.take();
+    }
 }
 
 fn read_state(path: &PathBuf) -> AutomationState {

@@ -1,6 +1,8 @@
 //! Bridge DingTalk connection reads and replies through `plugin_account_auth`.
 use super::{
-    connection_tools::{parse_connection_tool_output, prepare_connection_tool_from_manifest},
+    connection_tools::{
+        parse_connection_tool_output, prepare_connection_tool_from_manifest, ToolAdmission,
+    },
     AppIpcError,
 };
 use crate::plugin_account_auth::{broker, local_lifecycle, AuthError, ExecutionRequest};
@@ -12,6 +14,7 @@ pub(super) async fn try_run(
     manifest: &Value,
     connector_slug: &str,
     args: &[String],
+    admit: &ToolAdmission<'_>,
 ) -> Option<Result<Value, AppIpcError>> {
     if !broker::is_available() {
         return None;
@@ -24,7 +27,10 @@ pub(super) async fn try_run(
                 connector_slug,
                 installed_plugin_id,
                 args,
-                broker::execute_local,
+                |request| async move {
+                    admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))?;
+                    broker::execute_local(request).await
+                },
                 |id, slug| async move { broker::list_local_accounts(id, &slug).await },
                 || async {
                     match prepare_connection_tool_from_manifest(
@@ -35,7 +41,7 @@ pub(super) async fn try_run(
                     )
                     .await
                     {
-                        Ok(prepared) => Some(prepared.run(args).await),
+                        Ok(prepared) => Some(prepared.run_checked(args, admit).await),
                         Err(_) => None,
                     }
                 },
@@ -47,7 +53,7 @@ pub(super) async fn try_run(
             match prepare_connection_tool_from_manifest(root, manifest, "dingtalk", connector_slug)
                 .await
             {
-                Ok(prepared) => prepared.run(args).await,
+                Ok(prepared) => prepared.run_checked(args, admit).await,
                 Err(_) => Err(map_plugin_auth_error(error, "dingtalk", connector_slug)),
             },
         ),
@@ -143,6 +149,10 @@ where
             )
             .await
         }
+        Err(AuthError("stand_in_reply_authorization_revoked")) => Err(AppIpcError::new(
+            "stand_in_reply_authorization_revoked",
+            "Automatic reply authorization was revoked; reply was not sent",
+        )),
         Err(error) => {
             if is_local_dws_fallback_error(command, error) {
                 if let Some(result) = fallback_local().await {

@@ -541,7 +541,7 @@ fn scheduler_retries_interrupted_run_recovery_when_storage_recovers() {
 }
 
 #[test]
-fn schedule_update_write_failure_retains_memory_disk_and_retry_version() {
+fn schedule_write_failure_retains_memory_disk_and_retry_version() {
     let root = tempdir().unwrap();
     let path = root.path().join("automations.json");
     let store = AutomationStore::new(path.clone());
@@ -554,6 +554,7 @@ fn schedule_update_write_failure_retains_memory_disk_and_retry_version() {
     fs::create_dir(&temporary).unwrap();
 
     assert!(store.update(edited.clone()).is_err());
+    assert!(store.delete("daily").is_err());
 
     for handle in [&store, &shared] {
         assert_eq!(

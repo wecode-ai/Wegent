@@ -353,7 +353,7 @@ pub(super) async fn call_with_device_read(
         route_stand_in_settings_device(
             settings,
             &route.logical_device_id,
-            &route.runtime_device_id,
+            route.response_device_id(),
         );
     }
     if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {

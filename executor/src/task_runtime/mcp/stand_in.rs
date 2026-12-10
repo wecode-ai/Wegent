@@ -1109,6 +1109,38 @@ async fn reply_to_work(
             work,
             text,
             &arguments["mentionOpenDingTalkIds"],
+            &|| {
+                if identity.ask_before_act || !is_primary_dingtalk(role, source) {
+                    return Ok(());
+                }
+                let denied = || {
+                    crate::local::app_ipc::AppIpcError::new(
+                        "stand_in_reply_authorization_revoked",
+                        "Automatic reply authorization was revoked; reply was not sent",
+                    )
+                };
+                // Read after connector preparation. This snapshot is the send admission point.
+                let settings = store
+                    .configured_personal_stand_in(identity.user, &identity.device)
+                    .map_err(|_| denied())?;
+                let identities =
+                    crate::task_runtime::personal_stand_in::stand_in_identities(&settings);
+                let role = identities
+                    .iter()
+                    .find(|role| role["id"] == record["roleId"])
+                    .ok_or_else(denied)?;
+                let source = stand_in_connection(role, message_source).ok_or_else(denied)?;
+                if role["enabled"] != true
+                    || source["policy"]["automatic"] != true
+                    || source["policy"]["askBeforeAct"] != false
+                    || requires_dingtalk_delegation(role, source)
+                    || connection_excludes_resource(source, &message_source["id"])
+                    || !matches_delegation_account(&settings, &record["roleId"], message_source)
+                {
+                    return Err(denied());
+                }
+                Ok(())
+            },
         )
         .await
         .map_err(|e| format!("{}: {}", e.code, e.message))?
