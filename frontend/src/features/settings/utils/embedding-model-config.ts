@@ -24,14 +24,18 @@ export function buildEmbeddingConfig({
   dimensions,
   encodingFormat,
   supportsImageInput,
+  sendDimensions = true,
 }: {
   dimensions?: number
   encodingFormat: 'float' | 'base64'
   supportsImageInput: boolean
+  sendDimensions?: boolean
 }): EmbeddingConfig {
   return {
     dimensions,
     encoding_format: encodingFormat,
     additional_input_modalities: supportsImageInput ? ['image'] : [],
+    // Only store the opt-out so existing specs keep sending dimensions.
+    ...(sendDimensions ? {} : { send_dimensions: false }),
   }
 }

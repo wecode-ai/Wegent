@@ -111,6 +111,7 @@ export interface ModelFormData {
   embeddingDimensions?: number
   embeddingEncodingFormat?: 'float' | 'base64'
   embeddingSupportsImageInput?: boolean
+  embeddingSendDimensions?: boolean
   rerankTopN?: number
   rerankReturnDocuments?: boolean
   // Video-specific configs
@@ -418,6 +419,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
     'float'
   )
   const [embeddingSupportsImageInput, setEmbeddingSupportsImageInput] = useState(false)
+  const [embeddingSendDimensions, setEmbeddingSendDimensions] = useState(true)
   // Rerank
   const [rerankTopN, setRerankTopN] = useState<number | undefined>(undefined)
   const [rerankReturnDocuments, setRerankReturnDocuments] = useState(true)
@@ -538,8 +540,10 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
           setEmbeddingSupportsImageInput(
             hasImageInputCapability(effectiveInitialData.embeddingConfig)
           )
+          setEmbeddingSendDimensions(effectiveInitialData.embeddingConfig.send_dimensions !== false)
         } else {
           setEmbeddingSupportsImageInput(false)
+          setEmbeddingSendDimensions(true)
         }
         if (effectiveInitialData.rerankConfig) {
           setRerankTopN(effectiveInitialData.rerankConfig.top_n)
@@ -624,6 +628,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
         setEmbeddingDimensions(undefined)
         setEmbeddingEncodingFormat('float')
         setEmbeddingSupportsImageInput(false)
+        setEmbeddingSendDimensions(true)
         setRerankTopN(undefined)
         setRerankReturnDocuments(true)
         // Reset video-specific configs
@@ -1227,6 +1232,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
             dimensions: embeddingDimensions,
             encodingFormat: embeddingEncodingFormat,
             supportsImageInput: embeddingSupportsImageInput,
+            sendDimensions: embeddingSendDimensions,
           })
         : undefined
     const rerankConfig: RerankConfig | undefined =
@@ -1414,6 +1420,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
       nextEmbeddingConfig.encoding_format === 'base64' ? 'base64' : 'float'
     )
     setEmbeddingSupportsImageInput(hasImageInputCapability(nextEmbeddingConfig))
+    setEmbeddingSendDimensions(nextEmbeddingConfig.send_dimensions !== false)
     const nextRerankConfig = isModelConfigObject(spec.rerankConfig) ? spec.rerankConfig : {}
     setRerankTopN(typeof nextRerankConfig.top_n === 'number' ? nextRerankConfig.top_n : undefined)
     setRerankReturnDocuments(
@@ -1670,6 +1677,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
         embeddingDimensions,
         embeddingEncodingFormat,
         embeddingSupportsImageInput,
+        embeddingSendDimensions,
         rerankTopN,
         rerankReturnDocuments,
         // Video-specific configs (derive defaults from capabilities)
@@ -2575,6 +2583,24 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
                         {t('common:models.embedding_supports_image_input_hint')}
                       </p>
                     </div>
+                  </div>
+                  <div className="relative">
+                    <Checkbox
+                      id="embedding_send_dimensions"
+                      data-testid="embedding-send-dimensions-checkbox"
+                      className="absolute start-3.5 top-3.5 md:start-0 md:top-0"
+                      checked={embeddingSendDimensions}
+                      onCheckedChange={checked => setEmbeddingSendDimensions(Boolean(checked))}
+                    />
+                    <Label
+                      htmlFor="embedding_send_dimensions"
+                      className="flex min-h-[44px] min-w-[44px] cursor-pointer items-center ps-12 text-sm font-medium md:inline-flex md:min-h-0 md:min-w-0 md:ps-7"
+                    >
+                      {t('common:models.embedding_send_dimensions')}
+                    </Label>
+                    <p className="mt-1 ps-12 text-xs text-text-muted md:ps-7">
+                      {t('common:models.embedding_send_dimensions_hint')}
+                    </p>
                   </div>
                 </div>
               )}
