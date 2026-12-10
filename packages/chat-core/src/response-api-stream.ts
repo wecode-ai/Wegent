@@ -43,6 +43,7 @@ const chunkEvents = new Set([
   "response.output_text.delta",
   "response.refusal.delta",
   "response.output_text.done",
+  "response.output_text.discarded",
   "response.refusal.done",
   "response.reasoning_summary_text.delta",
   "thread/tokenUsage/updated",
@@ -163,6 +164,22 @@ export function emitDecodedResponseApiEvent(
       contentMode: "snapshot",
       result: data,
     });
+    return;
+  }
+
+  if (eventName === "response.output_text.discarded") {
+    const itemIds = Array.isArray(data.item_ids)
+      ? data.item_ids.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : [];
+    if (itemIds.length > 0) {
+      handlers.onChatChunk?.({
+        ...base,
+        content: "",
+        discardedItemIds: itemIds,
+      });
+    }
     return;
   }
 

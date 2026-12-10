@@ -426,6 +426,14 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
+      if (payload.discardedItemIds?.length) {
+        handlers.onMessageAction({
+          type: "assistant_items_discarded",
+          subtaskId: identity.subtaskId,
+          itemIds: payload.discardedItemIds,
+        });
+        return;
+      }
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
       const blocks = getResultBlocks(identity.subtaskId, payload.result);
       if (

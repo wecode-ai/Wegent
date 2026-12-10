@@ -538,18 +538,22 @@ async function verifySidebarShortcutNumbering({
   }
 
   for (const dismiss of ['release', 'blur']) {
-    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    let released = false
     try {
       if (dismiss === 'release') {
-        const earlyRevealDeadline = Date.now() + 250
-        while (Date.now() < earlyRevealDeadline) {
-          assert.equal(
-            Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
-            0,
-            'Task numbers must not appear before the hold delay elapses'
-          )
-          await new Promise(resolve => setTimeout(resolve, 25))
-        }
+        const elapsedMs = Number(
+          await control.command('measureTaskShortcutReveal', composerSelector, {
+            key: primary,
+            target: viewport,
+            ...timeout,
+          })
+        )
+        assert.ok(
+          elapsedMs >= 400,
+          `Task numbers appeared ${elapsedMs} ms after the native keydown, before the 400 ms hold delay`
+        )
+      } else {
+        await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
       }
       await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
       await assertNumberedBoundary({
@@ -573,7 +577,10 @@ async function verifySidebarShortcutNumbering({
         )
       }
       if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
-      else await control.command('nativeKeyUp', composerSelector, { key: primary })
+      else {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+        released = true
+      }
       await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
       if (dismiss === 'release') {
         const hidden = await readFirstTitleMetrics()
@@ -594,7 +601,7 @@ async function verifySidebarShortcutNumbering({
         'Dismissing the modifier should clear numbered task markers'
       )
     } finally {
-      if (dismiss === 'blur') {
+      if (!released) {
         await control.command('nativeKeyUp', composerSelector, { key: primary })
       }
     }
