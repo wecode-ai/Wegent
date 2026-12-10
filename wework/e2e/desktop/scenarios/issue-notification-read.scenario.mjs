@@ -11,45 +11,29 @@ const REPLY_DRAFT = '保留中的回复草稿-双锚点验证'
 export function createDesktopScenario({ uiTimeoutMs }) {
   let backendUrl
   let ownerToken
-  let memberToken
-  let owner
-  let member
   let project
-  let memberProject
   let issues
   let notices
-  let longIssue
-  let longComments
-  let failReadIssue
 
-  async function request(path, options = {}, token = ownerToken, expectedStatus) {
-    const isPlainBody =
-      options &&
-      typeof options === 'object' &&
-      !('method' in options) &&
-      !('body' in options) &&
-      !('headers' in options)
-    const method = isPlainBody ? 'POST' : (options.method ?? 'GET')
-    const body = isPlainBody
-      ? JSON.stringify(options)
-      : options.body !== undefined
-        ? typeof options.body === 'string'
-          ? options.body
-          : JSON.stringify(options.body)
-        : undefined
+  async function api(path, { method = 'GET', body, token = ownerToken, expectedStatus } = {}) {
     const response = await fetch(`${backendUrl}${path}`, {
       method,
       headers: {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         'Content-Type': 'application/json',
-        ...(!isPlainBody && options.headers ? options.headers : {}),
       },
-      ...(body !== undefined ? { body } : {}),
+      ...(body !== undefined
+        ? { body: typeof body === 'string' ? body : JSON.stringify(body) }
+        : {}),
     })
     const text = await response.text()
     const ok = expectedStatus === undefined ? response.ok : response.status === expectedStatus
     assert.ok(ok, `${method} ${path}: ${response.status} ${text}`)
     return text ? JSON.parse(text) : null
+  }
+
+  function request(path, body) {
+    return api(path, body === undefined ? { method: 'GET' } : { method: 'POST', body })
   }
 
   async function waitForValue(load, predicate, description) {
@@ -76,26 +60,6 @@ export function createDesktopScenario({ uiTimeoutMs }) {
     async prepareCloud({ backendUrl: url, authToken }) {
       backendUrl = url
       ownerToken = authToken
-      owner = await request('/api/users/me')
-      member = await request('/api/admin/users', {
-        method: 'POST',
-        body: {
-          user_name: MEMBER_NAME,
-          password: MEMBER_PASSWORD,
-          role: 'user',
-          auth_source: 'password',
-        },
-      })
-      const login = await request(
-        '/api/auth/login',
-        {
-          method: 'POST',
-          body: { user_name: MEMBER_NAME, password: MEMBER_PASSWORD },
-        },
-        null
-      )
-      memberToken = login.access_token
-
       const workspace = await request('/api/v1/workspaces', { name: `Issue read ${process.pid}` })
       project = await request(`/api/v1/workspaces/${workspace.id}/projects`, {
         projectKey: 'READ',
@@ -104,11 +68,6 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         providerConfig: {},
         visibility: 'private',
       })
-      await request(`/api/v1/cloud-projects/${project.id}/members`, {
-        method: 'POST',
-        body: { user_id: member.id, role: 'Developer' },
-      })
-
       issues = []
       notices = []
       for (const title of [
@@ -128,59 +87,6 @@ export function createDesktopScenario({ uiTimeoutMs }) {
             body: 'Read this Issue',
             url: `wework://boards/${project.id}/issues/${issue.id}`,
           })
-        )
-      }
-
-      // Seed a 36-comment unread thread so middle comments collapse (indices 2..25).
-      longIssue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        title: 'Long unread discussion dual-anchor and explicit read',
-        notify_assignee: false,
-      })
-      longComments = []
-      for (let index = 1; index <= 36; index += 1) {
-        const posted = await request(
-          `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
-          { method: 'POST', body: { body: `Long discussion comment #${index}` } },
-          memberToken
-        )
-        longComments.push(posted)
-      }
-
-      // Seed a member-owned private project Issue so revoking membership causes a real 404 on /read.
-      const memberWorkspace = await request(
-        '/api/v1/workspaces',
-        { method: 'POST', body: { name: `Member read failure ${process.pid}` } },
-        memberToken
-      )
-      memberProject = await request(
-        `/api/v1/workspaces/${memberWorkspace.id}/projects`,
-        {
-          method: 'POST',
-          body: {
-            projectKey: 'READFAIL',
-            name: 'Read failure project',
-            taskProvider: 'local',
-            providerConfig: {},
-            visibility: 'private',
-          },
-        },
-        memberToken
-      )
-      await request(
-        `/api/v1/cloud-projects/${memberProject.id}/members`,
-        { method: 'POST', body: { user_id: owner.id, role: 'Developer' } },
-        memberToken
-      )
-      failReadIssue = await request(
-        `/api/v1/cloud-projects/${memberProject.id}/loop-items`,
-        { method: 'POST', body: { title: 'Explicit read failure preserves unread' } },
-        memberToken
-      )
-      for (let index = 1; index <= 24; index += 1) {
-        await request(
-          `/api/v1/cloud-projects/${memberProject.id}/loop-items/${failReadIssue.id}/activity-comments`,
-          { method: 'POST', body: { body: `Failure thread comment #${index}` } },
-          memberToken
         )
       }
     },
@@ -234,6 +140,86 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await control.command('activateSystemNotification', 'body', { value: later.url })
       await waitForInbox(value => value.items.find(item => item.id === later.id)?.read_at != null)
       await control.command('waitFor', BADGE, { visible: false })
+
+      // Seed collaborator & multi-comment fixtures after the 3+1 badge checks so comment
+      // notifications cannot alter the initial inbox counts above.
+      const owner = await api('/api/users/me')
+      const member = await api('/api/admin/users', {
+        method: 'POST',
+        body: {
+          user_name: MEMBER_NAME,
+          password: MEMBER_PASSWORD,
+          role: 'user',
+          auth_source: 'password',
+        },
+      })
+      const login = await api('/api/auth/login', {
+        method: 'POST',
+        body: { user_name: MEMBER_NAME, password: MEMBER_PASSWORD },
+        token: null,
+      })
+      const memberToken = login.access_token
+      await api(`/api/v1/cloud-projects/${project.id}/members`, {
+        method: 'POST',
+        body: { user_id: member.id, role: 'Developer' },
+      })
+
+      // Seed a 36-comment unread thread so middle comments collapse (indices 2..25).
+      const longIssue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+        title: 'Long unread discussion dual-anchor and explicit read',
+        notify_assignee: false,
+      })
+      const longComments = []
+      for (let index = 1; index <= 36; index += 1) {
+        const posted = await api(
+          `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
+          {
+            method: 'POST',
+            body: { body: `Long discussion comment #${index}` },
+            token: memberToken,
+          }
+        )
+        longComments.push(posted)
+      }
+
+      // Seed a member-owned private project Issue before reloadMainWindow so it is loaded in
+      // desktop state before Story 2b revokes membership to trigger a real 404 on /read.
+      const memberWorkspace = await api('/api/v1/workspaces', {
+        method: 'POST',
+        body: { name: `Member read failure ${process.pid}` },
+        token: memberToken,
+      })
+      const memberProject = await api(`/api/v1/workspaces/${memberWorkspace.id}/projects`, {
+        method: 'POST',
+        body: {
+          projectKey: 'READFAIL',
+          name: 'Read failure project',
+          taskProvider: 'local',
+          providerConfig: {},
+          visibility: 'private',
+        },
+        token: memberToken,
+      })
+      await api(`/api/v1/cloud-projects/${memberProject.id}/members`, {
+        method: 'POST',
+        body: { user_id: owner.id, role: 'Developer' },
+        token: memberToken,
+      })
+      const failReadIssue = await api(`/api/v1/cloud-projects/${memberProject.id}/loop-items`, {
+        method: 'POST',
+        body: { title: 'Explicit read failure preserves unread' },
+        token: memberToken,
+      })
+      for (let index = 1; index <= 24; index += 1) {
+        await api(
+          `/api/v1/cloud-projects/${memberProject.id}/loop-items/${failReadIssue.id}/activity-comments`,
+          {
+            method: 'POST',
+            body: { body: `Failure thread comment #${index}` },
+            token: memberToken,
+          }
+        )
+      }
 
       // Story 1: Collapsed unread comments must remain unread; focusing a far comment via
       // notification while keeping a reply draft must unfold both anchors without losing the draft.
@@ -366,12 +352,11 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', failMarkRead, { timeoutMs: uiTimeoutMs })
-      await request(
-        `/api/v1/cloud-projects/${memberProject.id}/members/${owner.id}`,
-        { method: 'DELETE' },
-        memberToken,
-        204
-      )
+      await api(`/api/v1/cloud-projects/${memberProject.id}/members/${owner.id}`, {
+        method: 'DELETE',
+        token: memberToken,
+        expectedStatus: 204,
+      })
       await control.command('scrollIntoView', failMarkRead)
       await control.command('clickWhenEnabled', failMarkRead, { timeoutMs: uiTimeoutMs })
       await control.command('waitFor', `${failActivity} [role="alert"]`, {
