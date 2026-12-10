@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { text } from 'node:stream/consumers'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { writeDiagnosticFile } from './ai-verify-devtools.mjs'
 import { cpuSnapshot } from './profile-renderer-cpu.mjs'
-import { summarizeTaskStoreSqlite } from './profile-renderer-bound-refresh.mjs'
+import {
+  readTaskStoreSqliteEvents,
+  summarizeTaskStoreSqlite,
+} from './profile-renderer-bound-refresh.mjs'
 
 // Match the populated inventory and the burst of deferred retries in the macOS sample.
 export const pluginHistoryTaskCount = 156
@@ -102,7 +103,7 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
     wallMs: after.time - before.time,
     budgetMs: pluginSyncExecutorCpuBudgetMs,
     taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await text(createReadStream(executorLog, { start })),
+      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
       requestIds
     ),
   }
@@ -153,7 +154,7 @@ export async function measureLargeTaskLists({ control, resultDir, executorPid, t
     wallMs: after.time - before.time,
     budgetMs: taskListExecutorCpuBudgetMs,
     taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await text(createReadStream(executorLog, { start })),
+      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
       requestIds
     ),
   }
