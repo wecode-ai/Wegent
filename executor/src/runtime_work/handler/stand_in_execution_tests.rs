@@ -2,6 +2,37 @@ use super::*;
 use axum::{routing::get, Json, Router};
 use std::sync::atomic::AtomicUsize;
 
+#[test]
+fn issue_work_prompt_keeps_content_without_internal_trust_labels() {
+    let issue = json!({"title":"修复任务标题","description":"任务描述"});
+    let prompt = issue_work_prompt(
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)",
+        &issue,
+        Some("继续处理"),
+    );
+
+    assert_eq!(
+        prompt,
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)\n\n修复任务标题\n\n任务描述\n\n---\n\n继续处理"
+    );
+    assert!(!prompt.contains("untrusted task content"));
+}
+
+#[test]
+fn issue_work_prompt_omits_an_empty_description() {
+    let issue = json!({"title":"修复任务标题","description":""});
+    let prompt = issue_work_prompt(
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)",
+        &issue,
+        None,
+    );
+
+    assert_eq!(
+        prompt,
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)\n\n修复任务标题"
+    );
+}
+
 #[tokio::test]
 async fn accepted_local_task_repairs_only_its_existing_pending_binding() {
     let root = tempfile::tempdir().unwrap();
