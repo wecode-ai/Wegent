@@ -172,7 +172,7 @@ async fn missing_reused_archive_does_not_prevent_rollback() {
 
 #[tokio::test]
 async fn committed_reuse_recovers_missing_archive_and_preserves_changed_stage() {
-    for missing_archive in [true, false] {
+    for (missing_archive, changed_permissions) in [(true, false), (false, false), (true, true)] {
         let temp = tempfile::tempdir().unwrap();
         let current = store(temp.path(), true);
         install(&current, "1.0.0").await;
@@ -198,6 +198,18 @@ async fn committed_reuse_recovers_missing_archive_and_preserves_changed_stage() 
             fs::write(&added, "preserve runtime data").unwrap();
         }
 
+        if changed_permissions {
+            let path = &version.archive;
+            let original = fs::metadata(path).unwrap().permissions();
+            let mut changed = original.clone();
+            changed.set_readonly(true);
+            fs::set_permissions(path, changed).unwrap();
+            let error = recover(&current, "demo@wegent", &manifest).unwrap_err();
+            assert!(error.to_string().contains("changed staged copy"));
+            assert!(!reuse.exists());
+            assert!(pending(&current, "demo@wegent"));
+            fs::set_permissions(path, original).unwrap();
+        }
         recover(&current, "demo@wegent", &manifest).unwrap();
 
         assert_eq!(tree_fingerprint(reuse).unwrap(), version.fingerprint);

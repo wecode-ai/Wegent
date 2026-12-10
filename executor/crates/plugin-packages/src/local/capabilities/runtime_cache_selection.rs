@@ -22,6 +22,8 @@ struct RetiredVersion {
     // The transaction still stages the source at archive so rollback is a rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reuse: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<String>,
 }
 
 impl RetiredVersion {
@@ -211,6 +213,7 @@ impl Selection {
                 source,
                 archive,
                 reuse: None,
+                permissions: None,
             };
             let content_path = version.content_path()?;
             store.ensure_runtime_path(&content_path, false)?;
@@ -219,9 +222,12 @@ impl Selection {
             } else if manifest["plugin_runtime_owners"][content_path.to_string_lossy().as_ref()]
                 == spec.key
                 && tree_fingerprint(&content_path)? == version.fingerprint
-                && same_archive_permissions(&version.source, &content_path)?
             {
-                version.reuse = Some(content_path);
+                let permissions = archive_permissions(&version.source)?;
+                if archive_permissions(&content_path)? == permissions {
+                    version.reuse = Some(content_path);
+                    version.permissions = Some(permissions);
+                }
             }
             versions.push(version);
         }
@@ -316,7 +322,12 @@ impl Selection {
             let staged_matches = tree_fingerprint(&version.archive)
                 .is_ok_and(|fingerprint| fingerprint == version.fingerprint);
             if !exists(reuse) {
-                if !staged_matches {
+                if !staged_matches
+                    || version.permissions.as_ref().is_none_or(|expected| {
+                        !archive_permissions(&version.archive)
+                            .is_ok_and(|actual| &actual == expected)
+                    })
+                {
                     return Err(CapabilitySyncError::invalid_payload(
                         "Missing reused native cache and changed staged copy; preserving the journal",
                     ));
@@ -329,7 +340,13 @@ impl Selection {
                     ));
                 }
                 if !staged_matches
-                    || !same_archive_permissions(&version.archive, reuse).unwrap_or(false)
+                    || !archive_permissions(&version.archive).is_ok_and(|staged| {
+                        version
+                            .permissions
+                            .as_ref()
+                            .is_none_or(|expected| &staged == expected)
+                            && archive_permissions(reuse).is_ok_and(|retained| staged == retained)
+                    })
                 {
                     crate::logging::log_executor_event(
                         "changed staged plugin cache preserved",
@@ -526,32 +543,40 @@ pub(super) fn archived_version(path: &Path) -> Option<&str> {
     Some(version)
 }
 
-fn same_archive_permissions(left: &Path, right: &Path) -> Result<bool, CapabilitySyncError> {
-    let left_metadata = fs::symlink_metadata(left)?;
-    let right_metadata = match fs::symlink_metadata(right) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
-    if left_metadata.file_type() != right_metadata.file_type()
-        || left_metadata.permissions() != right_metadata.permissions()
-    {
-        return Ok(false);
-    }
-    if left_metadata.is_dir() {
-        let right_count =
-            fs::read_dir(right)?.try_fold(0, |count, entry| entry.map(|_| count + 1))?;
-        let mut left_count = 0;
-        for entry in fs::read_dir(left)? {
-            let entry = entry?;
-            left_count += 1;
-            if !same_archive_permissions(&entry.path(), &right.join(entry.file_name()))? {
-                return Ok(false);
+fn archive_permissions(root: &Path) -> Result<String, CapabilitySyncError> {
+    fn visit(
+        root: &Path,
+        path: &Path,
+        entries: &mut BTreeMap<PathBuf, (bool, u32)>,
+    ) -> Result<(), CapabilitySyncError> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(CapabilitySyncError::invalid_payload(
+                "Unexpected archive entry type",
+            ));
+        }
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode()
+        };
+        #[cfg(not(unix))]
+        let permissions = u32::from(metadata.permissions().readonly());
+        entries.insert(
+            path.strip_prefix(root).unwrap().to_owned(),
+            (metadata.is_dir(), permissions),
+        );
+        if metadata.is_dir() {
+            for child in fs::read_dir(path)? {
+                visit(root, &child?.path(), entries)?;
             }
         }
-        return Ok(left_count == right_count);
+        Ok(())
     }
-    Ok(true)
+
+    let mut entries = BTreeMap::new();
+    visit(root, root, &mut entries)?;
+    Ok(sha256_digest(&serde_json::to_vec(&entries)?))
 }
 
 fn sync_directory(path: &Path) -> Result<(), CapabilitySyncError> {
