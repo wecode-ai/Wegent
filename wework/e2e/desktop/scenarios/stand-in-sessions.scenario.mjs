@@ -71,6 +71,73 @@ const ROLE_SEGMENT_SEED = 'STAND_IN_ROLE_SEGMENT_SEED'
 const ROLE_SEGMENT_FOLLOWUP = 'STAND_IN_ROLE_SEGMENT_FOLLOWUP'
 const ROLE_SEGMENT_REPLY = '专用助理继续原对话'
 const SKILL_REVISION_FILE = '.wework-runtime-skill-sha256'
+const RETENTION_TRANSCRIPT_ID = 'stand-in-retention-checkpoint'
+const RETENTION_ENCRYPTION_KEY = Buffer.alloc(32, 17).toString('base64')
+
+async function exportRetentionSnapshot(rpc, taskId, nativeThreadId, sequence) {
+  const exported = await rpc('runtime.tasks.transcript.export', {
+    transcriptId: RETENTION_TRANSCRIPT_ID,
+    taskId,
+    nativeThreadId,
+    sequence,
+    baseSequence: 0,
+    snapshot: true,
+    encryptionKey: RETENTION_ENCRYPTION_KEY,
+  })
+  assert.equal(exported.success, true)
+  return { sequence, ...exported }
+}
+
+async function verifyRetentionOnFreshDevice({
+  restartDesktopApp,
+  resultDir,
+  rpc,
+  beforePrune,
+  afterPrune,
+}) {
+  const home = join(resultDir, 'retention-device-b', 'home')
+  const executorHome = join(home, 'executor')
+  const codexSqliteHome = join(home, 'codex-sqlite')
+  await restartDesktopApp({
+    afterStop: () => mkdir(codexSqliteHome, { recursive: true }),
+    appEnvironmentOverrides: {
+      CODEX_SQLITE_HOME: codexSqliteHome,
+      HOME: home,
+      WEGENT_STANDALONE_WORKSPACE_ROOT: join(home, 'Documents', 'Codex'),
+      WEGENT_CODEX_HOME: join(executorHome, 'codex'),
+      WEGENT_EXECUTOR_HOME: executorHome,
+      WEGENT_EXECUTOR_LOG_FILE: 'executor-retention-device-b.log',
+      WEWORK_APP_CONFIG_DIR: join(home, 'app-config'),
+      WEWORK_USER_DATA_DIR: join(home, 'electron-user-data'),
+    },
+    expectNewDeviceIdentity: true,
+  })
+  assert.equal((await rpc('runtime.codex.ensure_started', {})).ready, true)
+  const restore = ({ path, sha256, sequence, format }) =>
+    rpc('runtime.tasks.transcript.restore', {
+      transcriptId: RETENTION_TRANSCRIPT_ID,
+      encryptionKey: RETENTION_ENCRYPTION_KEY,
+      segments: [{ path, sha256, sequence, format }],
+    })
+  const restored = await restore(afterPrune)
+  assert.equal(restored.available, true)
+  assert.equal(restored.importedThrough, afterPrune.sequence)
+  const readHistory = () => rpc('runtime.tasks.transcript', { taskId: RETENTION_TRANSCRIPT_ID })
+  const readWatermark = async () =>
+    (await rpc('runtime.tasks.get', { taskId: RETENTION_TRANSCRIPT_ID })).task.runtimeHandle
+      .conversationHistoryPrunedThrough
+  const before = await readHistory()
+  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.ok(JSON.stringify(before.messages).includes(SEGMENT_PRESSURE_REPLY))
+  assert.ok(!JSON.stringify(before.messages).includes(SEGMENT_DECISION))
+  await assert.rejects(
+    () => restore(beforePrune),
+    /snapshot predates conversation history retention/
+  )
+  const after = await readHistory()
+  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.deepEqual(after.messages, before.messages)
+}
 
 function isAutomaticHistoryRecall(item) {
   // Codex serializes the separate additionalContext result as a user message.
@@ -1126,6 +1193,8 @@ export function createDesktopScenario({
       const originalRollout = indexedThread(retentionThread)?.rollout_path
       assert.ok(originalRollout, 'Codex must index the original segment')
       assert.ok(await hasRollout(originalRollout))
+      // A delayed obsolete snapshot can still carry a higher cloud sequence.
+      const beforePrune = await exportRetentionSnapshot(rpc, first.taskId, retentionThread, 2)
       await send(SEGMENT_CONTINUE, SEGMENT_CONTINUED)
       const current = await active()
       assert.equal(current.taskId, first.taskId)
@@ -1222,7 +1291,41 @@ export function createDesktopScenario({
       )
       assert.equal(reclaimed.task.taskId, first.taskId)
       assert.notEqual(reclaimed.task.threadId, beforePressure.threadId)
-      assert.ok((await transcript()).historyPrunedThrough > beforePressureClosedAt)
+      const history = await transcript()
+      assert.ok(history.historyPrunedThrough > beforePressureClosedAt)
+      await storyUntil(
+        async () => ({
+          task: await active(),
+          runningCount: (await rpc('runtime.tasks.running_count', {})).runningCount,
+        }),
+        ({ task, runningCount }) =>
+          task?.threadId === reclaimed.task.threadId &&
+          task.status === 'done' &&
+          !task.running &&
+          runningCount === 0,
+        modelResponseTimeoutMs,
+        'The post-prune turn must settle before exporting its snapshot'
+      )
+      const afterPrune = await exportRetentionSnapshot(
+        rpc,
+        first.taskId,
+        reclaimed.task.threadId,
+        1
+      )
+      assert.equal(afterPrune.historyPrunedThrough, history.historyPrunedThrough)
+      try {
+        await verifyRetentionOnFreshDevice({
+          restartDesktopApp,
+          resultDir,
+          rpc,
+          beforePrune,
+          afterPrune,
+        })
+      } finally {
+        await Promise.all(
+          [beforePrune, afterPrune].map(segment => rm(segment.path, { force: true }))
+        )
+      }
     },
     diagnostics() {
       return {
