@@ -43,7 +43,6 @@ import {
 import {
   archiveRendererAssets,
   createExecutorPendingNativeSampling,
-  createSingleTaskCpuProfiling,
   executorCpuDiagnostics,
   measureRendererWarmupCleanup,
   readRendererCatalogActivity,
@@ -1261,9 +1260,6 @@ export function createDesktopScenario({
   const enforceBudgets = process.env.WEWORK_RENDERER_PROFILE_CHECK === 'true'
   const onlyExecutor = process.env.WEWORK_EXECUTOR_PROFILE_ONLY === 'true'
   const sampleExecutorNative = process.env.WEWORK_RENDERER_PROFILE_EXECUTOR_NATIVE_SAMPLE === 'true'
-  const sampleSingleCpu = process.env.WEWORK_RENDERER_PROFILE_SINGLE_CPU_SAMPLE === 'true'
-  assert.ok(!sampleSingleCpu || !capture, 'Single-task CPU sampling cannot share full capture')
-  assert.ok(!sampleSingleCpu || !onlyExecutor, 'Single-task CPU sampling requires the renderer')
   const measureProcesses = capture || process.env.WEWORK_RENDERER_PROFILE_PROCESSES === 'true'
   const measureHistory = process.env.WEWORK_RENDERER_PROFILE_HISTORY === 'true'
   const samples = []
@@ -1277,7 +1273,6 @@ export function createDesktopScenario({
   let readSingleTaskRendererMetrics
   let singleTaskStartMetrics
   let markSingleTask
-  let singleTaskCpuProfiler
   const warmupModelRequest = Promise.withResolvers()
   const releaseWarmup = Promise.withResolvers()
   const singleModelRequest = Promise.withResolvers()
@@ -1463,7 +1458,6 @@ export function createDesktopScenario({
       if (started) return false
       started = true
       singleModelRequest.resolve()
-      if (singleTaskCpuProfiler) await singleTaskCpuProfiler.start()
       if (markSingleTask) await markSingleTask('single-task-start')
       singleTaskStartMetrics = await readSingleTaskRendererMetrics?.()
       start = await sampleCpu()
@@ -1736,37 +1730,6 @@ export function createDesktopScenario({
       let concurrentNativeSamples = []
       let executorNativeSampling
       const warmupCleanup = {}
-      let singleCpuWindow
-      const exportSingleCpuProfile = async () => {
-        if (!singleTaskCpuProfiler) return undefined
-        let result
-        try {
-          result = singleTaskCpuProfiler.report(
-            rendererOrigin,
-            singleCpuWindow,
-            singleTaskTrace?.result?.singleTaskWindowUs
-          )
-          if (result.profile) {
-            result.assets = await archiveRendererAssets(
-              { cpuProfile: result.profile },
-              {
-                appBinary: process.env.WEWORK_E2E_APP_BIN,
-                userDataDirectory: electronUserDataDirectory,
-                directory: resultDir,
-              }
-            )
-            result.complete &&= result.assets.complete
-          }
-          return result
-        } catch (error) {
-          return {
-            ...(result ?? singleTaskCpuProfiler.metadata),
-            complete: false,
-            unavailable: true,
-            exportFailure: { stage: 'export', errorName: error.name },
-          }
-        }
-      }
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1980,10 +1943,6 @@ export function createDesktopScenario({
           readSingleTaskRendererMetrics = readRendererMetrics
           markSingleTask = mark
         }
-        if (sampleSingleCpu) {
-          singleTaskCpuProfiler = createSingleTaskCpuProfiling(command)
-          await singleTaskCpuProfiler.prepare()
-        }
         await singleTaskTrace?.start()
 
         const controller = new AbortController()
@@ -2023,11 +1982,6 @@ export function createDesktopScenario({
             controller.abort()
             if (markSingleTask) await markSingleTask('single-task-end')
             const endMetrics = await readSingleTaskRendererMetrics?.()
-            if (singleTaskCpuProfiler) {
-              singleCpuWindow = { start, end }
-              // Do not delay the existing terminal gate while the stop response travels.
-              void singleTaskCpuProfiler.stop()
-            }
             return { end, endMetrics }
           } finally {
             singleStreamCompletion.resolve()
@@ -2057,11 +2011,6 @@ export function createDesktopScenario({
           `window.__weworkProfileTurnUpdates.stop(${JSON.stringify(taskId)})`
         )
         probingTurnUpdates = false
-        if (singleTaskCpuProfiler)
-          assert.ok(
-            await singleTaskCpuProfiler.cleanup(),
-            'The single-task CPU profiler did not confirm shutdown before the ten-task phase'
-          )
         await singleTaskTrace?.stop()
         await singleTaskTrace?.cleanup()
         assert.ok(
@@ -2213,7 +2162,6 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
-          ...(sampleSingleCpu && { singleTaskCpuProfiling: await exportSingleCpuProfile() }),
           ...executorCpuDiagnostics(concurrentCpuSamples, executorNativeSampling),
           foregroundRendererMetrics,
           pendingRendererMetrics,
@@ -2232,7 +2180,7 @@ export function createDesktopScenario({
           window: { before, after, foregroundConversation: foregroundWindow },
           validPresentation,
           capture,
-          instrumented: capture || sampleExecutorNative || sampleSingleCpu,
+          instrumented: capture || sampleExecutorNative,
           limits,
           withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
         }
@@ -2293,8 +2241,6 @@ export function createDesktopScenario({
             `Performance budget exceeded: ${JSON.stringify(exceededLimits)}; see renderer-threshold-measurements.json`
           )
         }
-        if (sampleSingleCpu)
-          assert.ok(report.singleTaskCpuProfiling?.complete, 'Single-task CPU profiling failed')
       } catch (error) {
         verificationFailed = true
         throw error
@@ -2304,7 +2250,6 @@ export function createDesktopScenario({
         )
         const executorNativeCompletion = executorNativeSampling?.stop()
         try {
-          if (singleTaskCpuProfiler) await singleTaskCpuProfiler.cleanup()
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
           await singleTaskTrace?.stop()
@@ -2321,9 +2266,8 @@ export function createDesktopScenario({
               singleTaskTrace: singleTaskTrace?.result,
               pendingRendererTrace: pendingTrace?.result,
               concurrentCpuSamples,
-              ...(sampleSingleCpu && { singleTaskCpuProfiling: await exportSingleCpuProfile() }),
               ...executorCpuDiagnostics(concurrentCpuSamples, executorNativeSampling),
-              instrumented: capture || sampleExecutorNative || sampleSingleCpu,
+              instrumented: capture || sampleExecutorNative,
             }).catch(error =>
               console.warn('[renderer-profile] Partial performance report unavailable:', error.name)
             )

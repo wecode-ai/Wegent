@@ -1416,8 +1416,6 @@ jobs:
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8
-        env:
-          WEWORK_RENDERER_PROFILE_SINGLE_CPU_SAMPLE: "true"
         run: node wework/scripts/profile-renderer.mjs --check
 
       - name: Enforce Executor performance budgets
@@ -1478,7 +1476,6 @@ jobs:
           path: |
             wework/test-results/desktop-e2e/*/failure.txt
             wework/test-results/desktop-e2e/*/renderer-threshold-measurements.json
-            wework/test-results/desktop-e2e/*/renderer-assets
             wework/test-results/desktop-e2e/*/executor-pending.sample.txt
             wework/test-results/desktop-e2e/*/executor-plugin-sync-performance.json
             wework/test-results/desktop-e2e/*/executor-task-list-performance.json
