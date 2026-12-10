@@ -479,7 +479,11 @@ pub(super) fn record_native_child_parent_outcome(
     turn: &str,
     succeeded: bool,
 ) {
-    if let Some(results) = link.runtime_handle[NATIVE_CHILD_RESULTS].as_object_mut() {
+    if let Some(results) = link
+        .runtime_handle
+        .get_mut(NATIVE_CHILD_RESULTS)
+        .and_then(Value::as_object_mut)
+    {
         for result in results.values_mut() {
             if result["completion"]["thread"] == thread
                 && result["completion"]["parent_turn"] == turn
