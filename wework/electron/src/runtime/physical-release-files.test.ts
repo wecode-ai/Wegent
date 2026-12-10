@@ -424,8 +424,10 @@ test('preserves relative, UNC, mapped-network-drive, and dangling file symlinks 
   await rename(staging, finalProfile)
 
   expect(probeClosed).toBe(true)
-  // Drive Z must be queried once and cached even though both mapped-live and mapped-offline target Z:.
-  expect(driveQueries).toEqual(['Z'])
+  // Drive Z must be queried once and cached even though both mapped-live and mapped-offline target Z:,
+  // and any local drive queried via resolved relative links (e.g. C: on Windows) must also be cached.
+  expect(driveQueries.filter(drive => drive === 'Z')).toEqual(['Z'])
+  expect(new Set(driveQueries).size).toBe(driveQueries.length)
   expect(symlinkCalls).toContainEqual({
     target: relativeDirTarget,
     path: join(staging, 'node_modules', 'local-pkg'),
@@ -549,6 +551,10 @@ test('anchors duplicate aliases, multi-layer DAGs, and external junction travers
         backingPath: externalShared,
       },
     ],
+    [
+      join(source, 'node_modules', 'dangling-internal'),
+      { target: join('..', 'missing-internal-dir'), kind: 'dir' },
+    ],
   ])
   for (let level = 0; level < 6; level++) {
     const nextDir = join(source, `layer-${level + 1}`)
@@ -629,6 +635,69 @@ test('anchors duplicate aliases, multi-layer DAGs, and external junction travers
   await writeFile(join(finalProfile, '.store', 'shared', 'payload.txt'), 'mutated')
   expect(await readFile(join(source, '.store', 'shared', 'payload.txt'), 'utf8')).toBe(
     'shared data'
+  )
+
+  // Consecutive upgrade (v2 -> v3.staging -> v3) when v2 is reached through a symlinked parent
+  // directory (so rootSource !== realRootSource) must relocate internal junctions to v3 so pruning
+  // the intermediate v2 slot keeps every internal link in v3 readable.
+  const slotsAlias = join(root, 'slots-alias')
+  await symlink(root, slotsAlias, process.platform === 'win32' ? 'junction' : 'dir')
+  const v2ViaAlias = join(slotsAlias, 'profile')
+  const stagingV3 = join(root, 'profile-v3.staging')
+  const finalV3 = join(root, 'profile-v3')
+  const unprivConsecutiveFs: typeof fsPromises = {
+    ...fsPromises,
+    symlink: async (target, path, type) => {
+      if (type !== 'junction') {
+        throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
+          code: 'EPERM',
+        })
+      }
+      await fsPromises.symlink(target, path, process.platform === 'win32' ? 'junction' : 'dir')
+    },
+  }
+  await copyWindowsReleaseTree(
+    v2ViaAlias,
+    stagingV3,
+    unprivConsecutiveFs,
+    pathModule,
+    { inspectLinkType: async () => 'junction', isNetworkDrive: async () => false },
+    finalV3
+  )
+  await rename(stagingV3, finalV3)
+
+  // Prune the intermediate v2 slot and alias; every internal link in v3 must stay readable.
+  await rm(slotsAlias, { recursive: true, force: true })
+  await rm(finalProfile, { recursive: true, force: true })
+
+  expect(await readFile(join(finalV3, 'node_modules', 'alias-a', 'payload.txt'), 'utf8')).toBe(
+    'mutated'
+  )
+  expect(await readFile(join(finalV3, 'node_modules', 'alias-b', 'payload.txt'), 'utf8')).toBe(
+    'mutated'
+  )
+  expect(await readFile(join(finalV3, 'node_modules', 'via-ext-junction', 'ext.txt'), 'utf8')).toBe(
+    'external data'
+  )
+  expect(
+    await readFile(
+      join(
+        finalV3,
+        'layer-0',
+        'next-a',
+        'next-b',
+        'next-a',
+        'next-b',
+        'next-a',
+        'next-b',
+        'leaf.txt'
+      ),
+      'utf8'
+    )
+  ).toBe('deep leaf')
+  const relocatedDangling = await readlink(join(finalV3, 'node_modules', 'dangling-internal'))
+  expect(relocatedDangling.replace(/^\\\\\?\\/, '').replace(/[\\/]+$/, '')).toBe(
+    join(finalV3, 'missing-internal-dir')
   )
 })
 

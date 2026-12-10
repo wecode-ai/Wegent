@@ -24,16 +24,43 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(
 ) {
   const CONCURRENCY = 32
   const MAX_QUEUE = 64
-  const rootSource = path.resolve(source)
-  const rootDestination = path.resolve(destination)
-  const rootFinalDestination = path.resolve(finalDestination || destination)
-  const realRootSource = await fs.realpath(rootSource).catch(() => rootSource)
+  const normalizeLocalPath = targetPath =>
+    /^\\\\\\\\\\?\\\\[A-Za-z]:[\\\\/]/.test(targetPath) ? targetPath.slice(4) : targetPath
+  const rootSource = path.resolve(normalizeLocalPath(source))
+  const rootDestination = path.resolve(normalizeLocalPath(destination))
+  const rootFinalDestination = path.resolve(normalizeLocalPath(finalDestination || destination))
+  const realRootSource = path.resolve(
+    normalizeLocalPath(await fs.realpath(rootSource).catch(() => rootSource))
+  )
   let fileSymlinksUnsupported = false
   let dirSymlinksUnsupported = false
   const networkDriveCache = new Map()
   const isInside = (parent, child) => {
     const rel = path.relative(parent, child)
     return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+  }
+  const relocateIfInside = (targetPath, rootDir) => {
+    const normalizedPath = normalizeLocalPath(targetPath)
+    if (!path.isAbsolute(normalizedPath)) return null
+    const resolved = path.resolve(normalizedPath)
+    if (!isInside(rootDir, resolved)) return null
+    const rel = path.relative(rootDir, resolved)
+    return rel ? path.join(rootFinalDestination, rel) : rootFinalDestination
+  }
+  const relocateInternalTarget = targetPath =>
+    relocateIfInside(targetPath, rootSource) ??
+    (realRootSource !== rootSource ? relocateIfInside(targetPath, realRootSource) : null)
+  const relocateDanglingTarget = async targetPath => {
+    const direct = relocateInternalTarget(targetPath)
+    if (direct) return direct
+    const normalizedPath = normalizeLocalPath(targetPath)
+    if (!path.isAbsolute(normalizedPath)) return null
+    const resolved = path.resolve(normalizedPath)
+    const parent = path.dirname(resolved)
+    if (parent === resolved) return null
+    const realParent = await fs.realpath(parent).catch(() => null)
+    if (!realParent) return null
+    return relocateInternalTarget(path.join(realParent, path.basename(resolved)))
   }
   const isUncPath = targetPath =>
     /^(?:\\\\\\\\\\?\\\\UNC[\\\\/]|(?:\\\\\\\\|\\/\\/)(?!\\?[\\\\/]))/i.test(targetPath)
@@ -130,7 +157,10 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(
         return
       }
       if (path.isAbsolute(linkTarget)) {
-        await fs.symlink(linkTarget, linkDestination, 'junction')
+        const relocated =
+          relocateInternalTarget(linkTarget) ??
+          relocateInternalTarget(await fs.realpath(linkSource).catch(() => linkTarget))
+        await fs.symlink(relocated ?? linkTarget, linkDestination, 'junction')
         return
       }
       if (!dirSymlinksUnsupported) {
@@ -146,9 +176,7 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(
       // junctions, anchoring targets inside source to finalDestination so staging->target
       // rename keeps every alias (including duplicate aliases and multi-layer DAGs) live.
       const realTarget = await fs.realpath(linkSource).catch(() => resolvedTarget)
-      const junctionTarget = isInside(realRootSource, realTarget)
-        ? path.join(rootFinalDestination, path.relative(realRootSource, realTarget))
-        : realTarget
+      const junctionTarget = relocateInternalTarget(realTarget) ?? realTarget
       await createLocalJunction(junctionTarget, linkDestination)
       return
     }
@@ -162,7 +190,8 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(
         await fs.symlink(linkTarget, linkDestination, 'dir')
         return
       }
-      await fs.symlink(linkTarget, linkDestination, 'junction')
+      const relocated = await relocateDanglingTarget(linkTarget)
+      await fs.symlink(relocated ?? linkTarget, linkDestination, 'junction')
       return
     }
     if (linkKind === 'dir') {
@@ -171,19 +200,21 @@ const WINDOWS_COPY_TREE = `async function copyWindowsTree(
         await fs.symlink(linkTarget, linkDestination, 'dir')
         return
       }
+      const relocatedTarget = await relocateDanglingTarget(resolvedTarget)
       if (!dirSymlinksUnsupported) {
         try {
-          await fs.symlink(linkTarget, linkDestination, 'dir')
+          await fs.symlink(
+            path.isAbsolute(linkTarget) ? (relocatedTarget ?? linkTarget) : linkTarget,
+            linkDestination,
+            'dir'
+          )
           return
         } catch (error) {
           if (error && error.code === 'EPERM') dirSymlinksUnsupported = true
           else throw error
         }
       }
-      const junctionTarget = isInside(rootSource, resolvedTarget)
-        ? path.join(rootFinalDestination, path.relative(rootSource, resolvedTarget))
-        : resolvedTarget
-      await createLocalJunction(junctionTarget, linkDestination)
+      await createLocalJunction(relocatedTarget ?? resolvedTarget, linkDestination)
       return
     }
     await fs.symlink(linkTarget, linkDestination, 'file')
@@ -320,7 +351,7 @@ const WINDOWS_PROBE = `function createWindowsProbe() {
       '}',
     ].join('\\n')
     child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     })
     child.stdin.on('error', () => {})
@@ -379,6 +410,10 @@ const WINDOWS_PROBE = `function createWindowsProbe() {
       throw new Error('Unable to determine Windows link type: ' + kind)
     },
     async isNetworkDrive(driveLetter) {
+      const systemDrive = /^[A-Za-z]:/.test(process.env.SystemDrive || '')
+        ? process.env.SystemDrive[0].toUpperCase()
+        : null
+      if (systemDrive && driveLetter.toUpperCase() === systemDrive) return false
       const result = await query('D ' + driveLetter)
       return result === 'network'
     },
@@ -470,7 +505,7 @@ type WindowsCopyFs = Pick<
 >
 type WindowsCopyPath = Pick<
   typeof pathModule,
-  'dirname' | 'isAbsolute' | 'join' | 'relative' | 'resolve' | 'sep'
+  'basename' | 'dirname' | 'isAbsolute' | 'join' | 'relative' | 'resolve' | 'sep'
 >
 type WindowsCopyTree = (
   source: string,
