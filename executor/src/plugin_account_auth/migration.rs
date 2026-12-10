@@ -143,10 +143,15 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         )?,
         None => resolve_managed_package(executor_home, &package)?,
     };
-    let context =
-        super::authorization::for_package(executor_home, transport.account_scope(), &package)?;
+    let authorization = super::authorization::MigrationState::load(
+        executor_home,
+        transport.account_scope(),
+        &package,
+        &root,
+    )
+    .await?;
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?
-        .with_authorization_context(context.clone());
+        .with_authorization_context(authorization.context.clone());
     let interpreter = interpreter_for(&package.auth_definition)?;
     if expected.is_none() {
         super::process::ensure_adapter_python(&adapter).await?;
@@ -167,24 +172,9 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         }
     }
     if matches!(prepared.operation, EnrollmentOperation::Transfer) {
-        let connection = finish_transfer(
-            &gateway,
-            &adapter,
-            migration_id,
-            &package,
-            executor_home,
-            transport.account_scope(),
-            context.as_ref(),
-        )
-        .await?;
-        super::authorization::activate(
-            executor_home,
-            transport.account_scope(),
-            &package,
-            &connection,
-            &root,
-            context.as_ref(),
-        )?;
+        let connection =
+            finish_transfer(&gateway, &adapter, migration_id, &package, &authorization).await?;
+        authorization.activate(&connection).await?;
         return Ok(connection);
     }
     let exclusive_export = adapter.requires_exclusive_transfer()
@@ -204,13 +194,23 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             match exported {
                 Ok(exported) => exported,
                 Err(error) => {
-                    super::authorization::export_rejected(
-                        executor_home,
-                        transport.account_scope(),
-                        &package,
-                        context.as_ref(),
-                        error,
-                    )?;
+                    // Retiring the intent fences even a delayed stage request.
+                    // Existing escrow and unknown outcomes keep the source intact.
+                    if super::authorization::definitive_export_rejection(error) {
+                        if let Some(attempt) = authorization
+                            .context
+                            .as_ref()
+                            .and_then(|context| context["attempt_id"].as_str())
+                        {
+                            if gateway
+                                .abort_unstaged_transfer(migration_id, attempt)
+                                .await
+                                .is_ok()
+                            {
+                                authorization.rejected_export(error).await?;
+                            }
+                        }
+                    }
                     return Err(error);
                 }
             }
@@ -232,7 +232,8 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     {
         return Err(AuthError("plugin_auth_account_mismatch"));
     }
-    if context
+    if authorization
+        .context
         .as_ref()
         .and_then(|value| value["account_id"].as_str())
         .is_some_and(|expected| expected != exported.account_id)
@@ -240,48 +241,16 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         return Err(AuthError("plugin_auth_account_mismatch"));
     }
     if exclusive_export {
-        super::authorization::sending_credentials(
-            executor_home,
-            transport.account_scope(),
-            &package,
-            context.as_ref(),
-        )?;
+        authorization.sending().await?;
         gateway.stage_transfer(migration_id, exported).await?;
-        let connection = finish_transfer(
-            &gateway,
-            &adapter,
-            migration_id,
-            &package,
-            executor_home,
-            transport.account_scope(),
-            context.as_ref(),
-        )
-        .await?;
-        super::authorization::activate(
-            executor_home,
-            transport.account_scope(),
-            &package,
-            &connection,
-            &root,
-            context.as_ref(),
-        )?;
+        let connection =
+            finish_transfer(&gateway, &adapter, migration_id, &package, &authorization).await?;
+        authorization.activate(&connection).await?;
         return Ok(connection);
     }
-    super::authorization::sending_credentials(
-        executor_home,
-        transport.account_scope(),
-        &package,
-        context.as_ref(),
-    )?;
+    authorization.sending().await?;
     let connection = gateway.enroll(migration_id, exported).await?;
-    super::authorization::activate(
-        executor_home,
-        transport.account_scope(),
-        &package,
-        &connection,
-        &root,
-        context.as_ref(),
-    )?;
+    authorization.activate(&connection).await?;
     Ok(connection)
 }
 
@@ -315,9 +284,7 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
     adapter: &NativeAdapter,
     migration_id: &str,
     expected: &PreparedPackage,
-    home: &Path,
-    scope: Option<Value>,
-    context: Option<&Value>,
+    authorization: &super::authorization::MigrationState,
 ) -> Result<ConnectionMetadata, AuthError> {
     if let Some((package, credential)) = gateway.prepare_transfer(migration_id).await? {
         // The backend pins the same authoritative definition before every phase.
@@ -339,7 +306,7 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
             .await;
         if detached == Err(AuthError("plugin_auth_source_changed")) {
             gateway.abort_transfer(migration_id).await?;
-            super::authorization::transfer_aborted(home, scope, expected, context)?;
+            authorization.aborted().await?;
         }
         detached?;
     }

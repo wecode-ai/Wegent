@@ -164,6 +164,25 @@ impl<T: super::PluginAuthTransport> NativeAuthGateway<T> {
         Ok(())
     }
 
+    /// Retire an unsubmitted intent without ever aborting an existing escrow.
+    pub async fn abort_unstaged_transfer(
+        &self,
+        migration_id: &str,
+        authorization_attempt_id: &str,
+    ) -> Result<(), AuthError> {
+        let response = self
+            .call_idempotent(
+                "plugin.auth.transfer.abort",
+                json!({"migration_id":migration_id,"expected_unstaged":true,
+                    "authorization_attempt_id":authorization_attempt_id}),
+            )
+            .await?;
+        if response["state"] != "aborted" {
+            return Err(AuthError("plugin_auth_invalid_response"));
+        }
+        Ok(())
+    }
+
     pub async fn finish_transfer(
         &self,
         migration_id: &str,

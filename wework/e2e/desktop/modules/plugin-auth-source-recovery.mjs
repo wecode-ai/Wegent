@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict'
-import { open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
+import { holdPluginWriteLease } from './plugin-write-lease.mjs'
 
 // Reuse the account checkpoint's Electron, provider, source Executor, cloud
 // Executor and database. Only the external provider's accepted password changes.
 export async function verifyPluginAuthSourceRecovery({
   cloud,
   homePath,
+  executorHome,
   installedId,
   sourceAuth,
   resultDir,
@@ -163,6 +165,18 @@ export async function verifyPluginAuthSourceRecovery({
       ordinaryCredential,
       'A preempted local export wrote remote credentials'
     )
+    await verifyIsolatedBrowserRecovery({
+      cloud,
+      control,
+      slug,
+      homePath,
+      executorHome,
+      installedId,
+      connectionFor,
+      gate,
+      inFlightToken,
+      signalAutomaticRetry,
+    })
     // Start a fresh held export for the independent source-claim lease checks.
     // Changing the token also proves this is a new adapter invocation.
     const resumedOrdinaryToken = `${ordinaryToken} after foreground QR`
@@ -467,6 +481,8 @@ export async function verifyPluginAuthSourceRecovery({
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
+          firstManagedBrowserOpenedWithoutProjection: true,
+          uncommittedExpiredSourceReauthorized: true,
           foregroundQrPreemptedOrdinaryExport: true,
           ordinaryExportCredentialUnchanged: true,
           preemptedOrdinaryExportRetried: true,
@@ -490,6 +506,138 @@ export async function verifyPluginAuthSourceRecovery({
     await rm(`${gate}.next`, { force: true })
     await rm(expected, { force: true })
     await rm(join(homePath, 'account-auth-export-rejected'), { force: true })
+  }
+}
+
+async function verifyIsolatedBrowserRecovery({
+  cloud,
+  control,
+  slug,
+  homePath,
+  executorHome,
+  installedId,
+  connectionFor,
+  gate,
+  inFlightToken,
+  signalAutomaticRetry,
+}) {
+  const browserGate = join(homePath, 'isolated-browser-held')
+  const exportGate = join(homePath, 'isolated-export-held')
+  const events = join(homePath, 'isolated-browser-events.jsonl')
+  const readEvents = () =>
+    readFile(events, 'utf8').then(
+      text => text.trim().split('\n').filter(Boolean).map(JSON.parse),
+      error => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      }
+    )
+  const auth = async (action, sessionId) =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({
+          pluginKey: slug,
+          connectorSlug: 'isolated',
+          actionScope: 'managed',
+          action,
+          sessionId,
+        }),
+      })
+    )
+  const finish = session =>
+    until(
+      () => auth('poll', session.sessionId),
+      value => ['ok', 'error'].includes(value.status),
+      'Isolated browser registration did not reach a retryable or ready result'
+    )
+  const ordinaryToken = 'hold ordinary export during first isolated browser'
+  await writeFile(`${gate}.next`, ordinaryToken)
+  await rename(`${gate}.next`, gate)
+  await signalAutomaticRetry()
+  await until(
+    inFlightToken,
+    value => value === ordinaryToken,
+    'Background export did not reach the cold-projection fence'
+  )
+  assert.equal((await readEvents()).length, 0, 'The first isolated login already ran')
+  let attemptPath
+  let lease
+  try {
+    // The installed inventory exists, while its disposable disk routing index is absent.
+    // Holding the existing background export prevents it from publishing another index.
+    const scopes = join(executorHome, 'plugin-auth/managed')
+    let removed = 0
+    for (const scope of await readdir(scopes, { withFileTypes: true })) {
+      if (!scope.isDirectory()) continue
+      const directory = join(scopes, scope.name)
+      const files = await readdir(join(directory, 'bindings/roots')).catch(error => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      })
+      for (const file of files) {
+        const path = join(directory, 'bindings/roots', file)
+        if (JSON.parse(await readFile(path, 'utf8')).installed_plugin_id !== installedId) continue
+        await rm(path)
+        attemptPath = join(directory, 'attempts', `${installedId}-isolated.json`)
+        removed += 1
+      }
+    }
+    assert.ok(removed > 0, 'The target routing projection was not removed')
+    await writeFile(browserGate, 'hold first browser')
+    await writeFile(exportGate, 'hold source before staging')
+    const first = await auth('start')
+    const [opened] = await until(
+      readEvents,
+      value => value.length === 1,
+      'First managed login did not open without its background routing projection'
+    )
+    assert.equal(await readFile(gate, 'utf8'), ordinaryToken)
+    await rm(browserGate)
+    await until(
+      () =>
+        readFile(join(homePath, 'isolated-export-inflight'), 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null
+          throw error
+        }),
+      value => value === opened.attemptId,
+      'The authorized isolated source did not reach its pre-stage export fence'
+    )
+    lease = await holdPluginWriteLease(cloud, installedId)
+    await rm(exportGate)
+    const rejected = await finish(first)
+    assert.equal(rejected.status, 'error', 'The held write lease did not reject staging')
+    assert.equal(rejected.retryable, true, 'The rejected stage did not expose a retry')
+    assert.equal(JSON.parse(await readFile(attemptPath, 'utf8')).phase, 'transferring')
+    const [transfers] = await cloud.queryDatabase(
+      `SELECT COUNT(*) AS count FROM kinds WHERE user_id=1 AND kind='ConnectorTransfer'
+       AND namespace='plugin-auth' AND is_active=1
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.connector_slug'))='isolated'`
+    )
+    assert.equal(Number(transfers.count), 0, 'The rejected stage unexpectedly committed escrow')
+    const credential = JSON.parse(await readFile(opened.source, 'utf8'))
+    await writeFile(opened.source, JSON.stringify({ ...credential, expires_at: 1 }))
+    await lease.release()
+    lease = null
+    const invalid = await finish(await auth('start'))
+    assert.equal(invalid.status, 'error', 'An expired isolated source was reported ready')
+    assert.equal((await readEvents()).length, 1, 'Source validation silently reauthorized')
+    await assert.rejects(readFile(attemptPath), { code: 'ENOENT' })
+    const recovered = await finish(await auth('start'))
+    assert.equal(recovered.status, 'ok', JSON.stringify(recovered))
+    assert.equal(recovered.managedState, 'ready')
+    const attempts = await readEvents()
+    assert.equal(attempts.length, 2, 'Retry did not perform exactly one fresh authorization')
+    assert.notEqual(attempts[1].attemptId, opened.attemptId, 'Retry reused the expired attempt')
+    await until(
+      () => connectionFor('isolated'),
+      value => value?.status === 'connected',
+      'Fresh isolated authorization did not persist a managed connection'
+    )
+    assert.equal((await auth('logout')).status, 'ok')
+  } finally {
+    if (lease) await lease.release()
+    await rm(browserGate, { force: true })
+    await rm(exportGate, { force: true })
   }
 }
 

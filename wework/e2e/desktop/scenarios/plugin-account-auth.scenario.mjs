@@ -140,10 +140,13 @@ export async function createDesktopScenario({
         'plugin-account-auth-conversation',
         'plugin-account-auth-coordination',
       ].includes(checkpoint),
+      recordManagedBrowser: checkpoint === 'plugin-account-auth-coordination',
       // The same installation owns the held mail recovery and foreground QR
       // enrollment; unrelated account adapters stay outside the row-lock probe.
       accountConnectorSlugs:
-        checkpoint === 'plugin-account-auth-coordination' ? ['mail', 'scoped-qr'] : undefined,
+        checkpoint === 'plugin-account-auth-coordination'
+          ? ['mail', 'scoped-qr', 'isolated']
+          : undefined,
     })
 
   async function api(path, method = 'GET', body) {
@@ -410,6 +413,7 @@ export async function createDesktopScenario({
               control,
               slug,
               homePath,
+              executorHome,
               installedId,
               expectedDeviceId: local.execution_target_id,
               expectedDeviceBinding: {

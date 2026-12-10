@@ -18,6 +18,8 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod target_index;
+
 pub(super) struct Request {
     payload: Value,
     account_scope: Option<Value>,
@@ -129,26 +131,39 @@ async fn exchange_inner(
     target: &Value,
     proof: Option<&super::authorization::AuthorizedAttempt>,
 ) -> Result<Option<Value>, AuthError> {
+    let operation_scope = super::authorization::AuthorizationScope::capture();
+    let account_scope = super::broker::account_scope();
+    let runtime_home = super::broker::runtime_home();
+    let current = || operation_scope.ensure_current();
     let shared_plugins = crate::services::workbench::workbench_root()
         .map_err(|_| AuthError("plugin_auth_invalid_package"))?
         .join("shared/plugins");
-    let Some(id) = installed_id_at(
-        &crate::local::capabilities::default_manifest_path(),
-        &shared_plugins,
-        &crate::agents::wework_codex_home().join("plugins"),
-        root,
-        slug,
-        action == "logout",
-    )?
-    else {
+    let owned_root = root.to_owned();
+    let owned_slug = slug.to_owned();
+    let lookup_scope = account_scope.clone();
+    let revoking = action == "logout";
+    let selected = super::authorization::blocking(move || {
+        let id = installed_id_at_in_scope(
+            &crate::local::capabilities::default_manifest_path(),
+            &shared_plugins,
+            &crate::agents::wework_codex_home().join("plugins"),
+            &owned_root,
+            &owned_slug,
+            revoking,
+            true,
+            lookup_scope.as_ref(),
+        )?;
+        id.map(|id| Ok((id, super::authorization::binding(id, &owned_slug)?)))
+            .transpose()
+    })
+    .await?;
+    current()?;
+    let Some((id, binding)) = selected else {
         return Ok(None);
     };
     let sender = super::broker::lifecycle_sender()?;
-    let account_scope = super::broker::account_scope();
-    let runtime_home = super::broker::runtime_home();
     let (reply, result) = oneshot::channel();
     let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
-    let binding = super::authorization::binding(id, slug)?;
     for (public, wire) in [
         ("accountId", "account_id"),
         ("connectionId", "connection_id"),
@@ -160,9 +175,7 @@ async fn exchange_inner(
             payload[wire] = json!(value);
         }
     }
-    if super::broker::account_scope() != account_scope {
-        return Err(AuthError("plugin_auth_execution_cancelled"));
-    }
+    current()?;
     if let Some(proof) = proof {
         proof.ensure_current()?;
         payload["account_id"] = json!(proof.account_id());
@@ -179,15 +192,22 @@ async fn exchange_inner(
         .await
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))?
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
-    if super::broker::account_scope() != account_scope
-        || super::broker::runtime_home() != runtime_home
-    {
-        return Err(AuthError("plugin_auth_execution_cancelled"));
-    }
+    current()?;
     let projected = project_managed_response(&response, action)?;
     if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
         if let (Some(home), Some(scope)) = (&runtime_home, &account_scope) {
-            super::authorization::remember(id, slug, root, &response, home, scope)?;
+            let (home, scope, root, slug, response) = (
+                home.clone(),
+                scope.clone(),
+                root.to_owned(),
+                slug.to_owned(),
+                response.clone(),
+            );
+            super::authorization::blocking(move || {
+                super::authorization::remember(id, &slug, &root, &response, &home, &scope)
+            })
+            .await?;
+            current()?;
         }
     }
     Ok(Some(projected))
@@ -230,6 +250,21 @@ pub(crate) fn installed_plugin_id_for_connector(
     root: &Path,
     slug: &str,
 ) -> Result<Option<u64>, AuthError> {
+    installed_plugin_id_for_action(root, slug, false)
+}
+
+pub(crate) fn installed_plugin_id_for_logout(
+    root: &Path,
+    slug: &str,
+) -> Result<Option<u64>, AuthError> {
+    installed_plugin_id_for_action(root, slug, true)
+}
+
+fn installed_plugin_id_for_action(
+    root: &Path,
+    slug: &str,
+    revoking: bool,
+) -> Result<Option<u64>, AuthError> {
     let shared_plugins = crate::services::workbench::workbench_root()
         .map_err(|_| AuthError("plugin_auth_invalid_package"))?
         .join("shared/plugins");
@@ -239,12 +274,13 @@ pub(crate) fn installed_plugin_id_for_connector(
         &crate::agents::wework_codex_home().join("plugins"),
         root,
         slug,
-        false,
+        revoking,
         false,
         super::broker::account_scope().as_ref(),
     )
 }
 
+#[cfg(test)]
 fn installed_id_at(
     path: &Path,
     shared_plugins: &Path,
@@ -298,65 +334,45 @@ fn installed_id_at_in_scope(
     {
         return Ok(None);
     }
-    let manifest = read_json(path)?;
-    let entries = manifest["plugins"]
-        .as_object()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
-    let mut matched = None;
-    for entry in entries.values() {
-        // An author source remains local when this account does not own its link.
-        if entry["materialization"] == "author_source"
-            && super::author_source::require_scope(entry, scope).is_err()
-        {
-            continue;
-        }
-        let package_matches =
-            crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
-                .ok()
-                .as_ref()
-                == Some(&root);
-        let runtime_matches =
-            !package_matches && registered_runtime(entry, codex_plugins).as_ref() == Some(&root);
-        let author_matches = !package_matches
-            && author_source_matches(
-                path,
-                shared_plugins,
-                codex_plugins,
-                entry,
-                &root,
-                &plugin,
-                slug,
-            )?;
-        if !package_matches && !runtime_matches && !author_matches {
-            continue;
-        }
-        if author_matches && entry["enabled"] != true {
-            continue;
-        }
-        if entry["managed"] != true {
-            return Ok(None);
-        }
-        if (!revoking && entry["enabled"] != true) || matched.is_some() {
-            return Err(AuthError("plugin_auth_invalid_package"));
-        }
-        matched = Some(
-            entry["installed_plugin_id"]
-                .as_u64()
-                .filter(|id| *id > 0)
-                .ok_or(AuthError("plugin_auth_invalid_package"))?,
-        );
+    let index = target_index::load(path, shared_plugins, codex_plugins, scope)?;
+    let Some(entry) = index.target(&root)? else {
+        return Ok(None);
+    };
+    let package_matches =
+        crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
+            .ok()
+            .as_ref()
+            == Some(&root);
+    let runtime_matches =
+        !package_matches && registered_runtime(entry, codex_plugins).as_ref() == Some(&root);
+    let author_matches = !package_matches
+        && author_source_matches(
+            path,
+            shared_plugins,
+            codex_plugins,
+            entry,
+            &root,
+            &plugin,
+            slug,
+        )?;
+    if !package_matches && !runtime_matches && !author_matches {
+        return Ok(None);
     }
-    if let Some(id) = matched {
-        if entries
-            .values()
-            .filter(|entry| entry["installed_plugin_id"].as_u64() == Some(id))
-            .count()
-            != 1
-        {
-            return Err(AuthError("plugin_auth_invalid_package"));
-        }
+    if author_matches && entry["enabled"] != true {
+        return Ok(None);
     }
-    Ok(matched)
+    if entry["managed"] != true {
+        return Ok(None);
+    }
+    if !revoking && entry["enabled"] != true {
+        return Err(AuthError("plugin_auth_invalid_package"));
+    }
+    Ok(Some(
+        entry["installed_plugin_id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or(AuthError("plugin_auth_invalid_package"))?,
+    ))
 }
 
 fn author_source_matches(

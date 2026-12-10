@@ -164,9 +164,19 @@ GitLab 的隔离授权源配置绑定完整 attempt，覆盖实际凭据写入�
 宿主按已验证的插件根路径发布账号范围内的公开绑定索引，SDK 按目标读取有界文件，
 避免本机 PAT 命令为了检查托管绑定而遍历全部插件清单；业务权限仍由 Backend 校验。
 
+源已确定失效且本地仍处于 `transferring` 时，宿主先通过现有 transfer abort
+接口提交 `expected_unstaged: true` 和原 `authorization_attempt_id`。Backend 在安装写租约内
+确认没有暂存记录并撤销同一次 Export 意图后，宿主才清理源并允许重新授权；已有暂存记录、
+证明不匹配或结果未知时保留源。旧版只传 `migration_id` 的中止请求维持原有语义。
+前台安装定位不等待后台磁盘索引。清单初次读取或版本变化时构建内存索引，后续按目标查找；
+未绑定账号的首次云端发现仅检查同用户、来源和 Connector 的相关账号，不读取全部无关连接。
+
 ## 平台配置
 
 Backend 从环境或 `.env` 读取：
+
+认证状态发现索引由迁移 `e42a7c9b5d10` 提供；发布前按既有流程执行数据库升级。
+该迁移只增加访问索引，不改写凭据或授权 JSON，并同时支持 Rust 与 Python 的迁移入口。
 
 - `WEWORK_PLUGIN_CREDENTIAL_KEYS`：JSON 对象，将 key ID 映射到随机 32 字节密钥的 Base64。
 - `WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID`：新写入采用的 key ID。

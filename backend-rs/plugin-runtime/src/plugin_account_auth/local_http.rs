@@ -25,6 +25,11 @@ pub const CONTENTION_HEADER: &str = "x-wegent-plugin-auth-contention";
 const BUSY_BEFORE_WRITE: &str = "busy-before-write";
 const SHORT_ADMISSION_BUDGET: Duration = Duration::from_millis(200);
 
+#[cfg(feature = "test-support")]
+pub fn status_discovery_query() -> String {
+    state::status_discovery_query()
+}
+
 // No Debug: neither a request nor an error may render its credential fields.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

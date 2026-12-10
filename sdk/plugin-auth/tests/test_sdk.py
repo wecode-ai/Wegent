@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +79,45 @@ def frame(payload):
 
 
 class SDKTests(unittest.TestCase):
+    def test_windows_root_projection_matches_host_keys(self):
+        # These fixed vectors also cover the Rust Host projection contract.
+        vectors = (
+            (
+                (r"C:\plugins\gitlab", r"\\?\C:\plugins\gitlab"),
+                "4a0cf20d9ae262d41f9dfc23dba44b4133d5a12172c32f3ace0e872aa15f2118",
+            ),
+            (
+                (r"\\server\share\gitlab", r"\\?\UNC\server\share\gitlab"),
+                "fc7c45379d0f6b1a3500cad720d9c8107b8b16740e05252590643881829ad8bf",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            (home / "roots").mkdir()
+            (home / "42-sample.json").write_text(
+                json.dumps({"account_id": "alice", "connection_id": "c" * 64})
+            )
+            for paths, key in vectors:
+                (home / "roots" / (key + ".json")).write_text(
+                    json.dumps({"installed_plugin_id": 42})
+                )
+                for root in paths:
+                    with (
+                        self.subTest(root=root),
+                        patch.dict(
+                            os.environ,
+                            {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(home)},
+                            clear=True,
+                        ),
+                        patch.object(
+                            Path, "resolve", return_value=PureWindowsPath(root)
+                        ),
+                    ):
+                        self.assertEqual(
+                            managed_binding(Path("plugin"), "sample"),
+                            {"account_id": "alice", "connection_id": "c" * 64},
+                        )
+
     def test_root_projection_is_bounded_scoped_and_does_not_read_inventory(self):
         import hashlib
 

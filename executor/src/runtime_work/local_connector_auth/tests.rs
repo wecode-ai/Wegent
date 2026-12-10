@@ -133,7 +133,7 @@ async fn blocked_authorization_preparation_does_not_hold_the_session_registry() 
     let (started, ready) = tokio::sync::oneshot::channel();
     let (finished, done) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel();
-    let preparation: browser_sessions::Preparation = Box::new(move |active| {
+    let preparation: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
         started.send(Arc::clone(&active)).unwrap();
         blocked.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!active.load(Ordering::Acquire));
@@ -220,7 +220,7 @@ async fn blocked_authorization_preparation_does_not_hold_the_session_registry() 
     );
     let (replacement_started, replacement_ready) = tokio::sync::oneshot::channel();
     let (release_replacement, replacement_blocked) = std::sync::mpsc::channel();
-    let replacement: browser_sessions::Preparation = Box::new(move |active| {
+    let replacement: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
         replacement_started.send(Arc::clone(&active)).unwrap();
         replacement_blocked
             .recv_timeout(Duration::from_secs(5))

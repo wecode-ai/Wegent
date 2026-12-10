@@ -124,6 +124,12 @@ pub(super) fn account_scope() -> Option<Value> {
     scope()
 }
 
+pub(super) fn authorization_epoch() -> Option<(Arc<PendingLogins>, u64)> {
+    let logins = endpoint().lock().ok()?.as_ref()?.pending_logins.clone();
+    let revision = logins.revision();
+    Some((logins, revision))
+}
+
 pub(crate) fn is_available() -> bool {
     endpoint().lock().ok().is_some_and(|guard| guard.is_some())
 }

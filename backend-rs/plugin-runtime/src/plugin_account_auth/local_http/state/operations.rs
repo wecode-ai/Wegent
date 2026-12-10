@@ -644,7 +644,24 @@ async fn lifecycle_connections_target(
             .map(|account| credentials::digest(&json!([pkg.source(), pkg.slug, account])))
     });
     let Some(name) = name else {
-        return lifecycle_connections(tx, p, pkg).await;
+        let source = pkg.source();
+        let grant = format!(
+            "$.spec.localGrants.{}",
+            serde_json::to_string(&p.thumbprint).map_err(|_| invalid())?
+        );
+        return tx
+            .fetch_all(
+                status_discovery_query(),
+                (
+                    source.as_str(),
+                    pkg.slug.as_str(),
+                    p.user_id,
+                    source.as_str(),
+                    pkg.slug.as_str(),
+                    grant,
+                ),
+            )
+            .await;
     };
     let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
     let Some(row) = row else { return Ok(vec![]) };
@@ -660,6 +677,14 @@ async fn lifecycle_connections_target(
         return Err(fail("plugin_auth_account_mismatch"));
     }
     Ok(vec![row])
+}
+
+/// The expression matches the auth-specific functional index in the schema migration.
+pub(crate) fn status_discovery_query() -> String {
+    let target = "CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' THEN CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) ELSE NULL END";
+    format!(
+        "SELECT id,name,json,is_active FROM kinds WHERE ({target})=CAST(UNHEX(SHA2(CAST(JSON_ARRAY(?,?) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) AND is_active=1 AND user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.sourceIdentity'))=? AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.connectorSlug'))=? ORDER BY (JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.status'))='connected' AND JSON_EXTRACT(json,?)=true) DESC,(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.status'))='disconnected') DESC,id LIMIT 2"
+    )
 }
 
 async fn lifecycle_connections(

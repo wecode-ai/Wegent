@@ -37,12 +37,14 @@ export async function createAccountAuthFixture({
   transferSecret,
   recordPythonRuntime = false,
   recordQrScopes = false,
+  recordManagedBrowser = false,
   accountConnectorSlugs,
 }) {
   await mkdir(join(fixtureRoot, '.codex-plugin'), { recursive: true })
   await mkdir(join(fixtureRoot, 'scripts'), { recursive: true })
   if (recordPythonRuntime) await createNativeAccountFixture(resultDir, fixtureRoot)
   if (recordQrScopes) await createQrScopeFixture(fixtureRoot, homePath, secret)
+  if (recordManagedBrowser) await createManagedBrowserFixture(fixtureRoot, homePath)
   await writeFile(
     join(fixtureRoot, 'scripts/legacy-auth.py'),
     `import json, os, sys
@@ -98,6 +100,29 @@ print(json.dumps(result))
         shortDescription: 'Synthetic provider',
       },
       connectors: [
+        ...(recordManagedBrowser
+          ? [
+              {
+                slug: 'isolated',
+                authPolicy: 'optional',
+                localAuth: {
+                  kind: 'browser_oauth',
+                  health: ['node', 'scripts/isolated-login.mjs', 'health'],
+                  start: ['node', 'scripts/isolated-login.mjs', 'start'],
+                  logout: ['node', 'scripts/isolated-login.mjs', 'logout'],
+                  managedRecovery: { sourceDirectoryEnvironment: 'AUTH_DIR' },
+                },
+                accountAuth: {
+                  protocolVersion: 1,
+                  credentialType: 'oauth2',
+                  adapter: 'scripts/isolated-auth.py',
+                  oauth2: ['authorize', 'revoke'],
+                  exportMode: 'exclusive',
+                  localEnvironment: { AUTH_DIR: { type: 'directory' } },
+                },
+              },
+            ]
+          : []),
         ...(recordQrScopes
           ? [
               {
@@ -442,6 +467,72 @@ raise SystemExit(result)
   )
 
   return { sourceAuth, oauthSource, transferSource, transferReceipt, transferFence }
+}
+
+async function createManagedBrowserFixture(root, home) {
+  await writeFile(
+    join(root, 'scripts/isolated-login.mjs'),
+    `import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const home = ${JSON.stringify(home)}
+const context = JSON.parse(process.env.WEGENT_PLUGIN_AUTH_CONTEXT ?? '{}')
+const directory = context.source_configuration?.AUTH_DIR
+const source = directory && join(directory, 'credential.json')
+const action = process.argv[2]
+if (action === 'start') {
+  if (!source || context.purpose !== 'managed_recovery') throw new Error('Missing isolated authorization context')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(source, JSON.stringify({ account: 'isolated@example.test', access_token: 'synthetic-isolated-access', refresh_token: 'synthetic-isolated-refresh', expires_at: Date.now() / 1000 + 3600 }))
+  appendFileSync(join(home, 'isolated-browser-events.jsonl'), JSON.stringify({ attemptId: context.attempt_id, source }) + '\\n')
+  const gate = join(home, 'isolated-browser-held')
+  const deadline = Date.now() + 10_000
+  while (existsSync(gate)) {
+    if (Date.now() > deadline) throw new Error('Isolated browser was not released')
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+}
+if (action === 'logout' && source) rmSync(source, { force: true })
+const ready = source && existsSync(source) && JSON.parse(readFileSync(source, 'utf8')).expires_at > Date.now() / 1000
+console.log(JSON.stringify({ status: ready || action === 'logout' ? 'ok' : 'need_login', oauth_ready: !!ready, account_id: 'isolated@example.test', attempt_id: context.attempt_id }))
+`
+  )
+  await writeFile(
+    join(root, 'scripts/isolated-auth.py'),
+    `import json, sys, time
+from pathlib import Path
+from wegent_plugin_auth import AccountAuthAdapter, AuthError, authorization_context
+def source():
+    directory = authorization_context().get("source_configuration", {}).get("AUTH_DIR")
+    if not directory:
+        raise AuthError("plugin_auth_source_missing", credential_effect="none")
+    return Path(directory) / "credential.json"
+def export():
+    path = source()
+    if not path.exists():
+        raise AuthError("plugin_auth_source_missing", credential_effect="none")
+    value = json.loads(path.read_text())
+    if value["expires_at"] <= time.time():
+        raise AuthError("plugin_auth_invalid_expiry", credential_effect="none")
+    gate = Path(${JSON.stringify(join(home, 'isolated-export-held'))})
+    if gate.exists():
+        Path(${JSON.stringify(join(home, 'isolated-export-inflight'))}).write_text(authorization_context()["attempt_id"])
+        deadline = time.monotonic() + 10
+        while gate.exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError("Isolated export was not released")
+            time.sleep(0.025)
+    return value
+def detach(migration_id, credential):
+    path = source()
+    if path.exists():
+        assert json.loads(path.read_text()) == credential
+        path.unlink()
+adapter = AccountAuthAdapter(connector_slug="isolated", credential_type="oauth2", export=export,
+    account_id=lambda value:value["account"], execute=lambda value,args:0, allowed_commands=("read",),
+    authorize=export, revoke=lambda value:None, detach=detach)
+raise SystemExit(adapter.main(sys.argv[1:]))
+`
+  )
 }
 
 async function createQrScopeFixture(root, home, secret) {

@@ -387,16 +387,38 @@ pub(super) async fn logout_before_plugin_uninstall(root: &Path, manifest: &Value
 }
 
 async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, AppIpcError> {
+    let scope = crate::plugin_account_auth::authorization::AuthorizationScope::capture();
+    let cleanup = crate::plugin_account_auth::authorization::prepare_disconnect(
+        root,
+        &spec.connector_slug,
+        scope.clone(),
+    )
+    .await
+    .map_err(|error| AppIpcError::new(error.0, error.0))?;
+    let current = AtomicBool::new(true);
     logout::complete(
         async {
+            scope
+                .ensure_current()
+                .map_err(|error| AppIpcError::new(error.0, error.0))?;
             let response = account_lifecycle(root, spec, "logout").await?;
             if response.is_some() {
-                crate::plugin_account_auth::authorization::disconnect(root, &spec.connector_slug)
+                let unchanged = crate::plugin_account_auth::authorization::disconnect(cleanup)
+                    .await
                     .map_err(|error| AppIpcError::new(error.0, error.0))?;
+                current.store(unchanged, Ordering::Release);
             }
             Ok(response)
         },
-        logout_local(root, spec),
+        async {
+            scope
+                .ensure_current()
+                .map_err(|error| AppIpcError::new(error.0, error.0))?;
+            if !current.load(Ordering::Acquire) {
+                return Ok(json!({"status":"ok"}));
+            }
+            logout_local(root, spec).await
+        },
     )
     .await
 }
@@ -686,8 +708,12 @@ async fn start_browser_auth_prepared(
                 if normalized["status"] == "ok" {
                     if let Some(attempt) = authorization_context.as_ref() {
                         match crate::plugin_account_auth::authorization::authorized(
-                            attempt, &result,
-                        ) {
+                            attempt,
+                            &result,
+                            Arc::clone(&_reservation.0),
+                        )
+                        .await
+                        {
                             Ok(proof) => {
                                 lifecycle_target["accountId"] = json!(proof.account_id());
                                 trusted_attempt = Some(proof);

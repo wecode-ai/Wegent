@@ -194,7 +194,7 @@ impl Reconciler {
                 &[("code", error.0.to_owned())],
             ),
             Ok(projection) => {
-                self.projected_inventory = true;
+                self.projected_inventory = projection.is_complete();
                 self.projection = Some(projection);
             }
         }
@@ -308,7 +308,12 @@ impl Reconciler {
         .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         self.projection = Some(projection);
         match result {
-            Ok(()) => self.projected_inventory = true,
+            Ok(()) => {
+                self.projected_inventory = self
+                    .projection
+                    .as_ref()
+                    .is_some_and(|projection| projection.is_complete())
+            }
             Err(error) => crate::logging::log_executor_event(
                 "plugin auth routing projection deferred",
                 &[("code", error.0.to_owned())],

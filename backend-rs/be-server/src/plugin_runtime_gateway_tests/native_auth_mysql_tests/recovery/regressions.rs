@@ -13,6 +13,7 @@ pub(super) async fn verify_socket_failures_and_targets(
     verify_socket_legacy_expiry(socket).await?;
     Box::pin(verify_socket_authorize_reconnect(socket)).await?;
     verify_refresh_queue_failure(socket).await?;
+    super::unstaged::verify_socket(socket).await?;
     verify_old_transfer(socket).await
 }
 
@@ -21,6 +22,7 @@ pub(super) async fn verify_native_connection_regressions(
     token: &str,
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
+    super::unstaged::verify_native(api, token, mysql).await?;
     verify_native_exclusive_authorization(api, token, mysql).await?;
     Box::pin(verify_native_legacy_exports(api, token, mysql)).await?;
     Box::pin(verify_native_authorize_reconnect(api, token, mysql)).await?;

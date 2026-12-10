@@ -1,0 +1,21 @@
+{
+  "revision": "e42a7c9b5d10",
+  "parents": [
+    "d91c4a7e2b50"
+  ],
+  "source": "20261210_e42a7c9b5d10_index_plugin_auth_target.py",
+  "upgrade": [
+    {
+      "sql": [
+        "CREATE INDEX idx_plugin_auth_target ON kinds (user_id,(CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' THEN CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) ELSE NULL END),is_active)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DROP INDEX idx_plugin_auth_target ON kinds"
+      ]
+    }
+  ]
+}

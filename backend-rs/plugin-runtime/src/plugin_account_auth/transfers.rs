@@ -28,7 +28,9 @@ use super::credential_cipher::CredentialCipher;
 use super::migrations::{MigrationCreate, MigrationOperation, MigrationResponse};
 use super::{DEVICE_NOT_FOUND, DEVICE_UPGRADE_REQUIRED, migrations, native_credential, route};
 
+mod unstaged;
 mod validation;
+pub(super) use unstaged::abort_unstaged_on;
 use validation::validate_binding_and_plugin;
 pub(super) use validation::validated;
 

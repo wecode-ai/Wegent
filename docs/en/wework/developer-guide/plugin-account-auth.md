@@ -183,7 +183,21 @@ The host publishes an account-scoped public binding index for verified plugin ro
 reads bounded target files rather than traversing the entire plugin inventory to check a local
 PAT command's managed binding; Backend remains responsible for business authorization.
 
+When an isolated source is definitively invalid but its local phase is `transferring`, the host
+uses the existing transfer abort operation with `expected_unstaged: true` and the original
+`authorization_attempt_id`. Backend retires that Export intent under its installation write lease
+only when no escrow exists; only then may the host remove the source and allow a new authorization.
+Existing escrow, mismatched proof, and unknown outcomes preserve the source. Legacy abort requests
+containing only `migration_id` retain their existing behavior. Foreground installation lookup does
+not wait for the background disk projection. An initial or changed manifest builds an in-memory
+index; subsequent lookups select one target. Initial unbound account discovery examines only
+accounts for the same user, source, and Connector, rather than all unrelated connections.
+
 ## Backend configuration
+
+Migration `e42a7c9b5d10` adds the authentication status lookup index; run the normal database
+upgrade before deployment. It does not rewrite credential or grant JSON and supports both
+the Rust and Python migration entry points.
 
 - `WEWORK_PLUGIN_CREDENTIAL_KEYS`: JSON mapping key IDs to Base64-encoded random 32-byte keys.
 - `WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID`: key ID used for new writes.

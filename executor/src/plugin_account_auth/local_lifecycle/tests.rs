@@ -74,6 +74,80 @@ fn lifecycle_keeps_account_identity_when_the_recorded_home_is_removed() {
 }
 
 #[test]
+fn an_unmanaged_installation_keeps_the_shared_root_local() {
+    let home = tempfile::tempdir().unwrap();
+    let codex = home.path().join("agent/plugins");
+    let (manifest, shared, root, entry) = relocated_fixture(home.path());
+    let mut local = entry.clone();
+    local["managed"] = json!(false);
+    local["store_path"] = json!(root);
+    fs::write(
+        &manifest,
+        json!({"plugins":{"managed":entry,"local":local}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed_id_at(&manifest, &shared, &codex, &root, "mail", false),
+        Ok(None)
+    );
+}
+
+#[test]
+fn target_lookup_reuses_a_manifest_snapshot_without_reading_other_plugin_paths() {
+    for count in [1, 64, 512] {
+        let home = tempfile::tempdir().unwrap();
+        let codex_plugins = home.path().join("agent/plugins");
+        let (manifest, shared, root, entry) = relocated_fixture(home.path());
+        let scope = json!({"backendUrl":"https://backend.example", "userId":7});
+        let mut plugins = serde_json::Map::from_iter([("mail".to_owned(), entry)]);
+        for id in 0..count {
+            plugins.insert(format!("unavailable-{id}"), json!({
+                "name":format!("unavailable-{id}"),"marketplace":"wework-personal",
+                "materialization":"author_source","installed_plugin_id":1000+id,
+                "managed":true,"enabled":true,"account_scope":scope,"personal_source_owner":true,
+                "store_path":home.path().join("unreadable-other-plugin")
+            }));
+        }
+        fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
+        fs::create_dir_all(codex_plugins.parent().unwrap()).unwrap();
+        fs::write(
+            codex_plugins.parent().unwrap().join("config.toml"),
+            "[invalid",
+        )
+        .unwrap();
+        let cold = target_index::load(&manifest, &shared, &codex_plugins, Some(&scope)).unwrap();
+        let warm = target_index::load(&manifest, &shared, &codex_plugins, Some(&scope)).unwrap();
+        assert!(Arc::ptr_eq(&cold, &warm));
+        assert_eq!(
+            cold.target(&root.canonicalize().unwrap()).unwrap().unwrap()["installed_plugin_id"],
+            42
+        );
+        assert_eq!(
+            installed_id_at_in_scope(
+                &manifest,
+                &shared,
+                &codex_plugins,
+                &root,
+                "mail",
+                false,
+                true,
+                Some(&scope)
+            ),
+            Ok(Some(42))
+        );
+        // An account change gets a separate authority view even with the same manifest.
+        let other = target_index::load(
+            &manifest,
+            &shared,
+            &codex_plugins,
+            Some(&json!({"userId":8})),
+        )
+        .unwrap();
+        assert!(!Arc::ptr_eq(&cold, &other));
+    }
+}
+
+#[test]
 fn author_lifecycle_requires_owned_source_and_current_cloud_auth_definition() {
     let temp = tempfile::tempdir().unwrap();
     let scope = json!({"backendUrl":"https://backend.example","userId":7});

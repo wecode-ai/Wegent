@@ -105,8 +105,21 @@ pub(crate) fn request_valid(operation: &str, data: &Value) -> bool {
     };
     match operation {
         RECOVERY => recovery::valid(data),
-        PREPARE | TRANSFER_PREPARE | TRANSFER_FINISH | TRANSFER_ABORT => {
+        PREPARE | TRANSFER_PREPARE | TRANSFER_FINISH => {
             only_fields(object, &["migration_id"]) && hex64(object.get("migration_id"))
+        }
+        TRANSFER_ABORT => {
+            hex64(object.get("migration_id"))
+                && (only_fields(object, &["migration_id"])
+                    || (only_fields(
+                        object,
+                        &[
+                            "migration_id",
+                            "expected_unstaged",
+                            "authorization_attempt_id",
+                        ],
+                    ) && data["expected_unstaged"] == true
+                        && hex64(object.get("authorization_attempt_id"))))
         }
         ACCOUNTS => {
             only_fields(object, &["installed_plugin_id", "connector_slug"])
@@ -478,6 +491,9 @@ pub async fn exchange(
                     } else if operation == TRANSFER_FINISH {
                         transfers::finish_on(transaction, lease, user_id, runtime_id, migration_id)
                             .await
+                    } else if data["expected_unstaged"] == true {
+                        transfers::abort_unstaged_on(transaction, lease, user_id, runtime_id, data)
+                            .await
                     } else {
                         transfers::abort_on(transaction, lease, user_id, runtime_id, migration_id)
                             .await
@@ -751,6 +767,23 @@ mod tests {
             LOCAL_LIFECYCLE,
             &json!({"action": "status"})
         ));
+    }
+
+    #[test]
+    fn unstaged_abort_requires_a_complete_attempt_precondition() {
+        let id = "a".repeat(64);
+        assert!(request_valid(TRANSFER_ABORT, &json!({"migration_id":id})));
+        let request = json!({"migration_id":id,"expected_unstaged":true,"authorization_attempt_id":"b".repeat(64)});
+        assert!(request_valid(TRANSFER_ABORT, &request));
+        assert!(!request_valid(TRANSFER_FINISH, &request));
+        for invalid in [
+            json!({"migration_id":id,"expected_unstaged":true}),
+            json!({"migration_id":id,"authorization_attempt_id":"b".repeat(64)}),
+            json!({"migration_id":id,"expected_unstaged":false,"authorization_attempt_id":"b".repeat(64)}),
+            json!({"migration_id":id,"expected_unstaged":true,"authorization_attempt_id":"invalid"}),
+        ] {
+            assert!(!request_valid(TRANSFER_ABORT, &invalid));
+        }
     }
 
     #[test]

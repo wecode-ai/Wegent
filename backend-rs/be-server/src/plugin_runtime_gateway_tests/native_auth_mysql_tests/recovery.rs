@@ -1,6 +1,7 @@
 //! Recovery and legacy-writer interoperability use the real HTTP/MySQL boundary.
 use super::*;
 mod regressions;
+mod unstaged;
 
 pub(super) async fn login(api: &Api, token: &str, id: i64, slug: &str) {
     api.call(

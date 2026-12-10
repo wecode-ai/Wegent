@@ -1,12 +1,14 @@
 //! Target-indexed browser reservations and blocking authorization preparation.
 use super::*;
 use crate::plugin_account_auth::{
-    authorization::{AuthorizationAttempt, AuthorizationScope},
+    authorization::{AuthorizationAttempt, AuthorizationScope, CleanupPermit},
     AuthError,
 };
 
-pub(super) type Preparation =
-    Box<dyn FnOnce(Arc<AtomicBool>) -> Result<Option<AuthorizationAttempt>, AuthError> + Send>;
+pub(super) type Preparation = Box<
+    dyn FnOnce(Arc<AtomicBool>, CleanupPermit) -> Result<Option<AuthorizationAttempt>, AuthError>
+        + Send,
+>;
 
 pub(super) fn preparation(
     root: &Path,
@@ -21,7 +23,7 @@ pub(super) fn preparation(
     let spec = spec.clone();
     let payload = payload.clone();
     let scope = AuthorizationScope::capture();
-    Some(Box::new(move |active| {
+    Some(Box::new(move |active, cleanup| {
         let current = || {
             if !active.load(Ordering::Acquire) {
                 return Err(AuthError("plugin_auth_execution_cancelled"));
@@ -35,6 +37,7 @@ pub(super) fn preparation(
             &spec.auth_definition,
             &payload,
             &current,
+            cleanup,
         )?;
         current()?;
         Ok(Some(attempt))
@@ -48,9 +51,8 @@ pub(super) async fn prepare(
     let Some(preparation) = preparation else {
         return Ok(None);
     };
-    tokio::task::spawn_blocking(move || preparation(active))
-        .await
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?
+    let cleanup = crate::plugin_account_auth::authorization::reserve_cleanup().await?;
+    crate::plugin_account_auth::authorization::blocking(move || preparation(active, cleanup)).await
 }
 
 #[derive(Hash, PartialEq, Eq)]

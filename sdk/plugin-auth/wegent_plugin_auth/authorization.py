@@ -118,6 +118,11 @@ def _root_installation(plugin_root: Path) -> int | None:
         if not directory.is_absolute() or directory.is_symlink():
             raise ValueError
         root = plugin_root.resolve(strict=True).as_posix()
+        # Match the Host projection key for canonical Windows drive and UNC roots.
+        if root.startswith("//?/UNC/"):
+            root = "//" + root[len("//?/UNC/") :]
+        elif root.startswith("//?/"):
+            root = root[len("//?/") :]
         name = hashlib.sha256(root.encode("utf-8")).hexdigest() + ".json"
         path = directory / "roots" / name
         if path.parent.is_symlink() or path.is_symlink():

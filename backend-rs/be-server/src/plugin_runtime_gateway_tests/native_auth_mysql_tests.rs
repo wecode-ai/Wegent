@@ -23,6 +23,7 @@ use wegent_plugin_runtime::{
 
 mod grant_scopes;
 mod recovery;
+mod target_lookup;
 
 const SIGNING: &str = "native-plugin-contract-test";
 const OWNER: i64 = 82001;
@@ -892,6 +893,7 @@ async fn verify(mysql: &brz_mysql::MysqlService) -> anyhow::Result<()> {
     Box::pin(recovery::verify_legacy_native_reconnect(&api, token, mysql)).await?;
     grant_scopes::verify(&api, token, &plugins).await?;
     Box::pin(recovery::verify_legacy_socket_logins(&plugins)).await?;
+    Box::pin(target_lookup::verify(&api, token, mysql)).await?;
     mysql
         .execute("UPDATE users SET is_active=0 WHERE id=?", (OWNER,))
         .await?;

@@ -134,6 +134,15 @@ pub(super) async fn exchange(
             stage(tx, p, &input).await
         };
     }
+    if operation == "plugin.auth.transfer.abort" && data["expected_unstaged"] == true {
+        if !crate::plugin_account_auth::request_valid(
+            crate::plugin_account_auth::TRANSFER_ABORT,
+            data,
+        ) {
+            return Err(invalid());
+        }
+        return abort_unstaged(tx, p, data).await;
+    }
     let input: Migration = parse(data)?;
     if input.migration_id.len() != 64
         || !input
@@ -173,6 +182,46 @@ pub(super) async fn exchange(
         ));
     }
     transfer(tx, p, operation, &input.migration_id).await
+}
+
+async fn abort_unstaged(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    data: &Value,
+) -> MysqlResult<ExchangeOutcome> {
+    let id = text(data, "migration_id")?;
+    if get(tx, p.user_id, "ConnectorTransfer", id, false)
+        .await?
+        .is_some()
+    {
+        return Err(fail("plugin_auth_source_busy"));
+    }
+    let row = get(tx, p.user_id, "ConnectorMigration", id, false)
+        .await?
+        .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
+    let mut spec = row.json["spec"].clone();
+    if spec["operation"] != "export"
+        || spec["authorization_attempt_id"] != data["authorization_attempt_id"]
+    {
+        return Err(fail("plugin_auth_migration_expired"));
+    }
+    if !row.is_active && spec["state"] == "aborted" {
+        validated_current(tx, p, &row, true).await?;
+        return Ok(ExchangeOutcome::Replayed(json!({"state":"aborted"})));
+    }
+    validated(tx, p, &row, false).await?;
+    spec["state"] = json!("aborted");
+    save(
+        tx,
+        p.user_id,
+        "ConnectorMigration",
+        id,
+        Some(&row),
+        spec,
+        false,
+    )
+    .await?;
+    Ok(ExchangeOutcome::Fresh(json!({"state":"aborted"})))
 }
 
 async fn automatic(
