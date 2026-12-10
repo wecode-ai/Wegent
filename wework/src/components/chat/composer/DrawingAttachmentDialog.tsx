@@ -3,7 +3,7 @@ import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Check, Loader2, X } from 'lucide-react'
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useRef, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { createPortal } from 'react-dom'
 import type { DrawingCanvasHandle } from './DrawingCanvas'
@@ -11,17 +11,29 @@ import type { DrawingCanvasHandle } from './DrawingCanvas'
 interface DrawingAttachmentDialogProps {
   disabled?: boolean
   onClose: () => void
-  onAttach: (file: File) => void | Promise<void>
+  source?: { loadFile: (signal: AbortSignal) => Promise<File>; replaceFilename?: string }
+  onAttach?: (file: File, signal: AbortSignal) => void | Promise<void>
 }
 
 export function DrawingAttachmentDialog({
   disabled = false,
+  source,
   onClose,
   onAttach,
 }: DrawingAttachmentDialogProps) {
   const { t } = useTranslation('common')
+  const replaceFilename = source?.replaceFilename
   const [canvasResource] = useState(() =>
-    createAsyncResource('drawing-canvas', () => import('./DrawingCanvas'))
+    createAsyncResource('drawing-canvas', async signal => {
+      const { DrawingCanvas } = await import('./DrawingCanvas')
+      if (!source) return { DrawingCanvas }
+      const { loadFromBlob } = await import('@excalidraw/excalidraw')
+      signal.throwIfAborted()
+      const file = await source.loadFile(signal)
+      signal.throwIfAborted()
+      const scene = await loadFromBlob(file, null, null)
+      return { DrawingCanvas, scene: { ...scene, scrollToContent: true } }
+    })
   )
   const snapshot = useSyncExternalStore(
     canvasResource.subscribe,
@@ -36,20 +48,40 @@ export function DrawingAttachmentDialog({
   const [exporting, setExporting] = useState(false)
   const busyRef = useRef(false)
   const canvasRef = useRef<DrawingCanvasHandle>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
+  const dialogLifetime = useRef<AbortController | null>(null)
+  const currentAttach = useRef<DrawingAttachmentDialogProps['onAttach']>(undefined)
+  const bindConfirm = useCallback(
+    (element: HTMLButtonElement | null) => {
+      currentAttach.current = element && !disabled ? onAttach : undefined
+    },
+    [disabled, onAttach]
+  )
+  const bindDialog = useCallback((element: HTMLDivElement | null) => {
+    if (element) {
+      dialogLifetime.current = new AbortController()
+    } else {
+      dialogLifetime.current?.abort()
+      dialogLifetime.current = null
+    }
+  }, [])
 
   const attachDrawing = async () => {
-    if (!canvasRef.current || !hasContent || disabled || busyRef.current) return
+    const signal = dialogLifetime.current?.signal
+    if (!canvasRef.current || !signal || !onAttach || !hasContent || disabled || busyRef.current)
+      return
     busyRef.current = true
     setExporting(true)
     setError(null)
     try {
       const file = await canvasRef.current.exportImage()
-      if (!dialogRef.current?.isConnected) return
-      await onAttach(file)
-      if (dialogRef.current?.isConnected) onClose()
+      const attach = currentAttach.current
+      if (signal.aborted || !attach) return
+      await attach(file, signal)
+      if (!signal.aborted) onClose()
     } catch {
-      setError(t('workbench.drawing.export_error'))
+      setError(
+        t(replaceFilename ? 'workbench.drawing.save_error' : 'workbench.drawing.export_error')
+      )
     } finally {
       busyRef.current = false
       setExporting(false)
@@ -57,14 +89,16 @@ export function DrawingAttachmentDialog({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/20 p-4 max-md:p-0">
+    <div
+      ref={bindDialog}
+      className="fixed inset-0 z-modal flex items-center justify-center bg-black/20 p-4 max-md:p-0"
+    >
       <DialogSurface
         onClose={() => {
           if (!busyRef.current) onClose()
         }}
         render={
           <div
-            ref={dialogRef}
             aria-labelledby="drawing-attachment-title"
             aria-busy={exporting}
             tabIndex={-1}
@@ -75,7 +109,7 @@ export function DrawingAttachmentDialog({
       >
         <div className="flex shrink-0 items-center justify-between px-4 py-2">
           <h2 id="drawing-attachment-title" className="text-base font-medium">
-            {t('workbench.drawing.title')}
+            {t(source ? 'workbench.drawing.edit' : 'workbench.drawing.title')}
           </h2>
           <Tooltip label={t('workbench.drawing.cancel')}>
             <Button
@@ -97,7 +131,12 @@ export function DrawingAttachmentDialog({
           inert={exporting}
         >
           {canvasModule ? (
-            <canvasModule.DrawingCanvas ref={canvasRef} onContentChange={setHasContent} />
+            <canvasModule.DrawingCanvas
+              ref={canvasRef}
+              filename={replaceFilename}
+              scene={canvasModule.scene}
+              onContentChange={setHasContent}
+            />
           ) : !error ? (
             <div
               role="status"
@@ -120,9 +159,10 @@ export function DrawingAttachmentDialog({
             </p>
           ) : null}
           <Button
+            ref={bindConfirm}
             data-testid="drawing-confirm-button"
             onClick={() => void attachDrawing()}
-            disabled={!hasContent || disabled || exporting}
+            disabled={!hasContent || !onAttach || disabled || exporting}
             className="max-md:min-h-11"
           >
             {exporting ? (
@@ -130,7 +170,7 @@ export function DrawingAttachmentDialog({
             ) : (
               <Check aria-hidden="true" />
             )}
-            {t('workbench.drawing.attach')}
+            {t(replaceFilename ? 'workbench.drawing.save' : 'workbench.drawing.attach')}
           </Button>
         </div>
       </DialogSurface>

@@ -79,14 +79,7 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
 }
 
 /** Protocol integration: only the external DingTalk search index and the model are simulated. */
-export async function verifyAllDirectDelayedIndex({
-  database,
-  rpc,
-  root,
-  userId,
-  providerId,
-  timeoutMs = 30_000,
-}) {
+export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId, providerId }) {
   const original = await rpc('runtime.stand_in.personal.get', { userId })
   const path = join(root, 'all-direct-index.tsv')
   const now = Date.now()
@@ -114,6 +107,22 @@ export async function verifyAllDirectDelayedIndex({
     value.messages?.some(
       item => item.role === 'assistant' && item.content?.includes(`Handled ${id}`)
     )
+  const waitForReport = (taskId, id) =>
+    storyUntil(
+      () =>
+        rpc('runtime.tasks.transcript', {
+          taskId: `stand-in-chat-${userId}-role-${ROLE}`,
+          limit: 20,
+        }),
+      value =>
+        value.messages?.some(
+          item =>
+            item.role === 'assistant' &&
+            item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
+        ),
+      20_000,
+      `The assistant must report ${id} while the source grant is still active`
+    )
 
   try {
     await publishIndex(path, [thanks])
@@ -128,6 +137,7 @@ export async function verifyAllDirectDelayedIndex({
     const before = checkpoint()
     assert.ok(Date.parse(before) - Date.parse(request.createTime) > 60_000)
     assert.ok(first.task.runtimeHandle.threadId)
+    await waitForReport(work.taskId, THANKS)
 
     await publishIndex(path, [thanks, request])
     const second = await storyUntil(
@@ -149,25 +159,7 @@ export async function verifyAllDirectDelayedIndex({
       20_000,
       'The overlapping search checkpoint must advance'
     )
-    const reportTaskId = `stand-in-chat-${userId}-role-${ROLE}`
-    await storyUntil(
-      async () => {
-        const [task, transcript] = await Promise.all([
-          rpc('runtime.tasks.get', { taskId: reportTaskId }),
-          rpc('runtime.tasks.transcript', { taskId: reportTaskId, limit: 20 }),
-        ])
-        return { task: task.task, messages: transcript.messages }
-      },
-      value =>
-        value.task?.status === 'done' &&
-        value.messages?.some(
-          item =>
-            item.role === 'assistant' &&
-            item.content?.includes(`任务 ${work.taskId}（done）：Handled ${REQUEST}`)
-        ),
-      timeoutMs,
-      'Delayed-index intake must report its completed task before removing the assistant'
-    )
+    await waitForReport(work.taskId, REQUEST)
   } finally {
     await rm(path, { force: true })
     const current = await rpc('runtime.stand_in.personal.get', { userId })

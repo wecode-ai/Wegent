@@ -87,6 +87,8 @@ export function DesktopWorkbenchPaneView({
     scope: model.paneSession.scopeKey,
     upload: model.services.attachmentApi?.uploadAttachment,
     submit: model.submitPaneInput,
+    addDraftAttachment: model.projectChat.addExistingAttachmentForScope,
+    deleteAttachment: model.services.attachmentApi?.deleteAttachment,
     replaceImageAttachment: model.projectChat.replaceImageAttachmentForScope,
     releaseDraftAttachment: model.projectChat.releaseAttachmentForScope,
     getDraftAttachment: model.getDraftAttachment,
@@ -667,7 +669,9 @@ export function DesktopWorkbenchPaneView({
   )
   return (
     <AttachmentPreviewContext.Provider value={openAttachment}>
-      <ImageEditProvider actions={imageEditSubmission}>{content}</ImageEditProvider>
+      <ImageEditProvider actions={imageEditSubmission} scope={paneSession.scopeKey}>
+        {content}
+      </ImageEditProvider>
       {model.panelActionDialogs}
     </AttachmentPreviewContext.Provider>
   )

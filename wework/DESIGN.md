@@ -150,6 +150,11 @@ Rules:
 - Page-level content normally uses a `20px` desktop gutter.
 - Do not repair a component's incorrect internals with arbitrary external
   margins; fix or reuse the shared component.
+- Keep a single left and right content edge down a vertical flow so headings,
+  metadata rows, containers, and body copy share one alignment axis.
+- When a row begins with a borderless ghost control, offset its leading edge by
+  its horizontal padding so the visible icon or label aligns optically with the
+  heading and body text above and below.
 
 ### 3.2 Typography
 
@@ -229,6 +234,13 @@ Use the established icon library and this Codex-derived scale:
 Icons are normally outline symbols with consistent stroke weight. Icon-only
 controls must have a localized accessible name and a tooltip unless the action
 is universally recognizable in context.
+
+Peer icons in a compact control group must share the same icon box size and
+stroke weight, and distinct concepts should use distinct visual metaphors rather
+than overloading one icon. User and participant avatars use a circular
+(full-radius) shape. Within a compact trigger or person badge, show at most one
+highest-priority status indicator inline; never stack multiple diagnostic,
+repair, and receipt icons side by side.
 
 ### 3.4 Radius and corner shape
 
@@ -358,7 +370,9 @@ Green is semantic only:
 
 Orange is warning/modified, red is error/destructive/deleted, and purple is
 reserved for a feature with explicit semantic meaning. Status must always have
-a non-color cue such as text, icon, shape, or accessible label.
+a non-color cue such as text, icon, shape, or accessible label. A given status
+must use the same semantic color and glyph consistently across headers, badges,
+lists, and menus.
 
 ### 4.3 Absolute green/teal restriction
 
@@ -623,6 +637,12 @@ Use at most one primary action in a group. Use visible text for consequential,
 unfamiliar, or low-frequency actions. Use red only when the action itself is
 destructive.
 
+Peer triggers in the same metadata or toolbar row must share one visual tier—
+uniform height, radius, and hover surface—rather than mixing bordered pills with
+bare ghost icons. When metadata spans two tiers, place primary interactive
+triggers on the first row and quiet secondary or read-only metadata on the
+second row separated by middots, without decorative chevrons on static items.
+
 ### 6.2 Composer
 
 The composer is the most prominent elevated control and must follow the Codex
@@ -838,6 +858,9 @@ sequenceDiagram
 - A whole row is clickable only when it has one clear primary destination.
 - Enter and Space activate a custom row button; prefer native elements when
   possible.
+- Secondary item actions (such as reply, copy, or derive) should remain hidden
+  until row hover or keyboard focus and appear in a consistent order, rather
+  than repeating permanently beneath every item.
 
 ### 6.4 Dropdowns and popovers
 
@@ -861,6 +884,13 @@ Menu items use `14px` text, an `8px` radius, `8px–10px` horizontal padding,
 `4px` vertical padding, a `6px` icon gap, and a neutral hover/focus surface.
 Icons default to `16px` at `75%` opacity and become fully visible on hover or
 focus. Disabled items use `50%` opacity and do not activate.
+
+Indicate selected menu options with a checkmark (`✓`) only; reserve the neutral
+background tint for hover and keyboard focus rather than combining a static tint
+with the checkmark. Multi-select menus keep explicit selection indicators and
+remain open while toggling options. Date and structured-value popovers must use
+styled Wework controls with semantic focus blue rather than exposing unstyled
+browser-native date inputs.
 
 In the narrow environment popover, workspace and executor metadata form one
 compact two-line item. Lead with a folder icon and the recognizable workspace
@@ -947,7 +977,9 @@ Completed Issues without active tasks or open PR/MRs have no progress action.
 
 Use a card only when a boundary communicates grouping, preview, selection, or a
 single contained action. Prefer rows, whitespace, and a quiet surface. Do not
-nest visible cards more than two levels.
+nest visible cards more than two levels. Keep freeform prose and description
+bodies borderless so they do not visually compete with summary or action
+containers.
 
 Empty states are concise and task-oriented. They may use one quiet symbol and
 one relevant action. Avoid generic colorful suggestion grids, large
@@ -2263,6 +2295,10 @@ implementation and WCAG conflict.
   Chinese UI uses “智能体” and “机器人”.
 - Use the single ellipsis character `…` only when an action opens another step
   before taking effect.
+- Use one consistent label for unset/empty values across peer selectors on the
+  same surface (do not mix “None” and “Unset” across adjacent fields), and
+  prefer explicit verb–object labels over ambiguous noun labels on
+  state-changing triggers.
 
 ## 12. Desktop platform behavior
 

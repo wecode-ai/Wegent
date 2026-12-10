@@ -538,19 +538,19 @@ async function verifySidebarShortcutNumbering({
   }
 
   for (const dismiss of ['release', 'blur']) {
+    let released = false
     try {
       if (dismiss === 'release') {
-        const earlyReveal = JSON.parse(
-          await control.command('nativeKeyDownSamplePresence', composerSelector, {
+        const elapsedMs = Number(
+          await control.command('measureTaskShortcutReveal', composerSelector, {
             key: primary,
-            target: `${viewport}[data-show-task-numbers]`,
-            value: '250',
+            target: viewport,
+            ...timeout,
           })
         )
-        assert.equal(
-          earlyReveal.observed,
-          false,
-          'Task numbers must not appear before the hold delay elapses'
+        assert.ok(
+          elapsedMs >= 400,
+          `Task numbers appeared ${elapsedMs} ms after the native keydown, before the 400 ms hold delay`
         )
       } else {
         await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
@@ -577,7 +577,10 @@ async function verifySidebarShortcutNumbering({
         )
       }
       if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
-      else await control.command('nativeKeyUp', composerSelector, { key: primary })
+      else {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+        released = true
+      }
       await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
       if (dismiss === 'release') {
         const hidden = await readFirstTitleMetrics()
@@ -598,7 +601,7 @@ async function verifySidebarShortcutNumbering({
         'Dismissing the modifier should clear numbered task markers'
       )
     } finally {
-      if (dismiss === 'blur') {
+      if (!released) {
         await control.command('nativeKeyUp', composerSelector, { key: primary })
       }
     }
