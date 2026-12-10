@@ -7,63 +7,10 @@ import { availableParallelism, loadavg } from 'node:os'
 import { execFile } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
-import { peakTenSecondCpuWindow } from './profile-renderer-cpu.mjs'
 
-/** Record a diagnostic capture's forced collection outside its measured phases. */
-export async function measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, result) {
-  const started = performance.now()
-  Object.assign(result, {
-    preparationOnly: true,
-    completed: false,
-    stepTimeoutMs: 5000,
-    startedAtUnixMs: Date.now(),
-    commandStartedAtUnixMs: null,
-    commandFinishedAtUnixMs: null,
-  })
-  try {
-    result.stage = 'before'
-    result.before = {
-      cpu: await sampleCpu(),
-      heap: await sampleHeap('warmup-cleanup-before'),
-      dom: await command('Memory.getDOMCounters'),
-    }
-    result.stage = 'collect-garbage'
-    result.commandStartedAtUnixMs = Date.now()
-    const commandStarted = performance.now()
-    await withTimeout(
-      command('HeapProfiler.collectGarbage'),
-      result.stepTimeoutMs,
-      'The renderer warmup garbage collection did not finish within 5 seconds'
-    )
-    result.commandDurationMs = performance.now() - commandStarted
-    result.commandFinishedAtUnixMs = Date.now()
-    result.stage = 'after'
-    result.after = {
-      heap: await sampleHeap('warmup-cleanup-after'),
-      dom: await command('Memory.getDOMCounters'),
-      cpu: await sampleCpu(),
-    }
-    for (const [name, counter] of [
-      ['rendererCpuMs', 'seconds'],
-      ['executorCpuMs', 'executorSeconds'],
-    ]) {
-      assert.ok(result.after.cpu[counter] >= result.before.cpu[counter])
-      result[name] = (result.after.cpu[counter] - result.before.cpu[counter]) * 1000
-    }
-    result.reclaimedHeapBytes = result.before.heap.usedSize - result.after.heap.usedSize
-    result.reclaimedDomNodes = result.before.dom.nodes - result.after.dom.nodes
-    result.completed = true
-    result.stage = 'completed'
-  } finally {
-    result.durationMs = performance.now() - started
-    result.finishedAtUnixMs = Date.now()
-  }
-}
-
-export function sampleNativeProcess(pid, seconds, directory, name, { intervalMs = 2 } = {}) {
+export function sampleNativeProcess(pid, seconds, directory, name) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
-  assert.ok(Number.isSafeInteger(intervalMs) && intervalMs > 0)
   assert.ok(
     ['renderer-single', 'renderer-foreground', 'executor-pending', 'renderer-pending'].includes(
       name
@@ -73,35 +20,13 @@ export function sampleNativeProcess(pid, seconds, directory, name, { intervalMs 
   const ready = new Promise(resolve => (markReady = resolve))
   let child
   let settled = false
-  const metadata = {
-    pid,
-    intervalMs,
-    maxDurationMs: seconds * 1000,
-    timeoutMs: (seconds + 5) * 1000,
-    requestedAtUnixMs: Date.now(),
-    startedAtUnixMs: null,
-    readyAtUnixMs: null,
-    samplingEndedAtUnixMs: null,
-    stopRequestedAtUnixMs: null,
-    completedAtUnixMs: null,
-  }
   const completed = new Promise(resolve => {
     child = execFile(
       '/usr/bin/sample',
-      [
-        String(pid),
-        String(seconds),
-        String(intervalMs),
-        '-file',
-        join(directory, `${name}.sample.txt`),
-      ],
-      { timeout: metadata.timeoutMs, killSignal: 'SIGKILL' },
+      [String(pid), String(seconds), '2', '-file', join(directory, `${name}.sample.txt`)],
+      { timeout: 60_000 },
       error => {
         settled = true
-        metadata.completedAtUnixMs = Date.now()
-        metadata.failed = Boolean(error)
-        metadata.killed = error?.killed ?? false
-        metadata.signal = error?.signal ?? null
         markReady(false)
         if (error)
           console.warn('[renderer-profile] Native sample failed:', {
@@ -113,98 +38,21 @@ export function sampleNativeProcess(pid, seconds, directory, name, { intervalMs 
         resolve()
       }
     )
-    child.once('spawn', () => (metadata.startedAtUnixMs = Date.now()))
     let output = ''
     child.stderr?.on('data', data => {
       output = (output + data.toString()).slice(-1024)
-      if (metadata.readyAtUnixMs === null && output.includes('Sampling process ')) {
-        metadata.readyAtUnixMs = Date.now()
-        markReady(true)
-      }
-      if (metadata.samplingEndedAtUnixMs === null && output.includes('Sampling completed'))
-        metadata.samplingEndedAtUnixMs = Date.now()
+      if (output.includes('Sampling process ')) markReady(true)
     })
   })
   return {
     ready,
     completed,
-    metadata,
     stop: () => {
-      metadata.stopRequestedAtUnixMs ??= Date.now()
       if (!settled) child.kill('SIGINT')
       return completed
     },
     cancel: () => {
       if (!settled) child.kill('SIGTERM')
-    },
-  }
-}
-
-/** Start only after the first CPU sample; never wait for sampler readiness in that window. */
-export function createExecutorPendingNativeSampling(pid, directory) {
-  let sampler
-  const intervalMs = 20
-  const maxDurationMs = 18_000
-  return {
-    start() {
-      assert.equal(sampler, undefined, 'The pending Executor sample must start only once')
-      sampler = sampleNativeProcess(pid, maxDurationMs / 1000, directory, 'executor-pending', {
-        intervalMs,
-      })
-    },
-    stop: () => sampler?.stop(),
-    get metadata() {
-      return {
-        enabled: true,
-        instrumented: true,
-        intervalMs,
-        maxDurationMs,
-        nominalMaximumSamples: maxDurationMs / intervalMs,
-        started: Boolean(sampler),
-        readyAtUnixMs: null,
-        samplingEndedAtUnixMs: null,
-        ...sampler?.metadata,
-      }
-    },
-  }
-}
-
-/** Include exact Executor peak windows even when only Executor CPU exceeded its budget. */
-export function executorCpuDiagnostics(concurrentSamples, nativeSampling) {
-  const executorPeakCpuWindows = Object.fromEntries(
-    Object.entries(concurrentSamples)
-      .filter(([, samples]) => samples.at(-1)?.time - samples[0]?.time >= 10_000)
-      .map(([phase, samples]) => [phase, peakTenSecondCpuWindow(samples, 'executorSeconds')])
-  )
-  const native = nativeSampling?.metadata ?? { enabled: false, instrumented: false }
-  const samples = concurrentSamples.pending
-  const peak = executorPeakCpuWindows.pending
-  const coverage = native.enabled
-    ? {
-        pendingWindowMs: samples.at(-1)?.time - samples[0]?.time || null,
-        readyDelayMs:
-          native.readyAtUnixMs !== null && samples[0]
-            ? native.readyAtUnixMs - samples[0].atUnixMs
-            : null,
-        peakWindowWithinObservedSamplingSpan:
-          peak && native.readyAtUnixMs !== null && native.samplingEndedAtUnixMs !== null
-            ? native.readyAtUnixMs <= peak.start.atUnixMs &&
-              native.samplingEndedAtUnixMs >= peak.end.atUnixMs
-            : null,
-        durationLimitBeforeWindowEnd:
-          native.readyAtUnixMs !== null && samples.at(-1)
-            ? native.readyAtUnixMs + native.maxDurationMs < samples.at(-1).atUnixMs
-            : null,
-        clock:
-          'Parent timestamps observing sample stderr; verify exact coverage in the sample file',
-      }
-    : undefined
-  return {
-    executorPeakCpuWindows,
-    executorNativeSampling: {
-      ...native,
-      ...(coverage && { coverage }),
-      ...(native.enabled && { budgetValidation: 'Requires a final run without native sampling' }),
     },
   }
 }

@@ -36,7 +36,10 @@ import {
   authHeaders,
 } from '../../utils/provider-native-test-support'
 import { selectCollaborationProjectView } from '../../utils/collaboration-test-support'
-import { runIsolatedDatabasePython } from '../../utils/isolated-database-state'
+import {
+  prepareIsolatedDatabaseState,
+  runIsolatedDatabasePython,
+} from '../../utils/isolated-database-state'
 
 const TEST_PREFIX = `e2e-collaboration-agents-${Date.now()}`
 interface CollaborationExecution {
@@ -273,6 +276,7 @@ test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatch
     const bot = await apiBot(secondBotName, reviewPrompt, secondGrant.config)
     cleanup.unshift(`bots/${secondBotName}`)
     const owner = await apiRequest<{ id: number }>(request, '/api/users/me')
+    await test.step('Prepare isolated database dependencies', prepareIsolatedDatabaseState)
     const team: { id: number } = JSON.parse(
       await runIsolatedDatabasePython('tests/e2e/legacy_pipeline_team.py', {
         name: teamName,

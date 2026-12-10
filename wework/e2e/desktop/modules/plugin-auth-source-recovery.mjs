@@ -44,6 +44,27 @@ export async function verifyPluginAuthSourceRecovery({
     value => value?.status === 'connected' && value.device_ids.includes(CLOUD_DEVICE_ID),
     'Cloud business requires its current device grant before testing source recovery'
   )
+  const credentialSnapshot = async () => {
+    const [row] = await cloud.queryDatabase(
+      `SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.credentialGeneration')) AS SIGNED) AS generation,
+       JSON_TYPE(JSON_EXTRACT(json, '$.spec.credential'))='OBJECT'
+         AND JSON_TYPE(JSON_EXTRACT(json, '$.spec.credential.ciphertext'))='STRING'
+         AND CHAR_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.credential.ciphertext')))>0 AS credential_present,
+       SHA2(CAST(JSON_EXTRACT(json, '$.spec.credential') AS CHAR), 256) AS credential_hash
+       FROM kinds WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth'
+       AND name=%s AND is_active=1`,
+      [account.id]
+    )
+    assert.ok(row, 'The source recovery connection disappeared')
+    const generation = Number(row.generation)
+    assert.ok(
+      Number.isSafeInteger(generation) && generation > 0,
+      'Credential generation is missing'
+    )
+    assert.equal(Number(row.credential_present), 1, 'The encrypted credential is missing')
+    assert.match(row.credential_hash ?? '', /^[a-f0-9]{64}$/i, 'Credential hash is missing')
+    return { generation, hash: row.credential_hash }
+  }
   const slot = async () => {
     const [row] = await cloud.queryDatabase(
       `SELECT JSON_EXTRACT(json, '$.spec.authRecovery') AS recovery FROM kinds
@@ -126,6 +147,8 @@ export async function verifyPluginAuthSourceRecovery({
       value => value === ordinaryToken,
       'The ordinary source export did not reach its fence'
     )
+    // Connection revisions also track grants; sample the credential after the export is held.
+    const ordinaryCredential = await credentialSnapshot()
     const ordinaryQrStartedAt = Date.now()
     assert.equal((await qr('start')).status, 'waiting_scan')
     const ordinaryForeground = await qr('poll')
@@ -135,9 +158,9 @@ export async function verifyPluginAuthSourceRecovery({
     assert.equal(ordinaryForeground.actionScope, 'managed')
     assert.ok(ordinaryQrElapsedMs < 10_000, 'An ordinary export starved foreground QR login')
     assert.equal(await readFile(gate, 'utf8'), ordinaryToken, 'The export was released too early')
-    assert.equal(
-      (await connectionFor('mail')).revision,
-      account.revision,
+    assert.deepEqual(
+      await credentialSnapshot(),
+      ordinaryCredential,
       'A preempted local export wrote remote credentials'
     )
     // Start a fresh held export for the independent source-claim lease checks.
@@ -445,6 +468,7 @@ export async function verifyPluginAuthSourceRecovery({
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
           foregroundQrPreemptedOrdinaryExport: true,
+          ordinaryExportCredentialUnchanged: true,
           preemptedOrdinaryExportRetried: true,
           ordinaryQrElapsedMs,
           foregroundQrPreemptedHeldRecovery: true,

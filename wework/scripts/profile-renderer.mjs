@@ -42,9 +42,6 @@ import {
 } from './ai-verify-devtools.mjs'
 import {
   archiveRendererAssets,
-  createExecutorPendingNativeSampling,
-  executorCpuDiagnostics,
-  measureRendererWarmupCleanup,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
@@ -1017,7 +1014,6 @@ async function measureConcurrentTasks({
   finishConcurrent,
   streamMilestones,
   nativePhaseSampling,
-  executorNativeSampling,
   pendingTrace,
 }) {
   const origin = await control.command('getLocationOrigin', 'body')
@@ -1157,7 +1153,6 @@ async function measureConcurrentTasks({
   await mark('concurrent-pending-start')
   const pendingSamples = concurrentCpuSamples.pending
   pendingSamples.push(await sampleCpu())
-  executorNativeSampling?.start()
   const refreshes = []
   const boundIssues = issues.slice(0, taskIds.length)
   const pendingActions = [...pendingGoalUpdatePieces, ...pendingScrollPieces].sort((a, b) => a - b)
@@ -1193,11 +1188,9 @@ async function measureConcurrentTasks({
     uiTimeoutMs
   )
   pendingSamples.push(await sampleCpu())
-  const executorNativeCompletion = executorNativeSampling?.stop()
   const pendingNativeCompletion = nativePhaseSampling?.stop()
   await mark('concurrent-pending-end')
   await pendingNativeCompletion
-  await executorNativeCompletion
   const pendingEndMetrics = await readRendererMetrics?.()
   await pendingTrace?.stop()
   await pendingTrace?.cleanup()
@@ -1259,7 +1252,6 @@ export function createDesktopScenario({
   const threadTiming = process.env.WEWORK_RENDERER_PROFILE_THREAD_TIMING === 'true'
   const enforceBudgets = process.env.WEWORK_RENDERER_PROFILE_CHECK === 'true'
   const onlyExecutor = process.env.WEWORK_EXECUTOR_PROFILE_ONLY === 'true'
-  const sampleExecutorNative = process.env.WEWORK_RENDERER_PROFILE_EXECUTOR_NATIVE_SAMPLE === 'true'
   const measureProcesses = capture || process.env.WEWORK_RENDERER_PROFILE_PROCESSES === 'true'
   const measureHistory = process.env.WEWORK_RENDERER_PROFILE_HISTORY === 'true'
   const samples = []
@@ -1610,15 +1602,13 @@ export function createDesktopScenario({
         }
       }
       const sampleHeap = async phase => {
-        const { usedSize, totalSize } = await client({
+        const { usedSize } = await client({
           action: 'command',
           target,
           method: 'Runtime.getHeapUsage',
         })
         assert.ok(Number.isFinite(usedSize), 'The renderer did not report its used JS heap')
-        const sample = { phase, at: Date.now(), usedSize, totalSize }
-        samples.push(sample)
-        return sample
+        samples.push({ phase, at: Date.now(), usedSize })
       }
       const reportPath = join(
         resultDir,
@@ -1728,8 +1718,6 @@ export function createDesktopScenario({
       let reportWritten = false
       let rendererNativeSample
       let concurrentNativeSamples = []
-      let executorNativeSampling
-      const warmupCleanup = {}
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1820,11 +1808,7 @@ export function createDesktopScenario({
         }
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
-        if (sampleExecutorNative)
-          executorNativeSampling = createExecutorPendingNativeSampling(executorPid, resultDir)
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        if (capture)
-          await measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, warmupCleanup)
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -2034,7 +2018,7 @@ export function createDesktopScenario({
                       `renderer-${phase}`
                     ),
                   ]
-                  if (phase === 'pending' && !executorNativeSampling) {
+                  if (phase === 'pending') {
                     concurrentNativeSamples.push(
                       sampleNativeProcess(executorPid, duration, resultDir, 'executor-pending')
                     )
@@ -2080,7 +2064,6 @@ export function createDesktopScenario({
           finishConcurrent,
           streamMilestones,
           nativePhaseSampling,
-          executorNativeSampling,
           pendingTrace,
         })
         await sampleHeap('ten-tasks')
@@ -2146,7 +2129,6 @@ export function createDesktopScenario({
         const report = {
           measurements,
           startupMaintenance,
-          warmupCleanup,
           idleMaintenanceEnd,
           boundRefresh,
           idleWindow: {
@@ -2163,7 +2145,6 @@ export function createDesktopScenario({
           concurrentCpuPercent,
           executorConcurrentCpuPercent,
           concurrentCpuSamples,
-          ...executorCpuDiagnostics(concurrentCpuSamples, executorNativeSampling),
           foregroundRendererMetrics,
           pendingRendererMetrics,
           pendingRendererTrace: pendingTrace?.result,
@@ -2181,7 +2162,6 @@ export function createDesktopScenario({
           window: { before, after, foregroundConversation: foregroundWindow },
           validPresentation,
           capture,
-          instrumented: capture || sampleExecutorNative,
           limits,
           withinLimits: capture ? null : validPresentation && exceededLimits.length === 0,
         }
@@ -2249,7 +2229,6 @@ export function createDesktopScenario({
         const concurrentNativeCompletion = Promise.all(
           concurrentNativeSamples.map(sample => sample.stop())
         )
-        const executorNativeCompletion = executorNativeSampling?.stop()
         try {
           await idleGcTrace?.stop()
           await idleGcTrace?.cleanup()
@@ -2258,17 +2237,12 @@ export function createDesktopScenario({
           await pendingTrace?.stop()
           await pendingTrace?.cleanup()
           if (enforceBudgets && verificationFailed && !reportWritten) {
-            await executorNativeCompletion
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
-              warmupCleanup,
-              heapSamples: samples,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               pendingRendererTrace: pendingTrace?.result,
               concurrentCpuSamples,
-              ...executorCpuDiagnostics(concurrentCpuSamples, executorNativeSampling),
-              instrumented: capture || sampleExecutorNative,
             }).catch(error =>
               console.warn('[renderer-profile] Partial performance report unavailable:', error.name)
             )
@@ -2297,11 +2271,7 @@ export function createDesktopScenario({
               } finally {
                 try {
                   rendererNativeSample?.cancel()
-                  await Promise.all([
-                    rendererNativeSample?.completed,
-                    concurrentNativeCompletion,
-                    executorNativeCompletion,
-                  ])
+                  await Promise.all([rendererNativeSample?.completed, concurrentNativeCompletion])
                 } finally {
                   await client({ action: 'detach', target })
                 }

@@ -170,7 +170,6 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         let connection = finish_transfer(
             &gateway,
             &adapter,
-            &interpreter,
             migration_id,
             &package,
             executor_home,
@@ -251,7 +250,6 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         let connection = finish_transfer(
             &gateway,
             &adapter,
-            &interpreter,
             migration_id,
             &package,
             executor_home,
@@ -315,7 +313,6 @@ pub(super) fn package_uses_python(
 async fn finish_transfer<T: super::PluginAuthTransport>(
     gateway: &NativeAuthGateway<T>,
     adapter: &NativeAdapter,
-    interpreter: &Path,
     migration_id: &str,
     expected: &PreparedPackage,
     home: &Path,
@@ -331,9 +328,10 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
         {
             return Err(AuthError("plugin_auth_definition_mismatch"));
         }
+        let interpreter = interpreter_for(&expected.auth_definition)?;
         let detached = adapter
             .detach(
-                interpreter,
+                &interpreter,
                 migration_id,
                 credential,
                 Duration::from_secs(40),
