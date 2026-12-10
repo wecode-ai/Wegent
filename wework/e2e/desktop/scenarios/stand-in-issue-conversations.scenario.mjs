@@ -813,6 +813,18 @@ export function createDesktopScenario({
           ),
         },
       })
+      // The result reporter still needs to read the Issue before its history is deleted.
+      const roleMainTaskId = `stand-in-chat-${user.id}-role-${ROLE}`
+      await until(
+        () => rpc('runtime.tasks.transcript', { taskId: roleMainTaskId, limit: 30 }),
+        transcript =>
+          transcript.messages?.some(
+            message =>
+              message.role === 'assistant' &&
+              message.content === `任务 ${taskId}（done）：${ORDINARY_RESULT}`
+          ),
+        'The assistant did not publish the ordinary Issue result before archive and deletion'
+      )
       assert.equal((await rpc('runtime.tasks.archive', { taskId })).accepted, true)
       const deleted = await rpc('runtime.archived_conversations.delete', { taskId })
       assert.equal(deleted.deleted, true)
@@ -923,7 +935,6 @@ export function createDesktopScenario({
         delegatedComments.every(row => !row.body.includes(DEV_RESULT)),
         'The raw specialist result must stay private'
       )
-      const roleMainTaskId = `stand-in-chat-${user.id}-role-${ROLE}`
       await until(
         async () => {
           if (!mainChatReportReceived) return false

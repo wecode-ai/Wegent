@@ -145,7 +145,7 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
   })
-  const ownerFollowup = createOwnerFollowupStory({ reply, tool, modelResponseTimeoutMs })
+  const ownerFollowup = createOwnerFollowupStory({ reply, tool })
   const multiRepo = createMultiRepoDelegationStory({ reply, tool })
 
   function delegate(body, index) {
@@ -1031,7 +1031,15 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
           visible: false,
         })
-        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        await ownerFollowup.verify({
+          control,
+          rpc,
+          send,
+          waitForReply,
+          userId: USER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
         await grantMultiRepoRoleWritePermission(
           cloud,
           assistantOwnerToken,
