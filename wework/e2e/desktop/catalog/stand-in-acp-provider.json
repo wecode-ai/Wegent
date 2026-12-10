@@ -9,5 +9,6 @@
   "order": 35150,
   "scenario": "./scenarios/stand-in-acp-provider.scenario.mjs",
   "scenarioOnly": true,
+  "codexFreeOnly": true,
   "ciHost": "stand-in-profile-settings"
 }

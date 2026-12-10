@@ -19,6 +19,10 @@ on:
         description: Run only the Codex native model catalog checkpoint on macOS
         type: boolean
         default: false
+      opencode_without_codex_only:
+        description: Run only the OpenCode assistant and local Issue checkpoint on native Linux x64 without Codex
+        type: boolean
+        default: false
       claude_without_codex:
         description: Run the Linux Claude runtime and personal team checkpoints without Codex
         type: boolean
@@ -27,7 +31,7 @@ on:
     - cron: "0 4 * * *"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:all' && github.run_id || 'code' }}${{ inputs.macos_codex_native_catalog_only && '-macos-codex-native-catalog' || '' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:all' && github.run_id || 'code' }}${{ inputs.macos_codex_native_catalog_only && '-macos-codex-native-catalog' || '' }}${{ inputs.opencode_without_codex_only && '-opencode-without-codex' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -59,7 +63,7 @@ jobs:
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
-      windows_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e == 'true' && steps.windows-matrix.outputs.matrix != '{"include":[]}' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
+      windows_desktop_core_e2e: ${{ !inputs.opencode_without_codex_only && steps.classify.outputs.wework_desktop_core_e2e == 'true' && steps.windows-matrix.outputs.matrix != '{"include":[]}' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
       wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.core }}
       windows_desktop_core_e2e_matrix: ${{ steps.windows-matrix.outputs.matrix }}
       wework_desktop_cloud_e2e: ${{ steps.classify.outputs.wework_desktop_cloud_e2e }}
@@ -70,6 +74,12 @@ jobs:
       wework_desktop_renderer_profile: ${{ steps.classify.outputs.renderer_profile == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
 
     steps:
+      - name: Validate focused dispatch inputs
+        if: inputs.opencode_without_codex_only && inputs.macos_codex_native_catalog_only
+        run: |
+          echo "::error::Select only one of opencode_without_codex_only and macos_codex_native_catalog_only"
+          exit 1
+
       - name: Checkout code
         if: ${{ !inputs.macos_codex_native_catalog_only }}
         uses: actions/checkout@v4
@@ -82,11 +92,15 @@ jobs:
         if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: classify
         env:
+          OPENCODE_WITHOUT_CODEX_ONLY: ${{ inputs.opencode_without_codex_only }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.sha }}
           FORCE_ALL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all')) }}
         run: |
-          if [[ "$FORCE_ALL" == "true" ]]; then
+          if [[ "$OPENCODE_WITHOUT_CODEX_ONLY" == "true" ]]; then
+            echo "wework_desktop_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "wework_desktop_core_e2e=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$FORCE_ALL" == "true" ]]; then
             echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
             .github/scripts/classify-ci-changes.sh --all
             .github/scripts/classify-wework-desktop-e2e.sh --all
@@ -129,7 +143,7 @@ jobs:
           fi
 
       - name: Balance Windows Core checkpoints by measured duration
-        if: ${{ !inputs.macos_codex_native_catalog_only }}
+        if: ${{ !inputs.macos_codex_native_catalog_only && !inputs.opencode_without_codex_only }}
         id: windows-matrix
         env:
           CORE_RUNNER_SCALE: "1.5"
@@ -140,9 +154,15 @@ jobs:
         if: ${{ !inputs.macos_codex_native_catalog_only }}
         id: linux-matrix
         env:
+          OPENCODE_WITHOUT_CODEX_ONLY: ${{ inputs.opencode_without_codex_only }}
           CORE_MATRIX: ${{ steps.classify.outputs.wework_desktop_core_e2e_matrix }}
           CLOUD_MATRIX: ${{ steps.classify.outputs.wework_desktop_cloud_e2e_matrix }}
-        run: node .github/scripts/order-wework-linux-e2e.mjs --balance-linux >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ "$OPENCODE_WITHOUT_CODEX_ONLY" == "true" ]]; then
+            echo 'core={"include":[{"id":"opencode-without-codex","name":"Linux x64 / OpenCode without Codex","segments":"stand-in-acp-provider"}]}' >> "$GITHUB_OUTPUT"
+          else
+            node .github/scripts/order-wework-linux-e2e.mjs --balance-linux >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Resolve Wework E2E image
         if: ${{ !inputs.macos_codex_native_catalog_only }}
@@ -535,8 +555,14 @@ jobs:
           /opt/google/chrome/chrome --version
           /opt/wegent-e2e/chromedriver/chromedriver --version
 
+      - name: Verify native Linux x64
+        if: inputs.opencode_without_codex_only
+        run: |
+          uname -m
+          test "$(uname -m)" = x86_64
+
       - name: Prepare local harness CLIs
-        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation')
+        if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
       - name: Download Wework desktop Core E2E build
@@ -1386,7 +1412,7 @@ jobs:
           RUN_WINDOWS_DESKTOP_CORE_E2E: ${{ needs.changes.outputs.windows_desktop_core_e2e == 'true' }}
           RUN_DESKTOP_CLOUD_E2E: ${{ needs.changes.outputs.wework_desktop_cloud_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
           RUN_DESKTOP_OTHER_E2E: ${{ needs.changes.outputs.wework_desktop_other_e2e == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
-          RUN_MACOS_E2E: ${{ inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all'))))) }}
+          RUN_MACOS_E2E: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           WEB_E2E_RESULT: ${{ needs.wework-e2e.result }}
           DESKTOP_CORE_BUILD_RESULT: ${{ needs.build-wework-desktop-core-e2e.result }}
@@ -1473,7 +1499,7 @@ jobs:
   wework-desktop-memory-e2e:
     name: Wework Desktop macOS E2E
     needs: changes
-    if: inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))
+    if: ${{ !inputs.opencode_without_codex_only && (inputs.macos_codex_native_catalog_only || needs.changes.outputs.wework_desktop_renderer_profile == 'true' || (github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && (github.event.action != 'labeled' || github.event.label.name == 'ci:all') && (needs.changes.outputs.wework_desktop_macos_inspector_e2e == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:all')))))) }}
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
