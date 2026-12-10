@@ -677,6 +677,7 @@ fn project_interaction_history(response: &mut Value) {
             let Some(object) = message.as_object_mut() else {
                 return false;
             };
+            object.remove("fileChanges");
             let keep_items = object
                 .get_mut("runtimeItems")
                 .and_then(Value::as_array_mut)
@@ -700,6 +701,9 @@ fn project_interaction_history(response: &mut Value) {
     for field in ["turns", "runtimeTurns"] {
         if let Some(turns) = response.get_mut(field).and_then(Value::as_array_mut) {
             for turn in turns {
+                if let Some(object) = turn.as_object_mut() {
+                    object.remove("fileChanges");
+                }
                 if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
                     items.retain(keep_item);
                 }

@@ -154,6 +154,7 @@ impl RuntimeWorkRpcHandler {
             &handler.device_id,
             full_item_content,
             payload["transcriptProtocolVersion"] == 2,
+            !interaction_history_only,
             cancellation,
         )?;
         let mut native_turns = projection.turns;
@@ -198,6 +199,7 @@ impl RuntimeWorkRpcHandler {
         if before_cursor.is_none()
             && after_cursor.is_none()
             && !include_full_content
+            && !interaction_history_only
             && thread.get("timeline").and_then(Value::as_bool) != Some(true)
         {
             let snapshot_changed = local_link.as_ref().is_some_and(|link| {
