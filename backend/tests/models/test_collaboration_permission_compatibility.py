@@ -23,7 +23,8 @@ def test_cp01_no_new_database_columns_or_pending_migration(test_db):
         LoopNode.__table__.columns.keys()
     )
     scripts = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert scripts.get_heads() == ["d91c4a7e2b50"]
+    # The authentication lookup index advances the head without permission DDL.
+    assert scripts.get_heads() == ["e42a7c9b5d10"]
 
 
 def test_cp01_new_project_preserves_v1_containment(test_db, scope):
