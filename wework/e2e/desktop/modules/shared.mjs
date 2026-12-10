@@ -209,7 +209,7 @@ const BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT = [
   ...Array.from(
     { length: 24 },
     (_, index) =>
-      `Background completion restore paragraph ${String(index + 1).padStart(2, '0')}. ${'Scrollable restore content '.repeat(8)}`
+      `Background completion restore paragraph ${String(index + 1).padStart(2, '0')}. ${'Scrollable restore content '.repeat(8).trimEnd()}`
   ),
 ].join('\n\n')
 const BACKGROUND_FOLLOW_UP_RESTORE_PROMPT =

@@ -520,16 +520,16 @@ async function verifyModifierWheelScroll({
   )
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: modifierKey })
-  const keyPreparedScrollTop = await rendererJson(`(() => {
+  try {
+    const keyPreparedScrollTop = await rendererJson(`(() => {
       const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
       return scroller ? scroller.scrollTop : null
     })()`)
-  assert.equal(
-    typeof keyPreparedScrollTop,
-    'number',
-    'The conversation scroll position was unavailable after key preparation'
-  )
-  try {
+    assert.equal(
+      typeof keyPreparedScrollTop,
+      'number',
+      'The conversation scroll position was unavailable after key preparation'
+    )
     await rendererJson(`(() => {
         window.__weworkModifierWheelEvent = null
         window.addEventListener(
