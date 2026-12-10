@@ -197,7 +197,7 @@ where
 {
     let (task_id, subtask_id) = task_ids;
     let (session, approval) = session;
-    let mut child = match command.spawn() {
+    let mut child = match TreeKillingChild::spawn(&mut command) {
         Ok(child) => child,
         Err(error) => {
             return CommandOutcome::Failure {
@@ -207,14 +207,14 @@ where
             };
         }
     };
-    let mut process_tree = ProcessTreeGuard::new(child.id());
+    let process = child.child_mut();
 
     let (session_tx, mut session_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut permission =
         approval.map(|owner| crate::permission::PermissionSession::new(owner, session_tx));
     let interactive = permission.is_some();
     let writer = stdin.and_then(|input| {
-        child.stdin.take().map(|mut child_stdin| {
+        process.stdin.take().map(|mut child_stdin| {
             let startup = permission.as_mut().map(|session| {
                 let (init, prompt, ack) = session.initialize(&input);
                 (init, prompt.to_owned(), ack)
@@ -246,8 +246,8 @@ where
             })
         })
     });
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdout = process.stdout.take();
+    let stderr = process.stderr.take();
     let stdout_task_id = task_id.clone();
     let stdout_subtask_id = subtask_id.clone();
     let stdout_task = stdout.map(|stdout| {
@@ -266,14 +266,14 @@ where
         .map(|handle| stream_session::ReaderGuard::new(handle.abort_handle(), session));
     let stderr_task = stderr.map(|stderr| tokio::spawn(read_process_output(stderr)));
 
-    let status = child.wait().await;
+    let status = process.wait().await;
     let writer_error = match writer {
         Some(writer) => writer.await.ok().and_then(Result::err),
         None => None,
     };
     let stdout = join_streaming_stdout(stdout_task).await;
     let stderr = join_output(stderr_task).await;
-    let ownership_error = process_tree.disarm().err();
+    let ownership_error = status.as_ref().ok().and_then(|_| child.disarm().err());
 
     if let Some(error) = ownership_error
         .or_else(|| writer_error.filter(|_| status.as_ref().is_ok_and(|status| status.success())))
