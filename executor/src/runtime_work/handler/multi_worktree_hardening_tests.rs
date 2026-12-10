@@ -596,7 +596,7 @@ fn create_task_strips_injected_deferred_worktree_metadata() {
         .enable_all()
         .build()
         .unwrap();
-    runtime.block_on(async {
+    let root = runtime.block_on(async {
         let (handler, root) = isolated_runtime_work_handler("strip-injected-deferred");
         handler
             .worktrees
@@ -669,8 +669,11 @@ fn create_task_strips_injected_deferred_worktree_metadata() {
         assert!(local_req.get("deferred_worktree_source_path").is_none());
         assert!(local_req.get(DEFERRED_ADDITIONAL_WORKTREES).is_none());
 
-        fs::remove_dir_all(root).unwrap();
+        root
     });
+    // Let the runtime stop any background writers before deleting their state.
+    drop(runtime);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

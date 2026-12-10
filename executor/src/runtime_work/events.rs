@@ -25,8 +25,9 @@ use super::{
     codex_notifications::{codex_notification, debug_ignored_codex_notification},
     codex_user_input::async_question_payload_from_item,
     notification_mapping::{
-        codex_stream_debug_enabled, log_agent_message_completion, log_dropped_notification,
-        map_text_chunk, map_tool_output_delta, notification_item_id, TextChunkMapping,
+        codex_stream_debug_enabled, is_assistant_text_item, log_agent_message_completion,
+        log_dropped_notification, map_text_chunk, map_tool_output_delta, notification_item_id,
+        TextChunkMapping,
     },
     transcript::{
         completed_workbench_block_from_notification, file_changes_block_from_patch_updated,
@@ -46,6 +47,7 @@ static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[path = "retry_status.rs"]
 mod retry_status;
+pub(super) use retry_status::codex_retry_discarded_response;
 use retry_status::{codex_error_will_retry, codex_notification_resumes_turn};
 
 pub(super) fn next_runtime_event_sequence() -> u64 {
@@ -345,6 +347,7 @@ pub(crate) struct CodexNotificationEventMapper {
     subagent_thread_ids_by_path: BTreeMap<String, String>,
     root_thread_id: Option<String>,
     process_text: Option<ProcessTextStream>,
+    unfinished_process_reply: Option<(Option<String>, String)>,
     process_text_count: usize,
     plan_blocks: BTreeMap<String, String>,
     tool_output_deltas: BTreeMap<String, String>,
@@ -611,6 +614,15 @@ impl CodexNotificationEventMapper {
                     .params
                     .get("item")
                     .unwrap_or(notification.params);
+                if self
+                    .unfinished_process_reply
+                    .as_ref()
+                    .is_some_and(|(native_id, _)| {
+                        native_id == &item_id && is_assistant_text_item(item)
+                    })
+                {
+                    self.unfinished_process_reply = None;
+                }
                 let completed_phase =
                     codex_phase_name(item).or_else(|| codex_phase_name(notification.params));
                 let active_output_matches = item_id
@@ -770,6 +782,11 @@ impl CodexNotificationEventMapper {
                 );
             }
             "error" if codex_error_will_retry(notification.params) => {
+                if codex_retry_discarded_response(notification.params)
+                    && !self.is_subagent_delta(notification.params)
+                {
+                    self.discard_unfinished_response(&emit_context);
+                }
                 let thread_id = stream_thread_id(notification.params).unwrap_or_default();
                 self.native_retry_waits
                     .insert(thread_id, notification.params.clone());
@@ -1232,6 +1249,10 @@ impl CodexNotificationEventMapper {
                 self.process_text_count
             )
         });
+        // A plan can close the display block before this reply completes natively.
+        if process_kind == "assistant_message" {
+            self.unfinished_process_reply = Some((item_id.clone(), id.clone()));
+        }
         self.process_text = Some(ProcessTextStream {
             id: id.clone(),
             block_type: block_type.to_owned(),
@@ -1635,6 +1656,34 @@ impl CodexNotificationEventMapper {
                 json!({"block": block}),
             );
         }
+    }
+
+    fn discard_unfinished_response(&mut self, context: &EventEmitContext<'_>) {
+        let output_id = self.active_output_item_id.take();
+        let process_id = self.unfinished_process_reply.take().map(|(_, id)| id);
+        if self
+            .process_text
+            .as_ref()
+            .is_some_and(|text| Some(&text.id) == process_id.as_ref())
+        {
+            self.reset_process_text();
+        }
+        let process_id = process_id.filter(|id| Some(id) != output_id.as_ref());
+        if output_id.is_none() && process_id.is_none() {
+            return;
+        }
+        let item_ids = [output_id, process_id]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        emit_response_event(
+            context.event_tx,
+            context.device_id,
+            "response.output_text.discarded",
+            context.local_task_id,
+            context.request,
+            json!({ "item_ids": item_ids }),
+        );
     }
 
     fn reset_process_text(&mut self) {

@@ -2080,6 +2080,9 @@
       "loading": "Loading canvas…",
       "cancel": "Cancel drawing",
       "attach": "Add to chat",
+      "edit": "Edit drawing",
+      "save": "Save drawing",
+      "save_error": "The drawing could not be saved. Your edits are preserved; try again.",
       "load_error": "The canvas could not load. Close and reopen it to try again.",
       "export_error": "The drawing could not be attached. Your sketch is preserved; try again."
     },
