@@ -794,6 +794,66 @@ describe('createProjectChatClient', () => {
     await vi.waitFor(() => expect(onMessage.mock.calls).toEqual([[live], [authorized]]))
   })
 
+  it('reauthorizes a completion after successive pages supersede its source reads', async () => {
+    const live: ProjectChatMessage = {
+      ...message,
+      taskId: 'issue-1',
+      sender: { type: 'agent', id: '12', name: 'Agent' },
+      status: 'completed',
+      traceRef: 'source',
+      traceState: 'restricted',
+      runtimeAddress: null,
+      content: '',
+      metadata: { runtime_event_sequence: '42' },
+    }
+    const page: ProjectChatMessage = {
+      ...live,
+      traceState: 'available',
+      runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
+    }
+    const response = (row: ProjectChatMessage) => ({
+      ok: true,
+      result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+    })
+    const client = createProjectChatClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const onMessage = vi.fn()
+    const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+    const receive = socket.on.mock.calls.find(
+      ([event]) => event === 'wework:project_chat:message:created',
+    )![1]
+    receive(live)
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+    socket.emit.mock.calls[0][2](response(page))
+    await subscription
+    socket.emit.mock.calls[1][2](response({
+      ...page,
+      metadata: { ...page.metadata, public_execution_reply: 'Superseded reply' },
+    }))
+
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(3))
+    socket.on.mock.calls.find(([event]) => event === 'connect')![1]()
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(4))
+    socket.emit.mock.calls[3][2](response(page))
+    socket.emit.mock.calls[2][2](response({
+      ...page,
+      metadata: { ...page.metadata, public_execution_reply: 'Superseded again' },
+    }))
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(5))
+    expect(socket.emit.mock.calls[4][1]).toMatchObject({ messageId: live.messageId, limit: 1 })
+    expect(onMessage.mock.calls).toEqual([[live], [page]])
+    const authorized = {
+      ...page,
+      metadata: { ...page.metadata, public_execution_reply: 'Verified reply' },
+    }
+    socket.emit.mock.calls[4][2](response(authorized))
+    await vi.waitFor(() => expect(onMessage.mock.calls).toEqual([[live], [page], [authorized]]))
+  })
+
   it('recovers a completed Issue reply when reconnect supersedes its exact source read', async () => {
     const live: ProjectChatMessage = {
       ...message,

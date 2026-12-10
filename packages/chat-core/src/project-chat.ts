@@ -303,9 +303,12 @@ export function createProjectChatClient(
         { source: AuthorizedMessageSource; connectionRevision: number }
       >()
       const sourceReads = new Map<string, Promise<void>>()
+      const pendingCompletions = new Map<string, string>()
       let reconnectRevision = 0
       const resolveSource = (message: ProjectChatMessage, revision: number) => {
-        if (!message.traceRef || message.traceState !== 'restricted') return
+        const { messageId, traceRef } = message
+        if (!traceRef) return
+        if (message.status === 'completed') pendingCompletions.set(messageId, traceRef)
         const connectedRevision = reconnectRevision
         // Resolve this viewer's exact persisted source; the first message's
         // sequence zero cursor otherwise selects the newest history page.
@@ -358,7 +361,9 @@ export function createProjectChatClient(
                 connectionRevision: connectedRevision,
               })
               const refreshed = applyAuthorizedMessageSource(latest, source)
-              latestMessages.set(message.messageId, refreshed)
+              if (typeof source.metadata.public_execution_reply === 'string')
+                pendingCompletions.delete(messageId)
+              latestMessages.set(messageId, refreshed)
               onMessage(refreshed)
             }
           })
@@ -400,7 +405,7 @@ export function createProjectChatClient(
         resolvedSources.delete(message.messageId)
         latestMessages.set(message.messageId, message)
         onMessage(message)
-        resolveSource(message, revision)
+        if (message.traceState === 'restricted') resolveSource(message, revision)
       }
       const chunkHandler = (message: ProjectChatMessage) => {
         if (!inScope(message)) return
@@ -426,6 +431,7 @@ export function createProjectChatClient(
         // lookup per source avoids issuing a database read for every token.
         if (
           message.traceRef &&
+          message.traceState === 'restricted' &&
           source?.traceRef !== message.traceRef &&
           !sourceReads.has(message.messageId)
         )
@@ -471,17 +477,20 @@ export function createProjectChatClient(
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
           if (notify) onMessage(current)
-          // A snapshot can supersede an exact read or arrive after reconnect
-          // cleared it. A live completion still needs its authorized reply.
+          // A page can supersede the read without including the public reply.
+          // Keep resolving that same completion until a fresh viewer read supplies it.
+          const pendingTrace = pendingCompletions.get(key)
+          if (!pendingTrace) continue
           if (
-            current.status === 'completed' &&
-            previous?.status === 'completed' &&
-            previous.traceState === 'restricted' &&
-            current.traceRef === previous.traceRef &&
-            (current.traceState === 'available' || current.traceState === 'restricted') &&
-            typeof current.metadata.public_execution_reply !== 'string'
-          )
-            resolveSource(previous, revision)
+            current.status !== 'completed' ||
+            pendingTrace !== current.traceRef ||
+            (current.traceState !== 'available' && current.traceState !== 'restricted') ||
+            typeof current.metadata.public_execution_reply === 'string'
+          ) {
+            pendingCompletions.delete(key)
+          } else {
+            resolveSource(current, revision)
+          }
         }
       }
       const reconnectHandler = () => {
