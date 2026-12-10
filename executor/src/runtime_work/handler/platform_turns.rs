@@ -54,6 +54,12 @@ impl Delivery {
 
 pub(super) type DeliveryBindings = BTreeMap<Key, Arc<Delivery>>;
 
+pub(super) struct QueuedCancellation {
+    pub(super) key: Key,
+    pub(super) delivery: Arc<Delivery>,
+    pub(super) event: crate::emitter::EventEnvelope,
+}
+
 fn submission(session: &str, subtask: &str, mut request: ExecutionRequest) -> SpawnTurnRequest {
     request
         .extra
@@ -548,6 +554,83 @@ impl RuntimeWorkRpcHandler {
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
     ) -> bool {
         let operation = self.turn_queue_operation.lock().await;
+        let removed = if remember {
+            Vec::new()
+        } else {
+            match self.remove_queued_platform_session_locked(&session).await {
+                Ok(removed) => removed,
+                Err(_) => return false,
+            }
+        };
+        let stopped = self
+            .stop_platform_turn_locked(session, subtask, remember, suspended, operation)
+            .await;
+        self.deliver_cancelled_queue(removed).await;
+        stopped
+    }
+
+    async fn deliver_cancelled_queue(&self, removed: Vec<QueuedCancellation>) {
+        use futures_util::{stream, StreamExt};
+
+        let acknowledged: Vec<_> = stream::iter(removed)
+            .map(|removed| async move {
+                let result = removed.delivery.job.deliver_terminal(removed.event).await;
+                removed.delivery.done.send_replace(true);
+                result
+                    .ok()
+                    .map(|_| command_journal::key(&removed.key.0, &removed.key.1))
+            })
+            .buffer_unordered(8)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        if acknowledged.is_empty() {
+            return;
+        }
+        let _operation = self.turn_queue_operation.lock().await;
+        let commands: Vec<_> = {
+            let journal = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned");
+            acknowledged
+                .into_iter()
+                .filter_map(|id| {
+                    let mut command = journal.get(&id)?.clone();
+                    command.pending_terminal =
+                        Some(command_journal::TerminalDelivery::Acknowledged);
+                    Some((id, command))
+                })
+                .collect()
+        };
+        let changes = super::turn_queue_store::Changes {
+            commands: commands
+                .iter()
+                .map(|(id, command)| (id.clone(), Some(command.clone())))
+                .collect(),
+            ..Default::default()
+        };
+        if let Err(error) = self.commit_queue_changes(changes).await {
+            log_executor_event(
+                "queued cancellation acknowledgement persistence failed",
+                &[("code", error.code)],
+            );
+            return;
+        }
+        self.command_journal
+            .lock()
+            .expect("command journal poisoned")
+            .extend(commands);
+    }
+
+    async fn stop_platform_turn_locked(
+        &self,
+        session: String,
+        subtask: Option<String>,
+        remember: bool,
+        suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
+        operation: tokio::sync::MutexGuard<'_, ()>,
+    ) -> bool {
         let binding = {
             let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
             match subtask.as_ref() {
@@ -622,19 +705,7 @@ impl RuntimeWorkRpcHandler {
                 return deliver.await;
             }
             if !remember {
-                if !self
-                    .turn_scheduler
-                    .lock()
-                    .expect("turn scheduler poisoned")
-                    .has_queued_platform_task(&session)
-                {
-                    return true;
-                }
-                return matches!(
-                    self.remove_queued_command_locked(&session, None, false)
-                        .await,
-                    Ok(None)
-                );
+                return true;
             }
             let id = subtask.as_deref().unwrap_or(CANCEL_NEXT);
             let key = command_journal::key(&session, id);
@@ -765,6 +836,11 @@ mod tests {
             })
         }
 
+        fn queued_cancellation(&self) -> crate::emitter::EventEnvelope {
+            crate::emitter::ResponsesEventBuilder::new("11", &self.request.subtask_id, "test")
+                .response_cancelled("Task cancelled")
+        }
+
         fn deliver_terminal(
             &self,
             event: crate::emitter::EventEnvelope,
@@ -893,6 +969,49 @@ mod tests {
         assert!(handler.remove_queued_turn("local").await.unwrap());
         assert_eq!(cancelled.starts.load(Ordering::Relaxed), 0);
         assert_eq!(cancelled.queued_cancellations.load(Ordering::Relaxed), 1);
+        let mut queue = Vec::new();
+        for id in ["3", "4"] {
+            let queued = Arc::new(CountedTurn {
+                failed_ack: AtomicBool::new(id == "4"),
+                request: ExecutionRequest {
+                    subtask_id: id.into(),
+                    ..request.clone()
+                },
+                ..Default::default()
+            });
+            handler
+                .admit_platform_turn("session".into(), id.into(), queued.clone(), queued.clone())
+                .await
+                .unwrap();
+            queue.push(queued);
+        }
+        let (closed, ()) = tokio::join!(
+            handler.stop_platform_turn("session".into(), None, false, Box::new(|| None)),
+            async {
+                queue[1].awaiting_ack.notified().await;
+                queue[1].lose_ack.notify_one();
+            }
+        );
+        assert!(closed);
+        assert!(!handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .has_queued_platform_task("session"));
+        for queued in queue {
+            assert_eq!(queued.delivered.lock().unwrap().len(), 1);
+        }
+        {
+            let journal = handler.command_journal.lock().unwrap();
+            assert!(matches!(
+                journal[&command_journal::key("session", "3")].pending_terminal,
+                Some(command_journal::TerminalDelivery::Acknowledged)
+            ));
+            assert!(matches!(
+                journal[&command_journal::key("session", "4")].pending_terminal,
+                Some(command_journal::TerminalDelivery::Pending(_))
+            ));
+        }
         let job = Arc::new(CountedTurn {
             failed_ack: AtomicBool::new(true),
             request,

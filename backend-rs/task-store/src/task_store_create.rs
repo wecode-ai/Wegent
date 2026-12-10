@@ -112,8 +112,7 @@ pub trait TaskStoreCreate: Send + Sync {
         completed_subtask_id: i64,
     ) -> MysqlResult<Option<crate::task_store::PipelineStageAdvance>>;
 
-    /// `task_store` message-id continuation read: `SELECT max(subtasks
-    /// .message_id)` for one task, `None` when it has no subtasks.
+    /// Read the highest message id from the current committed task history.
     async fn max_subtask_message_id(
         &self,
         sql: &mut dyn RequestSql,
@@ -299,7 +298,7 @@ struct MaxMessageIdRow {
     max_message_id: Option<i64>,
 }
 
-/// `SELECT max(subtasks.message_id)` for one task: `None` when the task has no
+/// Read the highest message id for one task: `None` when the task has no
 /// subtasks (the caller maps it to `next_message_id = 1`).
 pub async fn max_subtask_message_id(
     sql: &mut dyn RequestSql,
@@ -616,7 +615,7 @@ mod tests {
         assert!(
             calls[0]
                 .1
-                .contains("max(subtasks_0383.message_id) AS max_1")
+                .contains("ORDER BY message_id DESC LIMIT 1 FOR SHARE")
         );
     }
 

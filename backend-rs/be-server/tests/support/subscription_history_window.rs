@@ -73,6 +73,16 @@ pub(super) async fn assert_store_windows(
     mysql
         .execute(
             format!(
+                "UPDATE {table} SET executor_name=IF(message_id = 1, 'history-executor', '') \
+                 WHERE task_id = ?"
+            ),
+            (task_id,),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute(
+            format!(
                 "ALTER TABLE {table} MODIFY id BIGINT NOT NULL AUTO_INCREMENT, \
                  MODIFY executor_deleted_at TINYINT NULL DEFAULT 0"
             ),
@@ -99,6 +109,7 @@ pub(super) async fn assert_store_windows(
                     .await?;
                 let ids = next_message_ids(store.max_subtask_message_id(&mut tx, task_id).await?);
                 let executor = store.resolve_task_executor_on(&mut tx, task_id).await?;
+                assert_eq!(executor.name, "history-executor");
                 let (user_subtask, assistant_subtask) = subtask_rows(
                     i64::from(user_id),
                     task_id,

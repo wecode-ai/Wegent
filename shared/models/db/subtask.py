@@ -6,7 +6,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, Column, DateTime
+from sqlalchemy import JSON, Boolean, Column, Computed, DateTime
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy import Index, Integer, String, Text
 from sqlalchemy.orm import relationship
@@ -31,6 +31,13 @@ class Subtask(Base):
     role = Column(SQLEnum(SubtaskRole), nullable=False, default=SubtaskRole.ASSISTANT)
     executor_namespace = Column(String(100))
     executor_name = Column(String(100))
+    has_assistant_executor = Column(
+        Boolean,
+        Computed(
+            "CASE WHEN `role` = 'ASSISTANT' AND executor_name <> '' THEN 1 ELSE 0 END",
+            persisted=False,
+        ),
+    )
     executor_deleted_at = Column(Boolean, nullable=False, default=False)
     prompt = Column(Text)
     message_id = Column(Integer, nullable=False, default=1)
@@ -69,7 +76,10 @@ class Subtask(Base):
     )
 
     __table_args__ = (
-        Index("ix_subtasks_task_cleanup_task_id", "task_id"),
+        Index("idx_subtasks_task_message", "task_id", "message_id"),
+        Index(
+            "idx_subtasks_assistant_executor", "task_id", "has_assistant_executor", "id"
+        ),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",

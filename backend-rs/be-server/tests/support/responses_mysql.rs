@@ -65,6 +65,8 @@ impl Fixture {
                 bot_ids JSON, role VARCHAR(20) DEFAULT 'ASSISTANT',
                 executor_namespace VARCHAR(100) DEFAULT '',
                 executor_name VARCHAR(100) DEFAULT '', executor_deleted_at TINYINT DEFAULT 0,
+                has_assistant_executor BOOL GENERATED ALWAYS AS
+                    (CASE WHEN role='ASSISTANT' AND executor_name <> '' THEN 1 ELSE 0 END) VIRTUAL INVISIBLE,
                 prompt TEXT, message_id BIGINT, parent_id BIGINT DEFAULT 0,
                 status VARCHAR(20) DEFAULT 'COMPLETED', progress INT DEFAULT 100,
                 result JSON, error_message TEXT,
@@ -72,7 +74,8 @@ impl Fixture {
                 updated_at DATETIME DEFAULT '2026-01-01 00:00:00',
                 completed_at DATETIME, sender_type VARCHAR(20) DEFAULT 'user',
                 sender_user_id INT, reply_to_subtask_id BIGINT,
-                INDEX idx_task_id (task_id), INDEX idx_user_id (user_id)
+                INDEX idx_task_id (task_id), INDEX idx_user_id (user_id),
+                INDEX idx_subtasks_assistant_executor (task_id, has_assistant_executor, id)
             ) ENGINE=InnoDB"
                 ),
                 (),

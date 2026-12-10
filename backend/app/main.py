@@ -188,6 +188,9 @@ async def lifespan(app: FastAPI):
     from app.core.socketio import socketio_ack_probe_lifespan
     from app.services.chat.pipeline_advance import pipeline_recovery_lifespan
     from app.services.execution.chat_shell_client import chat_shell_clients
+    from app.services.execution.device_session_cleanup import (
+        device_session_cleanup_lifespan,
+    )
     from app.services.execution.package_runtime import package_runtime_lifespan
 
     await cache_manager.start()
@@ -198,6 +201,7 @@ async def lifespan(app: FastAPI):
             package_runtime_lifespan(),
             pipeline_recovery_lifespan(),
             socketio_ack_probe_lifespan(),
+            device_session_cleanup_lifespan(),
         ):
             yield
     finally:

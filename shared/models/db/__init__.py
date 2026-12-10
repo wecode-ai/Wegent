@@ -9,6 +9,7 @@ These models are used by both Backend and chat_shell services.
 """
 
 from .base import Base
+from .device_session_close import device_session_closes
 from .enums import (
     ContextStatus,
     ContextType,
@@ -34,6 +35,7 @@ from .work_queue import (
 __all__ = [
     # Base
     "Base",
+    "device_session_closes",
     # Enums
     "SubtaskStatus",
     "SubtaskRole",

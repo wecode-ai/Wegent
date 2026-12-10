@@ -936,13 +936,13 @@ pub fn insert_subtask_statement(table: &str, with_id: bool) -> String {
 }
 
 /// `task_store` message-id continuation read: `SELECT max(subtasks.message_id)`
-/// for one task, used to number the next pair of subtasks.
-///
-/// Recorded: `SELECT max(subtasks_0383.message_id) AS max_1 \nFROM
-/// subtasks_0383 \nWHERE subtasks_0383.task_id = ?` (an empty table yields
-/// `NULL`, which the caller maps to `next_message_id = 1`).
+/// for one task, used to number the next pair of subtasks. The locking read
+/// sees appends committed while this transaction waited for the task lock.
 pub fn max_subtask_message_id_statement(table: &str) -> String {
-    format!("SELECT max({table}.message_id) AS max_1 \nFROM {table} \nWHERE {table}.task_id = ?")
+    format!(
+        "SELECT message_id AS max_1 FROM {table} \
+         WHERE task_id = ? ORDER BY message_id DESC LIMIT 1 FOR SHARE"
+    )
 }
 
 #[path = "task_store_statements_projection.rs"]

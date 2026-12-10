@@ -229,6 +229,13 @@ impl<S: EventSink> PlatformTurn for PlatformDelivery<S> {
         })
     }
 
+    fn queued_cancellation(&self) -> EventEnvelope {
+        self.builder
+            .clone()
+            .with_executor_session(crate::agent_session::saved_executor_session(&self.request))
+            .response_cancelled("Task cancelled")
+    }
+
     fn deliver_terminal(&self, event: EventEnvelope) -> BoxFuture<'_, Result<(), String>> {
         if let Err(error) = self.cancellation.authorize() {
             return Box::pin(async { Err(error) });

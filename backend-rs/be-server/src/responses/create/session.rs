@@ -358,15 +358,19 @@ async fn append_subtasks(
         )
         .await?;
     }
-    let existing_max = store
-        .max_subtask_message_id(&mut *transaction, task_id)
-        .await
-        .map_err(internal)?;
+    let existing_max = if input.continuation.is_some() {
+        store
+            .max_subtask_message_id(&mut *transaction, task_id)
+            .await
+            .map_err(internal)?
+    } else {
+        None
+    };
     let ids = next_message_ids(existing_max);
 
     // `create_assistant_subtask` resolves the executor reference in the same
     // transaction as the insert (qs27/28).
-    let executor = if input.create_assistant {
+    let executor = if input.create_assistant && input.continuation.is_some() {
         store
             .resolve_task_executor_on(&mut *transaction, task_id)
             .await

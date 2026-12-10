@@ -71,14 +71,11 @@ fn subtask_insert_carries_the_recorded_columns() {
 }
 
 #[test]
-fn max_message_id_matches_the_recorded_statement() {
-    // Recorded: SELECT max(subtasks_0383.message_id) AS max_1
-    // FROM subtasks_0383
-    // WHERE subtasks_0383.task_id = 897064049841442
+fn max_message_id_reads_the_latest_committed_index_entry() {
     assert_eq!(
         max_subtask_message_id_statement("subtasks_0383"),
-        "SELECT max(subtasks_0383.message_id) AS max_1 \nFROM subtasks_0383 \
-             \nWHERE subtasks_0383.task_id = ?"
+        "SELECT message_id AS max_1 FROM subtasks_0383 \
+         WHERE task_id = ? ORDER BY message_id DESC LIMIT 1 FOR SHARE"
     );
 }
 
