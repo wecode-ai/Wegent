@@ -117,6 +117,142 @@ async fn reuses_active_browser_auth_session_state() {
     session.task.abort();
 }
 
+#[tokio::test]
+async fn blocked_authorization_preparation_does_not_hold_the_session_registry() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let plugin = format!("preparing-{}", Uuid::new_v4());
+    let payload = json!({"pluginKey":plugin,"connectorSlug":"browser-auth"});
+    let spec = parse_local_auth_spec(
+        &json!({"connectors":[{"slug":"browser-auth",
+            "localAuth":{"kind":"browser_oauth","health":["missing"],"start":["missing"]}
+        }]}),
+        Some("browser-auth"),
+    )
+    .unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finished, done) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let preparation: browser_sessions::Preparation = Box::new(move |active| {
+        started.send(Arc::clone(&active)).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!active.load(Ordering::Acquire));
+        finished.send(()).unwrap();
+        Err(crate::plugin_account_auth::AuthError(
+            "plugin_auth_execution_cancelled",
+        ))
+    });
+    let result = start_browser_auth_prepared(
+        payload.clone(),
+        root.clone(),
+        spec.clone(),
+        Some(preparation),
+    )
+    .await
+    .unwrap();
+    let active = tokio::time::timeout(Duration::from_secs(1), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = payload.clone();
+    request["sessionId"] = result["sessionId"].clone();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&request))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "preparing"
+    );
+    assert_eq!(
+        start_browser_auth_prepared(payload.clone(), root.clone(), spec.clone(), None)
+            .await
+            .unwrap()["sessionId"],
+        result["sessionId"]
+    );
+    let mut different = payload.clone();
+    different["accountId"] = json!("another-account");
+    assert_eq!(
+        start_browser_auth_prepared(different, root.clone(), spec.clone(), None)
+            .await
+            .unwrap_err()
+            .code,
+        "plugin_auth_source_busy"
+    );
+
+    let peer_id = Uuid::new_v4().to_string();
+    let peer_plugin = format!("peer-{}", Uuid::new_v4());
+    browser_auth_sessions().lock().await.insert(
+        peer_id.clone(),
+        BrowserAuthSession {
+            plugin_key: peer_plugin.clone(),
+            connector_slug: "browser-auth".into(),
+            marketplace_id: None,
+            plugin_root: Some(root.clone()),
+            target: browser_auth_target(&Value::Null),
+            state: Arc::new(Mutex::new(browser_session_state(
+                "waiting_browser",
+                "",
+                &peer_id,
+            ))),
+            task: tokio::spawn(std::future::pending()),
+        },
+    );
+    let peer = json!({"pluginKey":peer_plugin,"connectorSlug":"browser-auth","sessionId":peer_id});
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&peer))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "waiting_browser"
+    );
+    tokio::time::timeout(Duration::from_secs(1), cancel(peer))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), cancel(request.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap_err().code,
+        "local_auth_session_missing"
+    );
+    let (replacement_started, replacement_ready) = tokio::sync::oneshot::channel();
+    let (release_replacement, replacement_blocked) = std::sync::mpsc::channel();
+    let replacement: browser_sessions::Preparation = Box::new(move |active| {
+        replacement_started.send(Arc::clone(&active)).unwrap();
+        replacement_blocked
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(!active.load(Ordering::Acquire));
+        Err(crate::plugin_account_auth::AuthError(
+            "plugin_auth_execution_cancelled",
+        ))
+    });
+    let next = start_browser_auth_prepared(payload, root, spec, Some(replacement))
+        .await
+        .unwrap();
+    let replacement_active = tokio::time::timeout(Duration::from_secs(1), replacement_ready)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(next["sessionId"], result["sessionId"]);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), done)
+        .await
+        .unwrap()
+        .unwrap();
+    request["sessionId"] = next["sessionId"].clone();
+    assert!(replacement_active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap()["status"],
+        "preparing"
+    );
+    cancel(request).await.unwrap();
+    release_replacement.send(()).unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn marketplace_uninstall_uses_only_opted_in_connectors_from_the_installed_package() {

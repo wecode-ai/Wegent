@@ -76,7 +76,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-预热任务及回复预测完成后，基准通过现有 CDP 会话执行一次垃圾回收，最多等待 5 秒。`warmupCleanup` 单独记录准备耗时（含观测开销）、Renderer/Executor CPU、堆大小及 DOM 变化，回收前堆样本仍纳入原峰值限制。后续七次空闲采样、任务窗口和预算保持原样，窗口内的 GC 照常计入测量。
+普通 `--check` 门禁不主动触发垃圾回收，沿用自然 GC 的采样口径、七次空闲采样、任务窗口及原有预算。仅 `--capture` 诊断模式会在预热任务及回复预测完成后，通过现有 CDP 会话执行一次垃圾回收，最多等待 5 秒。该模式标记为已插桩，不提供正式门禁结论；`warmupCleanup` 单独记录准备耗时（含观测开销）、Renderer/Executor CPU、堆大小及 DOM 变化，回收前堆样本仍纳入峰值统计。
 
 门禁在十任务的会话和待处理事项阶段同步记录有界的渲染线程时间线。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录这次测量的线程 CPU 下界及捕获完整性，便于与同一次运行的进程峰值对照。可手动运行 `profile:renderer --capture --thread-timing` 采集完整原生堆栈。
 

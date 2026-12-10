@@ -389,8 +389,7 @@ async fn a_new_connector_can_prepare_during_another_write_on_the_same_installati
     assert!(!logins.contains_installation(first.0));
 }
 
-#[tokio::test]
-async fn expired_intent_does_not_suppress_the_next_login() {
+fn registration_fixture() -> (tempfile::TempDir, Value) {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("capabilities")).unwrap();
     let root = home
@@ -419,6 +418,12 @@ async fn expired_intent_does_not_suppress_the_next_login() {
         .to_string(),
     )
     .unwrap();
+    (home, package)
+}
+
+#[tokio::test]
+async fn expired_intent_does_not_suppress_the_next_login() {
+    let (home, package) = registration_fixture();
     let intents = |id: &str| {
         json!({"success": true, "migrations": [{
             "id": id.repeat(64), "installed_plugin_id": 42, "connector_slug": "mail"
@@ -460,6 +465,96 @@ async fn expired_intent_does_not_suppress_the_next_login() {
             .unwrap();
     }
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_refusal_retries_discovery_after_backoff_and_claims_the_replacement_intent() {
+    for prior_failures in [0, 2] {
+        #[derive(Clone)]
+        struct Claims {
+            transport: Transport,
+            migrations: Arc<Mutex<Vec<Value>>>,
+        }
+        impl super::super::PluginAuthTransport for Claims {
+            fn exchange<'a>(
+                &'a self,
+                event: &'a str,
+                payload: Value,
+                timeout: Duration,
+            ) -> super::super::transport::PluginAuthFuture<'a> {
+                if event == "plugin.auth.prepare" {
+                    self.migrations
+                        .lock()
+                        .unwrap()
+                        .push(payload["migration_id"].clone());
+                }
+                self.transport.call(event, payload, timeout)
+            }
+        }
+        let (home, package) = registration_fixture();
+        let first = "a".repeat(64);
+        let replacement = "b".repeat(64);
+        let intent = |id: &str| {
+            json!({"success":true,"migrations":[{
+        "id":id,"installed_plugin_id":42,"connector_slug":"mail"} ]})
+        };
+        let packages = json!({"success":true,"packages":[package]});
+        let calls = Arc::new(Mutex::new(VecDeque::from([
+            ("plugin.auth.automatic", packages.clone()),
+            ("plugin.auth.automatic", intent(&first)),
+            (
+                "plugin.auth.prepare",
+                json!({"success":false,"error":"plugin_auth_reconnect_required"}),
+            ),
+            ("plugin.auth.automatic", packages),
+            ("plugin.auth.automatic", intent(&replacement)),
+            (
+                "plugin.auth.prepare",
+                json!({"success":false,"error":"plugin_auth_migration_expired"}),
+            ),
+        ])));
+        let migrations = Arc::new(Mutex::new(Vec::new()));
+        let transport = Claims {
+            transport: Transport(calls.clone()),
+            migrations: migrations.clone(),
+        };
+        let logins = Arc::new(PendingLogins::default());
+        logins.submit(42, "mail".to_owned());
+        for attempt in 1..=prior_failures {
+            let mut previous = logins.take();
+            previous.finish(&(42, "mail".to_owned()), LoginOutcome::RetryRegistration);
+            tokio::time::advance(retry_delay(attempt)).await;
+        }
+        let mut reconciler = Reconciler::new(logins.clone(), false);
+        let actions = Arc::new(Semaphore::new(1));
+        reconciler
+            .reconcile_logins(
+                transport.clone(),
+                home.path(),
+                logins.take(),
+                actions.clone(),
+            )
+            .await
+            .unwrap();
+        let delay = retry_delay(prior_failures + 1);
+        assert_eq!(
+            logins.next_ready(),
+            Some(tokio::time::Instant::now() + delay)
+        );
+        assert_eq!(logins.take().targets().count(), 0);
+        assert_eq!(*migrations.lock().unwrap(), vec![json!(first)]);
+        tokio::time::advance(delay).await;
+        reconciler
+            .reconcile_logins(transport, home.path(), logins.take(), actions)
+            .await
+            .unwrap();
+        assert_eq!(
+            *migrations.lock().unwrap(),
+            vec![json!(first), json!(replacement)]
+        );
+        assert!(logins.next_ready().is_none());
+        assert!(calls.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

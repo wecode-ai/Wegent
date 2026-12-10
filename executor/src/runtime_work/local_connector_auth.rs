@@ -3,6 +3,10 @@
 //! Executes plugin-declared relative CLI commands and manages immutable CLI
 //! artifacts without sending credentials to the cloud or LLM.
 
+mod browser_sessions;
+use browser_sessions::{
+    active_browser_auth_state, BrowserAuthKey, BrowserAuthReservation, BrowserAuthSessions,
+};
 mod health;
 mod spec;
 pub use health::health;
@@ -17,7 +21,10 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
     time::Duration,
 };
 
@@ -89,8 +96,7 @@ struct BrowserAuthSession {
     task: JoinHandle<()>,
 }
 
-static BROWSER_AUTH_SESSIONS: OnceLock<Mutex<HashMap<String, BrowserAuthSession>>> =
-    OnceLock::new();
+static BROWSER_AUTH_SESSIONS: OnceLock<Mutex<BrowserAuthSessions>> = OnceLock::new();
 static MARKETPLACE_AUTH: OnceLock<std::sync::Mutex<MarketplaceAuth>> = OnceLock::new();
 
 const DEFAULT_COMMAND_TIMEOUT_SECONDS: u64 = 45;
@@ -516,39 +522,24 @@ fn read_plugin_manifest(plugin_root: &Path) -> Result<Value, AppIpcError> {
     Ok(manifest)
 }
 
-fn browser_auth_sessions() -> &'static Mutex<HashMap<String, BrowserAuthSession>> {
-    BROWSER_AUTH_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn active_browser_auth_state(
-    sessions: &HashMap<String, BrowserAuthSession>,
-    plugin_key: &str,
-    connector_slug: &str,
-    root: Option<&Path>,
-    marketplace_id: Option<&str>,
-    target: &Value,
-) -> Result<Option<Arc<Mutex<Value>>>, AppIpcError> {
-    let session = sessions.values().find(|session| {
-        session.plugin_key == plugin_key
-            && session.connector_slug == connector_slug
-            && session.plugin_root.as_deref() == root
-            && session.marketplace_id.as_deref() == marketplace_id
-            && !session.task.is_finished()
-    });
-    match session {
-        Some(session) if session.target != *target => Err(AppIpcError::new(
-            "plugin_auth_source_busy",
-            "Another account authorization is in progress",
-        )),
-        Some(session) => Ok(Some(Arc::clone(&session.state))),
-        None => Ok(None),
-    }
+fn browser_auth_sessions() -> &'static Mutex<BrowserAuthSessions> {
+    BROWSER_AUTH_SESSIONS.get_or_init(Default::default)
 }
 
 async fn start_browser_auth(
     payload: Value,
     plugin_root: PathBuf,
     spec: LocalAuthSpec,
+) -> Result<Value, AppIpcError> {
+    let preparation = browser_sessions::preparation(&plugin_root, &spec, &payload);
+    start_browser_auth_prepared(payload, plugin_root, spec, preparation).await
+}
+
+async fn start_browser_auth_prepared(
+    payload: Value,
+    plugin_root: PathBuf,
+    spec: LocalAuthSpec,
+    preparation: Option<browser_sessions::Preparation>,
 ) -> Result<Value, AppIpcError> {
     let plugin_key = string_field(&payload, "pluginKey")
         .or_else(|| string_field(&payload, "plugin_key"))
@@ -559,9 +550,9 @@ async fn start_browser_auth(
         .ok_or_else(|| AppIpcError::new("bad_request", "connectorSlug is required"))?;
     let marketplace_id = string_field(&payload, "marketplaceId");
     let target = browser_auth_target(&payload);
+    let session_root = plugin_root.clone();
     // Check removal and register the task under the same lock used to cancel sessions.
     let mut sessions = browser_auth_sessions().lock().await;
-    let session_root = canonical_plugin_root(&plugin_root)?;
     marketplace_auth()
         .lock()
         .unwrap()
@@ -577,23 +568,6 @@ async fn start_browser_auth(
         drop(sessions);
         return Ok(state.lock().await.clone());
     }
-    let authorization_context = if spec.account_auth && is_managed_auth(&payload) {
-        spec.managed_recovery_environment
-            .as_deref()
-            .map(|name| {
-                crate::plugin_account_auth::authorization::begin(
-                    &plugin_root,
-                    &spec.connector_slug,
-                    name,
-                    &spec.auth_definition,
-                    &payload,
-                )
-            })
-            .transpose()
-            .map_err(|error| AppIpcError::new(error.0, error.0))?
-    } else {
-        None
-    };
     let session_id = Uuid::new_v4().to_string();
     let state = Arc::new(Mutex::new(browser_session_state(
         "preparing",
@@ -602,7 +576,18 @@ async fn start_browser_auth(
     )));
     let task_state = Arc::clone(&state);
     let task_session_id = session_id.clone();
+    let reservation = BrowserAuthReservation(Arc::new(AtomicBool::new(true)));
     let task = tokio::spawn(async move {
+        let _reservation = reservation;
+        let authorization_context =
+            match browser_sessions::prepare(preparation, Arc::clone(&_reservation.0)).await {
+                Ok(attempt) => attempt,
+                Err(error) => {
+                    *task_state.lock().await =
+                        browser_session_state("error", error.0, &task_session_id);
+                    return;
+                }
+            };
         let mut trusted_attempt = None;
         let mut lifecycle_target = payload;
         if let Some(attempt) = authorization_context.as_ref() {
@@ -736,17 +721,13 @@ async fn start_browser_auth(
         *task_state.lock().await = final_state;
     });
 
-    let stale_ids = sessions
-        .iter()
-        .filter(|(_, session)| {
-            session.plugin_key == plugin_key
-                && session.connector_slug == connector_slug
-                && session.plugin_root.as_deref() == Some(&session_root)
-                && session.marketplace_id == marketplace_id
-        })
-        .map(|(id, _)| id.clone())
-        .collect::<Vec<_>>();
-    for stale_id in stale_ids {
+    let key = BrowserAuthKey {
+        plugin: plugin_key.clone(),
+        connector: connector_slug.clone(),
+        root: Some(session_root.clone()),
+        marketplace: marketplace_id.clone(),
+    };
+    if let Some(stale_id) = sessions.for_target(&key).map(|(id, _)| id.clone()) {
         if let Some(stale) = sessions.remove(&stale_id) {
             stale.task.abort();
         }

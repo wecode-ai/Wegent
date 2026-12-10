@@ -37,7 +37,7 @@ pub async fn migrate<T: super::PluginAuthTransport>(
     executor_home: &Path,
     migration_id: &str,
 ) -> Result<ConnectionMetadata, AuthError> {
-    migrate_inner(transport, executor_home, migration_id, None, None).await
+    migrate_inner(transport, executor_home, migration_id, None, None, None).await
 }
 
 pub(super) async fn migrate_prepared<T: super::PluginAuthTransport>(
@@ -46,7 +46,35 @@ pub(super) async fn migrate_prepared<T: super::PluginAuthTransport>(
     migration_id: &str,
     expected: &PreparedPackage,
 ) -> Result<ConnectionMetadata, AuthError> {
-    migrate_inner(transport, executor_home, migration_id, Some(expected), None).await
+    migrate_inner(
+        transport,
+        executor_home,
+        migration_id,
+        Some(expected),
+        None,
+        None,
+    )
+    .await
+}
+
+/// Ordinary background registration may yield only while reading local credentials.
+pub(super) async fn migrate_prepared_export_preemptible<T: super::PluginAuthTransport>(
+    transport: T,
+    executor_home: &Path,
+    migration_id: &str,
+    expected: &PreparedPackage,
+    entry: Option<&Value>,
+    gate: &super::automation::ActionGate,
+) -> Result<ConnectionMetadata, AuthError> {
+    migrate_inner(
+        transport,
+        executor_home,
+        migration_id,
+        Some(expected),
+        entry.map(|entry| (entry, None)),
+        Some(gate),
+    )
+    .await
 }
 
 /// Recovery resolves the single indexed installation and never reloads inventory.
@@ -64,6 +92,7 @@ pub(super) async fn migrate_prepared_from_entry<T: super::PluginAuthTransport>(
         migration_id,
         Some(expected),
         Some((entry, expected_account)),
+        None,
     )
     .await
 }
@@ -74,6 +103,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     migration_id: &str,
     expected: Option<&PreparedPackage>,
     indexed: Option<(&Value, Option<&str>)>,
+    export_gate: Option<&super::automation::ActionGate>,
 ) -> Result<ConnectionMetadata, AuthError> {
     if migration_id.len() != 64
         || !migration_id
@@ -145,6 +175,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             &package,
             executor_home,
             transport.account_scope(),
+            context.as_ref(),
         )
         .await?;
         super::authorization::activate(
@@ -153,6 +184,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             &package,
             &connection,
             &root,
+            context.as_ref(),
         )?;
         return Ok(connection);
     }
@@ -160,13 +192,24 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         && matches!(prepared.operation, EnrollmentOperation::Export);
     let exported = match prepared.operation {
         EnrollmentOperation::Export => {
-            match adapter.export(&interpreter, Duration::from_secs(40)).await {
+            let export = adapter.export(&interpreter, Duration::from_secs(40));
+            let exported = if let Some(gate) = export_gate {
+                tokio::select! {
+                    biased;
+                    _ = gate.foreground_requested() => return Err(AuthError("plugin_auth_background_deferred")),
+                    result = export => result,
+                }
+            } else {
+                export.await
+            };
+            match exported {
                 Ok(exported) => exported,
                 Err(error) => {
                     super::authorization::export_rejected(
                         executor_home,
                         transport.account_scope(),
                         &package,
+                        context.as_ref(),
                         error,
                     )?;
                     return Err(error);
@@ -202,6 +245,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             executor_home,
             transport.account_scope(),
             &package,
+            context.as_ref(),
         )?;
         gateway.stage_transfer(migration_id, exported).await?;
         let connection = finish_transfer(
@@ -212,6 +256,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             &package,
             executor_home,
             transport.account_scope(),
+            context.as_ref(),
         )
         .await?;
         super::authorization::activate(
@@ -220,10 +265,16 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             &package,
             &connection,
             &root,
+            context.as_ref(),
         )?;
         return Ok(connection);
     }
-    super::authorization::sending_credentials(executor_home, transport.account_scope(), &package)?;
+    super::authorization::sending_credentials(
+        executor_home,
+        transport.account_scope(),
+        &package,
+        context.as_ref(),
+    )?;
     let connection = gateway.enroll(migration_id, exported).await?;
     super::authorization::activate(
         executor_home,
@@ -231,6 +282,7 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         &package,
         &connection,
         &root,
+        context.as_ref(),
     )?;
     Ok(connection)
 }
@@ -268,6 +320,7 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
     expected: &PreparedPackage,
     home: &Path,
     scope: Option<Value>,
+    context: Option<&Value>,
 ) -> Result<ConnectionMetadata, AuthError> {
     if let Some((package, credential)) = gateway.prepare_transfer(migration_id).await? {
         // The backend pins the same authoritative definition before every phase.
@@ -288,7 +341,7 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
             .await;
         if detached == Err(AuthError("plugin_auth_source_changed")) {
             gateway.abort_transfer(migration_id).await?;
-            super::authorization::transfer_aborted(home, scope, expected)?;
+            super::authorization::transfer_aborted(home, scope, expected, context)?;
         }
         detached?;
     }

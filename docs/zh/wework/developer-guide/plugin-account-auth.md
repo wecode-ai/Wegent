@@ -136,7 +136,9 @@ DWS 独占交接后，Wework 内的 DWS 命令通过持久化交接记录转到�
 迁移意图 ID；相同源的可信重新授权也必须激活新凭据代次，不能提前返回旧连接。
 已声明并实现 `oauth2.authorize` 的插件可沿用服务端签发的单次 Authorize 意图取得新授权；
 Native HTTP 与 Socket 都认可该操作，并保留有效刷新租约、目标账号和 revision 校验。
-未指定账号时由授权结果选择账号；普通 export、登录标记或指纹变化不构成新 OAuth 授权。
+Native HTTP 的普通登记先通过 export 识别账号，不重复调用提供商授权。只有该账号的刷新
+结果不确定且缺少新授权证明时，才轮换为固定账号及 revision 的 Authorize 恢复意图；
+原 export 意图随即失效。普通 export、登录标记或指纹变化不构成新 OAuth 授权。
 
 ### 云端刷新与定向恢复
 

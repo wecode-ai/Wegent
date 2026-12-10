@@ -62,6 +62,24 @@ fn owner_path(directory: &Path, id: u64) -> PathBuf {
     directory.join("root-owners").join(format!("{id}.json"))
 }
 
+/// Locate an isolated attempt without scanning inventory; enrollment validates authority.
+pub(super) fn installed_id(home: &Path, scope: &Value, root: &Path) -> Result<u64, AuthError> {
+    let key = key(root)?;
+    let directory = directory(home, scope).join("bindings");
+    let value = read(&root_path(&directory, &key))?
+        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+    let id = value["installed_plugin_id"]
+        .as_u64()
+        .filter(|id| *id > 0)
+        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    if value.as_object().map(|value| value.len()) != Some(1)
+        || !owned(&directory, id)?.contains(&key)
+    {
+        return Err(AuthError("plugin_auth_invalid_package"));
+    }
+    Ok(id)
+}
+
 fn owned(directory: &Path, id: u64) -> Result<Vec<String>, AuthError> {
     let Some(value) = read(&owner_path(directory, id))? else {
         return Ok(Vec::new());
@@ -372,6 +390,39 @@ fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_attempt_lookup_requires_the_same_owner_and_unambiguous_canonical_root() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"user_id":1});
+        let root = home.path().join("plugin");
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            installed_id(home.path(), &scope, &root),
+            Err(AuthError("plugin_auth_package_sync_required"))
+        );
+        project_root(home.path(), &scope, &root, 42).unwrap();
+        assert_eq!(installed_id(home.path(), &scope, &root), Ok(42));
+        assert_eq!(
+            installed_id(home.path(), &json!({"user_id":2}), &root),
+            Err(AuthError("plugin_auth_package_sync_required"))
+        );
+        let directory = directory(home.path(), &scope).join("bindings");
+        write(&owner_path(&directory, 42), &json!([])).unwrap();
+        assert_eq!(
+            installed_id(home.path(), &scope, &root),
+            Err(AuthError("plugin_auth_invalid_package"))
+        );
+        project_root(home.path(), &scope, &root, 42).unwrap();
+        assert_eq!(
+            project_root(home.path(), &scope, &root, 43),
+            Err(AuthError("plugin_auth_invalid_package"))
+        );
+        assert_eq!(
+            installed_id(home.path(), &scope, &root),
+            Err(AuthError("plugin_auth_invalid_package"))
+        );
+    }
 
     #[test]
     fn removing_one_owner_restores_a_shared_root_without_reading_unrelated_owners() {

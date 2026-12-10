@@ -1823,7 +1823,8 @@ export function createDesktopScenario({
         if (sampleExecutorNative)
           executorNativeSampling = createExecutorPendingNativeSampling(executorPid, resultDir)
         sampleCpu = () => cpuSnapshot(pids, executorPid)
-        await measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, warmupCleanup)
+        if (capture)
+          await measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, warmupCleanup)
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics

@@ -75,13 +75,22 @@ async fn managed_health(
     let managed = account_lifecycle_target(root, spec, "status", payload).await;
     let mut projected = match managed {
         Ok(Some(projected)) => projected,
+        Ok(None) if payload["actionScope"] != "managed" => {
+            let mut local =
+                probe_local_health(root, spec, payload["prepareRuntime"] == true).await?;
+            local["actionScope"] = json!("local");
+            return Ok(local);
+        }
         Ok(None) => {
-            json!({"status":"need_login","managedState":"needs_auth","probeOutcome":"reauth_required","actionScope":"managed"})
+            return Err(AppIpcError::new(
+                "plugin_auth_package_sync_required",
+                "This plugin has no managed account installation",
+            ));
         }
         Err(error) => {
             return Ok(
                 json!({"status":"error","localAvailable":null,"managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"}),
-            )
+            );
         }
     };
     projected["localAvailable"] = if projected["managedState"] == "needs_auth"

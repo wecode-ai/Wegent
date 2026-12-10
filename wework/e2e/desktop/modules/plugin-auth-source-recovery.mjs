@@ -65,6 +65,17 @@ export async function verifyPluginAuthSourceRecovery({
   }
   const call = (action, data) =>
     observer.timeout(10_000).emitWithAck('plugin.auth.recovery', { action, ...data })
+  const qr = async action =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({
+          pluginKey: slug,
+          connectorSlug: 'scoped-qr',
+          action,
+          actionScope: 'managed',
+        }),
+      })
+    )
   const notificationLog = await observeSourceNotification(join(resultDir, 'executor.log'))
   try {
     await new Promise((resolve, reject) => {
@@ -114,6 +125,31 @@ export async function verifyPluginAuthSourceRecovery({
       inFlightToken,
       value => value === ordinaryToken,
       'The ordinary source export did not reach its fence'
+    )
+    const ordinaryQrStartedAt = Date.now()
+    assert.equal((await qr('start')).status, 'waiting_scan')
+    const ordinaryForeground = await qr('poll')
+    const ordinaryQrElapsedMs = Date.now() - ordinaryQrStartedAt
+    assert.equal(ordinaryForeground.status, 'ok', JSON.stringify(ordinaryForeground))
+    assert.equal(ordinaryForeground.managedState, 'ready')
+    assert.equal(ordinaryForeground.actionScope, 'managed')
+    assert.ok(ordinaryQrElapsedMs < 10_000, 'An ordinary export starved foreground QR login')
+    assert.equal(await readFile(gate, 'utf8'), ordinaryToken, 'The export was released too early')
+    assert.equal(
+      (await connectionFor('mail')).revision,
+      account.revision,
+      'A preempted local export wrote remote credentials'
+    )
+    // Start a fresh held export for the independent source-claim lease checks.
+    // Changing the token also proves this is a new adapter invocation.
+    const resumedOrdinaryToken = `${ordinaryToken} after foreground QR`
+    await writeFile(`${gate}.next`, resumedOrdinaryToken)
+    await rename(`${gate}.next`, gate)
+    await signalAutomaticRetry()
+    await until(
+      inFlightToken,
+      value => value === resumedOrdinaryToken,
+      'The preempted ordinary export was not eligible for a later retry'
     )
     await writeFile(
       sourceAuth,
@@ -302,17 +338,6 @@ export async function verifyPluginAuthSourceRecovery({
       value => value === foregroundRecoveryToken,
       'The foreground preemption claim did not enter the real account adapter'
     )
-    const qr = async action =>
-      JSON.parse(
-        await control.command('localConnectorAuth', 'body', {
-          value: JSON.stringify({
-            pluginKey: slug,
-            connectorSlug: 'scoped-qr',
-            action,
-            actionScope: 'managed',
-          }),
-        })
-      )
     const startedAt = Date.now()
     assert.equal((await qr('start')).status, 'waiting_scan')
     const foreground = await qr('poll')
@@ -419,6 +444,9 @@ export async function verifyPluginAuthSourceRecovery({
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
+          foregroundQrPreemptedOrdinaryExport: true,
+          preemptedOrdinaryExportRetried: true,
+          ordinaryQrElapsedMs,
           foregroundQrPreemptedHeldRecovery: true,
           deferredRecoveryRemainedDurable: true,
           foregroundQrElapsedMs,

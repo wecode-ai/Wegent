@@ -1,5 +1,6 @@
 //! Account-scoped public routing bindings and isolated local authorization attempts.
 use super::{AuthError, ConnectionMetadata, PreparedPackage};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,6 +23,29 @@ pub(crate) struct AuthorizationAttempt {
     directory: PathBuf,
     path: PathBuf,
     resumed: bool,
+}
+
+pub(crate) struct AuthorizationScope {
+    home: Option<PathBuf>,
+    account: Option<Value>,
+}
+
+impl AuthorizationScope {
+    pub(crate) fn capture() -> Self {
+        Self {
+            home: super::broker::runtime_home(),
+            account: super::broker::account_scope(),
+        }
+    }
+
+    pub(crate) fn ensure_current(&self) -> Result<(), AuthError> {
+        if super::broker::runtime_home() != self.home
+            || super::broker::account_scope() != self.account
+        {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
+        Ok(())
+    }
 }
 
 impl AuthorizationAttempt {
@@ -162,20 +186,60 @@ fn read_attempt(path: &Path) -> Result<Option<Attempt>, AuthError> {
     .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))
 }
 
+// All attempt transitions use the same per-target lock, including source removal.
+fn lock_attempt(path: &Path) -> Result<fs::File, AuthError> {
+    let parent = path
+        .parent()
+        .ok_or(AuthError("plugin_auth_invalid_request"))?;
+    fs::create_dir_all(parent).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    let lock = path.with_extension("lock");
+    if parent.is_symlink() || lock.is_symlink() {
+        return Err(AuthError("plugin_auth_invalid_local_configuration"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(lock)
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    file.lock_exclusive()
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    Ok(file)
+}
+
+fn owns_attempt(attempt: &Attempt, context: &Value) -> bool {
+    context["attempt_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty() && attempt.context["attempt_id"].as_str() == Some(id))
+}
+
 pub(crate) fn begin(
     root: &Path,
     slug: &str,
     source_name: &str,
     definition: &Value,
     payload: &Value,
+    current: &dyn Fn() -> Result<(), AuthError>,
 ) -> Result<AuthorizationAttempt, AuthError> {
     if definition["localEnvironment"][source_name]["type"] != "directory" {
         return Err(AuthError("plugin_auth_invalid_local_configuration"));
     }
-    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)?
-        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
-    let directory = scoped_directory()?;
+    current()?;
+    let home = super::broker::runtime_home().ok_or(AuthError("plugin_auth_broker_unavailable"))?;
+    let scope =
+        super::broker::account_scope().ok_or(AuthError("plugin_auth_backend_unavailable"))?;
+    let directory = directory(&home, &scope);
+    let id = projection::installed_id(&home, &scope, root)?;
     let path = directory.join("attempts").join(target_name(id, slug)?);
+    let _lock = lock_attempt(&path)?;
+    current()?;
+    if scoped_directory()? != directory {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
     if let Some(previous) = read_attempt(&path)? {
         match previous.phase.as_str() {
             "authorized" | "transferring" => {
@@ -264,9 +328,13 @@ pub(crate) fn authorized(
     if scoped_directory()? != attempt.directory {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
+    let _lock = lock_attempt(&attempt.path)?;
+    if scoped_directory()? != attempt.directory {
+        return Err(AuthError("plugin_auth_execution_cancelled"));
+    }
     let mut stored =
         read_attempt(&attempt.path)?.ok_or(AuthError("plugin_auth_invalid_request"))?;
-    if stored.context["attempt_id"] != context["attempt_id"] {
+    if !owns_attempt(&stored, context) {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     stored.context["account_id"] = result["account_id"].clone();
@@ -307,24 +375,35 @@ pub(super) fn activate(
     package: &PreparedPackage,
     connection: &ConnectionMetadata,
     root: &Path,
+    context: Option<&Value>,
 ) -> Result<(), AuthError> {
     let Some(scope) = scope else {
         return Ok(());
     };
     let directory = directory(home, &scope);
+    let name = target_name(package.installed_plugin_id, &package.connector_slug)?;
+    let path = directory.join("attempts").join(&name);
+    let _lock = lock_attempt(&path)?;
+    let attempt = read_attempt(&path)?;
+    let current = match (context, attempt.as_ref()) {
+        (None, None) => true,
+        (Some(context), Some(attempt)) => owns_attempt(attempt, context),
+        _ => false,
+    };
+    if !current {
+        return Ok(());
+    }
     if let Err(error) = project_root(home, &scope, root, package.installed_plugin_id) {
         crate::logging::log_executor_event(
             "plugin auth routing projection deferred after registration",
             &[("code", error.0.to_owned())],
         );
     }
-    let name = target_name(package.installed_plugin_id, &package.connector_slug)?;
     write(
         &directory.join("bindings").join(&name),
         &json!({"account_id":connection.account_id,"connection_id":connection.id}),
     )?;
-    let path = directory.join("attempts").join(name);
-    if let Some(attempt) = read_attempt(&path)? {
+    if let (Some(_), Some(attempt)) = (context, attempt) {
         discard_source(&attempt.context, &directory)?;
         fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
@@ -343,11 +422,12 @@ pub(crate) fn disconnect(root: &Path, slug: &str) -> Result<(), AuthError> {
     };
     let directory = directory(&home, &scope);
     let name = target_name(id, slug)?;
+    let attempt_path = directory.join("attempts").join(&name);
+    let _lock = lock_attempt(&attempt_path)?;
     let path = directory.join("bindings").join(&name);
     if path.exists() {
         fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
-    let attempt_path = directory.join("attempts").join(name);
     if let Some(attempt) = read_attempt(&attempt_path)? {
         discard_source(&attempt.context, &directory)?;
         fs::remove_file(attempt_path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
@@ -356,10 +436,10 @@ pub(crate) fn disconnect(root: &Path, slug: &str) -> Result<(), AuthError> {
 }
 
 fn cancel_at(path: &Path, directory: &Path, context: &Value) -> Result<(), AuthError> {
+    let _lock = lock_attempt(path)?;
     if let Some(attempt) = read_attempt(path)? {
         // Escrow or a pending activation must be resolved through the transfer protocol.
-        if attempt.phase == "authorizing" && attempt.context["attempt_id"] == context["attempt_id"]
-        {
+        if attempt.phase == "authorizing" && owns_attempt(&attempt, context) {
             discard_source(&attempt.context, directory)?;
             fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         }
@@ -467,16 +547,18 @@ pub(super) fn sending_credentials(
     home: &Path,
     scope: Option<Value>,
     package: &PreparedPackage,
+    context: Option<&Value>,
 ) -> Result<(), AuthError> {
-    let Some(scope) = scope else {
+    let (Some(scope), Some(context)) = (scope, context) else {
         return Ok(());
     };
     let path = directory(home, &scope).join("attempts").join(target_name(
         package.installed_plugin_id,
         &package.connector_slug,
     )?);
+    let _lock = lock_attempt(&path)?;
     if let Some(mut attempt) = read_attempt(&path)? {
-        if attempt.phase == "authorized" {
+        if owns_attempt(&attempt, context) && attempt.phase == "authorized" {
             attempt.phase = "transferring".into();
             write(&path, &attempt)?;
         }
@@ -489,6 +571,7 @@ pub(super) fn export_rejected(
     home: &Path,
     scope: Option<Value>,
     package: &PreparedPackage,
+    context: Option<&Value>,
     error: AuthError,
 ) -> Result<(), AuthError> {
     if !matches!(
@@ -501,7 +584,7 @@ pub(super) fn export_rejected(
     ) {
         return Ok(());
     }
-    let Some(scope) = scope else {
+    let (Some(scope), Some(context)) = (scope, context) else {
         return Ok(());
     };
     let directory = directory(home, &scope);
@@ -509,8 +592,9 @@ pub(super) fn export_rejected(
         package.installed_plugin_id,
         &package.connector_slug,
     )?);
+    let _lock = lock_attempt(&path)?;
     if let Some(attempt) = read_attempt(&path)? {
-        if attempt.phase == "authorized" {
+        if owns_attempt(&attempt, context) && attempt.phase == "authorized" {
             discard_source(&attempt.context, &directory)?;
             fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         }
@@ -522,8 +606,9 @@ pub(super) fn transfer_aborted(
     home: &Path,
     scope: Option<Value>,
     package: &PreparedPackage,
+    context: Option<&Value>,
 ) -> Result<(), AuthError> {
-    let Some(scope) = scope else {
+    let (Some(scope), Some(context)) = (scope, context) else {
         return Ok(());
     };
     let directory = directory(home, &scope);
@@ -531,9 +616,12 @@ pub(super) fn transfer_aborted(
         package.installed_plugin_id,
         &package.connector_slug,
     )?);
+    let _lock = lock_attempt(&path)?;
     if let Some(attempt) = read_attempt(&path)? {
-        discard_source(&attempt.context, &directory)?;
-        fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        if owns_attempt(&attempt, context) {
+            discard_source(&attempt.context, &directory)?;
+            fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        }
     }
     Ok(())
 }
@@ -557,7 +645,7 @@ mod tests {
         write(
             &path,
             &Attempt {
-                context,
+                context: context.clone(),
                 auth_definition: Value::Null,
                 phase: "transferring".into(),
             },
@@ -576,6 +664,7 @@ mod tests {
             &package,
             &connection,
             &root,
+            Some(&context),
         )
         .unwrap();
         assert!(!path.exists());
@@ -606,7 +695,7 @@ mod tests {
         let context = json!({"attempt_id":"a".repeat(64), "account_id":"gitlab.example:42"});
         fs::create_dir_all(&source).unwrap();
         let mut attempt = Attempt {
-            context,
+            context: context.clone(),
             auth_definition: Value::Null,
             phase: "authorized".into(),
         };
@@ -615,22 +704,24 @@ mod tests {
             home.path(),
             Some(scope.clone()),
             &package,
+            Some(&context),
             AuthError("plugin_auth_provider_unavailable"),
         )
         .unwrap();
         assert!(path.is_file());
         assert!(source.is_dir());
-        sending_credentials(home.path(), Some(scope.clone()), &package).unwrap();
+        sending_credentials(home.path(), Some(scope.clone()), &package, Some(&context)).unwrap();
         export_rejected(
             home.path(),
             Some(scope.clone()),
             &package,
+            Some(&context),
             AuthError("plugin_auth_invalid_credential"),
         )
         .unwrap();
         assert!(path.is_file());
         assert!(source.is_dir());
-        transfer_aborted(home.path(), Some(scope.clone()), &package).unwrap();
+        transfer_aborted(home.path(), Some(scope.clone()), &package, Some(&context)).unwrap();
         assert!(!path.exists());
         assert!(!source.exists());
         fs::create_dir_all(&source).unwrap();
@@ -640,11 +731,121 @@ mod tests {
             home.path(),
             Some(scope),
             &package,
+            Some(&context),
             AuthError("plugin_auth_invalid_credential"),
         )
         .unwrap();
         assert!(!path.exists());
         assert!(!source.exists());
+    }
+
+    #[test]
+    fn stale_migration_results_preserve_the_new_attempt_and_source() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"backend_url":"https://backend.example", "user_id":42});
+        let directory = directory(home.path(), &scope);
+        let root = home.path().join("plugin");
+        fs::create_dir_all(&root).unwrap();
+        let path = directory.join("attempts/42-mail.json");
+        let context = json!({"attempt_id":"a".repeat(64), "account_id":"new-account"});
+        let stale = json!({"attempt_id":"b".repeat(64), "account_id":"old-account"});
+        let source = directory.join("sources").join("a".repeat(64));
+        fs::create_dir_all(&source).unwrap();
+        let package = PreparedPackage {
+            installed_plugin_id: 42,
+            connector_slug: "mail".into(),
+            checksum: "unused".into(),
+            auth_definition: Value::Null,
+        };
+        let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"connection", "account_id":"old-account", "revision":1,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
+        assert_eq!(
+            for_package(home.path(), Some(scope.clone()), &package).unwrap(),
+            None
+        );
+        let binding = directory.join("bindings/42-mail.json");
+        write(
+            &binding,
+            &json!({"account_id":"new-account","connection_id":"new-connection"}),
+        )
+        .unwrap();
+        let original_binding = fs::read(&binding).unwrap();
+        for phase in ["authorizing", "authorized", "transferring"] {
+            write(
+                &path,
+                &Attempt {
+                    context: context.clone(),
+                    auth_definition: Value::Null,
+                    phase: phase.into(),
+                },
+            )
+            .unwrap();
+            let original = fs::read(&path).unwrap();
+            for old_context in [None, Some(&stale)] {
+                sending_credentials(home.path(), Some(scope.clone()), &package, old_context)
+                    .unwrap();
+                export_rejected(
+                    home.path(),
+                    Some(scope.clone()),
+                    &package,
+                    old_context,
+                    AuthError("plugin_auth_invalid_credential"),
+                )
+                .unwrap();
+                transfer_aborted(home.path(), Some(scope.clone()), &package, old_context).unwrap();
+                activate(
+                    home.path(),
+                    Some(scope.clone()),
+                    &package,
+                    &connection,
+                    &root,
+                    old_context,
+                )
+                .unwrap();
+                assert_eq!(fs::read(&path).unwrap(), original);
+                assert_eq!(fs::read(&binding).unwrap(), original_binding);
+                assert!(source.is_dir());
+            }
+        }
+        transfer_aborted(home.path(), Some(scope), &package, Some(&context)).unwrap();
+        assert!(!path.exists());
+        assert!(!source.exists());
+    }
+
+    #[test]
+    fn cleanup_rechecks_ownership_after_waiting_for_the_target_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let scope = json!({"backend_url":"https://backend.example", "user_id":42});
+        let directory = directory(home.path(), &scope);
+        let path = directory.join("attempts/42-mail.json");
+        let old = json!({"attempt_id":"a".repeat(64)});
+        let new = json!({"attempt_id":"b".repeat(64)});
+        let source = directory.join("sources").join("b".repeat(64));
+        fs::create_dir_all(&source).unwrap();
+        let lock = lock_attempt(&path).unwrap();
+        let home_path = home.path().to_path_buf();
+        let worker_scope = scope.clone();
+        let cleanup = std::thread::spawn(move || {
+            let package = PreparedPackage {
+                installed_plugin_id: 42,
+                connector_slug: "mail".into(),
+                checksum: "unused".into(),
+                auth_definition: Value::Null,
+            };
+            transfer_aborted(&home_path, Some(worker_scope), &package, Some(&old)).unwrap();
+        });
+        write(
+            &path,
+            &Attempt {
+                context: new.clone(),
+                auth_definition: Value::Null,
+                phase: "authorizing".into(),
+            },
+        )
+        .unwrap();
+        drop(lock);
+        cleanup.join().unwrap();
+        assert_eq!(read_attempt(&path).unwrap().unwrap().context, new);
+        assert!(source.is_dir());
     }
 
     #[test]

@@ -4,6 +4,19 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Mutex};
 
 type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
+#[test]
+fn absent_connection_on_a_managed_installation_still_projects_managed_status() {
+    let status = project_managed_response(&json!({"status":null}), "status").unwrap();
+    assert_eq!(status["status"], "need_login");
+    assert_eq!(status["managedState"], "needs_auth");
+    assert_eq!(status["actionScope"], "managed");
+    assert_eq!(status["probeOutcome"], "reauth_required");
+    assert_eq!(
+        project_managed_response(&json!({"status":null}), "login"),
+        Err(AuthError("plugin_auth_invalid_response"))
+    );
+}
+
 fn relocated_fixture(home: &Path) -> (PathBuf, PathBuf, PathBuf, Value) {
     let capabilities = home.join("current/workbench/wework/test/capabilities");
     let shared = home.join("current/workbench/shared/plugins");

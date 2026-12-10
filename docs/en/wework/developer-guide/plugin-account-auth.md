@@ -144,9 +144,11 @@ Adding, replacing or removing a proof rotates the migration ID. Trusted reauthor
 the same source must activate a new credential generation instead of returning the old connection.
 Plugins that declare and implement `oauth2.authorize` can obtain a fresh grant through an existing
 server-issued, single-use Authorize intent. Native HTTP and Socket accept this operation while
-preserving active refresh leases, target-account checks and revision checks. Without an explicit
-account, the authorization result selects it. Export, login markers and fingerprint changes do not
-prove a fresh OAuth grant.
+preserving active refresh leases, target-account checks and revision checks. Ordinary Native HTTP
+enrollment first identifies the account through export without repeating provider authorization.
+Only an uncertain refresh for that account without a fresh grant proof rotates the export into
+an Authorize recovery intent fenced by account and revision; the old export intent expires.
+Export, login markers and fingerprint changes do not prove a fresh OAuth grant.
 
 ### Cloud refresh and targeted recovery
 

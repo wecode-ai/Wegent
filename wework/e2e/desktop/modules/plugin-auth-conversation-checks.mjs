@@ -81,7 +81,7 @@ export async function verifyAccountConversationChecks({
       ]
     })(),
   })
-  await verifyLocalPluginLogin({ control, homePath, resultDir })
+  await verifyLocalPluginLogin({ control, homePath, resultDir, authModel })
   await verifyScopedQrLogin({ control, slug, homePath, installedId, captureScreenshot })
 }
 

@@ -22,6 +22,7 @@ pub(super) async fn verify_native_connection_regressions(
     mysql: &brz_mysql::MysqlService,
 ) -> anyhow::Result<()> {
     verify_native_exclusive_authorization(api, token, mysql).await?;
+    Box::pin(verify_native_legacy_exports(api, token, mysql)).await?;
     Box::pin(verify_native_authorize_reconnect(api, token, mysql)).await?;
     let slug = "legacy-native-expiry";
     let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
@@ -49,6 +50,104 @@ pub(super) async fn verify_native_connection_regressions(
             "status must not rewrite legacy credentials or revisions"
         );
     }
+    Ok(())
+}
+
+async fn verify_native_legacy_exports(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let slug = "native-legacy-export";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["authorize","refresh"]})).await?;
+    let mut raw = json!({"access_token":"initial-access","refresh_token":"initial-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    let connection = enroll(api, token, id, slug, raw.clone()).await;
+    for scoped in [false, true] {
+        for same_source in [true, false] {
+            let before = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+            let mut login =
+                json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"});
+            if scoped {
+                login["account_id"] = json!("account");
+                login["connection_id"] = connection["id"].clone();
+            }
+            api.call(token, "plugin.auth.local_lifecycle", login, 200)
+                .await;
+            let migration = intent(api, token, id, slug).await;
+            assert_eq!(
+                api.call(
+                    token,
+                    "plugin.auth.prepare",
+                    json!({"migration_id":migration}),
+                    200
+                )
+                .await["operation"],
+                "export",
+                "a released ordinary login must not start a second provider authorization"
+            );
+            if !same_source {
+                raw["access_token"] = json!(format!("next-access-{scoped}"));
+                raw["refresh_token"] = json!(format!("next-refresh-{scoped}"));
+            }
+            let enrolled = api.call(token,"plugin.auth.enroll",json!({"migration_id":migration,"account_id":"account","credential":raw.to_string()}),200).await;
+            assert_eq!(enrolled["connection"]["id"], connection["id"]);
+            let after = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+            assert_eq!(
+                after["spec"]["credentialGeneration"].as_i64().unwrap(),
+                before["spec"]["credentialGeneration"].as_i64().unwrap() + i64::from(!same_source)
+            );
+        }
+    }
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthRefresh',JSON_OBJECT('state','uncertain'),'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+    api.call(
+        token,
+        "plugin.auth.local_lifecycle",
+        json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"}),
+        200,
+    )
+    .await;
+    let ordinary = intent(api, token, id, slug).await;
+    let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":raw.to_string()});
+    let before = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+    let refused = api
+        .call(token, "plugin.auth.enroll", enrollment(&ordinary), 409)
+        .await;
+    assert_eq!(refused["detail"], "plugin_auth_reconnect_required");
+    assert_eq!(
+        connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+        before
+    );
+    let authorized = intent(api, token, id, slug).await;
+    assert_ne!(authorized, ordinary);
+    assert_eq!(
+        api.call(
+            token,
+            "plugin.auth.prepare",
+            json!({"migration_id":authorized}),
+            200
+        )
+        .await["operation"],
+        "authorize"
+    );
+    mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.expected_revision') WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(OWNER,authorized.as_str())).await?;
+    let unsafe_intent = api
+        .call(token, "plugin.auth.enroll", enrollment(&authorized), 409)
+        .await;
+    assert_eq!(unsafe_intent["detail"], "plugin_auth_revision_conflict");
+    assert_eq!(
+        connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+        before,
+        "persisted Authorize intents without a revision fence cannot activate credentials"
+    );
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.expected_revision',?) WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(before["spec"]["revision"].as_i64().unwrap(),OWNER,authorized.as_str())).await?;
+    api.call(token, "plugin.auth.enroll", enrollment(&authorized), 200)
+        .await;
+    let after = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+    assert_eq!(
+        after["spec"]["credentialGeneration"].as_i64().unwrap(),
+        before["spec"]["credentialGeneration"].as_i64().unwrap() + 1,
+        "Authorize must activate a new credential generation even for the same export"
+    );
     Ok(())
 }
 
@@ -91,45 +190,180 @@ async fn verify_native_authorize_reconnect(
     )
     .await;
     let active = intent(api, token, id, slug).await;
-    let prepared = api
-        .call(
-            token,
-            "plugin.auth.prepare",
-            json!({"migration_id":active}),
-            200,
-        )
-        .await;
-    assert_eq!(prepared["operation"], "authorize");
-    let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":fresh.to_string()});
-    let refused = api
-        .call(token, "plugin.auth.enroll", enrollment(&active), 409)
-        .await;
-    assert_eq!(refused["detail"], "plugin_auth_refresh_in_progress");
-    api.call(token,"plugin.auth.oauth.finish",json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),200).await;
-    let stale = api
-        .call(token, "plugin.auth.enroll", enrollment(&active), 409)
-        .await;
-    assert_eq!(stale["detail"], "plugin_auth_revision_conflict");
-    // The released unscoped login lets the provider select an existing account.
-    // It must not be fenced to revision zero before that account is known.
-    api.call(
-        token,
-        "plugin.auth.local_lifecycle",
-        json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"}),
-        200,
-    )
-    .await;
-    let authorized = intent(api, token, id, slug).await;
     assert_eq!(
         api.call(
             token,
             "plugin.auth.prepare",
-            json!({"migration_id":authorized}),
+            json!({"migration_id":active}),
             200
         )
         .await["operation"],
-        "authorize"
+        "export"
     );
+    let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":fresh.to_string()});
+    let refused = api
+        .call(
+            token,
+            "plugin.auth.transfer.stage",
+            enrollment(&active),
+            409,
+        )
+        .await;
+    assert_eq!(refused["detail"], "plugin_auth_refresh_in_progress");
+    api.call(token,"plugin.auth.oauth.finish",json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),200).await;
+    let peer = native(OWNER, USER, "authorize-concurrent-writer");
+    for scoped in [true, false] {
+        if !scoped {
+            mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthRefresh',JSON_OBJECT('state','uncertain'),'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+        }
+        let mut login_data =
+            json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"});
+        if scoped {
+            login_data = scoped_login.clone();
+        }
+        api.call(token, "plugin.auth.local_lifecycle", login_data, 200)
+            .await;
+        let ordinary = intent(api, token, id, slug).await;
+        assert_eq!(
+            api.call(
+                token,
+                "plugin.auth.prepare",
+                json!({"migration_id":ordinary}),
+                200
+            )
+            .await["operation"],
+            "export"
+        );
+        let before = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+        let refused = api
+            .call(
+                token,
+                "plugin.auth.transfer.stage",
+                enrollment(&ordinary),
+                409,
+            )
+            .await;
+        assert_eq!(refused["detail"], "plugin_auth_reconnect_required");
+        assert_eq!(
+            connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+            before,
+            "an export cannot replace an uncertain OAuth credential"
+        );
+        let mut authorized = intent(api, token, id, slug).await;
+        assert_ne!(
+            authorized, ordinary,
+            "export must not be replayable as authorization proof"
+        );
+        assert_eq!(
+            api.call(
+                token,
+                "plugin.auth.prepare",
+                json!({"migration_id":authorized}),
+                200
+            )
+            .await["operation"],
+            "authorize"
+        );
+        let stale = api
+            .call(
+                token,
+                "plugin.auth.transfer.stage",
+                enrollment(&ordinary),
+                409,
+            )
+            .await;
+        assert_eq!(stale["detail"], "plugin_auth_migration_expired");
+        let wrong = api.call(token,"plugin.auth.enroll",json!({"migration_id":authorized,"account_id":"different-account","credential":fresh.to_string()}),409).await;
+        assert_eq!(wrong["detail"], "plugin_auth_account_mismatch");
+        if !scoped {
+            // The third registration backoff is 300 seconds, equal to the
+            // intent TTL. Discovery must rotate a fresh window for this grant.
+            mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.expires_at',?) WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(chrono::Utc::now().timestamp()-1,OWNER,authorized.as_str())).await?;
+            let expired = api
+                .call(
+                    token,
+                    "plugin.auth.prepare",
+                    json!({"migration_id":authorized}),
+                    409,
+                )
+                .await;
+            assert_eq!(expired["detail"], "plugin_auth_migration_expired");
+            let renewed = intent(api, token, id, slug).await;
+            assert_ne!(renewed, authorized);
+            let stale = api
+                .call(token, "plugin.auth.enroll", enrollment(&authorized), 409)
+                .await;
+            assert_eq!(stale["detail"], "plugin_auth_migration_expired");
+            authorized = renewed;
+            assert_eq!(
+                api.call(
+                    token,
+                    "plugin.auth.prepare",
+                    json!({"migration_id":authorized}),
+                    200
+                )
+                .await["operation"],
+                "authorize"
+            );
+        }
+        // A second device completes its own trusted grant while Authorize waits.
+        login(api, &peer, id, slug).await;
+        let peer_intent = intent(api, &peer, id, slug).await;
+        let peer_credential = json!({"access_token":format!("peer-access-{scoped}"),"refresh_token":format!("peer-refresh-{scoped}"),"expires_at":chrono::Utc::now().timestamp()+600});
+        api.call(
+            &peer,
+            "plugin.auth.transfer.stage",
+            json!({"migration_id":peer_intent,"account_id":"account","credential":peer_credential.to_string()}),
+            200,
+        )
+        .await;
+        api.call(
+            &peer,
+            "plugin.auth.transfer.finish",
+            json!({"migration_id":peer_intent}),
+            200,
+        )
+        .await;
+        let current = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+        let late = api
+            .call(token, "plugin.auth.enroll", enrollment(&authorized), 409)
+            .await;
+        assert_eq!(
+            late["detail"], "plugin_auth_revision_conflict",
+            "late authorization must preserve the other device's credential even for an initially unscoped login"
+        );
+        assert_eq!(
+            connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+            current
+        );
+        mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthRefresh',JSON_OBJECT('state','uncertain'),'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+        mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.expires_at',1) WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(OWNER,authorized.as_str())).await?;
+        let obsolete = api
+            .call(
+                token,
+                "plugin.auth.automatic",
+                json!({"installed_plugin_ids":[id]}),
+                200,
+            )
+            .await;
+        assert_eq!(
+            obsolete["migrations"],
+            json!([]),
+            "an expired authorization cannot rebase its revision after another device writes"
+        );
+    }
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthRefresh',JSON_OBJECT('state','uncertain'),'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+    api.call(token, "plugin.auth.local_lifecycle", scoped_login, 200)
+        .await;
+    let ordinary = intent(api, token, id, slug).await;
+    api.call(
+        token,
+        "plugin.auth.transfer.stage",
+        enrollment(&ordinary),
+        409,
+    )
+    .await;
+    let authorized = intent(api, token, id, slug).await;
     let recovered = api
         .call(token, "plugin.auth.enroll", enrollment(&authorized), 200)
         .await;
@@ -143,16 +377,6 @@ async fn verify_native_authorize_reconnect(
         serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?["access_token"],
         "authorized-access"
     );
-    api.call(token, "plugin.auth.local_lifecycle", scoped_login, 200)
-        .await;
-    let scoped = intent(api, token, id, slug).await;
-    let wrong = api.call(token,"plugin.auth.enroll",json!({"migration_id":scoped,"account_id":"different-account","credential":fresh.to_string()}),409).await;
-    assert_eq!(wrong["detail"], "plugin_auth_account_mismatch");
-    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
-    let conflict = api
-        .call(token, "plugin.auth.enroll", enrollment(&scoped), 409)
-        .await;
-    assert_eq!(conflict["detail"], "plugin_auth_revision_conflict");
     login(api, token, id, slug).await;
     let proven = intent(api, token, id, slug).await;
     assert_eq!(

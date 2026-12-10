@@ -17,7 +17,6 @@ pub(super) type Target = (u64, String);
 pub(in crate::plugin_account_auth) struct PendingLogins {
     state: Mutex<PendingLoginState>,
     ready: Notify,
-    completed: Notify,
     owner: watch::Sender<u64>,
 }
 
@@ -26,7 +25,6 @@ impl Default for PendingLogins {
         Self {
             state: Mutex::default(),
             ready: Notify::new(),
-            completed: Notify::new(),
             owner: watch::channel(0).0,
         }
     }
@@ -145,6 +143,30 @@ struct PendingLoginState {
     ready_installations: BTreeSet<(Instant, u64)>,
     ready_targets: HashMap<u64, BTreeSet<(Instant, String)>>,
     occupied: HashMap<u64, usize>,
+    // The owner revision scopes this index; waiters remove their last weak entry.
+    completed: HashMap<Target, Weak<Notify>>,
+}
+
+struct RegistrationWait<'a> {
+    logins: &'a PendingLogins,
+    revision: u64,
+    key: Target,
+    completed: Arc<Notify>,
+}
+
+impl Drop for RegistrationWait<'_> {
+    fn drop(&mut self) {
+        let mut state = self.logins.state.lock().expect("pending plugin logins");
+        if state.revision == self.revision
+            && Arc::strong_count(&self.completed) == 1
+            && state
+                .completed
+                .get(&self.key)
+                .is_some_and(|signal| Weak::ptr_eq(signal, &Arc::downgrade(&self.completed)))
+        {
+            state.completed.remove(&self.key);
+        }
+    }
 }
 
 struct PendingLogin {
@@ -263,6 +285,13 @@ impl PendingLoginState {
         self.ready_installations.clear();
         self.ready_targets.clear();
         self.occupied.clear();
+        self.completed.clear();
+    }
+
+    fn notify_completed(&self, key: &Target) {
+        if let Some(completed) = self.completed.get(key).and_then(Weak::upgrade) {
+            completed.notify_waiters();
+        }
     }
 }
 
@@ -320,7 +349,7 @@ impl PendingLoginBatch {
         }
         state.set_processing(key, false);
         self.logins.ready.notify_one();
-        self.logins.completed.notify_waiters();
+        state.notify_completed(key);
     }
 
     pub(super) fn finish_remaining(&mut self, outcome: LoginOutcome) {
@@ -337,10 +366,9 @@ impl Drop for PendingLoginBatch {
         if state.revision == self.revision {
             for key in self.entries.keys() {
                 state.set_processing(key, false);
+                state.notify_completed(key);
             }
         }
-        drop(state);
-        self.logins.completed.notify_waiters();
     }
 }
 
@@ -378,7 +406,33 @@ impl PendingLogins {
         state.revision += 1;
         self.owner.send_replace(state.revision);
         state.clear();
-        self.completed.notify_waiters();
+    }
+
+    fn registration_wait(
+        &self,
+        revision: u64,
+        key: &Target,
+    ) -> Result<RegistrationWait<'_>, super::super::AuthError> {
+        let mut state = self.state.lock().expect("pending plugin logins");
+        if state.revision != revision {
+            return Err(super::super::AuthError("plugin_auth_execution_cancelled"));
+        }
+        let completed = match state.completed.get(key).and_then(Weak::upgrade) {
+            Some(completed) => completed,
+            None => {
+                let completed = Arc::new(Notify::new());
+                state
+                    .completed
+                    .insert(key.clone(), Arc::downgrade(&completed));
+                completed
+            }
+        };
+        Ok(RegistrationWait {
+            logins: self,
+            revision,
+            key: key.clone(),
+            completed,
+        })
     }
 
     pub(in crate::plugin_account_auth) async fn wait_registered(
@@ -387,8 +441,10 @@ impl PendingLogins {
         key: &Target,
         deadline: Instant,
     ) -> Result<(), super::super::AuthError> {
+        let mut owner = self.subscribe_owner();
+        let waiting = self.registration_wait(revision, key)?;
         loop {
-            let changed = self.completed.notified();
+            let changed = waiting.completed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             {
@@ -415,9 +471,14 @@ impl PendingLogins {
                     return Err(super::super::AuthError("plugin_auth_source_unavailable"));
                 }
             }
-            tokio::time::timeout_at(deadline, changed)
-                .await
-                .map_err(|_| super::super::AuthError("plugin_auth_timeout"))?;
+            tokio::time::timeout_at(deadline, async {
+                tokio::select! {
+                    _ = owner.changed() => {},
+                    _ = changed => {},
+                }
+            })
+            .await
+            .map_err(|_| super::super::AuthError("plugin_auth_timeout"))?;
         }
     }
 
@@ -465,7 +526,7 @@ impl PendingLogins {
             if due > now {
                 break;
             }
-            while let Some((due, slug)) = state
+            if let Some((due, slug)) = state
                 .ready_targets
                 .get(&id)
                 .and_then(|targets| targets.first())
@@ -527,6 +588,167 @@ impl PendingLogins {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct CountWake(AtomicUsize);
+
+    impl Wake for CountWake {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn completing_one_target_wakes_only_its_waiter_at_two_and_sixty_four_targets() {
+        for count in [2, 64] {
+            let logins = Arc::new(PendingLogins::default());
+            let targets: Vec<_> = (1..=count)
+                .map(|connector| (42, format!("mail-{connector:03}")))
+                .collect();
+            for target in &targets {
+                logins.submit(target.0, target.1.clone());
+            }
+            let mut batches = Vec::new();
+            while logins.next_ready().is_some() {
+                batches.push(logins.take());
+            }
+            let deadline = Instant::now() + Duration::from_secs(90);
+            let mut waits: Vec<_> = targets
+                .iter()
+                .map(|target| {
+                    Box::pin(tokio::task::unconstrained(
+                        logins.wait_registered(0, target, deadline),
+                    ))
+                })
+                .collect();
+            let counters: Vec<_> = (0..count).map(|_| Arc::new(CountWake::default())).collect();
+            for (waiting, counter) in waits.iter_mut().zip(&counters) {
+                let waker = Waker::from(counter.clone());
+                assert!(waiting
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+            }
+            for (index, target) in targets.iter().enumerate() {
+                batches
+                    .iter_mut()
+                    .find(|batch| batch.contains(target))
+                    .unwrap()
+                    .finish(target, LoginOutcome::Registered);
+                assert_eq!(counters[index].0.load(Ordering::SeqCst), 1);
+                assert_eq!(
+                    counters
+                        .iter()
+                        .map(|counter| counter.0.load(Ordering::SeqCst))
+                        .sum::<usize>(),
+                    index + 1,
+                    "a completion must not wake unrelated targets"
+                );
+                let waker = Waker::from(counters[index].clone());
+                assert_eq!(
+                    waits[index].as_mut().poll(&mut Context::from_waker(&waker)),
+                    Poll::Ready(Ok(()))
+                );
+            }
+            drop(waits);
+            assert!(logins.state.lock().unwrap().completed.is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn target_waits_cancel_with_owner_and_prune_notifications_after_timeout_or_drop() {
+        let logins = Arc::new(PendingLogins::default());
+        let target = (42, "mail".to_owned());
+        logins.submit(target.0, target.1.clone());
+        let deadline = Instant::now() + Duration::from_secs(90);
+        let mut waiting = Box::pin(logins.wait_registered(0, &target, deadline));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(logins.state.lock().unwrap().completed.len(), 1);
+        drop(waiting);
+        assert!(logins.state.lock().unwrap().completed.is_empty());
+
+        let mut batch = logins.take();
+        let mut retry = Box::pin(logins.wait_registered(0, &target, deadline));
+        assert!(futures_util::poll!(&mut retry).is_pending());
+        batch.finish(&target, LoginOutcome::RetryRegistration);
+        assert_eq!(
+            retry.await,
+            Err(super::super::super::AuthError(
+                "plugin_auth_source_unavailable"
+            ))
+        );
+        assert!(logins.next_ready().is_some());
+        assert!(logins.state.lock().unwrap().completed.is_empty());
+
+        logins.submit(target.0, target.1.clone());
+        let mut old = Box::pin(logins.wait_registered(0, &target, deadline));
+        assert!(futures_util::poll!(&mut old).is_pending());
+        logins.clear_owner();
+        logins.submit(target.0, target.1.clone());
+        let mut current = Box::pin(logins.wait_registered(1, &target, deadline));
+        assert!(futures_util::poll!(&mut current).is_pending());
+        assert_eq!(
+            old.await,
+            Err(super::super::super::AuthError(
+                "plugin_auth_execution_cancelled"
+            ))
+        );
+        assert_eq!(logins.state.lock().unwrap().completed.len(), 1);
+        tokio::time::advance(Duration::from_secs(90)).await;
+        assert_eq!(
+            current.await,
+            Err(super::super::super::AuthError("plugin_auth_timeout"))
+        );
+        assert!(logins.state.lock().unwrap().completed.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn connector_budget_preserves_due_targets_across_installations_and_remaining_batches() {
+        let logins = Arc::new(PendingLogins::default());
+        for connector in 0..DISCOVERY_BATCH_SIZE + 3 {
+            logins.submit(42, format!("mail-{connector:03}"));
+        }
+        logins.submit(43, "other".to_owned());
+        let due = logins.next_ready().unwrap();
+        let mut first = logins.take();
+        assert_eq!(first.targets().count(), DISCOVERY_BATCH_SIZE);
+        assert_eq!(logins.next_ready(), Some(due));
+        let mut remaining = logins.take();
+        assert_eq!(remaining.targets().count(), 4);
+        assert!(remaining.contains(&(43, "other".to_owned())));
+        assert!(logins.next_ready().is_none());
+        assert!(logins.contains_installation(42));
+        assert!(logins.contains_installation(43));
+
+        let retry = first.targets().next().unwrap().clone();
+        first.finish(&retry, LoginOutcome::RetryRegistration);
+        first.finish_remaining(LoginOutcome::Registered);
+        remaining.finish_remaining(LoginOutcome::Registered);
+        assert!(!logins.contains_installation(0));
+        assert_eq!(
+            logins.state.lock().unwrap().registered.len(),
+            DISCOVERY_BATCH_SIZE + 3
+        );
+        tokio::time::advance(Duration::from_secs(30)).await;
+        let mut retried = logins.take();
+        assert_eq!(retried.targets().collect::<Vec<_>>(), vec![&retry]);
+        retried.finish(&retry, LoginOutcome::Registered);
+        let state = logins.state.lock().unwrap();
+        assert!(state.ready_installations.is_empty());
+        assert!(state.ready_targets.is_empty());
+        assert!(state.occupied.is_empty());
+        assert_eq!(state.registered.len(), DISCOVERY_BATCH_SIZE + 4);
+        assert_eq!(state.registered.len(), state.registered_expiry.len());
+    }
 
     #[test]
     fn receipt_renewal_and_expiry_do_not_accumulate_stale_deadlines() {

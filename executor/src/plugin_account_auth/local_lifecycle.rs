@@ -184,16 +184,21 @@ async fn exchange_inner(
     {
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
+    let projected = project_managed_response(&response, action)?;
+    if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
+        if let (Some(home), Some(scope)) = (&runtime_home, &account_scope) {
+            super::authorization::remember(id, slug, root, &response, home, scope)?;
+        }
+    }
+    Ok(Some(projected))
+}
+
+fn project_managed_response(response: &Value, action: &str) -> Result<Value, AuthError> {
     match response["status"].as_str() {
         Some(
             "ok" | "need_login" | "refresh_required" | "refreshing" | "recovering"
             | "waiting_source" | "error",
         ) => {
-            if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
-                if let (Some(home), Some(scope)) = (&runtime_home, &account_scope) {
-                    super::authorization::remember(id, slug, root, &response, home, scope)?;
-                }
-            }
             let mut projected = json!({"status":response["status"]});
             for field in ["managedState", "probeOutcome", "reasonCode", "actionScope"] {
                 if let Some(value) = response.get(field) {
@@ -209,9 +214,12 @@ async fn exchange_inner(
                     projected[public] = value.clone();
                 }
             }
-            Ok(Some(projected))
+            Ok(projected)
         }
-        None if action == "status" && response["status"].is_null() => Ok(None),
+        None if action == "status" && response["status"].is_null() => Ok(json!({
+            "status":"need_login", "managedState":"needs_auth",
+            "probeOutcome":"reauth_required", "actionScope":"managed"
+        })),
         _ => Err(AuthError("plugin_auth_invalid_response")),
     }
 }

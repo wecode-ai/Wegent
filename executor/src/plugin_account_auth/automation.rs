@@ -715,6 +715,7 @@ impl RegistrationLane {
             home,
             package,
             entry.as_ref(),
+            (!self.foreground).then_some(&gate),
         );
         if self.indexed.is_some() {
             tokio::select! {
@@ -795,6 +796,7 @@ async fn reconcile_prepared_target<T: super::PluginAuthTransport>(
     home: &Path,
     package: &PreparedPackage,
     indexed: Option<&Value>,
+    export_gate: Option<&ActionGate>,
 ) -> Result<(), AuthError> {
     let response = NativeAuthGateway::new(transport.clone())
         .call(
@@ -816,7 +818,12 @@ async fn reconcile_prepared_target<T: super::PluginAuthTransport>(
         {
             return Err(AuthError("plugin_auth_invalid_response"));
         }
-        if let Some(entry) = indexed {
+        if let Some(gate) = export_gate {
+            super::migration::migrate_prepared_export_preemptible(
+                transport, home, &intent.id, package, indexed, gate,
+            )
+            .await?;
+        } else if let Some(entry) = indexed {
             super::migration::migrate_prepared_from_entry(
                 transport, home, &intent.id, package, entry, None,
             )

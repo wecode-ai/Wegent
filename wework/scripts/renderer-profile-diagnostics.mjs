@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import { peakTenSecondCpuWindow } from './profile-renderer-cpu.mjs'
 
-/** Separate one warmup collection and its observation costs from measured phases. */
+/** Record a diagnostic capture's forced collection outside its measured phases. */
 export async function measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, result) {
   const started = performance.now()
   Object.assign(result, {

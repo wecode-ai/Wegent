@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
-After the warmup task and reply prediction finish, the benchmark performs one garbage collection through the existing CDP session with a five-second timeout. `warmupCleanup` separately records preparation time including observation overhead, Renderer/Executor CPU, and heap and DOM changes. The pre-collection heap sample still counts toward the original peak limit. The seven idle samples, task windows, and budgets stay unchanged, and subsequent GC remains measured.
+The ordinary `--check` gate does not force garbage collection. It preserves natural GC, the seven idle samples, task windows, and existing budgets. Only `--capture` diagnostics perform one garbage collection through the existing CDP session after warmup and reply prediction, with a five-second timeout. This mode is marked instrumented and does not produce a formal gate verdict. `warmupCleanup` separately records preparation time including observation overhead, Renderer/Executor CPU, and heap and DOM changes; the pre-collection heap sample remains included in peak statistics.
 
 The gate records a bounded renderer thread trace during the ten-task conversation and Pending Issues phases. The CI artifact `renderer-threshold-measurements.json` includes those thread CPU lower bounds and trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run. Run the manual `profile:renderer --capture --thread-timing` diagnostic for full native stacks.
 
