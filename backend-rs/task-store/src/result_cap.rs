@@ -77,6 +77,35 @@ fn retain_reply_fields(result: &mut Map<String, Value>) {
     }
 }
 
+/// Plain output chunks contain no information beyond their text. Match the
+/// stored reply in order without allocating another copy of it.
+fn output_chunks_match_reply<'a>(blocks: impl Iterator<Item = &'a Value>, mut reply: &str) -> bool {
+    if reply.is_empty() {
+        return false;
+    }
+    let mut count = 0;
+    for block in blocks {
+        let key = reply_text_key(block);
+        if block.get("type").and_then(Value::as_str) != Some("output_text")
+            || !block
+                .as_object()
+                .is_some_and(|object| object.keys().all(|field| field == "type" || field == key))
+        {
+            return false;
+        }
+        let Some(rest) = block
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|text| reply.strip_prefix(text))
+        else {
+            return false;
+        };
+        reply = rest;
+        count += 1;
+    }
+    count > 1 && reply.is_empty()
+}
+
 /// Reduce a rejected write to reply text and its failure classification, if any.
 /// Copy only the retained payload; rejected tool results can be very large.
 pub fn compact_reply_for_retry(result: &Map<String, Value>) -> Map<String, Value> {
@@ -88,13 +117,20 @@ pub fn compact_reply_for_retry(result: &Map<String, Value>) -> Map<String, Value
                 "blocks" => {
                     let blocks = value.as_array()?.iter().filter(|block| is_text(block));
                     let mut candidates = blocks.clone();
-                    if let (Some(reply), Some(block), None) =
+                    let duplicate_single = if let (Some(reply), Some(block), None) =
                         (reply, candidates.next(), candidates.next())
                         && !reply.is_empty()
-                        && block.as_object()?.keys().all(|key| {
+                    {
+                        block.as_object()?.keys().all(|key| {
                             matches!(key.as_str(), "type" | "id" | "status" | "content" | "text")
-                        })
-                        && block.get(reply_text_key(block)).and_then(Value::as_str) == Some(reply)
+                        }) && block.get(reply_text_key(block)).and_then(Value::as_str)
+                            == Some(reply)
+                    } else {
+                        false
+                    };
+                    if duplicate_single
+                        || reply
+                            .is_some_and(|reply| output_chunks_match_reply(blocks.clone(), reply))
                     {
                         // The history readers fall back to value without blocks.
                         return None;
@@ -385,6 +421,41 @@ mod tests {
         assert_eq!(
             Value::Object(compact_reply_for_retry(result.as_object().unwrap())),
             result,
+        );
+    }
+
+    #[test]
+    fn size_retry_fits_duplicate_output_chunks_without_losing_the_reply() {
+        let first = "start中".repeat(100);
+        let last = "\nend🙂".repeat(100);
+        let reply = format!("{first}{last}");
+        let mut input = json!({
+            "value": reply,
+            "blocks": [
+                {"type": "output_text", "text": first},
+                {"type": "output_text", "content": last}
+            ]
+        });
+        let compact = json!({"value": reply});
+        let packet_budget = python_dumps(&compact).len();
+        assert!(python_dumps(&input).len() > packet_budget);
+        let reduced = Value::Object(compact_reply_for_retry(input.as_object().unwrap()));
+        assert!(python_dumps(&reduced).len() <= packet_budget);
+        assert_eq!(reduced, compact);
+
+        input["blocks"][0]["id"] = json!("first-output");
+        assert_eq!(
+            Value::Object(compact_reply_for_retry(input.as_object().unwrap())),
+            input,
+        );
+        input["blocks"][0]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("id");
+        input["blocks"][1]["content"] = json!("a different reply");
+        assert_eq!(
+            Value::Object(compact_reply_for_retry(input.as_object().unwrap())),
+            input,
         );
     }
 
