@@ -246,7 +246,7 @@ export interface RelocateProfileLinkOps {
   unlink: typeof unlink
 }
 
-const DEFAULT_RELOCATE_OPS: RelocateProfileLinkOps = {
+const defaultRelocateOps = (): RelocateProfileLinkOps => ({
   copyFile,
   lstat,
   opendir,
@@ -255,7 +255,7 @@ const DEFAULT_RELOCATE_OPS: RelocateProfileLinkOps = {
   rm,
   symlink,
   unlink,
-}
+})
 
 async function unlinkIfPresent(path: string, ops: RelocateProfileLinkOps): Promise<void> {
   try {
@@ -383,7 +383,7 @@ export async function relocateInternalProfileLinks(
     probe?: DanglingLinkProbe
   } = {}
 ): Promise<void> {
-  const ops: RelocateProfileLinkOps = { ...DEFAULT_RELOCATE_OPS, ...options.ops }
+  const ops: RelocateProfileLinkOps = { ...defaultRelocateOps(), ...options.ops }
   const platform = options.platform ?? process.platform
   const targetRoot = resolve(normalizeLocalPath(newRoot))
   const sourceRoots = normalizeRoots(oldRoots, targetRoot)
@@ -578,7 +578,7 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
       !Array.isArray(parsed.oldRoots) ||
       typeof parsed.target !== 'string'
     ) {
-      await unlinkIfPresent(journalPath, DEFAULT_RELOCATE_OPS)
+      await unlinkIfPresent(journalPath, defaultRelocateOps())
       return
     }
     journal = {
@@ -587,7 +587,7 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
       target: parsed.target,
     }
   } catch {
-    await unlinkIfPresent(journalPath, DEFAULT_RELOCATE_OPS)
+    await unlinkIfPresent(journalPath, defaultRelocateOps())
     return
   }
   const current = resolve(normalizeLocalPath(profileDir))
@@ -597,11 +597,11 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
   const oldSet = new Set(journal.oldRoots.map(entry => resolve(normalizeLocalPath(entry))))
   // If profileDir is still at one of the pre-rename roots, the rename never happened.
   if (oldSet.has(current) || oldSet.has(realCurrent)) {
-    await unlinkIfPresent(journalPath, DEFAULT_RELOCATE_OPS)
+    await unlinkIfPresent(journalPath, defaultRelocateOps())
     return
   }
   await relocateInternalProfileLinks(profileDir, journal.oldRoots, profileDir)
-  await unlinkIfPresent(journalPath, DEFAULT_RELOCATE_OPS)
+  await unlinkIfPresent(journalPath, defaultRelocateOps())
 }
 
 /** Preserve the running profile only after its writers have stopped. */
