@@ -191,8 +191,11 @@ export async function seedPreviousDingTalkScope(control, userId, settings, uiTim
       settings: {
         ...settings,
         primary: {
+          enabled: false,
+          prompt: '',
+          preferences: '',
           ...settings.primary,
-          connections: [...(settings.primary.connections ?? []), previousScope],
+          connections: [...(settings.primary?.connections ?? []), previousScope],
         },
       },
     },
