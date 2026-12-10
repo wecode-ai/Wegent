@@ -101,6 +101,16 @@ def verify(engine, url):
                 "user_id INTEGER,"
                 "loop_item_id VARCHAR(64))"
             )
+            db.exec_driver_sql(
+                "CREATE TABLE knowledge_documents ("
+                "id INTEGER NOT NULL PRIMARY KEY,"
+                "attachment_id INTEGER NOT NULL,"
+                "source_type VARCHAR(50) NOT NULL,"
+                "status VARCHAR(32) NOT NULL,"
+                "index_status VARCHAR(32) NOT NULL,"
+                "source_config JSON NOT NULL,"
+                "updated_at DATETIME NOT NULL)"
+            )
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
