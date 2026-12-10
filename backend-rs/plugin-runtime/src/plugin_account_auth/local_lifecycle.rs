@@ -512,11 +512,12 @@ pub(super) async fn exchange_on<T: MysqlTransaction>(
             && spec["deviceGrants"].get(&binding.logical_device_id) == Some(&binding.document)
         {
             connections::current_plugin(transaction, user_id, spec).await?;
-            let mut result = super::lifecycle_state::projected(
+            let mut result = super::lifecycle_state::projected_current(
+                user_id,
                 spec,
                 &row.name,
                 super::revocations::unix_seconds(),
-            );
+            )?;
             result["success"] = json!(true);
             return Ok(result);
         }

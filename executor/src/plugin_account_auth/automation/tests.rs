@@ -141,6 +141,50 @@ fn completed_targets_and_failed_registrations_release_only_their_own_reservation
     assert!(logins.next_ready().is_some());
 }
 
+#[tokio::test(start_paused = true)]
+async fn login_indexes_preserve_replacements_and_release_cancelled_batches() {
+    let logins = Arc::new(PendingLogins::default());
+    let first = (42, "first".to_owned());
+    let sibling = (42, "sibling".to_owned());
+    let other = (43, "other".to_owned());
+    logins.submit(first.0, first.1.clone());
+    logins.submit(first.0, first.1.clone());
+    let mut active = logins.take();
+    assert_eq!(active.targets().count(), 1);
+    assert!(logins.next_ready().is_none());
+
+    logins.submit(first.0, first.1.clone());
+    logins.submit(sibling.0, sibling.1.clone());
+    logins.submit(other.0, other.1.clone());
+    let mut siblings = logins.take();
+    assert!(!siblings.contains(&first));
+    assert_eq!(siblings.targets().count(), 2);
+    active.finish(&first, LoginOutcome::Registered);
+    assert!(!logins.recently_registered(active.revision, &first));
+    let replacement = logins.take();
+    assert!(replacement.contains(&first));
+    siblings.finish(&sibling, LoginOutcome::RetryRegistration);
+    assert!(logins.contains_installation(first.0));
+    drop(replacement);
+    assert!(!logins.contains_installation(first.0));
+    siblings.finish(&other, LoginOutcome::RetryDiscovery);
+    assert!(logins.contains_installation(other.0));
+
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let mut retry = logins.take();
+    assert_eq!(retry.targets().count(), 2);
+    retry.finish(&sibling, LoginOutcome::Registered);
+    retry.finish(&other, LoginOutcome::Finished);
+    assert!(!logins.contains_installation(0));
+    assert!(logins.next_ready().is_none());
+    assert!(logins.recently_registered(retry.revision, &sibling));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(!logins.recently_registered(retry.revision, &sibling));
+    logins.clear_owner();
+    assert!(!logins.contains_installation(0));
+    assert!(logins.next_ready().is_none());
+}
+
 #[test]
 fn owner_change_discards_old_results_and_preserves_the_new_login() {
     let logins = Arc::new(PendingLogins::default());

@@ -136,11 +136,14 @@ export async function createDesktopScenario({
       oauthSecret,
       transferSecret,
       recordPythonRuntime: checkpoint === 'plugin-account-auth-password',
-      recordQrScopes: checkpoint === 'plugin-account-auth-conversation',
-      // The row-lock probe observes an installation, not a connector. Keep its
-      // sole account adapter identical to the mail recovery assertion.
+      recordQrScopes: [
+        'plugin-account-auth-conversation',
+        'plugin-account-auth-coordination',
+      ].includes(checkpoint),
+      // The same installation owns the held mail recovery and foreground QR
+      // enrollment; unrelated account adapters stay outside the row-lock probe.
       accountConnectorSlugs:
-        checkpoint === 'plugin-account-auth-coordination' ? ['mail'] : undefined,
+        checkpoint === 'plugin-account-auth-coordination' ? ['mail', 'scoped-qr'] : undefined,
     })
 
   async function api(path, method = 'GET', body) {

@@ -20,7 +20,7 @@ mod lifecycle_state;
 pub(crate) mod local_http;
 pub(crate) mod local_lifecycle;
 mod login_attempts;
-mod migrations;
+pub(crate) mod migrations;
 mod native_credential;
 mod notifications;
 mod oauth_refresh;

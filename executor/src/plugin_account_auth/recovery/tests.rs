@@ -141,6 +141,46 @@ async fn busy_recovery_resumes_on_release_without_reserving_foreground_or_source
     assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY);
 }
 
+#[tokio::test(start_paused = true)]
+async fn running_source_yields_to_foreground_and_cancelled_waiters_release_priority() {
+    let logins = Arc::new(PendingLogins::default());
+    let gate = logins.action_gate(0, 42).unwrap();
+    let permits = Semaphore::new(SOURCE_CONCURRENCY);
+    let (permit, installation) = recovery_turn(&permits, &gate).await.unwrap();
+    let work = until_foreground(&gate, std::future::pending::<Result<(), AuthError>>());
+    tokio::pin!(work);
+    assert!(futures_util::poll!(&mut work).is_pending());
+
+    let mut cancelled = Box::pin(gate.lock());
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    let mut foreground = Box::pin(gate.lock());
+    assert!(futures_util::poll!(&mut foreground).is_pending());
+    drop(cancelled);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), work)
+            .await
+            .expect("a foreground login must interrupt an active background source"),
+        Err(AuthError("plugin_auth_background_deferred"))
+    );
+    drop(installation);
+    drop(permit);
+    let foreground = tokio::time::timeout(Duration::from_secs(1), foreground)
+        .await
+        .expect("the foreground connector must acquire the released installation");
+    drop(foreground);
+    assert_eq!(permits.available_permits(), SOURCE_CONCURRENCY);
+
+    let installation = gate.try_lock().unwrap();
+    let mut cancelled = Box::pin(gate.lock());
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    drop(installation);
+    // The cancelled future may already own the mutex handoff permit.
+    drop(cancelled);
+    let mut priority = Box::pin(gate.foreground_requested());
+    assert!(futures_util::poll!(&mut priority).is_pending());
+    assert!(gate.try_lock().is_ok());
+}
+
 #[tokio::test]
 async fn nonowner_claim_never_resolves_or_exports_a_source() {
     let transport = Transport::new(json!({"success":true,"owns_claim":false}));

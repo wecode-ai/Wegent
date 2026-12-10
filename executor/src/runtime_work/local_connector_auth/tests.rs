@@ -739,16 +739,23 @@ fn shared_managed_recovery_declarations_match_publishers() {
     )))
     .unwrap();
     for case in cases {
-        let connector = json!({"slug":"test", "localAuth":{
+        let mut connector = json!({"slug":"test", "localAuth":{
             "kind":case["kind"], "health":["auth.py","health"], "start":["auth.py","start"], "poll":["auth.py","poll"],
-            "managedRecovery":{"sourceDirectoryEnvironment":"AUTH_DIR"}},
-            "accountAuth":{"credentialType":case["credentialType"],"localEnvironment":if case["directory"] == true {json!({"AUTH_DIR":{"type":"directory"}})} else {json!({})}}});
-        assert_eq!(
-            spec::parse_local_auth_connector(&connector).is_ok(),
-            case["valid"] == true,
-            "{}",
-            case["name"]
-        );
+            }, "accountAuth":{"credentialType":case["credentialType"]}});
+        if let Some(value) = case.get("managedRecovery") {
+            connector["localAuth"]["managedRecovery"] = value.clone();
+        }
+        if case["directory"] == true {
+            connector["accountAuth"]["localEnvironment"] = json!({"AUTH_DIR":{"type":"directory"}});
+        }
+        let result = spec::parse_local_auth_connector(&connector);
+        assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["name"]);
+        if let Ok(spec) = result {
+            assert_eq!(
+                spec.managed_recovery_environment.as_deref(),
+                case["managedRecovery"]["sourceDirectoryEnvironment"].as_str()
+            );
+        }
     }
 }
 
@@ -787,6 +794,9 @@ fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_re
         assert_eq!(response["status"], "error");
         assert_eq!(response["managedState"], "recovering");
         assert_eq!(response["retryable"], true);
+        assert_eq!(response["localAvailable"], true);
+        assert_eq!(response["actionScope"], "managed");
+        assert_eq!(response["probeOutcome"], "retryable_failure");
     }
     assert_eq!(
         completed_managed_result(json!({"status":"ok"}))["status"],

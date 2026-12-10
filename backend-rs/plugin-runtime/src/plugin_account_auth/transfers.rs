@@ -169,9 +169,15 @@ pub(super) async fn stage_on<T: MysqlTransaction>(
             .as_ref()
             .and_then(|row| row.json["spec"]["localAuthSources"].get(logical_device));
         let observation = source_observation(&cipher, user_id, &spec, payload, previous)?;
-        if previous == Some(&observation)
-            && !(spec["local_login"] == true && spec["authorization_attempt_id"].is_string())
-        {
+        if target.as_ref().is_some_and(|row| {
+            super::lifecycle_state::source_unchanged(
+                &row.json["spec"],
+                &definition,
+                previous.unwrap_or(&Value::Null),
+                &observation,
+                super::lifecycle_state::fresh_authorization(&spec, &definition),
+            )
+        }) {
             return Err(AuthFailure::Refusal("plugin_auth_source_unchanged"));
         }
         spec["source_observation"] = observation;
@@ -427,12 +433,15 @@ pub(super) async fn enroll_on<T: MysqlTransaction>(
         .and_then(|row| row.json["spec"]["localAuthSources"].get(device));
     let observation = source_observation(&cipher, user_id, &spec, payload, previous)?;
     if automatic {
-        let fresh_authorization =
-            spec["local_login"] == true && spec["authorization_attempt_id"].is_string();
+        let fresh_authorization = super::lifecycle_state::fresh_authorization(&spec, &definition);
         if let Some(row) = &target
-            && previous == Some(&observation)
-            && row.json["spec"]["status"] == "connected"
-            && !fresh_authorization
+            && super::lifecycle_state::source_unchanged(
+                &row.json["spec"],
+                &definition,
+                previous.unwrap_or(&Value::Null),
+                &observation,
+                fresh_authorization,
+            )
         {
             super::local_lifecycle::finish_login(transaction, lease, user_id, &spec).await?;
             return connection_reply(&row.name, &row.json["spec"]);
@@ -504,6 +513,12 @@ async fn activate_transfer<T: MysqlTransaction>(
     ) {
         return Err(AuthFailure::Refusal("plugin_auth_revocation_pending"));
     }
+    super::lifecycle_state::require_refresh_replacement(
+        previous,
+        super::lifecycle_state::fresh_authorization(source, &definition),
+        source["recovery_request_id"].is_string() && definition["credentialType"] != "oauth2",
+        super::revocations::unix_seconds(),
+    )?;
     let revision = source["expected_revision"]
         .as_i64()
         .ok_or(AuthFailure::Internal)?;
@@ -838,21 +853,13 @@ async fn source_sync_target<T: MysqlTransaction>(
         && current["installedPluginId"] == spec["installed_plugin_id"])
         .then_some(&spec["auth_definition"]);
     validate_current_plugin(transaction, user_id, &current, updated_definition).await?;
-    let refresh = &current["oauthRefresh"];
-    if refresh["state"] == "in_flight"
-        && refresh["expiresAt"]
-            .as_f64()
-            .is_some_and(|expires| expires > super::revocations::unix_seconds())
-    {
-        return Err(AuthFailure::Refusal("plugin_auth_refresh_in_progress"));
-    }
-    if super::lifecycle_state::refresh_abandoned(&current, super::revocations::unix_seconds())
-        && !(spec["local_login"] == true && spec["authorization_attempt_id"].is_string())
-        && !(spec["recovery_request_id"].is_string()
-            && spec["auth_definition"]["credentialType"] != "oauth2")
-    {
-        return Err(AuthFailure::Refusal("plugin_auth_reconnect_required"));
-    }
+    super::lifecycle_state::require_refresh_replacement(
+        &current,
+        super::lifecycle_state::fresh_authorization(spec, &spec["auth_definition"]),
+        spec["recovery_request_id"].is_string()
+            && spec["auth_definition"]["credentialType"] != "oauth2",
+        super::revocations::unix_seconds(),
+    )?;
     Ok(Some(row))
 }
 

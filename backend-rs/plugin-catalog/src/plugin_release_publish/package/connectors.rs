@@ -55,6 +55,7 @@ pub(super) fn parse_connectors(manifest: &Value) -> Result<Value, FastApiError> 
         if let Some(recovery) = item
             .get("localAuth")
             .and_then(|auth| auth.get("managedRecovery"))
+            .filter(|value| !value.is_null())
         {
             let object = recovery
                 .as_object()

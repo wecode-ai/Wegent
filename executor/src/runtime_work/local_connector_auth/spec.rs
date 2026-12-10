@@ -65,10 +65,14 @@ pub(super) fn parse_local_auth_connector(connector: &Value) -> Result<LocalAuthS
         optional_command_list(local_auth.get("poll"))?
     };
     let default_timeout = if kind == "browser_oauth" { 300 } else { 45 };
-    let managed_recovery_environment = local_auth["managedRecovery"]["sourceDirectoryEnvironment"]
-        .as_str()
+    let managed_recovery = local_auth
+        .get("managedRecovery")
+        .filter(|value| !value.is_null());
+    let managed_recovery_environment = managed_recovery
+        .and_then(|value| value.get("sourceDirectoryEnvironment"))
+        .and_then(Value::as_str)
         .map(str::to_owned);
-    if local_auth.get("managedRecovery").is_some_and(|value| {
+    if managed_recovery.is_some_and(|value| {
         kind != "browser_oauth"
             || connector["accountAuth"]["credentialType"] != "oauth2"
             || value.as_object().map(|object| object.len()) != Some(1)

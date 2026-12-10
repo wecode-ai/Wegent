@@ -257,7 +257,7 @@ impl Coordinator {
                     if crate::services::capability_activation::inventory_revision() != activation {
                         return Err(AuthError("plugin_auth_package_sync_required"));
                     }
-                    recover(transport, &home, entry.as_ref(), &hint).await
+                    until_foreground(&gate, recover(transport, &home, entry.as_ref(), &hint)).await
                 } => {
                     if let Err(error) = result {
                         crate::logging::log_executor_event("plugin auth source recovery deferred",
@@ -268,6 +268,19 @@ impl Coordinator {
             request_id
         });
         self.task_ids.insert(handle.id(), request_id);
+    }
+}
+
+async fn until_foreground<T>(
+    gate: &ActionGate,
+    work: impl std::future::Future<Output = Result<T, AuthError>>,
+) -> Result<T, AuthError> {
+    // Only non-OAuth source observations run here. Dropping their subprocess
+    // releases local capacity; durable claims and revision checks remain Backend-owned.
+    tokio::select! {
+        biased;
+        _ = gate.foreground_requested() => Err(AuthError("plugin_auth_background_deferred")),
+        result = work => result,
     }
 }
 

@@ -2,6 +2,63 @@
 
 use serde_json::{Value, json};
 
+use super::{connections, credential_cipher::CredentialCipher, native_credential};
+
+pub(super) fn supports_authorize(definition: &Value) -> bool {
+    definition["credentialType"] == "oauth2"
+        && definition["oauth2"]
+            .as_array()
+            .is_some_and(|operations| operations.iter().any(|operation| operation == "authorize"))
+}
+
+/// This is called only after validating the server-issued, single-use intent.
+/// Authorize invokes the provider callback; export and local login do not.
+pub(super) fn fresh_authorization(intent: &Value, definition: &Value) -> bool {
+    (intent["operation"] == "authorize"
+        && intent["automatic"] != true
+        && supports_authorize(definition))
+        || (intent["authorization_attempt_id"].is_string()
+            && (intent["loginGeneration"].is_string() || intent["local_login"] == true))
+}
+
+pub(super) fn require_refresh_replacement(
+    spec: &Value,
+    fresh_authorization: bool,
+    non_oauth_recovery: bool,
+    now: f64,
+) -> Result<(), connections::AuthFailure> {
+    if spec["oauthRefresh"]["state"] == "in_flight"
+        && spec["oauthRefresh"]["expiresAt"]
+            .as_f64()
+            .is_some_and(|expiry| expiry > now)
+    {
+        return Err(connections::AuthFailure::Refusal(
+            "plugin_auth_refresh_in_progress",
+        ));
+    }
+    if refresh_abandoned(spec, now) && !fresh_authorization && !non_oauth_recovery {
+        return Err(connections::AuthFailure::Refusal(
+            "plugin_auth_reconnect_required",
+        ));
+    }
+    Ok(())
+}
+
+/// An unchanged observation can reuse only the current, connected definition.
+/// A proven new authorization must still pass through credential activation.
+pub(super) fn source_unchanged(
+    spec: &Value,
+    definition: &Value,
+    previous: &Value,
+    observed: &Value,
+    fresh_authorization: bool,
+) -> bool {
+    !fresh_authorization
+        && spec["status"] == "connected"
+        && spec["authDefinition"] == *definition
+        && previous == observed
+}
+
 pub(super) fn generation(spec: &Value) -> i64 {
     spec["credentialGeneration"].as_i64().unwrap_or(0)
 }
@@ -30,6 +87,41 @@ pub(super) fn refresh_abandoned(spec: &Value, now: f64) -> bool {
 }
 
 pub(super) fn projected(spec: &Value, connection_id: &str, now: f64) -> Value {
+    projected_with_expiry(spec, connection_id, now, &spec["credentialExpiresAt"])
+}
+
+/// Legacy connections have no expiry projection. Read their existing envelope
+/// without a new query or a status-time write to the credential generation.
+pub(super) fn projected_current(
+    user: i64,
+    spec: &Value,
+    connection_id: &str,
+    now: f64,
+) -> Result<Value, connections::AuthFailure> {
+    if spec["status"] == "disconnected" {
+        return Ok(disabled("plugin_auth_disconnected"));
+    }
+    let current = projected(spec, connection_id, now);
+    if current["managedState"] != "ready"
+        || spec["credentialType"] != "oauth2"
+        || spec["credentialExpiresAt"].is_number()
+    {
+        return Ok(current);
+    }
+    let raw = CredentialCipher::from_environment()?.decrypt(
+        &spec["credential"],
+        &connections::credential_context(user, spec),
+    )?;
+    let payload = native_credential::oauth_payload(&raw)?;
+    Ok(projected_with_expiry(
+        spec,
+        connection_id,
+        now,
+        &payload["expires_at"],
+    ))
+}
+
+fn projected_with_expiry(spec: &Value, connection_id: &str, now: f64, expiry: &Value) -> Value {
     let recovery = &spec["authRecovery"];
     let current_recovery = recovery["credential_generation"].as_i64() == Some(generation(spec));
     let recovering =
@@ -51,9 +143,7 @@ pub(super) fn projected(spec: &Value, connection_id: &str, now: f64) -> Value {
     } else if refresh_abandoned(spec, now) {
         "needs_auth"
     } else if spec["credentialType"] == "oauth2"
-        && spec["credentialExpiresAt"]
-            .as_f64()
-            .is_some_and(|expiry| expiry <= now + 30.0)
+        && expiry.as_f64().is_some_and(|expiry| expiry <= now + 30.0)
     {
         "refresh_required"
     } else {
@@ -88,7 +178,7 @@ pub(super) fn projected(spec: &Value, connection_id: &str, now: f64) -> Value {
         "probeOutcome":match state { "needs_auth" => "reauth_required", "unavailable" => "retryable_failure", _ => "confirmed" },
         "reasonCode":reason,"actionScope":"managed", "connection_id":connection_id,
         "account_id":spec["accountId"],"credential_generation":generation(spec),
-        "credential_expires_at":spec["credentialExpiresAt"]
+        "credential_expires_at":expiry
     })
 }
 

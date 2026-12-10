@@ -90,13 +90,26 @@ def test_managed_recovery_preserves_and_validates_its_declared_source():
         candidate = copy.deepcopy(connector)
         candidate["localAuth"]["kind"] = case["kind"]
         candidate["localAuth"]["poll"] = ["scripts/auth.sh", "poll"]
+        if "managedRecovery" in case:
+            candidate["localAuth"]["managedRecovery"] = case["managedRecovery"]
+        else:
+            candidate["localAuth"].pop("managedRecovery")
         candidate["accountAuth"]["credentialType"] = case["credentialType"]
         if case["credentialType"] != "oauth2":
             candidate["accountAuth"].pop("exportMode")
-        if not case["directory"]:
-            candidate["accountAuth"]["localEnvironment"] = {}
+        if case["directory"]:
+            candidate["accountAuth"]["localEnvironment"] = {
+                "AUTH_DIR": {"type": "directory"}
+            }
+        else:
+            candidate["accountAuth"].pop("localEnvironment")
         if case["valid"]:
-            assert parser._parse_connectors({"connectors": [candidate]})
+            components = parser._parse_connectors({"connectors": [candidate]})
+            local_auth = components[0].model_dump()["localAuth"]
+            if case.get("managedRecovery") is None:
+                assert "managedRecovery" not in local_auth
+            else:
+                assert local_auth["managedRecovery"] == case["managedRecovery"]
         else:
             with pytest.raises(HTTPException):
                 parser._parse_connectors({"connectors": [candidate]})

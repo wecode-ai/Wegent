@@ -149,16 +149,18 @@ class ConnectorValidationTests(unittest.TestCase):
             with self.subTest(case=case["name"]):
                 connector = copy.deepcopy(self.connector)
                 connector["accountAuth"]["credentialType"] = case["credentialType"]
-                connector["accountAuth"]["localEnvironment"] = (
-                    {"AUTH_DIR": {"type": "directory"}} if case["directory"] else {}
-                )
+                if case["directory"]:
+                    connector["accountAuth"]["localEnvironment"] = {
+                        "AUTH_DIR": {"type": "directory"}
+                    }
                 connector["localAuth"] = {
                     "kind": case["kind"],
                     "health": ["scripts/account-auth.py", "health"],
                     "start": ["scripts/account-auth.py", "start"],
                     "poll": ["scripts/account-auth.py", "poll"],
-                    "managedRecovery": {"sourceDirectoryEnvironment": "AUTH_DIR"},
                 }
+                if "managedRecovery" in case:
+                    connector["localAuth"]["managedRecovery"] = case["managedRecovery"]
                 self.assertEqual(
                     not validator.validate_connectors(self.root, [connector]),
                     case["valid"],

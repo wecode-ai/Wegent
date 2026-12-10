@@ -142,6 +142,11 @@ the proof retain normal login, refresh and reconnect after logout; background pr
 substitute for explicit login. An uncertain refresh still requires a verified fresh grant.
 Adding, replacing or removing a proof rotates the migration ID. Trusted reauthorization from
 the same source must activate a new credential generation instead of returning the old connection.
+Plugins that declare and implement `oauth2.authorize` can obtain a fresh grant through an existing
+server-issued, single-use Authorize intent. Native HTTP and Socket accept this operation while
+preserving active refresh leases, target-account checks and revision checks. Without an explicit
+account, the authorization result selects it. Export, login markers and fingerprint changes do not
+prove a fresh OAuth grant.
 
 ### Cloud refresh and targeted recovery
 
@@ -158,9 +163,13 @@ offline source remains pending without fast polling or holding an ordinary busin
 Long offline periods preserve the logical request; an online source must pass current grant and
 credential-generation checks before renewing its short work window and claim. Revoked, disabled
 or explicitly reauthorization-required outcomes are not automatically revived.
+Foreground enrollment for the same installation interrupts background non-OAuth source reads and
+releases local capacity. The unfinished claim remains governed by Backend leases and versions.
+Pending logins and completion receipts use installation, ready-deadline and expiry indexes.
 Silent export reads existing state only. Verified new non-OAuth password or bearer sources reuse
-enrollment; uncertain OAuth requires a trusted new login generation, not a changed fingerprint.
-Activation reuses escrow, detach, finish and revision CAS. Logout, revocation, account switching
+enrollment; uncertain OAuth requires a trusted fresh grant, not a changed fingerprint.
+Activation preserves revision checks; handoff of an existing exclusive source reuses escrow,
+detach and finish. Logout, revocation, account switching
 and definition changes invalidate stale recovery. Native HTTP and Socket follow the same rules;
 Native HTTP sources do not acquire an additional device-registration prerequisite.
 

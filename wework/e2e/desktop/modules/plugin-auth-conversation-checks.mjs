@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
@@ -82,10 +82,10 @@ export async function verifyAccountConversationChecks({
     })(),
   })
   await verifyLocalPluginLogin({ control, homePath, resultDir })
-  await verifyScopedQrLogin({ control, slug, homePath })
+  await verifyScopedQrLogin({ control, slug, homePath, installedId, captureScreenshot })
 }
 
-async function verifyScopedQrLogin({ control, slug, homePath }) {
+async function verifyScopedQrLogin({ control, slug, homePath, installedId, captureScreenshot }) {
   const target = { pluginKey: slug, connectorSlug: 'scoped-qr' }
   const call = async (action, scope) =>
     JSON.parse(
@@ -112,8 +112,41 @@ async function verifyScopedQrLogin({ control, slug, homePath }) {
     'Explicit local QR login enabled managed synchronization'
   )
   assert.equal((await call('health', 'local')).status, 'ok')
-  assert.equal((await call('start', 'managed')).status, 'waiting_scan')
-  const managedResult = await call('poll', 'managed')
+  const failedExport = join(homePath, 'scoped-qr-export-rejected')
+  const manage = '[data-testid="plugin-connection-manage-connector:scoped-qr"]'
+  await control.command('clickWhenEnabled', '[data-testid="plugins-button"]')
+  await control.command('clickIfPresent', '[data-testid="plugin-detail-back-button"]')
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="plugins-installed-strip-item-${installedId}"]`
+  )
+  try {
+    await writeFile(failedExport, 'reject managed QR export')
+    await control.command('clickWhenEnabled', manage)
+    await control.command('waitFor', '[data-testid="local-connector-auth-retry"]', {
+      enabled: true,
+    })
+    await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
+      text: '本机授权已完成，云端连接尚未就绪。请重试连接。',
+    })
+    assert.equal(await readFile(join(homePath, 'scoped-qr-export-attempted'), 'utf8'), 'attempted')
+    await assert.rejects(readFile(join(homePath, 'scoped-qr-exported')), { code: 'ENOENT' })
+    assert.equal(
+      (await call('health', 'local')).status,
+      'ok',
+      'Managed export failure lost local QR auth'
+    )
+    await captureScreenshot(control, 'plugin-auth-scoped-qr-managed-export-failure.png', 'body')
+    await rm(failedExport)
+    await control.command('clickWhenEnabled', '[data-testid="local-connector-auth-retry"]')
+    await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
+      visible: false,
+    })
+    await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+  } finally {
+    await rm(failedExport, { force: true })
+  }
+  const managedResult = await call('health', 'managed')
   assert.equal(
     managedResult.status,
     'ok',

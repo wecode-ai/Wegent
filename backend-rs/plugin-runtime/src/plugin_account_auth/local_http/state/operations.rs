@@ -483,11 +483,13 @@ async fn lifecycle(
                 let spec = &row.json["spec"];
                 if spec["status"] == "connected" && granted(spec, p) {
                     validate_connection(&pkg, spec)?;
-                    return Ok(crate::plugin_account_auth::lifecycle_state::projected(
+                    return crate::plugin_account_auth::lifecycle_state::projected_current(
+                        p.user_id,
                         spec,
                         &row.name,
                         now() as f64,
-                    ));
+                    )
+                    .map_err(credentials::failure);
                 }
             }
             if !connections.is_empty() {

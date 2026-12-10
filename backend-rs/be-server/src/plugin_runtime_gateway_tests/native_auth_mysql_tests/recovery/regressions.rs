@@ -9,8 +9,429 @@ pub(super) async fn verify_socket_failures_and_targets(
     socket: &SocketAuth<'_>,
 ) -> anyhow::Result<()> {
     verify_targets(socket).await?;
+    verify_socket_definition_upgrade(socket).await?;
+    verify_socket_legacy_expiry(socket).await?;
+    Box::pin(verify_socket_authorize_reconnect(socket)).await?;
     verify_refresh_queue_failure(socket).await?;
     verify_old_transfer(socket).await
+}
+
+pub(super) async fn verify_native_connection_regressions(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    verify_native_exclusive_authorization(api, token, mysql).await?;
+    Box::pin(verify_native_authorize_reconnect(api, token, mysql)).await?;
+    let slug = "legacy-native-expiry";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
+    let raw = json!({"access_token":"legacy-access","refresh_token":"legacy-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    let connection = enroll(api, token, id, slug, raw.clone()).await;
+    let status = json!({"installed_plugin_id":id,"connector_slug":slug,"connection_id":connection["id"],"action":"status"});
+    for (expiry, nullable, state) in [
+        (raw["expires_at"].as_i64().unwrap(), false, "ready"),
+        (1, false, "refresh_required"),
+        (1, true, "refresh_required"),
+    ] {
+        let mut legacy = raw.clone();
+        legacy["expires_at"] = json!(expiry);
+        let before =
+            legacy_expiry_document(mysql, connection["id"].as_str().unwrap(), &legacy, nullable)
+                .await?;
+        let projected = api
+            .call(token, "plugin.auth.local_lifecycle", status.clone(), 200)
+            .await;
+        assert_eq!(projected["managedState"], state);
+        assert_eq!(projected["credential_expires_at"], expiry);
+        assert_eq!(
+            connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+            before,
+            "status must not rewrite legacy credentials or revisions"
+        );
+    }
+    Ok(())
+}
+
+async fn verify_native_authorize_reconnect(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let slug = "legacy-native-authorize";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","exportMode":"exclusive","adapter":"auth.py","oauth2":["authorize","refresh"]})).await?;
+    let expired = json!({"access_token":"old-access","refresh_token":"old-refresh","expires_at":1});
+    let fresh = json!({"access_token":"authorized-access","refresh_token":"authorized-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    let initial = intent(api, token, id, slug).await;
+    api.call(
+        token,
+        "plugin.auth.transfer.stage",
+        json!({"migration_id":initial,"account_id":"account","credential":expired.to_string()}),
+        200,
+    )
+    .await;
+    let connection = api
+        .call(
+            token,
+            "plugin.auth.transfer.finish",
+            json!({"migration_id":initial}),
+            200,
+        )
+        .await["connection"]
+        .clone();
+    let execution = json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"});
+    let lease = api
+        .call(token, "plugin.auth.oauth.begin", execution.clone(), 200)
+        .await;
+    let scoped_login = json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account","connection_id":connection["id"]});
+    api.call(
+        token,
+        "plugin.auth.local_lifecycle",
+        scoped_login.clone(),
+        200,
+    )
+    .await;
+    let active = intent(api, token, id, slug).await;
+    let prepared = api
+        .call(
+            token,
+            "plugin.auth.prepare",
+            json!({"migration_id":active}),
+            200,
+        )
+        .await;
+    assert_eq!(prepared["operation"], "authorize");
+    let enrollment = |migration: &str| json!({"migration_id":migration,"account_id":"account","credential":fresh.to_string()});
+    let refused = api
+        .call(token, "plugin.auth.enroll", enrollment(&active), 409)
+        .await;
+    assert_eq!(refused["detail"], "plugin_auth_refresh_in_progress");
+    api.call(token,"plugin.auth.oauth.finish",json!({"connection_id":connection["id"],"operation_id":lease["operation_id"],"succeeded":false,"attempted":true}),200).await;
+    let stale = api
+        .call(token, "plugin.auth.enroll", enrollment(&active), 409)
+        .await;
+    assert_eq!(stale["detail"], "plugin_auth_revision_conflict");
+    // The released unscoped login lets the provider select an existing account.
+    // It must not be fenced to revision zero before that account is known.
+    api.call(
+        token,
+        "plugin.auth.local_lifecycle",
+        json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login"}),
+        200,
+    )
+    .await;
+    let authorized = intent(api, token, id, slug).await;
+    assert_eq!(
+        api.call(
+            token,
+            "plugin.auth.prepare",
+            json!({"migration_id":authorized}),
+            200
+        )
+        .await["operation"],
+        "authorize"
+    );
+    let recovered = api
+        .call(token, "plugin.auth.enroll", enrollment(&authorized), 200)
+        .await;
+    assert_eq!(recovered["connection"]["id"], connection["id"]);
+    let replay = api
+        .call(token, "plugin.auth.enroll", enrollment(&authorized), 409)
+        .await;
+    assert_eq!(replay["detail"], "plugin_auth_migration_expired");
+    let business = api.call(token, "plugin.auth.execute", execution, 200).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?["access_token"],
+        "authorized-access"
+    );
+    api.call(token, "plugin.auth.local_lifecycle", scoped_login, 200)
+        .await;
+    let scoped = intent(api, token, id, slug).await;
+    let wrong = api.call(token,"plugin.auth.enroll",json!({"migration_id":scoped,"account_id":"different-account","credential":fresh.to_string()}),409).await;
+    assert_eq!(wrong["detail"], "plugin_auth_account_mismatch");
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.revision',CAST(JSON_UNQUOTE(JSON_EXTRACT(json,'$.spec.revision')) AS SIGNED)+1) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
+    let conflict = api
+        .call(token, "plugin.auth.enroll", enrollment(&scoped), 409)
+        .await;
+    assert_eq!(conflict["detail"], "plugin_auth_revision_conflict");
+    login(api, token, id, slug).await;
+    let proven = intent(api, token, id, slug).await;
+    assert_eq!(
+        api.call(
+            token,
+            "plugin.auth.prepare",
+            json!({"migration_id":proven}),
+            200
+        )
+        .await["operation"],
+        "export",
+        "an already proven host grant must not trigger a second provider authorization"
+    );
+    Ok(())
+}
+
+async fn socket_authorize_intent(
+    socket: &SocketAuth<'_>,
+    id: i64,
+    slug: &str,
+    revision: i64,
+) -> anyhow::Result<String> {
+    let redis = socket.state.redis.as_ref().expect("real Redis fixture");
+    let lease = PluginWriteLease::acquire(Some(redis), OWNER).await?;
+    let data = json!({"installed_plugin_id":id,"connector_slug":slug,"device_id":socket.route,"expected_revision":revision,"expected_account_id":"account"});
+    let result = socket
+        .state
+        .mysql
+        .with_transaction(async |tx| {
+            wegent_plugin_runtime::test_support::create_authorization_migration(
+                tx, &lease, OWNER, &data,
+            )
+            .await
+        })
+        .await;
+    lease.release().await;
+    Ok(result?)
+}
+
+async fn verify_socket_authorize_reconnect(socket: &SocketAuth<'_>) -> anyhow::Result<()> {
+    use wegent_plugin_runtime::plugin_account_auth::PREPARE;
+    let mysql = &socket.state.mysql;
+    let slug = "legacy-socket-authorize";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["authorize","refresh"]})).await?;
+    let expired = json!({"access_token":"old-access","refresh_token":"old-refresh","expires_at":1});
+    let fresh = json!({"access_token":"authorized-access","refresh_token":"authorized-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    socket.login(id, slug, None).await;
+    let initial = socket.intent(id, slug).await;
+    let connection = socket.enroll(&initial, &expired, false, None).await;
+    let target = json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"});
+    let refresh = socket.call(OAUTH_BEGIN, target.clone(), None).await;
+    let current = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+    let active = socket_authorize_intent(
+        socket,
+        id,
+        slug,
+        current["spec"]["revision"].as_i64().unwrap(),
+    )
+    .await?;
+    assert_eq!(
+        socket
+            .call(PREPARE, json!({"migration_id":active}), None)
+            .await["operation"],
+        "authorize"
+    );
+    socket
+        .enroll(
+            &active,
+            &fresh,
+            false,
+            Some("plugin_auth_refresh_in_progress"),
+        )
+        .await;
+    socket.call(OAUTH_FINISH,json!({"connection_id":connection["id"],"operation_id":refresh["operation_id"],"succeeded":false,"attempted":true}),None).await;
+    socket
+        .enroll(
+            &active,
+            &fresh,
+            false,
+            Some("plugin_auth_revision_conflict"),
+        )
+        .await;
+    let current = connection_document(mysql, connection["id"].as_str().unwrap()).await?;
+    let authorized = socket_authorize_intent(
+        socket,
+        id,
+        slug,
+        current["spec"]["revision"].as_i64().unwrap(),
+    )
+    .await?;
+    socket.call(ENROLL,json!({"migration_id":authorized,"account_id":"different-account","credential":fresh.to_string()}),Some("plugin_auth_account_mismatch")).await;
+    let recovered = socket.enroll(&authorized, &fresh, false, None).await;
+    assert_eq!(recovered["id"], connection["id"]);
+    socket
+        .enroll(
+            &authorized,
+            &fresh,
+            false,
+            Some("plugin_auth_migration_expired"),
+        )
+        .await;
+    let business = socket.call(EXECUTE, target, None).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?["access_token"],
+        "authorized-access"
+    );
+    Ok(())
+}
+
+async fn verify_native_exclusive_authorization(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+) -> anyhow::Result<()> {
+    let slug = "native-exclusive-proof";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","exportMode":"exclusive","adapter":"auth.py","oauth2":["refresh"]})).await?;
+    let raw = json!({"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    let initial = intent(api, token, id, slug).await;
+    api.call(
+        token,
+        "plugin.auth.transfer.stage",
+        json!({"migration_id":initial,"account_id":"account","credential":raw.to_string()}),
+        200,
+    )
+    .await;
+    let first = api
+        .call(
+            token,
+            "plugin.auth.transfer.finish",
+            json!({"migration_id":initial}),
+            200,
+        )
+        .await["connection"]
+        .clone();
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.oauthRefresh',JSON_OBJECT('id',?,'state','uncertain','expiresAt',1)) WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",("9".repeat(64),OWNER,first["id"].as_str().unwrap())).await?;
+    api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":slug,"action":"login","account_id":"account","connection_id":first["id"],"authorization_attempt_id":"8".repeat(64)}),200).await;
+    let proven = intent(api, token, id, slug).await;
+    // Older persisted intents may retain automatic=true while carrying the
+    // current, independently validated authorization proof and login generation.
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.automatic',true) WHERE user_id=? AND kind='ConnectorMigration' AND namespace='plugin-auth' AND name=?",(OWNER,proven.as_str())).await?;
+    api.call(
+        token,
+        "plugin.auth.transfer.stage",
+        json!({"migration_id":proven,"account_id":"account","credential":raw.to_string()}),
+        200,
+    )
+    .await;
+    let replaced = api
+        .call(
+            token,
+            "plugin.auth.transfer.finish",
+            json!({"migration_id":proven}),
+            200,
+        )
+        .await["connection"]
+        .clone();
+    assert_eq!(replaced["id"], first["id"]);
+    let current = api
+        .call(
+            token,
+            "plugin.auth.execute",
+            json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"}),
+            200,
+        )
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(current["credential"].as_str().unwrap())?["access_token"],
+        "fresh-access"
+    );
+    let background = intent(api, token, id, slug).await;
+    let unchanged = api
+        .call(
+            token,
+            "plugin.auth.transfer.stage",
+            json!({"migration_id":background,"account_id":"account","credential":raw.to_string()}),
+            409,
+        )
+        .await;
+    assert_eq!(
+        unchanged["detail"], "plugin_auth_source_unchanged",
+        "background exports must retain the unchanged-source fence"
+    );
+    Ok(())
+}
+
+async fn verify_socket_definition_upgrade(socket: &SocketAuth<'_>) -> anyhow::Result<()> {
+    let mysql = &socket.state.mysql;
+    let slug = "socket-definition-upgrade";
+    let id = seed(
+        mysql,
+        slug,
+        json!({"protocolVersion":1,"credentialType":"bearer","adapter":"auth.py"}),
+    )
+    .await?;
+    let raw = json!({"token":"same-local-token"});
+    socket.login(id, slug, None).await;
+    let initial = socket.intent(id, slug).await;
+    let first = socket.enroll(&initial, &raw, false, None).await;
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.components.connectors[0].accountAuth.adapter','updated-auth.py') WHERE user_id=? AND kind='InstalledPlugin' AND namespace='default' AND id=?",(OWNER,id)).await?;
+    socket.login(id, slug, None).await;
+    let updated = socket.intent(id, slug).await;
+    let replacement = socket.enroll(&updated, &raw, false, None).await;
+    assert_eq!(replacement["id"], first["id"]);
+    let current = connection_document(mysql, first["id"].as_str().unwrap()).await?;
+    assert_eq!(
+        current["spec"]["authDefinition"]["adapter"],
+        "updated-auth.py"
+    );
+    let business = socket
+        .call(
+            EXECUTE,
+            json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"}),
+            None,
+        )
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(business["credential"].as_str().unwrap())?,
+        raw
+    );
+    Ok(())
+}
+
+async fn verify_socket_legacy_expiry(socket: &SocketAuth<'_>) -> anyhow::Result<()> {
+    let mysql = &socket.state.mysql;
+    let slug = "legacy-socket-expiry";
+    let id = seed(mysql,slug,json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
+    let raw = json!({"access_token":"legacy-access","refresh_token":"legacy-refresh","expires_at":chrono::Utc::now().timestamp()+600});
+    socket.login(id, slug, None).await;
+    let migration = socket.intent(id, slug).await;
+    let connection = socket.enroll(&migration, &raw, false, None).await;
+    for (expiry, nullable, state) in [
+        (raw["expires_at"].as_i64().unwrap(), false, "ready"),
+        (1, false, "refresh_required"),
+        (1, true, "refresh_required"),
+    ] {
+        let mut legacy = raw.clone();
+        legacy["expires_at"] = json!(expiry);
+        let before =
+            legacy_expiry_document(mysql, connection["id"].as_str().unwrap(), &legacy, nullable)
+                .await?;
+        let status = socket.call(LOCAL_LIFECYCLE,json!({"installed_plugin_id":id,"connector_slug":slug,"connection_id":connection["id"],"action":"status"}),None).await;
+        assert_eq!(status["managedState"], state);
+        assert_eq!(status["credential_expires_at"], expiry);
+        assert_eq!(
+            connection_document(mysql, connection["id"].as_str().unwrap()).await?,
+            before,
+            "Socket status must keep legacy credentials and revisions intact"
+        );
+    }
+    Ok(())
+}
+
+async fn connection_document(
+    mysql: &brz_mysql::MysqlService,
+    connection: &str,
+) -> anyhow::Result<Value> {
+    #[derive(brz_mysql::FromMysqlRow)]
+    struct Document {
+        json: Value,
+    }
+    Ok(mysql.fetch_one::<_,_,Document>("SELECT json FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection)).await?.json)
+}
+
+async fn legacy_expiry_document(
+    mysql: &brz_mysql::MysqlService,
+    connection: &str,
+    raw: &Value,
+    nullable: bool,
+) -> anyhow::Result<Value> {
+    let mut document = connection_document(mysql, connection).await?;
+    let spec = &mut document["spec"];
+    spec.as_object_mut().unwrap().remove("credentialExpiresAt");
+    if nullable {
+        spec["credentialExpiresAt"] = Value::Null;
+    }
+    spec["credential"] =
+        credentials::encrypt(&raw.to_string(), &credentials::context(OWNER, spec))?;
+    mysql.execute("UPDATE kinds SET json=? WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(document.clone(),OWNER,connection)).await?;
+    Ok(document)
 }
 
 async fn verify_targets(socket: &SocketAuth<'_>) -> anyhow::Result<()> {

@@ -110,6 +110,15 @@ fn managed_recovery_retains_only_a_declared_source_directory() {
         let connector = &mut candidate["connectors"][0];
         connector["localAuth"]["kind"] = case["kind"].clone();
         connector["localAuth"]["poll"] = json!(["auth.py", "poll"]);
+        match case.get("managedRecovery") {
+            Some(value) => connector["localAuth"]["managedRecovery"] = value.clone(),
+            None => {
+                connector["localAuth"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("managedRecovery");
+            }
+        }
         connector["accountAuth"]["credentialType"] = case["credentialType"].clone();
         if case["credentialType"] != "oauth2" {
             connector["accountAuth"]
@@ -121,15 +130,23 @@ fn managed_recovery_retains_only_a_declared_source_directory() {
                 .unwrap()
                 .remove("exportMode");
         }
-        if case["directory"] != true {
-            connector["accountAuth"]["localEnvironment"] = json!({});
+        if case["directory"] == true {
+            connector["accountAuth"]["localEnvironment"] = json!({"AUTH_DIR":{"type":"directory"}});
+        } else {
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("localEnvironment");
         }
-        assert_eq!(
-            parse(&build(&candidate)).is_ok(),
-            case["valid"] == true,
-            "{}",
-            case["name"]
-        );
+        let result = parse(&build(&candidate));
+        assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["name"]);
+        if let Ok(parsed) = result {
+            let actual = parsed.components["connectors"][0]["localAuth"].get("managedRecovery");
+            assert_eq!(
+                actual,
+                case.get("managedRecovery").filter(|value| !value.is_null())
+            );
+        }
     }
     let mut invalid = manifest;
     invalid["connectors"][0]["accountAuth"]["localEnvironment"] = json!({});

@@ -454,6 +454,9 @@ from wegent_plugin_auth import AccountAuthAdapter, AuthError
 def export():
     if not (Path.home() / "scoped-qr-approved").exists():
         raise AuthError("plugin_auth_source_missing", stage="export", credential_effect="none")
+    (Path.home() / "scoped-qr-export-attempted").write_text("attempted")
+    if (Path.home() / "scoped-qr-export-rejected").exists():
+        raise AuthError("plugin_auth_provider_unavailable", stage="export", credential_effect="none")
     (Path.home() / "scoped-qr-exported").write_text("exported")
     return {"username":"qr@example.test","password":${JSON.stringify(secret)}}
 adapter = AccountAuthAdapter(connector_slug="scoped-qr", credential_type="password", export=export,

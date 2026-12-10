@@ -147,7 +147,7 @@ pub(super) async fn exchange(
         .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
         let pkg = validated(tx, p, &row, false).await?;
         return Ok(ExchangeOutcome::Fresh(
-            json!({"package":pkg.metadata()?,"operation":"export"}),
+            json!({"package":pkg.metadata()?,"operation":row.json["spec"]["operation"]}),
         ));
     }
     transfer(tx, p, operation, &input.migration_id).await
@@ -311,6 +311,29 @@ async fn create_intent(
             [&p.thumbprint]["authorization_attempt_id"]
             .clone();
     }
+    if !generation.is_null()
+        && !spec["authorization_attempt_id"].is_string()
+        && crate::plugin_account_auth::lifecycle_state::supports_authorize(&pkg.definition)
+    {
+        spec["operation"] = json!("authorize");
+        if let Some(account) = expected_account.as_str() {
+            let connection = get(
+                tx,
+                p.user_id,
+                "ConnectorConnection",
+                &credentials::digest(&json!([pkg.source(), pkg.slug, account])),
+                true,
+            )
+            .await?;
+            spec["expected_revision"] = json!(
+                connection
+                    .as_ref()
+                    .map(|row| revision(&row.json["spec"]))
+                    .transpose()?
+                    .unwrap_or(0)
+            );
+        }
+    }
     save(
         tx,
         p.user_id,
@@ -333,9 +356,8 @@ fn credential(input: &Enrollment, kind: &Value) -> MysqlResult<Value> {
     }
 }
 fn fresh_login(intent: &Value, definition: &Value) -> bool {
-    !intent["loginGeneration"].is_null()
-        && (definition["credentialType"] != "oauth2"
-            || intent["authorization_attempt_id"].is_string())
+    crate::plugin_account_auth::lifecycle_state::fresh_authorization(intent, definition)
+        || (!intent["loginGeneration"].is_null() && definition["credentialType"] != "oauth2")
 }
 async fn target(
     tx: &mut impl MysqlTransaction,
@@ -362,18 +384,13 @@ async fn target(
         ) {
             return Err(fail("plugin_auth_revocation_pending"));
         }
-        let refresh = &row.json["spec"]["oauthRefresh"];
-        if refresh["state"] == "in_flight" && refresh["expiresAt"].as_i64().unwrap_or(0) > now() {
-            return Err(fail("plugin_auth_refresh_in_progress"));
-        }
-        if matches!(refresh["state"].as_str(), Some("in_flight" | "uncertain"))
-            && !fresh_login
-            && !(recovery && pkg.definition["credentialType"] != "oauth2")
-        {
-            // An abandoned refresh may have consumed its token. Only an
-            // explicit login can replace it; automatic export must not retry it.
-            return Err(fail("plugin_auth_reconnect_required"));
-        }
+        crate::plugin_account_auth::lifecycle_state::require_refresh_replacement(
+            &row.json["spec"],
+            fresh_login,
+            recovery && pkg.definition["credentialType"] != "oauth2",
+            now() as f64,
+        )
+        .map_err(credentials::failure)?;
     }
     Ok(row)
 }
@@ -406,6 +423,13 @@ async fn activate(
         .as_ref()
         .map(|r| r.json["spec"].clone())
         .unwrap_or(json!({}));
+    if intent["operation"] == "authorize"
+        && intent["expected_revision"]
+            .as_i64()
+            .is_some_and(|expected| previous["revision"].as_i64().unwrap_or(0) != expected)
+    {
+        return Err(fail("plugin_auth_revision_conflict"));
+    }
     if old.is_some() && !granted(&previous, p) && intent["loginGeneration"].is_null() {
         return Err(fail("plugin_auth_device_not_granted"));
     }
@@ -422,10 +446,13 @@ async fn activate(
     )?;
     // Automatic exports cannot overwrite a newer central token. Explicit login
     // replaces the credential and old refresh lease even for an unchanged source.
-    let unchanged = !fresh_login(intent, &pkg.definition)
-        && previous["nativeAuthSources"][&p.thumbprint] == observed
-        && previous["status"] == "connected"
-        && previous["authDefinition"] == pkg.definition;
+    let unchanged = crate::plugin_account_auth::lifecycle_state::source_unchanged(
+        &previous,
+        &pkg.definition,
+        &previous["nativeAuthSources"][&p.thumbprint],
+        &observed,
+        fresh_login(intent, &pkg.definition),
+    );
     if unchanged
         && crate::plugin_account_auth::lifecycle_state::refresh_abandoned(&previous, now() as f64)
     {
@@ -544,7 +571,7 @@ async fn enroll(
     {
         return Err(fail("plugin_auth_account_mismatch"));
     }
-    if pkg.definition["exportMode"] == "exclusive" {
+    if pkg.definition["exportMode"] == "exclusive" && row.json["spec"]["operation"] == "export" {
         return Err(fail("plugin_auth_transfer_required"));
     }
     if !(row.json["spec"]["recovery_request_id"].is_string()
@@ -608,7 +635,7 @@ async fn stage(
     .await?
     .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
     let pkg = validated(tx, p, &row, false).await?;
-    if pkg.definition["exportMode"] != "exclusive" {
+    if pkg.definition["exportMode"] != "exclusive" || row.json["spec"]["operation"] != "export" {
         return Err(fail("plugin_auth_operation_unsupported"));
     }
     if row.json["spec"]["expected_account_id"]
@@ -643,7 +670,13 @@ async fn stage(
             &spec["nativeAuthSources"][&p.thumbprint],
         )?;
         if row.json["spec"]["automatic"] == true
-            && spec["nativeAuthSources"][&p.thumbprint] == observed
+            && crate::plugin_account_auth::lifecycle_state::source_unchanged(
+                spec,
+                &pkg.definition,
+                &spec["nativeAuthSources"][&p.thumbprint],
+                &observed,
+                fresh_login(&row.json["spec"], &pkg.definition),
+            )
         {
             return Err(fail("plugin_auth_source_unchanged"));
         }

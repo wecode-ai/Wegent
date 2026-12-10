@@ -516,6 +516,7 @@ pub(super) async fn verify_legacy_native_reconnect(
     let id = seed(mysql, slug, json!({"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"]})).await?;
     let raw = json!({"access_token":"legacy-native","refresh_token":"legacy-native-refresh","expires_at":chrono::Utc::now().timestamp()+600});
     let connection = enroll(api, token, id, slug, raw.clone()).await;
+    mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.credentialExpiresAt') WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?",(OWNER,connection["id"].as_str().unwrap())).await?;
     let target = json!({"installed_plugin_id":id,"connector_slug":slug,"account_id":"account"});
     api.call(
         token,
@@ -533,6 +534,11 @@ pub(super) async fn verify_legacy_native_reconnect(
         )
         .await;
     assert_eq!(automatic["migrations"], json!([]));
+    let disabled = api.call(token,"plugin.auth.local_lifecycle",json!({"installed_plugin_id":id,"connector_slug":slug,"connection_id":connection["id"],"action":"status"}),200).await;
+    assert_eq!(
+        disabled["managedState"], "disabled",
+        "legacy logged-out credentials must not be decrypted to determine status"
+    );
     api.call(
         token,
         "plugin.auth.local_lifecycle",
@@ -543,6 +549,10 @@ pub(super) async fn verify_legacy_native_reconnect(
     let reconnected = enroll(api, token, id, slug, raw).await;
     assert_eq!(reconnected["id"], connection["id"]);
     api.call(token, "plugin.auth.execute", target, 200).await;
+    Box::pin(regressions::verify_native_connection_regressions(
+        api, token, mysql,
+    ))
+    .await?;
     Ok(())
 }
 

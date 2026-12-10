@@ -847,9 +847,11 @@ async fn complete_registration(
 /// Registration tasks have ended; a non-ready cloud result must not keep the UI polling.
 fn completed_managed_result(mut response: Value) -> Value {
     response["localAvailable"] = json!(true);
+    response["actionScope"] = json!("managed");
     if response["status"] != "ok" {
         response["status"] = json!("error");
         response["retryable"] = json!(true);
+        response["probeOutcome"] = json!("retryable_failure");
         response["hint"] = response["reasonCode"]
             .as_str()
             .filter(|code| !code.is_empty())

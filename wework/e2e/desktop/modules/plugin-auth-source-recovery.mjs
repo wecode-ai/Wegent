@@ -123,7 +123,7 @@ export async function verifyPluginAuthSourceRecovery({
     )
     await writeFile(`${gate}.next`, recoveryToken)
     await rename(`${gate}.next`, gate)
-    const claimed = await until(
+    let claimed = await until(
       slot,
       value => value?.state === 'claimed',
       'Source Executor did not claim its directed recovery'
@@ -174,6 +174,74 @@ export async function verifyPluginAuthSourceRecovery({
       enabled: true,
     })
     await control.command('click', '[data-testid="plugin-connector-source-cancel"]')
+    const interrupted = claimed
+    const qr = async action =>
+      JSON.parse(
+        await control.command('localConnectorAuth', 'body', {
+          value: JSON.stringify({
+            pluginKey: slug,
+            connectorSlug: 'scoped-qr',
+            action,
+            actionScope: 'managed',
+          }),
+        })
+      )
+    const startedAt = Date.now()
+    assert.equal((await qr('start')).status, 'waiting_scan')
+    const foreground = await qr('poll')
+    assert.equal(
+      foreground.status,
+      'ok',
+      `Foreground QR enrollment did not finish: ${foreground.hint}`
+    )
+    assert.equal(foreground.managedState, 'ready')
+    assert.equal(foreground.actionScope, 'managed')
+    assert.equal(foreground.localAvailable, true)
+    assert.ok(
+      Date.now() - startedAt < 10_000,
+      'Held source recovery starved foreground QR enrollment'
+    )
+    await until(
+      () =>
+        notificationLog.received(
+          interrupted.request_id,
+          'plugin auth source recovery deferred',
+          'plugin_auth_background_deferred'
+        ),
+      Boolean,
+      'The held recovery was not deferred for the foreground connector'
+    )
+    const deferred = await slot()
+    assert.equal(deferred.state, 'claimed', 'Foreground QR enrollment ended the durable recovery')
+    assert.equal(deferred.claim_id, interrupted.claim_id)
+    const [stillQueued] = await cloud.queryDatabase(
+      `SELECT COUNT(*) AS n FROM kinds WHERE user_id=1 AND kind='ConnectorRecoveryPending'
+       AND namespace='plugin-auth' AND name=%s`,
+      [interrupted.queue_name]
+    )
+    assert.equal(Number(stillQueued.n), 1, 'Foreground QR enrollment deleted the recovery queue')
+    // A fresh token distinguishes the replacement adapter from the cancelled
+    // invocation before making the durable claim eligible for its next owner.
+    const replacementToken = 'hold replacement recovery source export'
+    await writeFile(`${gate}.next`, replacementToken)
+    await rename(`${gate}.next`, gate)
+    await cloud.queryDatabase(
+      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
+       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+      [account.id]
+    )
+    await signalAutomaticRetry()
+    claimed = await until(
+      slot,
+      value => value?.state === 'claimed' && value.claim_id !== interrupted.claim_id,
+      'The source audit did not reclaim the deferred recovery'
+    )
+    assert.equal(claimed.request_id, interrupted.request_id)
+    await until(
+      inFlightToken,
+      value => value === replacementToken,
+      'The replacement claim did not enter the real account adapter'
+    )
     // Expire the same source's held claim without waiting for wall-clock lease expiry.
     // Its eventual needs_auth receipt must not clear the durable recovery request.
     await cloud.queryDatabase(
@@ -184,7 +252,12 @@ export async function verifyPluginAuthSourceRecovery({
     await writeFile(join(homePath, 'account-auth-export-rejected'), 'reject held source export')
     await rm(gate)
     await until(
-      () => notificationLog.received(claimed.request_id, 'plugin auth source recovery deferred'),
+      () =>
+        notificationLog.received(
+          claimed.request_id,
+          'plugin auth source recovery deferred',
+          'plugin_auth_recovery_mismatch'
+        ),
       Boolean,
       'The actual source Executor did not finish its expired recovery claim'
     )
@@ -268,6 +341,8 @@ export async function verifyPluginAuthSourceRecovery({
           lateForeignResultsRejected: true,
           expiredSourceEnrollmentRejected: true,
           expiredSameSourceReceiptRejected: true,
+          foregroundQrPreemptedHeldRecovery: true,
+          deferredRecoveryRemainedDurable: true,
           interleavedLoginReplayRejected: true,
           businessSucceededAfterRecovery: true,
           credentialOutputRedacted: true,
@@ -293,7 +368,7 @@ export async function observeSourceNotification(path) {
   const buffer = Buffer.alloc(64 * 1024)
   const observed = new Set()
   return {
-    async received(requestId, event = 'plugin auth source recovery notification received') {
+    async received(requestId, event = 'plugin auth source recovery notification received', code) {
       const { bytesRead } = await file.read(buffer, 0, buffer.length, offset)
       offset += bytesRead
       const lines = (remainder + buffer.toString('utf8', 0, bytesRead)).split('\n')
@@ -305,10 +380,14 @@ export async function observeSourceNotification(path) {
           (line.includes('plugin auth source recovery notification received') ||
             line.includes('plugin auth source recovery deferred'))
         ) {
-          if (observed.size === 64) observed.delete(observed.values().next().value)
-          observed.add(
-            `${line.includes('notification received') ? 'notification' : 'deferred'}:${id}`
-          )
+          const kind = line.includes('notification received') ? 'notification' : 'deferred'
+          const remember = key => {
+            if (observed.size === 64) observed.delete(observed.values().next().value)
+            observed.add(key)
+          }
+          remember(`${kind}:${id}`)
+          const reason = line.match(/code=([a-z0-9_]+)/)?.[1]
+          if (reason) remember(`${kind}:${id}:${reason}`)
         }
       }
       if (bytesRead < buffer.length) {
@@ -322,7 +401,7 @@ export async function observeSourceNotification(path) {
         }
       }
       return observed.has(
-        `${event.includes('notification received') ? 'notification' : 'deferred'}:${requestId}`
+        `${event.includes('notification received') ? 'notification' : 'deferred'}:${requestId}${code ? `:${code}` : ''}`
       )
     },
     close: () => file.close(),

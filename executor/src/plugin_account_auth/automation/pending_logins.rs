@@ -3,7 +3,7 @@
 
 use super::{retry_delay, DISCOVERY_BATCH_SIZE};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -39,50 +39,60 @@ pub(in crate::plugin_account_auth) struct ActionGate {
     inner: Arc<ActionState>,
 }
 
-#[derive(Default)]
 struct ActionState {
     mutex: AsyncMutex<()>,
     released: Notify,
+    foreground: watch::Sender<usize>,
+}
+
+impl Default for ActionState {
+    fn default() -> Self {
+        Self {
+            mutex: AsyncMutex::new(()),
+            released: Notify::new(),
+            foreground: watch::channel(0).0,
+        }
+    }
 }
 
 pub(in crate::plugin_account_auth) struct ActionGuard<'a> {
     guard: Option<MutexGuard<'a, ()>>,
     released: &'a Notify,
+    foreground: Option<ForegroundDemand<'a>>,
 }
 
-struct LockCancellation<'a> {
-    released: Option<&'a Notify>,
+struct ForegroundDemand<'a> {
+    state: &'a ActionState,
 }
 
-impl Drop for LockCancellation<'_> {
+impl Drop for ForegroundDemand<'_> {
     fn drop(&mut self) {
-        if let Some(released) = self.released {
-            released.notify_waiters();
-        }
+        self.state.foreground.send_modify(|count| *count -= 1);
+        self.state.released.notify_waiters();
     }
 }
 
 impl Drop for ActionGuard<'_> {
     fn drop(&mut self) {
         drop(self.guard.take());
+        drop(self.foreground.take());
         self.released.notify_waiters();
     }
 }
 
 impl ActionGate {
     pub(in crate::plugin_account_auth) async fn lock(&self) -> ActionGuard<'_> {
-        let mut cancellation = LockCancellation {
-            released: Some(&self.inner.released),
-        };
+        self.inner.foreground.send_modify(|count| *count += 1);
+        let demand = ForegroundDemand { state: &self.inner };
         // Drop the queued lock future before notifying on cancellation: it may
         // already own a handoff permit without having returned an ActionGuard.
         let waiting = self.inner.mutex.lock();
         tokio::pin!(waiting);
         let guard = waiting.await;
-        cancellation.released = None;
         ActionGuard {
             guard: Some(guard),
             released: &self.inner.released,
+            foreground: Some(demand),
         }
     }
 
@@ -90,11 +100,21 @@ impl ActionGate {
         Ok(ActionGuard {
             guard: Some(self.inner.mutex.try_lock()?),
             released: &self.inner.released,
+            foreground: None,
         })
     }
 
     pub(in crate::plugin_account_auth) fn released(&self) -> Notified<'_> {
         self.inner.released.notified()
+    }
+
+    pub(in crate::plugin_account_auth) async fn foreground_requested(&self) {
+        let mut foreground = self.inner.foreground.subscribe();
+        while *foreground.borrow_and_update() == 0 {
+            if foreground.changed().await.is_err() {
+                return;
+            }
+        }
     }
 }
 
@@ -121,12 +141,129 @@ struct PendingLoginState {
     processing: HashSet<Target>,
     actions: HashMap<u64, Weak<ActionState>>,
     registered: BTreeMap<Target, Instant>,
+    registered_expiry: BTreeSet<(Instant, Target)>,
+    ready_installations: BTreeSet<(Instant, u64)>,
+    ready_targets: HashMap<u64, BTreeSet<(Instant, String)>>,
+    occupied: HashMap<u64, usize>,
 }
 
 struct PendingLogin {
     ready_at: Instant,
     failures: u32,
     reserved: bool,
+}
+
+impl PendingLoginState {
+    fn occupies_installation(&self, key: &Target) -> bool {
+        self.processing.contains(key) || self.entries.get(key).is_some_and(|entry| entry.reserved)
+    }
+
+    fn update_occupied(&mut self, key: &Target, previously: bool) {
+        match (previously, self.occupies_installation(key)) {
+            (false, true) => *self.occupied.entry(key.0).or_default() += 1,
+            (true, false) => {
+                let count = self
+                    .occupied
+                    .get_mut(&key.0)
+                    .expect("occupied installation");
+                *count -= 1;
+                if *count == 0 {
+                    self.occupied.remove(&key.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn schedule(&mut self, key: &Target, ready_at: Instant, insert: bool) {
+        let targets = self.ready_targets.entry(key.0).or_default();
+        if let Some((due, _)) = targets.first() {
+            self.ready_installations.remove(&(*due, key.0));
+        }
+        if insert {
+            targets.insert((ready_at, key.1.clone()));
+        } else {
+            targets.remove(&(ready_at, key.1.clone()));
+        }
+        if let Some((due, _)) = targets.first() {
+            self.ready_installations.insert((*due, key.0));
+        } else {
+            self.ready_targets.remove(&key.0);
+        }
+    }
+
+    fn set_entry(&mut self, key: Target, entry: PendingLogin) {
+        let occupied = self.occupies_installation(&key);
+        let ready_at = entry.ready_at;
+        let previous = self.entries.insert(key.clone(), entry);
+        if !self.processing.contains(&key) {
+            if let Some(previous) = previous {
+                self.schedule(&key, previous.ready_at, false);
+            }
+            self.schedule(&key, ready_at, true);
+        }
+        self.update_occupied(&key, occupied);
+    }
+
+    fn remove_entry(&mut self, key: &Target) -> Option<PendingLogin> {
+        let occupied = self.occupies_installation(key);
+        let entry = self.entries.remove(key)?;
+        if !self.processing.contains(key) {
+            self.schedule(key, entry.ready_at, false);
+        }
+        self.update_occupied(key, occupied);
+        Some(entry)
+    }
+
+    fn set_processing(&mut self, key: &Target, processing: bool) {
+        let occupied = self.occupies_installation(key);
+        let changed = if processing {
+            self.processing.insert(key.clone())
+        } else {
+            self.processing.remove(key)
+        };
+        if changed {
+            if let Some(ready_at) = self.entries.get(key).map(|entry| entry.ready_at) {
+                self.schedule(key, ready_at, !processing);
+            }
+            self.update_occupied(key, occupied);
+        }
+    }
+
+    fn remove_registered(&mut self, key: &Target) {
+        if let Some(expiry) = self.registered.remove(key) {
+            self.registered_expiry.remove(&(expiry, key.clone()));
+        }
+    }
+
+    fn register(&mut self, key: &Target, now: Instant) {
+        // Expire a bounded number per result, never scan receipts under the shared lock.
+        for _ in 0..DISCOVERY_BATCH_SIZE {
+            let Some((expiry, expired)) = self.registered_expiry.first() else {
+                break;
+            };
+            if *expiry > now {
+                break;
+            }
+            let expired = expired.clone();
+            self.remove_registered(&expired);
+        }
+        self.remove_registered(key);
+        let expiry = now + Duration::from_secs(60);
+        self.registered.insert(key.clone(), expiry);
+        self.registered_expiry.insert((expiry, key.clone()));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.processing.clear();
+        self.actions.clear();
+        self.registered.clear();
+        self.registered_expiry.clear();
+        self.ready_installations.clear();
+        self.ready_targets.clear();
+        self.occupied.clear();
+    }
 }
 
 pub(in crate::plugin_account_auth) struct PendingLoginBatch {
@@ -166,14 +303,11 @@ impl PendingLoginBatch {
             match outcome {
                 LoginOutcome::Finished => {}
                 LoginOutcome::Registered => {
-                    state.registered.retain(|_, deadline| *deadline > now);
-                    state
-                        .registered
-                        .insert(key.clone(), now + Duration::from_secs(60));
+                    state.register(key, now);
                 }
                 LoginOutcome::RetryDiscovery | LoginOutcome::RetryRegistration => {
                     let failures = failures.saturating_add(1);
-                    state.entries.insert(
+                    state.set_entry(
                         key.clone(),
                         PendingLogin {
                             ready_at: now + retry_delay(failures),
@@ -184,7 +318,7 @@ impl PendingLoginBatch {
                 }
             }
         }
-        state.processing.remove(key);
+        state.set_processing(key, false);
         self.logins.ready.notify_one();
         self.logins.completed.notify_waiters();
     }
@@ -202,7 +336,7 @@ impl Drop for PendingLoginBatch {
         let mut state = self.logins.state.lock().expect("pending plugin logins");
         if state.revision == self.revision {
             for key in self.entries.keys() {
-                state.processing.remove(key);
+                state.set_processing(key, false);
             }
         }
         drop(state);
@@ -214,8 +348,8 @@ impl PendingLogins {
     pub(in crate::plugin_account_auth) fn submit(&self, installed_id: u64, connector_slug: String) {
         let mut state = self.state.lock().expect("pending plugin logins");
         let key = (installed_id, connector_slug);
-        state.registered.remove(&key);
-        state.entries.insert(
+        state.remove_registered(&key);
+        state.set_entry(
             key,
             PendingLogin {
                 ready_at: Instant::now(),
@@ -236,22 +370,14 @@ impl PendingLogins {
 
     pub(in crate::plugin_account_auth) fn next_ready(&self) -> Option<Instant> {
         let state = self.state.lock().expect("pending plugin logins");
-        state
-            .entries
-            .iter()
-            .filter(|(key, _)| !state.processing.contains(*key))
-            .map(|(_, entry)| entry.ready_at)
-            .min()
+        state.ready_installations.first().map(|(due, _)| *due)
     }
 
     pub(in crate::plugin_account_auth) fn clear_owner(&self) {
         let mut state = self.state.lock().expect("pending plugin logins");
         state.revision += 1;
         self.owner.send_replace(state.revision);
-        state.entries.clear();
-        state.processing.clear();
-        state.actions.clear();
-        state.registered.clear();
+        state.clear();
         self.completed.notify_waiters();
     }
 
@@ -299,9 +425,18 @@ impl PendingLogins {
         let mut state = self.state.lock().expect("pending plugin logins");
         if state.revision == revision {
             if let Some(id) = id {
-                super::super::inventory::remove_installation(&mut state.registered, id);
+                while let Some(key) = state
+                    .registered
+                    .range((id, String::new())..)
+                    .next()
+                    .filter(|(key, _)| key.0 == id)
+                    .map(|(key, _)| key.clone())
+                {
+                    state.remove_registered(&key);
+                }
             } else {
                 state.registered.clear();
+                state.registered_expiry.clear();
             }
         }
     }
@@ -322,25 +457,28 @@ impl PendingLogins {
     pub(in crate::plugin_account_auth) fn take(self: &Arc<Self>) -> PendingLoginBatch {
         let mut state = self.state.lock().expect("pending plugin logins");
         let mut entries = HashMap::new();
-        let mut installations = HashSet::new();
         let now = Instant::now();
-        let PendingLoginState {
-            entries: queued,
-            processing,
-            ..
-        } = &mut *state;
-        queued.retain(|key, entry| {
-            if entry.ready_at > now
-                || processing.contains(key)
-                || (installations.len() == DISCOVERY_BATCH_SIZE && !installations.contains(&key.0))
-            {
-                return true;
+        for _ in 0..DISCOVERY_BATCH_SIZE {
+            let Some((due, id)) = state.ready_installations.first().copied() else {
+                break;
+            };
+            if due > now {
+                break;
             }
-            installations.insert(key.0);
-            entries.insert(key.clone(), entry.failures);
-            false
-        });
-        processing.extend(entries.keys().cloned());
+            while let Some((due, slug)) = state
+                .ready_targets
+                .get(&id)
+                .and_then(|targets| targets.first())
+                .filter(|(due, _)| *due <= now)
+                .cloned()
+            {
+                let key = (id, slug);
+                let entry = state.remove_entry(&key).expect("indexed pending login");
+                debug_assert_eq!(entry.ready_at, due);
+                state.set_processing(&key, true);
+                entries.insert(key, entry.failures);
+            }
+        }
         PendingLoginBatch {
             logins: self.clone(),
             revision: state.revision,
@@ -380,13 +518,39 @@ impl PendingLogins {
         let state = self.state.lock().expect("pending plugin logins");
         // Old revocation records may lack resolvable installation metadata.
         if installed_id == 0 {
-            return !state.processing.is_empty()
-                || state.entries.values().any(|entry| entry.reserved);
+            return !state.occupied.is_empty();
         }
-        state.processing.iter().any(|(id, _)| *id == installed_id)
-            || state
-                .entries
-                .iter()
-                .any(|((id, _), entry)| *id == installed_id && entry.reserved)
+        state.occupied.contains_key(&installed_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipt_renewal_and_expiry_do_not_accumulate_stale_deadlines() {
+        let mut state = PendingLoginState::default();
+        let started = Instant::now();
+        for second in 0..256 {
+            let key = (second % 32 + 1, "mail".to_owned());
+            state.register(&key, started + Duration::from_secs(second));
+            assert!(state.registered.len() <= 32);
+            assert_eq!(state.registered.len(), state.registered_expiry.len());
+        }
+        let expired = started + Duration::from_secs(400);
+        for id in 1..=32 {
+            state.register(&(id, "mail".to_owned()), expired);
+        }
+        assert_eq!(state.registered.len(), 32);
+        assert!(state
+            .registered
+            .values()
+            .all(|deadline| *deadline > expired));
+        for id in 1..=32 {
+            state.remove_registered(&(id, "mail".to_owned()));
+        }
+        assert!(state.registered.is_empty());
+        assert!(state.registered_expiry.is_empty());
     }
 }
