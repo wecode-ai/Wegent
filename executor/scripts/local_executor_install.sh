@@ -520,6 +520,26 @@ parse_args() {
     done
 }
 
+register_installer_temp_path() {
+    local path="$1"
+    if [[ -n "$path" ]]; then
+        INSTALLER_TEMP_PATHS="${INSTALLER_TEMP_PATHS:-}${INSTALLER_TEMP_PATHS:+$'\n'}${path}"
+    fi
+}
+
+cleanup_installer_temp_paths() {
+    local path=""
+    if [[ -z "${INSTALLER_TEMP_PATHS:-}" ]]; then
+        return 0
+    fi
+    while IFS= read -r path; do
+        if [[ -n "$path" ]]; then
+            rm -rf "$path" 2>/dev/null || true
+        fi
+    done <<< "$INSTALLER_TEMP_PATHS"
+    INSTALLER_TEMP_PATHS=""
+}
+
 fetch_url() {
     local url="$1" output="$2"
     if command -v curl &> /dev/null; then
@@ -569,6 +589,7 @@ fetch_optional_asset() {
         return 1
     elif command -v wget &> /dev/null; then
         err_file="$(mktemp)" || return 1
+        register_installer_temp_path "$err_file"
         if wget -q -S -O "$output" "$url" 2>"$err_file"; then
             rm -f "$err_file"
             return 0
@@ -684,6 +705,7 @@ verify_archive_checksum() {
         print_error "Failed to create temporary checksum file"
         return 1
     }
+    register_installer_temp_path "$tmp_checksum"
     if ! fetch_url "$checksum_url" "$tmp_checksum"; then
         rm -f "$tmp_checksum"
         print_error "Failed to download checksum from ${checksum_url}"
@@ -973,28 +995,52 @@ restore_install_entry() {
 
     if [[ "$swap_started" == true ]]; then
         rm -rf "$target"
-        if [[ -e "$backup" ]]; then
+        if [[ -n "$backup" && -e "$backup" ]]; then
             mv "$backup" "$target" || true
         fi
-    elif [[ -e "$backup" && ! -e "$target" ]]; then
+    elif [[ -n "$backup" && -e "$backup" && ! -e "$target" ]]; then
         mv "$backup" "$target" || true
     fi
 }
 
 install_runtime_archive() {
     local archive_path="$1"
-    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_installing_mode staged_release
-    local old_bin old_dws old_runtime old_mode old_release
+    local stage_dir="" staged_bin="" staged_dws="" staged_runtime="" staged_mode="" staged_installing_mode="" staged_release=""
+    local old_bin="" old_dws="" old_runtime="" old_mode="" old_release=""
     local swap_started_runtime=false swap_started_bin=false swap_started_dws=false swap_started_release=false swap_started_mode=false
+
+    cleanup_runtime_staging() {
+        local entry=""
+        for entry in "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" "$stage_dir"; do
+            if [[ -n "$entry" ]]; then
+                rm -rf "$entry"
+            fi
+        done
+    }
+
+    rollback_runtime_swap() {
+        restore_install_entry "${INSTALL_DIR}/release.json" "$old_release" "$swap_started_release"
+        restore_install_entry "${INSTALL_DIR}/dws" "$old_dws" "$swap_started_dws"
+        restore_install_entry "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin" "$swap_started_bin"
+        restore_install_entry "${INSTALL_DIR}/connection-runtime" "$old_runtime" "$swap_started_runtime"
+        restore_install_entry "${INSTALL_DIR}/.install-mode" "$old_mode" "$swap_started_mode"
+        cleanup_runtime_staging
+    }
 
     acquire_install_lock || return 1
 
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; cleanup_installer_temp_paths; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; cleanup_installer_temp_paths; exit 143' TERM HUP
+
     stage_dir="$(mktemp -d)" || {
+        trap - INT TERM HUP
         release_install_lock
         print_error "Failed to create temporary extraction directory"
         return 1
     }
+    register_installer_temp_path "$stage_dir"
     if ! tar -xzf "$archive_path" -C "$stage_dir"; then
+        trap - INT TERM HUP
         rm -rf "$stage_dir"
         release_install_lock
         print_error "Failed to extract runtime bundle ${archive_path}"
@@ -1004,6 +1050,7 @@ install_runtime_archive() {
     if [[ ! -f "${stage_dir}/${BINARY_NAME}" ]] \
         || [[ ! -s "${stage_dir}/connection-runtime/connection-runtime.json" ]] \
         || [[ ! -f "${stage_dir}/dws" ]]; then
+        trap - INT TERM HUP
         rm -rf "$stage_dir"
         release_install_lock
         print_error "Runtime bundle is incomplete (expected ${BINARY_NAME}, dws, and connection-runtime/connection-runtime.json)"
@@ -1022,22 +1069,6 @@ install_runtime_archive() {
     old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
     old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
     old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
-
-    cleanup_runtime_staging() {
-        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" "$stage_dir"
-    }
-
-    rollback_runtime_swap() {
-        restore_install_entry "${INSTALL_DIR}/release.json" "$old_release" "$swap_started_release"
-        restore_install_entry "${INSTALL_DIR}/dws" "$old_dws" "$swap_started_dws"
-        restore_install_entry "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin" "$swap_started_bin"
-        restore_install_entry "${INSTALL_DIR}/connection-runtime" "$old_runtime" "$swap_started_runtime"
-        restore_install_entry "${INSTALL_DIR}/.install-mode" "$old_mode" "$swap_started_mode"
-        cleanup_runtime_staging
-    }
-
-    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 130' INT
-    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 143' TERM HUP
 
     rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" \
         "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release"
@@ -1168,7 +1199,7 @@ install_runtime_archive() {
         return 1
     fi
 
-    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"; release_install_lock; exit 143' INT TERM HUP
+    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"; release_install_lock; cleanup_installer_temp_paths; exit 143' INT TERM HUP
     rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"
     release_install_lock
     trap - INT TERM HUP
@@ -1177,24 +1208,17 @@ install_runtime_archive() {
 
 install_standalone_binary() {
     local binary_path="$1"
-    local tx_id staged_bin staged_mode staged_installing_mode
-    local old_bin old_dws old_runtime old_release old_mode
+    local tx_id="" staged_bin="" staged_mode="" staged_installing_mode=""
+    local old_bin="" old_dws="" old_runtime="" old_release="" old_mode=""
     local swap_started_bin=false swap_started_mode=false
 
-    acquire_install_lock || return 1
-
-    tx_id="${INSTALL_OWNER_PID}.${RANDOM}"
-    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
-    staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
-    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
-    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
-    old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
-    old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
-    old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
-    old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
-
     cleanup_standalone_staging() {
-        rm -f "$staged_bin" "$staged_mode" "$staged_installing_mode"
+        local entry=""
+        for entry in "$staged_bin" "$staged_mode" "$staged_installing_mode"; do
+            if [[ -n "$entry" ]]; then
+                rm -f "$entry"
+            fi
+        done
     }
 
     rollback_standalone_swap() {
@@ -1206,8 +1230,20 @@ install_standalone_binary() {
         cleanup_standalone_staging
     }
 
-    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 130' INT
-    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 143' TERM HUP
+    acquire_install_lock || return 1
+
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; cleanup_installer_temp_paths; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; cleanup_installer_temp_paths; exit 143' TERM HUP
+
+    tx_id="${INSTALL_OWNER_PID}.${RANDOM}"
+    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
+    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
+    old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
+    old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
+    old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
+    old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
 
     rm -rf "$staged_bin" "$staged_mode" "$staged_installing_mode" \
         "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode"
@@ -1297,7 +1333,7 @@ install_standalone_binary() {
         return 1
     fi
 
-    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"; release_install_lock; exit 143' INT TERM HUP
+    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"; release_install_lock; cleanup_installer_temp_paths; exit 143' INT TERM HUP
     rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"
     release_install_lock
     trap - INT TERM HUP
@@ -1308,24 +1344,31 @@ install_standalone_binary() {
 # Download binary or runtime bundle
 download_binary() {
     local tmp_file
+    trap 'trap - INT TERM HUP; cleanup_installer_temp_paths; exit 130' INT
+    trap 'trap - INT TERM HUP; cleanup_installer_temp_paths; exit 143' TERM HUP
     tmp_file="$(mktemp)"
+    register_installer_temp_path "$tmp_file"
 
     if [[ "$INSTALL_ASSET_KIND" == "runtime-archive" ]]; then
         print_info "Downloading ${BINARY_NAME} runtime bundle..."
         if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
             print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}"
-            rm -f "$tmp_file"
+            cleanup_installer_temp_paths
+            trap - INT TERM HUP
             exit 1
         fi
         if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
-            rm -f "$tmp_file"
+            cleanup_installer_temp_paths
+            trap - INT TERM HUP
             exit 1
         fi
         if ! install_runtime_archive "$tmp_file"; then
-            rm -f "$tmp_file"
+            cleanup_installer_temp_paths
+            trap - INT TERM HUP
             exit 1
         fi
-        rm -f "$tmp_file"
+        cleanup_installer_temp_paths
+        trap - INT TERM HUP
         return 0
     fi
 
@@ -1334,14 +1377,17 @@ download_binary() {
         print_info "Downloading ${BINARY_NAME} runtime bundle..."
         if fetch_optional_asset "$DOWNLOAD_URL" "$tmp_file"; then
             if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
-                rm -f "$tmp_file"
+                cleanup_installer_temp_paths
+                trap - INT TERM HUP
                 exit 1
             fi
             if ! install_runtime_archive "$tmp_file"; then
-                rm -f "$tmp_file"
+                cleanup_installer_temp_paths
+                trap - INT TERM HUP
                 exit 1
             fi
-            rm -f "$tmp_file"
+            cleanup_installer_temp_paths
+            trap - INT TERM HUP
             INSTALL_ASSET_KIND="runtime-archive"
             return 0
         else
@@ -1349,7 +1395,8 @@ download_binary() {
         fi
         if [[ "$fetch_status" -ne 44 ]]; then
             print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}; refusing to downgrade to standalone binary."
-            rm -f "$tmp_file"
+            cleanup_installer_temp_paths
+            trap - INT TERM HUP
             exit 1
         fi
         print_warning "Runtime bundle is not published at ${DOWNLOAD_URL} (HTTP 404); falling back to standalone binary ${FALLBACK_DOWNLOAD_URL}"
@@ -1360,13 +1407,17 @@ download_binary() {
     print_info "Downloading ${BINARY_NAME}..."
     if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
         print_error "Failed to download ${BINARY_NAME}"
-        rm -f "$tmp_file"
+        cleanup_installer_temp_paths
+        trap - INT TERM HUP
         exit 1
     fi
     if ! install_standalone_binary "$tmp_file"; then
-        rm -f "$tmp_file"
+        cleanup_installer_temp_paths
+        trap - INT TERM HUP
         exit 1
     fi
+    cleanup_installer_temp_paths
+    trap - INT TERM HUP
 }
 
 # Verify installation

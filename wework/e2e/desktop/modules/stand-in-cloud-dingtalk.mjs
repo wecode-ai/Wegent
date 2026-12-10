@@ -16,6 +16,8 @@ const INSTALLER_SCRIPT_PATH = fileURLToPath(
   new URL('../../../../executor/scripts/local_executor_install.sh', import.meta.url)
 )
 const INSTALLER_FUNCTIONS = [
+  'register_installer_temp_path',
+  'cleanup_installer_temp_paths',
   'fetch_url',
   'verify_archive_checksum',
   'resolve_install_owner_pid',

@@ -5,6 +5,7 @@ import {
   chmodSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -230,6 +231,8 @@ test("Unix installer rejects a runtime bundle release missing its SHA-256 checks
 
 test("Unix installer verifies SHA-256 and installs executor, dws, and connection-runtime atomically", () => {
   const installFunctions = [
+    "register_installer_temp_path",
+    "cleanup_installer_temp_paths",
     "fetch_url",
     "fetch_optional_asset",
     "verify_archive_checksum",
@@ -1092,6 +1095,81 @@ test("Unix installer verifies SHA-256 and installs executor, dws, and connection
       readFileSync(join(arm64UpgradeDir, ".install-mode"), "utf8").trim(),
       "runtime-archive",
     );
+
+    // SIGTERM during partial download or tar extraction must clean up partial archives,
+    // unpacked stage directories, and locks without disturbing the existing installation.
+    for (const [label, hookCmd] of [
+      [
+        "partial-download-term",
+        'fetch_url() { printf "partial-archive-bytes" > "$2"; kill -TERM $$; sleep 10; }',
+      ],
+      [
+        "tar-extract-term",
+        'tar() { command tar "$@"; kill -TERM $$; sleep 10; }',
+      ],
+    ]) {
+      const cleanupDir = join(workDir, `sigterm-clean-${label}`);
+      const cleanupTmp = join(workDir, `sigterm-tmp-${label}`);
+      mkdirSync(cleanupDir, { recursive: true });
+      mkdirSync(cleanupTmp, { recursive: true });
+      writeFileSync(join(cleanupDir, "wegent-executor"), "#!/bin/sh\necho standalone-preserved\n");
+      chmodSync(join(cleanupDir, "wegent-executor"), 0o755);
+      writeFileSync(join(cleanupDir, ".install-mode"), "standalone\n");
+      const termCleanResult = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+          set -euo pipefail
+          BINARY_NAME=wegent-executor
+          INSTALL_DIR="$TEST_INSTALL_DIR"
+          INSTALL_ASSET_KIND="runtime-archive"
+          DOWNLOAD_URL="file://$TEST_ARCHIVE"
+          CHECKSUM_URL="file://$TEST_CHECKSUM"
+          TMPDIR="$TEST_TMPDIR"
+          export TMPDIR
+          print_info() { :; }
+          print_success() { :; }
+          print_warning() { :; }
+          print_error() { printf '%s\\n' "$*" >&2; }
+          curl() {
+            local out="" url=""
+            while [[ $# -gt 0 ]]; do
+              case "$1" in
+                -o) out="$2"; shift 2 ;;
+                -*) shift ;;
+                *) url="$1"; shift ;;
+              esac
+            done
+            cp "\${url#file://}" "$out"
+          }
+          ${installFunctions}
+          ${hookCmd}
+          download_binary
+        `,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          env: {
+            ...process.env,
+            TEST_INSTALL_DIR: cleanupDir,
+            TEST_TMPDIR: cleanupTmp,
+            TEST_ARCHIVE: archivePath,
+            TEST_CHECKSUM: checksumPath,
+          },
+        },
+      );
+      assert.notEqual(termCleanResult.status, 0, label);
+      assert.deepEqual(
+        readdirSync(cleanupTmp),
+        [],
+        `${label}: TMPDIR must have zero leaked partial archives or unpacked stage dirs`,
+      );
+      assert.equal(existsSync(join(cleanupDir, ".install.lock")), false, label);
+      assert.equal(readFileSync(join(cleanupDir, ".install-mode"), "utf8").trim(), "standalone", label);
+      assert.match(readFileSync(join(cleanupDir, "wegent-executor"), "utf8"), /standalone-preserved/, label);
+    }
 
     // Bounded exit when stale-lock reclaim fails due to a live reclaimer (no infinite loop / busy-spin).
     const liveReclaimDir = join(workDir, "live-reclaim-bin");
