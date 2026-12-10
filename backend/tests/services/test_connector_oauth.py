@@ -1,4 +1,3 @@
-import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -16,7 +15,7 @@ from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
-from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
+from shared.utils.crypto import decrypt_sensitive_data
 
 
 @pytest.fixture(autouse=True)
@@ -301,7 +300,7 @@ async def test_rejected_refresh_drops_the_refresh_token(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("wework_desktop", "use_legacy_snapshot"),
+    ("wework_desktop", "orphaned_registration"),
     [(False, False), (True, False), (False, True)],
 )
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
@@ -309,7 +308,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
     wework_desktop: bool,
-    use_legacy_snapshot: bool,
+    orphaned_registration: bool,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -358,29 +357,6 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         AsyncMock(return_value=metadata),
     )
     expected_redirect = settings.CONNECTOR_OAUTH_REDIRECT_URI
-    encrypted = None
-    if use_legacy_snapshot:
-        expected_redirect = (
-            "https://prod.example.test/api/connector-apps/oauth/callback"
-        )
-        monkeypatch.setattr(
-            settings, "CONNECTOR_OAUTH_LEGACY_REDIRECT_URI", expected_redirect
-        )
-        monkeypatch.setattr(settings, "CONNECTOR_OAUTH_LEGACY_SLUGS", app.slug)
-        encrypted = encrypt_sensitive_data(
-            json.dumps(
-                {
-                    **metadata,
-                    "client_id": "fig-client",
-                    "redirect_uri": expected_redirect,
-                }
-            )
-        )
-        app.row.json = {
-            **app.row.json,
-            "spec": {**app.row.json["spec"], "oauthClientEncrypted": encrypted},
-        }
-        test_db.commit()
 
     class RegistrationResponse:
         status_code = 201
@@ -399,7 +375,6 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
             return None
 
         async def post(self, *_args, **_kwargs):
-            assert not use_legacy_snapshot, "The frozen client must not trigger DCR"
             return RegistrationResponse()
 
     monkeypatch.setattr(
@@ -407,10 +382,32 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         lambda **_kwargs: RegistrationClient(),
     )
 
+    ticket = None
+    if orphaned_registration:
+        connector_connection_service.save_oauth_connection(
+            test_db,
+            slug=app.slug,
+            user_id=test_user.id,
+            access_token="old-access",
+            refresh_token="old-refresh",
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            - timedelta(seconds=1),
+            oauth_registration_id=999999,
+        )
+        monkeypatch.setattr(
+            "app.services.connector_oauth._validate_external_authorization_ticket",
+            lambda *args, **kwargs: None,
+        )
+        ticket = "task-authorization-ticket"
+
     session = await ConnectorOAuthService.create_session(
         test_db,
         slug="weibo-design",
         user_id=test_user.id,
+        authorization_ticket=ticket,
         wework_desktop=wework_desktop,
     )
     query = parse_qs(urlsplit(session.authorize_url).query)
@@ -454,10 +451,5 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         test_db, slug=app.slug, user_id=test_user.id
     )
     assert grant.oauth_registration_id is not None
-    if use_legacy_snapshot:
-        from app.services.connector_oauth_registrations import freeze_legacy_client
-
-        frozen = freeze_legacy_client(test_db, refreshed, expected_redirect)
-        assert not test_db.in_transaction()
-        assert frozen["registration_id"] == grant.oauth_registration_id
-        assert refreshed.row.json["spec"]["oauthClientEncrypted"] == encrypted
+    assert grant.oauth_registration_id != 999999
+    assert grant.access_token() == "fig-access-token"

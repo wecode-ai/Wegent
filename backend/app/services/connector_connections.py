@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -77,7 +77,11 @@ class ConnectorConnection:
 
     @property
     def can_refresh(self) -> bool:
-        return bool(self.refresh_token_encrypted)
+        return self.has_oauth_client and bool(self.refresh_token_encrypted)
+
+    @property
+    def has_oauth_client(self) -> bool:
+        return self.slug == "github" or self.oauth_registration_id is not None
 
     @property
     def oauth_disconnect_id(self) -> str:
@@ -176,7 +180,7 @@ class ConnectorConnectionService:
         expected_refresh_token_encrypted: str | None = None,
         expected_access_token_encrypted: str | None = None,
         expected_oauth_disconnect_id: str | None = None,
-        preserve_usable_connection: bool = True,
+        preserve_usable_connection: Callable[[ConnectorConnection], bool] | None = None,
         oauth_registration_id: int | None = None,
     ) -> ConnectorConnection | None:
         """Persist a grant for ``slug``.
@@ -206,7 +210,7 @@ class ConnectorConnectionService:
                 raise ConnectorAuthorizationSuperseded()
             if preserve_usable_connection and row is not None and row.is_active:
                 connection = ConnectorConnectionService._row_to_connection(row)
-                if ConnectorConnectionService.is_usable(connection):
+                if preserve_usable_connection(connection):
                     db.commit()
                     return None
         spec = {
@@ -499,10 +503,13 @@ class ConnectorConnectionService:
         if not connection:
             return ConnectorConnectionResponse(status="disconnected")
         status = connection.status
-        if (
-            status == "connected"
-            and connection.expires_at
-            and connection.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None)
+        if status == "connected" and (
+            not connection.has_oauth_client
+            or (
+                connection.expires_at is not None
+                and connection.expires_at
+                <= datetime.now(timezone.utc).replace(tzinfo=None)
+            )
         ):
             status = "expired"
         return ConnectorConnectionResponse(

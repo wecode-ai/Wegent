@@ -15,7 +15,6 @@
 //! configuration fault rather than a rejected grant.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -144,28 +143,24 @@ const GITHUB_CLIENT_ID_ENV: &str = "GITHUB_OAUTH_CLIENT_ID";
 const GITHUB_CLIENT_KEY_ENV: &str = "GITHUB_OAUTH_CLIENT_SECRET";
 /// The token-request field carrying [`GITHUB_CLIENT_KEY_ENV`].
 const GITHUB_CLIENT_KEY_FIELD: &str = "client_secret";
-/// `_stored_dynamic_client(app)`: the dynamically registered OAuth client.
+/// The dynamically registered client bound to a user grant.
 #[derive(Debug, Deserialize)]
 struct StoredClient {
     token_endpoint: String,
     client_id: String,
     #[serde(default)]
     resource: Option<String>,
-    #[serde(default)]
-    redirect_uri: Option<String>,
 }
 
 /// `settings.GITHUB_OAUTH_CLIENT_ID` and `settings.GITHUB_OAUTH_CLIENT_KEY`.
 ///
 /// GitHub is the one app authorized by a fixed first-party OAuth app instead of
-/// dynamic client registration, so no `oauthClientEncrypted` record is stored
-/// for it. Every other app refreshes through its stored registration.
+/// dynamic client registration. Every other app refreshes through the
+/// registration bound to the user grant.
 pub(crate) struct OAuthConfig {
     pub(crate) github_client_id: String,
     pub(crate) github_client_key: String,
     pub(crate) github_token_endpoint: String,
-    pub(crate) legacy_redirect_uri: String,
-    pub(crate) legacy_slugs: HashSet<String>,
 }
 
 impl OAuthConfig {
@@ -176,13 +171,6 @@ impl OAuthConfig {
             github_client_id: read(GITHUB_CLIENT_ID_ENV),
             github_client_key: read(GITHUB_CLIENT_KEY_ENV),
             github_token_endpoint: GITHUB_TOKEN_URL.to_string(),
-            legacy_redirect_uri: read("CONNECTOR_OAUTH_LEGACY_REDIRECT_URI"),
-            legacy_slugs: read("CONNECTOR_OAUTH_LEGACY_SLUGS")
-                .split(',')
-                .map(str::trim)
-                .filter(|slug| !slug.is_empty())
-                .map(str::to_owned)
-                .collect(),
         }
     }
 }
@@ -267,7 +255,7 @@ where
         .await
         .map_err(RefreshError::Database)?
         .ok_or(RefreshError::Unavailable)?;
-    let mut previous = ConnectorConnection::from_row(&row);
+    let previous = ConnectorConnection::from_row(&row);
     match connection::response(Some(&previous)).status.as_str() {
         "connected" => {
             return Ok(RefreshOutcome {
@@ -275,7 +263,7 @@ where
                 disposition: RefreshDisposition::Reused,
             });
         }
-        "expired" => {}
+        "expired" if connection::has_oauth_client(&previous) => {}
         _ => return Err(RefreshError::Unavailable),
     }
     let refresh_token = previous.refresh_token().ok_or_else(|| {
@@ -338,7 +326,6 @@ where
         }
     };
 
-    previous.oauth_registration_id = registration.map(|(_, id, _)| id);
     let document = connection_payload(&app.slug, &previous, &grant, &refresh_token)?;
     let rows_affected = write_json_if_grant(
         mysql,
@@ -454,32 +441,24 @@ async fn token_request<M: Mysql>(
     app: &ConnectorApp,
     connection: &ConnectorConnection,
     config: &OAuthConfig,
-) -> Result<(TokenRequest, Option<(i64, i64, bool)>), RefreshError> {
+) -> Result<(TokenRequest, Option<(i64, i64)>), RefreshError> {
     if app.slug == GITHUB_SLUG {
         return github_token_request(config).map(|request| (request, None));
     }
-    let legacy_only =
-        !config.legacy_redirect_uri.is_empty() && config.legacy_slugs.contains(&app.slug);
-    let require_legacy_snapshot = legacy_only || connection.oauth_registration_id.is_none();
-    let registration = db::find_oauth_registration(
-        mysql,
-        connection.oauth_registration_id,
-        app.id,
-        &app.slug,
-        require_legacy_snapshot,
-    )
-    .await
-    .map_err(RefreshError::Database)?
-    .ok_or(RefreshError::Unavailable)?;
+    let registration_id = connection
+        .oauth_registration_id
+        .ok_or(RefreshError::Unavailable)?;
+    let registration = db::find_oauth_registration(mysql, registration_id, app.id, &app.slug)
+        .await
+        .map_err(RefreshError::Database)?
+        .ok_or(RefreshError::Unavailable)?;
     let client = stored_client(&registration.client_encrypted)?;
-    if client.resource.as_deref() != Some(app.mcp_url.as_str())
-        || (legacy_only && client.redirect_uri.as_deref() != Some(&config.legacy_redirect_uri))
-    {
+    if client.resource.as_deref() != Some(app.mcp_url.as_str()) {
         return Err(RefreshError::Unavailable);
     }
     Ok((
         TokenRequest::Dynamic(client),
-        Some((app.id, registration.id, require_legacy_snapshot)),
+        Some((app.id, registration_id)),
     ))
 }
 
@@ -793,14 +772,14 @@ pub(crate) async fn write_json_if_grant<M>(
     document: &Value,
     expected: &str,
     expected_access: &str,
-    registration: Option<(i64, i64, bool)>,
+    registration: Option<(i64, i64)>,
 ) -> Result<u64, RefreshError>
 where
     M: Mysql,
 {
     let payload = crate::json_compat::python_json_value(document);
-    let (app_id, registration_id, require_legacy_snapshot) = registration
-        .map(|(app, id, required)| (Some(app), Some(id), required))
+    let (app_id, registration_id) = registration
+        .map(|(app, id)| (Some(app), Some(id)))
         .unwrap_or_default();
     let outcome = mysql
         .execute(
@@ -820,11 +799,6 @@ where
                  AND CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.appId')) AS UNSIGNED) = app.id
                  AND JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) =
                      COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')
-                 AND (NOT ? OR (
-                     registration.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.legacyDcrRegistrationId')) AS UNSIGNED)
-                     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) =
-                         BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEncrypted'))
-                 ))
              )) \
              AND ( \
                JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.refreshTokenEncrypted')) = ? \
@@ -835,7 +809,7 @@ where
                  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(grant_row.json, '$.spec.accessTokenEncrypted')), '') = ? \
                ) \
              )",
-            (app_id, registration_id, payload.as_str(), id, app_id, require_legacy_snapshot, expected, expected_access),
+            (app_id, registration_id, payload.as_str(), id, app_id, expected, expected_access),
         )
         .await
         .map_err(RefreshError::Database)?;

@@ -311,6 +311,7 @@ async def test_tool_discovery_caches_last_known_tools_on_the_connection(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
 
     class Tool:
@@ -377,6 +378,7 @@ async def test_fresh_tool_cache_skips_upstream_discovery(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     connector_connection_service.save_tool_summaries(
         test_db,
@@ -427,6 +429,7 @@ async def test_stale_tool_cache_rediscovers(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     connector_connection_service.save_tool_summaries(
         test_db, connection, [{"name": "stale__old", "rawToolName": "old"}]
@@ -477,6 +480,7 @@ async def test_tool_call_skips_listing_for_a_known_cached_tool(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     connector_connection_service.save_tool_summaries(
         test_db, connection, [{"name": "known__search", "rawToolName": "search"}]
@@ -554,6 +558,7 @@ async def test_call_tool_coerces_arguments_using_the_cached_schema(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     connector_connection_service.save_tool_summaries(
         test_db,
@@ -619,6 +624,7 @@ async def test_discovery_failure_records_a_retryable_upstream_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     monkeypatch.setattr(
         ConnectorRuntimeService,
@@ -661,6 +667,7 @@ async def test_successful_discovery_clears_the_previous_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     connector_connection_service.record_tool_error(test_db, connection, "boom")
 
@@ -707,6 +714,7 @@ async def test_same_tool_set_refreshes_the_cache_and_clears_the_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
 
     class Tool:
@@ -920,6 +928,7 @@ async def test_oauth_server_config_uses_user_token_with_identity_headers(
         granted_scopes=["repo"],
         external_account_name="octocat",
         expires_at=None,
+        oauth_registration_id=42,
     )
 
     config, attempted = await ConnectorRuntimeService._server_config(
@@ -1011,6 +1020,7 @@ async def test_call_tool_surfaces_upstream_auth_error_as_401(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     tool = SimpleNamespace(name="search")
     session = SimpleNamespace(
@@ -1057,6 +1067,7 @@ async def test_undecryptable_token_reports_configuration_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     stored = dict(connection.row.json)
     stored["spec"] = {
@@ -1094,6 +1105,7 @@ def test_undecryptable_refresh_token_is_treated_as_missing(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     assert connection.refresh_token() == "refresh-issued-here"
 
@@ -1138,6 +1150,7 @@ async def test_discovery_maps_transport_auth_error_to_401(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     request = httpx.Request("POST", "https://mcp.example.test/tickets")
     upstream_error = httpx.HTTPStatusError(
@@ -1339,6 +1352,7 @@ async def test_http_connector_auth_error_expires_the_used_grant(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
 
     async def send(
@@ -1386,6 +1400,7 @@ async def test_probe_app_records_a_failed_upstream_probe(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     monkeypatch.setattr(
         ConnectorRuntimeService,

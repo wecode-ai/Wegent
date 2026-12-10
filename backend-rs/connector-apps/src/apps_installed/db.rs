@@ -86,22 +86,20 @@ where
 
 #[derive(FromMysqlRow)]
 pub(crate) struct OAuthRegistration {
-    pub id: i64,
     pub client_encrypted: String,
 }
 
 pub(crate) async fn find_oauth_registration<M: Mysql>(
     mysql: &M,
-    registration_id: Option<i64>,
+    registration_id: i64,
     app_id: i64,
     slug: &str,
-    require_legacy: bool,
 ) -> MysqlResult<Option<OAuthRegistration>> {
     mysql
         .fetch_optional(
-            "SELECT registration.id AS id, CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) AS CHAR CHARACTER SET utf8mb4) AS client_encrypted \
+            "SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) AS CHAR CHARACTER SET utf8mb4) AS client_encrypted \
              FROM kinds AS registration JOIN kinds AS app ON app.id = ? \
-             WHERE registration.id = COALESCE(?, CAST(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.legacyDcrRegistrationId')) AS UNSIGNED)) \
+             WHERE registration.id = ? \
              AND registration.kind = 'ConnectorOAuthRegistration' \
              AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
              AND app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 \
@@ -110,11 +108,8 @@ pub(crate) async fn find_oauth_registration<M: Mysql>(
              AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
              AND CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.appId')) AS UNSIGNED) = app.id \
              AND JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
-                 COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '') \
-             AND (NOT ? OR (registration.id = CAST(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.legacyDcrRegistrationId')) AS UNSIGNED) \
-                  AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) = \
-                      BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEncrypted'))))",
-            (app_id, registration_id, slug, require_legacy),
+                 COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')",
+            (app_id, registration_id, slug),
         )
         .await
 }

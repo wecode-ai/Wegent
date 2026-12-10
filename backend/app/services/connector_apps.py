@@ -98,11 +98,6 @@ class ConnectorApp:
     updated_at: datetime
     row: Kind
 
-    @property
-    def legacy_dcr_registration_id(self) -> int | None:
-        value = ((self.row.json or {}).get("spec") or {}).get("legacyDcrRegistrationId")
-        return value if type(value) is int and value > 0 else None
-
 
 def _encrypt_json(value: dict[str, str]) -> str | None:
     return encrypt_sensitive_data(json.dumps(value)) if value else None
@@ -216,7 +211,6 @@ class ConnectorAppService:
         if payload.clear_oauth_client or resource_changed:
             current.pop("oauthClientEncrypted", None)
             current.pop("oauthClientRegistered", None)
-            current.pop("legacyDcrRegistrationId", None)
             current["oauthClientEpoch"] = uuid.uuid4().hex
         if resource_changed:
             # Grants belong to a resource, not just a catalog slug. Never send
@@ -490,7 +484,7 @@ class ConnectorAppService:
         db.commit()
 
     @staticmethod
-    def _lock_app_row(db: Session, app: ConnectorApp) -> Kind:
+    def _lock_app_row(db: Session, app: ConnectorApp, *, read: bool = False) -> Kind:
         row = (
             db.query(Kind)
             .filter(
@@ -501,7 +495,7 @@ class ConnectorAppService:
                 Kind.user_id == CONNECTOR_APP_USER_ID,
             )
             .populate_existing()
-            .with_for_update()
+            .with_for_update(read=read)
             .first()
         )
         if row is None:

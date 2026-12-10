@@ -8,7 +8,6 @@ from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
 from app.models.user import User
 from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
@@ -20,12 +19,12 @@ from shared.utils.crypto import encrypt_sensitive_data
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("bound", [False, True])
 async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
-    legacy: bool,
+    bound: bool,
 ) -> None:
     """Dynamic connector refreshes use the DCR client and RFC 8707 resource."""
     app = connector_app_service.create_app(
@@ -48,22 +47,7 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
         "client_id": "fig-client",
         "redirect_uri": "https://prod.example.test/callback",
     }
-    if legacy:
-        redirect = client_data["redirect_uri"]
-        monkeypatch.setattr(settings, "CONNECTOR_OAUTH_LEGACY_REDIRECT_URI", redirect)
-        monkeypatch.setattr(settings, "CONNECTOR_OAUTH_LEGACY_SLUGS", app.slug)
-        app.row.json = {
-            **app.row.json,
-            "spec": {
-                **app.row.json["spec"],
-                "oauthClientEncrypted": encrypt_sensitive_data(json.dumps(client_data)),
-            },
-        }
-        test_db.commit()
-        client = registrations.freeze_legacy_client(test_db, app, redirect)
-        assert client is not None
-    else:
-        client = registrations.save_registration(test_db, app, "original", client_data)
+    client = registrations.save_registration(test_db, app, "original", client_data)
     registrations.save_registration(
         test_db,
         app,
@@ -88,24 +72,31 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
         external_account_name=None,
         expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(seconds=1),
-        oauth_registration_id=None if legacy else client["registration_id"],
+        oauth_registration_id=client["registration_id"] if bound else None,
     )
-    if legacy:
+    if not bound:
         app = connector_app_service.get_app(test_db, app.id)
-        assert connector_app_service.user_response(test_db, app, test_user).can_refresh
-        eligible, _ = connector_app_service.split_by_availability(test_db, test_user)
-        assert app.slug in {entry.slug for entry in eligible}
+        assert not connector_app_service.user_response(
+            test_db, app, test_user
+        ).can_refresh
+        assert (
+            await ConnectorOAuthService.refresh_connection(test_db, connection) is None
+        )
+        return
 
     captured = {}
 
     class Response:
+        def __init__(self, refresh_token: str):
+            self.rotated_token = f"next-{refresh_token}"
+
         def raise_for_status(self) -> None:
             return None
 
         def json(self) -> dict:
             return {
                 "access_token": "refreshed",
-                "refresh_token": "next-refresh",
+                "refresh_token": self.rotated_token,
                 "expires_in": 3600,
                 "token_type": "bearer",
                 "scope": "figma:mcp",
@@ -121,7 +112,7 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
         async def post(self, url: str, **kwargs):
             captured["url"] = url
             captured["data"] = kwargs["data"]
-            return Response()
+            return Response(kwargs["data"]["refresh_token"])
 
     import app.services.connector_oauth as service
 
@@ -139,37 +130,23 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
     assert captured["url"] == "https://fig.example.test/token"
     assert captured["data"]["client_id"] == "fig-client"
     assert captured["data"]["resource"] == "https://fig.example.test/mcp"
-    if legacy:
-        app.row.json = {
-            **app.row.json,
-            "spec": {
-                **app.row.json["spec"],
-                "oauthClientEncrypted": encrypt_sensitive_data(
-                    json.dumps({**client_data, "client_id": "changed-by-legacy"})
-                ),
-            },
-        }
-        test_db.commit()
-        captured.clear()
-        assert (
-            await ConnectorOAuthService.refresh_connection(test_db, refreshed) is None
-        )
-        assert not captured
-        assert (
-            connector_connection_service.get(
-                test_db, slug=app.slug, user_id=test_user.id
-            ).refresh_token()
-            == "next-refresh"
-        )
+    assert captured["data"]["refresh_token"] == "refresh"
+
+    renewed_again = await ConnectorOAuthService.refresh_connection(test_db, refreshed)
+    assert renewed_again is not None
+    assert captured["data"]["client_id"] == "fig-client"
+    assert captured["data"]["refresh_token"] == "next-refresh"
+    assert renewed_again.refresh_token() == "next-next-refresh"
+    assert renewed_again.oauth_registration_id == client["registration_id"]
 
 
 @pytest.mark.asyncio
-async def test_dynamic_client_reregisters_when_redirect_uri_changes(
+async def test_new_registrations_are_reused_per_callback_without_importing_legacy(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Deploying a new public callback URL must not reuse a localhost DCR client."""
+    """Even a matching legacy client must give way to a new environment registration."""
     app = connector_app_service.create_app(
         test_db,
         ConnectorAppWrite.model_validate(
@@ -210,7 +187,7 @@ async def test_dynamic_client_reregisters_when_redirect_uri_changes(
             return None
 
         def json(self) -> dict:
-            return {"client_id": "new-client"}
+            return {"client_id": f"new-client-{len(registrations_sent)}"}
 
     class RegistrationClient:
         async def __aenter__(self):
@@ -245,13 +222,13 @@ async def test_dynamic_client_reregisters_when_redirect_uri_changes(
     lock_redis.set.side_effect = None
     lock_redis.set.return_value = True
     preview = await registrations.dynamic_client(test_db, app, metadata)
-    assert preview["client_id"] == "new-client"
+    assert preview["client_id"] == "new-client-1"
     monkeypatch.setattr(
         "app.services.connector_oauth.settings.CONNECTOR_OAUTH_REDIRECT_URI",
         "http://localhost:8000/api/connector-apps/oauth/callback",
     )
     prod = await registrations.dynamic_client(test_db, app, metadata)
-    assert prod["client_id"] == "old-client"
+    assert prod["client_id"] == "new-client-2"
     assert prod["registration_id"] != preview["registration_id"]
     assert (
         await registrations.dynamic_client(
@@ -269,7 +246,10 @@ async def test_dynamic_client_reregisters_when_redirect_uri_changes(
         )
         == preview
     )
-    assert registrations_sent == [[redirect_uri]]
+    assert registrations_sent == [
+        [redirect_uri],
+        ["http://localhost:8000/api/connector-apps/oauth/callback"],
+    ]
 
 
 @pytest.mark.asyncio
@@ -305,7 +285,11 @@ async def test_dynamic_client_waits_for_another_instance_registration(
 
     @asynccontextmanager
     async def not_acquired(*_args, **_kwargs):
+        yield False
+
+    async def publish_while_waiting(_delay):
         nonlocal published
+        assert not test_db.in_transaction()
         if not published:
             redirect = client_data["redirect_uri"]
             key = registrations.registration_key(app, client_data, redirect)
@@ -321,12 +305,12 @@ async def test_dynamic_client_waits_for_another_instance_registration(
             registrations.mark_registered(app)
             test_db.commit()
             published = True
-        yield False
 
     monkeypatch.setattr(
         "app.services.connector_oauth_registrations.distributed_lock.acquire_watchdog_context_async",
         not_acquired,
     )
+    monkeypatch.setattr(registrations.asyncio, "sleep", publish_while_waiting)
 
     client = await registrations.dynamic_client(
         test_db,

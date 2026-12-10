@@ -176,6 +176,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         serde_json::json!({"authType": "oauth2", "transport": "streamable-http"}),
     ));
     let stored = ConnectorConnection {
+        slug: app.slug.clone(),
         status: "connected".to_string(),
         external_account_name: None,
         granted_scopes: Vec::new(),
@@ -183,7 +184,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         expires_at: Some(chrono::NaiveDateTime::default()),
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
-        oauth_registration_id: None,
+        oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__list_bases".to_string(),
@@ -222,6 +223,7 @@ fn cached_tools_respect_the_current_allowlist_for_connected_and_expired_grants()
             "dingtalk",
             serde_json::json!({
                 "status": status,
+                "oauthRegistrationId": 42,
                 "toolSummaries": [
                     {"name": "dingtalk__read_doc", "rawToolName": "read_doc"},
                     {"name": "dingtalk__delete_doc", "rawToolName": "delete_doc"},
@@ -310,13 +312,14 @@ fn live_tools_win_over_the_connection_cache() {
         serde_json::json!({"authType": "oauth2", "transport": "streamable-http"}),
     ));
     let stored = ConnectorConnection {
+        slug: app.slug.clone(),
         status: "connected".to_string(),
         external_account_name: None,
         granted_scopes: Vec::new(),
         expires_at: None,
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
-        oauth_registration_id: None,
+        oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__cached".to_string(),
@@ -394,7 +397,7 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
     ));
     for (refresh, registration, callable) in [
         (None, None, false),
-        (Some("encrypted-refresh"), None, true),
+        (Some("encrypted-refresh"), None, false),
         (Some("encrypted-refresh"), Some(42), true),
     ] {
         let stored = ConnectorConnection::from_row(&app_row(

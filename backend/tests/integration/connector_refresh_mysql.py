@@ -3,18 +3,14 @@
 import json
 import os
 import uuid
-from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from alembic.config import Config
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from alembic.script import ScriptDirectory
 from app.models.kind import Kind
 from app.models.system_config import SystemConfig
 from app.models.user import User
@@ -29,7 +25,13 @@ SLUG = "mysql-connector-refresh"
 
 
 def seed_connection(
-    db: Session, user_id: int, *, slug: str, access: str, refresh: str | None
+    db: Session,
+    user_id: int,
+    *,
+    slug: str,
+    access: str,
+    refresh: str | None,
+    registration_id: int | None = None,
 ):
     return connector_connection_service.save_oauth_connection(
         db,
@@ -41,6 +43,7 @@ def seed_connection(
         granted_scopes=["mcp.read"],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=registration_id,
     )
 
 
@@ -123,73 +126,32 @@ def verify_rejection_expires_only_the_used_grant(engine) -> None:
         assert current.refresh_token() == "R0"
 
 
-async def verify_rate_limited_refresh_recovers(engine, *, alembic_first: bool) -> None:
+async def verify_rate_limited_refresh_recovers(engine) -> None:
     """A 429 leaves R0 available for a later successful refresh."""
     from app.services.connector_oauth import ConnectorOAuthService
-    from shared.utils.crypto import encrypt_sensitive_data
+    from app.services.connector_oauth_registrations import save_registration
 
     with Session(engine) as writer:
-        slug = f"{SLUG}-429-{'alembic' if alembic_first else 'native'}"
-        attempted = seed_connection(writer, 1, slug=slug, access="A0", refresh="R0")
+        slug = f"{SLUG}-429"
         connector = app(writer, 1, slug)
-        spec = dict(connector.row.json["spec"])
-        spec["oauthClientEncrypted"] = encrypt_sensitive_data(
-            json.dumps(
-                {
-                    "issuer": "https://connector.example.test",
-                    "resource": connector.mcp_url,
-                    "token_endpoint": "https://connector.example.test/token",
-                    "client_id": "integration-client",
-                    "redirect_uri": "https://prod.example.test/oauth/callback",
-                }
-            )
+        registration = save_registration(
+            writer,
+            connector,
+            "fixture",
+            {
+                "resource": connector.mcp_url,
+                "token_endpoint": "https://connector.example.test/token",
+                "client_id": "integration-client",
+            },
         )
-        connector.row.json = {**connector.row.json, "spec": spec}
-        writer.commit()
-        migration_path = (
-            Path(__file__).resolve().parents[3]
-            / "backend-rs/migrations/revisions/e1b04f26c8d3.json"
-        )
-        migration = json.loads(migration_path.read_text())
-        revision = ScriptDirectory.from_config(Config("alembic.ini")).get_revision(
-            migration["revision"]
-        )
-
-        def apply_native():
-            with engine.begin() as connection:
-                for statement in migration["upgrade"][0]["sql"]:
-                    connection.exec_driver_sql(statement)
-
-        def apply_alembic():
-            with engine.begin() as connection:
-                with Operations.context(MigrationContext.configure(connection)):
-                    revision.module.upgrade()
-
-        registration_id = None
-        apply_order = (
-            (apply_alembic, apply_native)
-            if alembic_first
-            else (apply_native, apply_alembic)
-        )
-        for apply in apply_order:
-            writer.rollback()
-            apply()
-            writer.refresh(connector.row)
-            current_id = connector.legacy_dcr_registration_id
-            assert current_id is not None
-            if registration_id is None:
-                registration_id = current_id
-            assert current_id == registration_id
-        assert (
-            connector.row.json["spec"]["oauthClientEncrypted"]
-            == spec["oauthClientEncrypted"]
-        )
-        assert (
-            writer.query(Kind)
-            .filter_by(kind="ConnectorOAuthRegistration")
-            .filter(Kind.name.like(f"legacy-dcr-{connector.id}-%"))
-            .count()
-            == 1
+        registration_id = registration["registration_id"]
+        attempted = seed_connection(
+            writer,
+            1,
+            slug=slug,
+            access="A0",
+            refresh="R0",
+            registration_id=registration_id,
         )
         response = httpx.Response(
             429, request=httpx.Request("POST", "https://connector.example.test/token")
@@ -238,17 +200,6 @@ async def verify_rate_limited_refresh_recovers(engine, *, alembic_first: bool) -
         assert renewed.access_token() == "A1"
         assert renewed.refresh_token() == "R1"
         assert renewed.oauth_registration_id == registration_id
-        with engine.begin() as connection:
-            with Operations.context(MigrationContext.configure(connection)):
-                revision.module.downgrade()
-        writer.rollback()
-        assert writer.get(Kind, registration_id) is not None
-        assert (
-            connector_connection_service.get(
-                writer, slug=slug, user_id=1
-            ).oauth_registration_id
-            == registration_id
-        )
 
 
 @pytest.fixture(scope="module")
@@ -287,12 +238,23 @@ def test_rejection_expires_only_the_used_grant(mysql_engine) -> None:
     verify_rejection_expires_only_the_used_grant(mysql_engine)
 
 
+def test_refresh_app_lock_allows_other_readers_but_blocks_updates(mysql_engine) -> None:
+    from app.services.connector_apps import connector_app_service
+
+    with Session(mysql_engine) as first, Session(mysql_engine) as second:
+        connector = app(first, 1, f"{SLUG}-shared-lock")
+        row = connector_app_service._lock_app_row(first, connector, read=True)
+        statement = select(Kind.id).where(Kind.id == row.id)
+        assert second.scalar(statement.suffix_with("FOR SHARE NOWAIT")) == row.id
+        second.rollback()
+        with pytest.raises(OperationalError) as error:
+            second.scalar(statement.with_for_update(nowait=True))
+        assert error.value.orig.args[0] == 3572
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("alembic_first", [False, True])
-async def test_rate_limited_refresh_recovers(mysql_engine, alembic_first: bool) -> None:
-    await verify_rate_limited_refresh_recovers(
-        mysql_engine, alembic_first=alembic_first
-    )
+async def test_rate_limited_refresh_recovers(mysql_engine) -> None:
+    await verify_rate_limited_refresh_recovers(mysql_engine)
 
 
 @pytest.fixture

@@ -38,15 +38,6 @@ def callback_key(redirect_uri: str) -> str:
     return hashlib.sha256(redirect_uri.encode()).hexdigest()
 
 
-def legacy_redirect_for(slug: str) -> str:
-    redirect = settings.CONNECTOR_OAUTH_LEGACY_REDIRECT_URI
-    if redirect and slug in map(
-        str.strip, settings.CONNECTOR_OAUTH_LEGACY_SLUGS.split(",")
-    ):
-        return redirect
-    return ""
-
-
 def epoch(app: ConnectorApp) -> str:
     return str((app.row.json or {}).get("spec", {}).get("oauthClientEpoch") or "")
 
@@ -109,17 +100,11 @@ def compatible_client(db: Session, app: ConnectorApp, key: str) -> dict | None:
     )
 
 
-def legacy_client(app: ConnectorApp) -> dict | None:
-    return _decode(app.oauth_client_encrypted)
-
-
 def save_registration(
     db: Session,
     app: ConnectorApp,
     key: str,
     client: dict,
-    *,
-    encrypted: str | None = None,
 ) -> dict:
     row = Kind(
         kind=REGISTRATION_KIND,
@@ -131,8 +116,7 @@ def save_registration(
             "spec": {
                 "appId": app.id,
                 "epoch": epoch(app),
-                "clientEncrypted": encrypted
-                or encrypt_sensitive_data(json.dumps(client)),
+                "clientEncrypted": encrypt_sensitive_data(json.dumps(client)),
             }
         },
     )
@@ -141,74 +125,15 @@ def save_registration(
     return {**client, "registration_id": row.id, "registration_epoch": epoch(app)}
 
 
-def mark_registered(app: ConnectorApp, *, legacy_id: int | None = None) -> None:
+def mark_registered(app: ConnectorApp) -> None:
     data = dict(app.row.json or {})
     spec = dict(data.get("spec") or {})
-    if spec.get("oauthClientRegistered") and legacy_id is None:
+    if spec.get("oauthClientRegistered"):
         return
     spec["oauthClientRegistered"] = True
-    if legacy_id is not None:
-        spec["legacyDcrRegistrationId"] = legacy_id
     data["spec"] = spec
     app.row.json = data
     flag_modified(app.row, "json")
-
-
-def refresh_client(
-    db: Session, app: ConnectorApp, registration_id: int | None
-) -> dict | None:
-    legacy_id = app.legacy_dcr_registration_id
-    chosen_id = registration_id if registration_id is not None else legacy_id
-    if chosen_id is None:
-        return None
-    row = _rows(db).filter(Kind.id == chosen_id).first()
-    client = _read(row, app)
-    legacy_redirect = legacy_redirect_for(app.slug)
-    if (legacy_redirect or registration_id is None) and (
-        not client
-        or chosen_id != legacy_id
-        or (legacy_redirect and client.get("redirect_uri") != legacy_redirect)
-        or (row.json.get("spec") or {}).get("clientEncrypted")
-        != app.oauth_client_encrypted
-    ):
-        return None
-    return client
-
-
-def freeze_legacy_client(
-    db: Session, app: ConnectorApp, redirect_uri: str, metadata: dict | None = None
-) -> dict | None:
-    """Copy the original client ciphertext without modifying any existing grant."""
-    current = ConnectorAppService._row_to_app(
-        ConnectorAppService._lock_app_row(db, app)
-    )
-    if current.legacy_dcr_registration_id is not None:
-        frozen = refresh_client(db, current, None)
-        db.rollback()
-        return frozen if frozen and frozen.get("redirect_uri") == redirect_uri else None
-    client = legacy_client(current)
-    if not current.row.is_active or not _matches_registration(
-        current,
-        metadata if metadata is not None else (client or {}),
-        client,
-        redirect_uri,
-    ):
-        db.rollback()
-        return None
-    if not client.get("issuer") or not client.get("token_endpoint"):
-        db.rollback()
-        return None
-    key = registration_key(current, client, redirect_uri)
-    # Keep an existing profile record intact. The frozen client is authoritative
-    # for the legacy grants even if another client was registered for that profile.
-    if compatible_client(db, current, key) is not None:
-        key = hashlib.sha256(f"legacy:{key}".encode()).hexdigest()
-    snapshot = save_registration(
-        db, current, key, client, encrypted=current.oauth_client_encrypted
-    )
-    mark_registered(current, legacy_id=snapshot["registration_id"])
-    db.commit()
-    return snapshot
 
 
 async def dynamic_client(
@@ -221,26 +146,10 @@ async def dynamic_client(
     app = ConnectorAppService.get_app(db, app.id)
     _require_matching_app(app, metadata)
     redirect_uri = settings.CONNECTOR_OAUTH_REDIRECT_URI
-    legacy_redirect = legacy_redirect_for(app.slug)
-    if legacy_redirect:
-        snapshot = (
-            refresh_client(db, app, None)
-            if app.legacy_dcr_registration_id is not None
-            else freeze_legacy_client(db, app, legacy_redirect, metadata)
-        )
-        if _matches_registration(app, metadata, snapshot, legacy_redirect):
-            return snapshot
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Connector's legacy OAuth client no longer matches its configuration",
-        )
     if preferred:
         client = bound_client(db, app, preferred)
         if _matches_registration(app, metadata, client):
             return client
-    snapshot = refresh_client(db, app, None)
-    if _matches_registration(app, metadata, snapshot):
-        return snapshot
     key = registration_key(app, metadata, redirect_uri)
     stored = compatible_client(db, app, key)
     if stored:
@@ -280,21 +189,11 @@ async def _register_once(
                 stored = compatible_client(db, app, key)
                 if stored:
                     return stored
-                legacy = legacy_client(app)
-                if app.legacy_dcr_registration_id is None and _matches_registration(
-                    app, metadata, legacy
-                ):
-                    snapshot = freeze_legacy_client(db, app, redirect_uri, metadata)
-                    if snapshot is not None:
-                        return snapshot
-                    raise HTTPException(
-                        status.HTTP_409_CONFLICT,
-                        "Connector app changed during legacy client adoption",
-                    )
                 return await register_dynamic_client(db, app, metadata)
 
-        # The lock holder registers once; competing instances poll the shared
-        # Kind row instead of registering duplicate OAuth clients.
+        # Release the read transaction while another instance registers. Each
+        # poll must see newly committed registrations without holding a pool slot.
+        db.rollback()
         await asyncio.sleep(delay)
         delay = min(delay * 2, 2.0)
         stored = compatible_client(db, app, key)
@@ -327,7 +226,6 @@ def _matches_registration(
     app: ConnectorApp,
     metadata: dict,
     stored: dict | None,
-    redirect_uri: str | None = None,
 ) -> bool:
     return bool(
         stored
@@ -339,8 +237,7 @@ def _matches_registration(
         and stored.get("resource") == metadata.get("resource")
         and stored.get("token_endpoint") == metadata.get("token_endpoint")
         and stored.get("oauth_scope", app.oauth_scope) == app.oauth_scope
-        and stored.get("redirect_uri")
-        == (redirect_uri or settings.CONNECTOR_OAUTH_REDIRECT_URI)
+        and stored.get("redirect_uri") == settings.CONNECTOR_OAUTH_REDIRECT_URI
     )
 
 

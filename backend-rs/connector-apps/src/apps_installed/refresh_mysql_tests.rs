@@ -9,6 +9,7 @@
 //! discovery result is written afterwards. Writing a document captured before
 //! the rotation would restore the previous access/refresh token.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brz_mysql::MysqlService;
@@ -155,14 +156,17 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
 }
 
 async fn connect(address: &str) -> (MysqlService, MysqlService, String) {
+    static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
     let url = |database: &str| format!("mysql://root@{address}/{database}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
     let name = format!(
-        "connector_refresh_{}",
+        "connector_refresh_{}_{}_{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed),
     );
     admin
         .execute(format!("CREATE DATABASE {name}"), ())
@@ -206,6 +210,7 @@ async fn seed_expired_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,
@@ -239,6 +244,7 @@ async fn rotate_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,

@@ -13,6 +13,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -167,6 +168,20 @@ class ConnectorOAuthService:
     """Create and complete OAuth sessions without exposing provider tokens."""
 
     @staticmethod
+    def _has_usable_grant(
+        db: Session, app: ConnectorApp, connection: ConnectorConnection
+    ) -> bool:
+        if not connector_connection_service.is_usable(connection):
+            return False
+        if app.slug == "github":
+            return True
+        registration_id = connection.oauth_registration_id
+        return (
+            registration_id is not None
+            and registrations.bound_client(db, app, registration_id) is not None
+        )
+
+    @staticmethod
     async def create_session(
         db: Session,
         *,
@@ -194,7 +209,7 @@ class ConnectorOAuthService:
             if (
                 connection
                 and connection.row.is_active
-                and connector_connection_service.is_usable(connection)
+                and ConnectorOAuthService._has_usable_grant(db, app, connection)
             ):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -433,6 +448,11 @@ class ConnectorOAuthService:
             return "declined"
         try:
             if str(session.get("oauth")) == "dynamic":
+                if session.get("oauth_registration_id") is None:
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        "Connector authorization must be restarted",
+                    )
                 token_payload = await ConnectorOAuthService._exchange_dynamic_code(
                     session=session, code=code
                 )
@@ -458,7 +478,7 @@ class ConnectorOAuthService:
                 if expires_in
                 else None
             )
-            ConnectorOAuthService._lock_callback_app(db, session)
+            app = ConnectorOAuthService._lock_callback_app(db, session)
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=str(session["slug"]),
@@ -471,7 +491,11 @@ class ConnectorOAuthService:
                 expires_at=expires_at,
                 oauth_registration_id=session.get("oauth_registration_id"),
                 expected_oauth_disconnect_id=session.get("oauth_disconnect_id"),
-                preserve_usable_connection=session.get("external") is True,
+                preserve_usable_connection=(
+                    partial(ConnectorOAuthService._has_usable_grant, db, app)
+                    if session.get("external") is True
+                    else None
+                ),
             )
             if saved is not None and str(session.get("oauth")) == "dynamic":
                 logger.info(
@@ -515,7 +539,7 @@ class ConnectorOAuthService:
         return "success"
 
     @staticmethod
-    def _lock_callback_app(db: Session, session: dict) -> None:
+    def _lock_callback_app(db: Session, session: dict) -> ConnectorApp:
         """Consent for a removed/reconfigured app must not create a connection."""
         row = (
             db.query(Kind)
@@ -549,8 +573,8 @@ class ConnectorOAuthService:
             registration_id = session.get("oauth_registration_id")
             client = (
                 registrations.bound_client(db, app, registration_id)
-                if registration_id and not registrations.legacy_redirect_for(app.slug)
-                else registrations.refresh_client(db, app, registration_id)
+                if registration_id is not None
+                else None
             )
             if (
                 not client
@@ -561,7 +585,7 @@ class ConnectorOAuthService:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT, "Connector OAuth registration changed"
                 )
-            session["oauth_registration_id"] = client["registration_id"]
+        return app
 
     @staticmethod
     async def _cache_authorized_tools(db: Session, session: dict) -> None:
@@ -615,14 +639,14 @@ class ConnectorOAuthService:
     ) -> ConnectorConnection | None:
         if connection.slug == "github":
             return await ConnectorOAuthService._exchange_refresh(db, connection)
-        if not connection.refresh_token_encrypted:
+        if not connection.can_refresh:
             return None
         app = ConnectorAppService.get_app_by_slug(
             db, connection.slug, refresh_snapshot=True
         )
         client = (
-            registrations.refresh_client(db, app, connection.oauth_registration_id)
-            if app
+            registrations.bound_client(db, app, connection.oauth_registration_id)
+            if app is not None and connection.oauth_registration_id is not None
             else None
         )
         if app is None or client is None:
@@ -686,10 +710,6 @@ class ConnectorOAuthService:
         # endpoint call; the older result must never overwrite the newer state.
         grant = connection.refresh_token_encrypted or ""
         registration_id = dynamic_client["registration_id"] if dynamic_client else None
-        require_legacy_snapshot = dynamic_app is not None and (
-            connection.oauth_registration_id is None
-            or bool(registrations.legacy_redirect_for(connection.slug))
-        )
         try:
             if connection.slug == "github":
                 _require_github_config()
@@ -792,8 +812,9 @@ class ConnectorOAuthService:
                 raise ValueError("Connector returned an invalid expiry") from None
             if dynamic_app is not None:
                 try:
+                    # Refreshes share this lock. App edits still wait for the grant write.
                     current = ConnectorAppService._row_to_app(
-                        ConnectorAppService._lock_app_row(db, dynamic_app)
+                        ConnectorAppService._lock_app_row(db, dynamic_app, read=True)
                     )
                 except HTTPException as error:
                     if error.status_code != status.HTTP_404_NOT_FOUND:
@@ -804,14 +825,6 @@ class ConnectorOAuthService:
                     or not current.row.is_active
                     or not current.enabled
                     or current.auth_type != "oauth2"
-                    or (
-                        require_legacy_snapshot
-                        and (
-                            current.legacy_dcr_registration_id != registration_id
-                            or current.oauth_client_encrypted
-                            != dynamic_app.oauth_client_encrypted
-                        )
-                    )
                 ):
                     raise _UncertainRefresh()
             saved = connector_connection_service.save_oauth_connection(

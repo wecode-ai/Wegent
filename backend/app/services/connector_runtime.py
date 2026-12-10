@@ -875,11 +875,15 @@ class ConnectorRuntimeService:
                 slug=app.slug,
                 user_id=user.id,
             )
-            if connection and (
-                connection.access_token_encrypted
-                and not connection.access_token()
-                or connection.refresh_token_encrypted
-                and not connection.refresh_token()
+            if (
+                connection
+                and connection.has_oauth_client
+                and (
+                    connection.access_token_encrypted
+                    and not connection.access_token()
+                    or connection.refresh_token_encrypted
+                    and not connection.refresh_token()
+                )
             ):
                 raise HTTPException(
                     status.HTTP_503_SERVICE_UNAVAILABLE,

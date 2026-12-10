@@ -4,8 +4,6 @@
 
 use super::*;
 
-const LEGACY_CALLBACK: &str = "https://production.example.test/oauth/callback";
-
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
 async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
@@ -14,7 +12,6 @@ async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
     let (admin, mysql, name) = connect(&address).await;
     let worker = mysql.clone();
     let result = tokio::spawn(async move {
-        for replace_legacy in [false, true] {
             worker.execute("DELETE FROM kinds", ()).await.unwrap();
             seed_current_grant(&worker).await;
             expire_refresh_fixture(&worker).await;
@@ -23,20 +20,13 @@ async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
             let mut app = oauth_app();
             app.id = 9001;
             bind_registration(&worker, &app, &endpoint).await;
-            let mut config = refresh::OAuthConfig::from_env();
-            let field = if replace_legacy {
-                config.legacy_redirect_uri = LEGACY_CALLBACK.into();
-                config.legacy_slugs.insert(app.slug.clone());
-                "$.spec.oauthClientEncrypted"
-            } else {
-                "$.spec.oauthClientEpoch"
-            };
+            let config = refresh::OAuthConfig::from_env();
             let provider =
                 async {
                     let mut stream = read_refresh_request(&listener, "R0").await;
                     worker.execute(
-                "UPDATE kinds SET json = JSON_SET(json, ?, 'replacement') WHERE id = 9001",
-                (field,),
+                "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'replacement') WHERE id = 9001",
+                (),
             ).await.unwrap();
                     respond_refresh(&mut stream, true, "A1", "R1").await;
                 };
@@ -48,109 +38,10 @@ async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
             assert_eq!(outcome.disposition, refresh::RefreshDisposition::Superseded);
             assert_eq!(outcome.connection.access_token().unwrap(), "A0");
             assert!(read_spec(&worker).await["oauthRefreshOwner"].is_string());
-        }
     })
     .await;
     disconnect(admin, mysql, &name).await;
     result.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
-async fn legacy_and_new_refresh_preserve_the_winning_grant() {
-    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
-    assert!(address.starts_with("127.0.0.1:"));
-    let (admin, mysql, name) = connect(&address).await;
-    let result = tokio::spawn(assert_mixed_refreshes(mysql.clone())).await;
-    disconnect(admin, mysql, &name).await;
-    result.unwrap();
-}
-
-async fn assert_mixed_refreshes(mysql: MysqlService) {
-    let mut app = oauth_app();
-    app.id = 9001;
-    let mut config = refresh::OAuthConfig::from_env();
-    config.legacy_redirect_uri = LEGACY_CALLBACK.into();
-    config.legacy_slugs.insert(app.slug.clone());
-    for new_wins in [false, true] {
-        for legacy_writes_first in [false, true] {
-            mysql.execute("DELETE FROM kinds", ()).await.unwrap();
-            seed_current_grant(&mysql).await;
-            expire_refresh_fixture(&mysql).await;
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
-            bind_registration(&mysql, &app, &endpoint).await;
-            let row = db::find_connector_connection(&mysql, &app.slug, USER_ID)
-                .await
-                .unwrap()
-                .unwrap();
-            let original = super::super::connection::ConnectorConnection::from_row(&row);
-            let legacy_write = || {
-                legacy_refresh_write(
-                    &mysql,
-                    row.kinds_id,
-                    !new_wins,
-                    original.refresh_token_encrypted.as_deref().unwrap(),
-                    &original.access_token_encrypted,
-                )
-            };
-            let provider = async {
-                let mut stream = read_refresh_request(&listener, "R0").await;
-                if legacy_writes_first {
-                    assert_eq!(legacy_write().await, 1);
-                }
-                respond_refresh(&mut stream, new_wins, "new-access", "new-refresh").await;
-            };
-            let (result, ()) = tokio::join!(
-                refresh::refresh_with(&mysql, &app, USER_ID, &config),
-                provider
-            );
-            if !legacy_writes_first {
-                assert_eq!(legacy_write().await, u64::from(!new_wins));
-            }
-            if new_wins {
-                assert_eq!(
-                    result.unwrap().connection.access_token().unwrap(),
-                    "new-access"
-                );
-                assert_eq!(read_spec(&mysql).await["oauthRegistrationId"], 9002);
-            } else {
-                if legacy_writes_first {
-                    assert_eq!(
-                        result.unwrap().connection.access_token().unwrap(),
-                        "legacy-access"
-                    );
-                } else {
-                    assert!(matches!(result, Err(refresh::RefreshError::Rejected)));
-                }
-                assert_eq!(read_spec(&mysql).await["oauthRegistrationId"], Value::Null);
-                expire_refresh_fixture(&mysql).await;
-                let provider = async {
-                    let mut stream = read_refresh_request(&listener, "legacy-refresh").await;
-                    respond_refresh(&mut stream, true, "new-access", "new-refresh").await;
-                };
-                let (renewed, ()) = tokio::join!(
-                    refresh::refresh_with(&mysql, &app, USER_ID, &config),
-                    provider
-                );
-                assert_eq!(
-                    renewed.unwrap().connection.oauth_registration_id,
-                    Some(9002)
-                );
-            }
-            let final_row = db::find_connector_connection(&mysql, &app.slug, USER_ID)
-                .await
-                .unwrap()
-                .unwrap();
-            let final_connection =
-                super::super::connection::ConnectorConnection::from_row(&final_row);
-            assert_eq!(
-                final_connection.refresh_token().as_deref(),
-                Some("new-refresh")
-            );
-            assert_eq!(final_connection.oauth_registration_id, Some(9002));
-        }
-    }
 }
 
 async fn expire_refresh_fixture(mysql: &MysqlService) {
@@ -178,7 +69,7 @@ async fn read_refresh_request(
         }
     })
     .await
-    .expect("refresh request must use the frozen client and current token");
+    .expect("refresh request must use the bound client and current token");
     stream
 }
 
@@ -201,35 +92,6 @@ async fn respond_refresh(
         body.to_string().len()
     );
     stream.write_all(response.as_bytes()).await.unwrap();
-}
-
-async fn legacy_refresh_write(
-    mysql: &MysqlService,
-    id: i64,
-    success: bool,
-    expected: &str,
-    expected_access: &str,
-) -> u64 {
-    if !success {
-        return mysql.execute(
-            "UPDATE kinds SET json = JSON_SET(json, '$.spec.refreshTokenEncrypted', CAST('null' AS JSON), '$.spec.status', 'expired')
-             WHERE id = ? AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')) = ?",
-            (id, expected),
-        ).await.unwrap().rows_affected;
-    }
-    // Mirror develop's whole-document write and its recovery of a rejected grant.
-    let encrypt = |value| crate::sensitive_data::encrypt_sensitive_data(value).unwrap();
-    let document = json!({"spec": {"status": "connected", "expiresAt": "2035-01-01T00:00:00",
-        "accessTokenEncrypted": encrypt("legacy-access"),
-        "refreshTokenEncrypted": encrypt("legacy-refresh")}});
-    mysql.execute(
-        "UPDATE kinds SET json = CAST(? AS JSON) WHERE id = ? AND (
-           JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')) = ? OR
-           (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.refreshTokenEncrypted')), '') IN ('', 'null')
-            AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.status')) = 'expired'
-            AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.accessTokenEncrypted')) = ?))",
-        (crate::json_compat::python_json_value(&document), id, expected, expected_access),
-    ).await.unwrap().rows_affected
 }
 
 #[tokio::test]
@@ -271,7 +133,7 @@ async fn assert_concurrent_refreshes(mysql: MysqlService) {
         bind_registration(&mysql, &app, &endpoint).await;
         assert_eq!(read_spec(&mysql).await["oauthRegistrationId"], 9002);
         assert!(
-            db::find_oauth_registration(&mysql, Some(9002), app.id, &app.slug, false)
+            db::find_oauth_registration(&mysql, 9002, app.id, &app.slug)
                 .await
                 .expect("lookup the bound client")
                 .is_some(),
@@ -355,13 +217,11 @@ async fn assert_concurrent_refreshes(mysql: MysqlService) {
 
 async fn bind_registration(mysql: &MysqlService, app: &ConnectorApp, endpoint: &str) {
     let client = crate::sensitive_data::encrypt_sensitive_data(
-        &json!({"token_endpoint": endpoint, "client_id": "fixture", "resource": app.mcp_url, "redirect_uri": LEGACY_CALLBACK})
+        &json!({"token_endpoint": endpoint, "client_id": "fixture", "resource": app.mcp_url})
             .to_string(),
     )
     .unwrap();
-    let app_spec = json!({"spec": {"authType": "oauth2", "enabled": true,
-        "oauthClientRegistrations": {"other": 9003}, "oauthClientEncrypted": client,
-        "legacyDcrRegistrationId": 9002}});
+    let app_spec = json!({"spec": {"authType": "oauth2", "enabled": true}});
     let registration = json!({"spec": {"appId": app.id, "epoch": "", "clientEncrypted": client}});
     mysql.execute(
         "INSERT INTO kinds (id, user_id, kind, name, namespace, json, is_active, created_at, updated_at) \

@@ -242,7 +242,7 @@ async fn renewal_is_conditional_on_the_replaced_grant() {
         &document,
         "refresh-ciphertext",
         "access-ciphertext",
-        Some((7, 8, false)),
+        Some((7, 8)),
     )
     .await
     .unwrap();
@@ -271,7 +271,6 @@ fn client() -> StoredClient {
         token_endpoint: "https://provider.example.invalid/oauth/token".to_string(),
         client_id: "client-1".to_string(),
         resource: Some("https://mcp.example.invalid/doc".to_string()),
-        redirect_uri: None,
     }
 }
 
@@ -308,8 +307,6 @@ fn github_config() -> OAuthConfig {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: GITHUB_TOKEN_URL.to_string(),
-        legacy_redirect_uri: String::new(),
-        legacy_slugs: HashSet::new(),
     }
 }
 
@@ -338,8 +335,6 @@ fn github_without_configuration_is_unavailable() {
         github_client_id: String::new(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: GITHUB_TOKEN_URL.to_string(),
-        legacy_redirect_uri: String::new(),
-        legacy_slugs: HashSet::new(),
     };
     assert!(matches!(
         github_token_request(&config),
@@ -362,8 +357,6 @@ async fn github_exchanges_a_valid_grant_over_http() {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: endpoint,
-        legacy_redirect_uri: String::new(),
-        legacy_slugs: HashSet::new(),
     };
     let request = github_token_request(&config).expect("GitHub is configured");
 
@@ -399,8 +392,6 @@ async fn github_reports_a_revoked_grant_as_rejected() {
         github_client_id: "gh-client".to_string(),
         github_client_key: "gh-secret".to_string(),
         github_token_endpoint: endpoint,
-        legacy_redirect_uri: String::new(),
-        legacy_slugs: HashSet::new(),
     };
     let request = github_token_request(&config).expect("GitHub is configured");
 
@@ -599,6 +590,7 @@ async fn a_rejected_credential_update_is_conditional_on_its_grant() {
 
 fn connection(refresh_token_encrypted: Option<&str>) -> ConnectorConnection {
     ConnectorConnection {
+        slug: "github".into(),
         status: "connected".to_string(),
         external_account_name: Some("chenbo".to_string()),
         granted_scopes: vec!["b".to_string(), "a".to_string()],

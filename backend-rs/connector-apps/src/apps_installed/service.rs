@@ -387,7 +387,10 @@ where
             .await
             .map_err(SessionError::Database)?;
         let mut connection = row.as_ref().map(ConnectorConnection::from_row);
-        if let Some(stored) = connection.as_ref() {
+        if let Some(stored) = connection
+            .as_ref()
+            .filter(|stored| connection::has_oauth_client(stored))
+        {
             if !stored.access_token_encrypted.is_empty()
                 && stored
                     .access_token()
