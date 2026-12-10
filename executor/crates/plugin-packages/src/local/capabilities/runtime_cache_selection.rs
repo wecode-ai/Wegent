@@ -3,6 +3,7 @@
 
 //! Keep the selected version in Codex's native cache without discarding history.
 
+use super::materialization::tree_fingerprint_with_metadata;
 use super::*;
 use crate::local::plugin_cache::{
     native_cache_segment as native_version, preferred_native_version as preferred,
@@ -208,8 +209,9 @@ impl Selection {
                     "Retained Codex cache destination is occupied",
                 ));
             }
+            let (fingerprint, permissions) = archive_fingerprint(&source)?;
             let mut version = RetiredVersion {
-                fingerprint: tree_fingerprint(&source)?,
+                fingerprint,
                 source,
                 archive,
                 reuse: None,
@@ -221,10 +223,12 @@ impl Selection {
                 version.archive = content_path;
             } else if manifest["plugin_runtime_owners"][content_path.to_string_lossy().as_ref()]
                 == spec.key
-                && tree_fingerprint(&content_path)? == version.fingerprint
             {
-                let permissions = archive_permissions(&version.source)?;
-                if archive_permissions(&content_path)? == permissions {
+                let (retained_fingerprint, retained_permissions) =
+                    archive_fingerprint(&content_path)?;
+                if retained_fingerprint == version.fingerprint
+                    && retained_permissions == permissions
+                {
                     version.reuse = Some(content_path);
                     version.permissions = Some(permissions);
                 }
@@ -319,34 +323,27 @@ impl Selection {
             if !exists(&version.archive) {
                 continue;
             }
-            let staged_matches = tree_fingerprint(&version.archive)
-                .is_ok_and(|fingerprint| fingerprint == version.fingerprint);
-            if !exists(reuse) {
-                if !staged_matches
-                    || version.permissions.as_ref().is_none_or(|expected| {
-                        !archive_permissions(&version.archive)
-                            .is_ok_and(|actual| &actual == expected)
-                    })
-                {
-                    return Err(CapabilitySyncError::invalid_payload(
-                        "Missing reused native cache and changed staged copy; preserving the journal",
-                    ));
-                }
-                fs::rename(&version.archive, reuse)?;
-            } else {
-                if tree_fingerprint(reuse)? != version.fingerprint {
+            let retained_permissions = if exists(reuse) {
+                let (fingerprint, permissions) = archive_fingerprint(reuse)?;
+                if fingerprint != version.fingerprint {
                     return Err(CapabilitySyncError::invalid_payload(
                         "Reused native cache changed; preserving the staged copy",
                     ));
                 }
-                if !staged_matches
-                    || !archive_permissions(&version.archive).is_ok_and(|staged| {
-                        version
-                            .permissions
-                            .as_ref()
-                            .is_none_or(|expected| &staged == expected)
-                            && archive_permissions(reuse).is_ok_and(|retained| staged == retained)
-                    })
+                Some(permissions)
+            } else {
+                None
+            };
+            let staged_permissions = archive_fingerprint(&version.archive)
+                .ok()
+                .filter(|(fingerprint, _)| fingerprint == &version.fingerprint)
+                .map(|(_, permissions)| permissions);
+            if let Some(retained_permissions) = retained_permissions {
+                if staged_permissions.as_ref() != Some(&retained_permissions)
+                    || version
+                        .permissions
+                        .as_ref()
+                        .is_some_and(|expected| expected != &retained_permissions)
                 {
                     crate::logging::log_executor_event(
                         "changed staged plugin cache preserved",
@@ -358,6 +355,13 @@ impl Selection {
                     continue;
                 }
                 remove_existing_path(&version.archive)?;
+            } else {
+                if staged_permissions.is_none() || staged_permissions != version.permissions {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Missing reused native cache and changed staged copy; preserving the journal",
+                    ));
+                }
+                fs::rename(&version.archive, reuse)?;
             }
             sync_directory(version.archive.parent().unwrap())?;
         }
@@ -543,18 +547,11 @@ pub(super) fn archived_version(path: &Path) -> Option<&str> {
     Some(version)
 }
 
-fn archive_permissions(root: &Path) -> Result<String, CapabilitySyncError> {
-    fn visit(
-        root: &Path,
-        path: &Path,
-        entries: &mut BTreeMap<PathBuf, (bool, u32)>,
-    ) -> Result<(), CapabilitySyncError> {
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() && !metadata.is_dir() {
-            return Err(CapabilitySyncError::invalid_payload(
-                "Unexpected archive entry type",
-            ));
-        }
+fn archive_fingerprint(
+    root: &Path,
+) -> Result<(BTreeMap<PathBuf, String>, String), CapabilitySyncError> {
+    let mut entries = BTreeMap::new();
+    let contents = tree_fingerprint_with_metadata(root, |path, metadata| {
         #[cfg(unix)]
         let permissions = {
             use std::os::unix::fs::PermissionsExt;
@@ -567,21 +564,9 @@ fn archive_permissions(root: &Path) -> Result<String, CapabilitySyncError> {
         };
         #[cfg(not(any(unix, windows)))]
         let permissions = u32::from(metadata.permissions().readonly());
-        entries.insert(
-            path.strip_prefix(root).unwrap().to_owned(),
-            (metadata.is_dir(), permissions),
-        );
-        if metadata.is_dir() {
-            for child in fs::read_dir(path)? {
-                visit(root, &child?.path(), entries)?;
-            }
-        }
-        Ok(())
-    }
-
-    let mut entries = BTreeMap::new();
-    visit(root, root, &mut entries)?;
-    Ok(archive_permissions_digest(entries))
+        entries.insert(path.to_owned(), (metadata.is_dir(), permissions));
+    })?;
+    Ok((contents, archive_permissions_digest(entries)))
 }
 
 fn archive_permissions_digest(entries: BTreeMap<PathBuf, (bool, u32)>) -> String {
