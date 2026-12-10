@@ -120,6 +120,11 @@ export async function verifyCollaborationExpViewports({
         visible: true,
         timeoutMs: uiTimeoutMs,
       })
+      assert.equal(
+        await control.command('getElementCount', `${frame} [data-testid="stand-in-experience"]`),
+        '1',
+        'Browser resources must keep a single assistant surface mounted'
+      )
       await control.command('clickWhenEnabled', toggle)
       await control.command('waitFor', `${frame} [data-testid="right-workspace-panel"]`, {
         visible: false,

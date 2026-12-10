@@ -8,7 +8,7 @@
   --conversation-text-bubble-max-width: 456px;
   --conversation-assistant-bubble-padding: 12px;
   --assistant-bubble-max-width: min(var(--conversation-text-bubble-max-width), 100%);
-  --assistant-reply-background: light-dark(#f3f3f3, #414141);
+  --assistant-reply-background: rgb(var(--color-muted));
   --assistant-status-background: color-mix(
     in srgb,
     var(--assistant-reply-background),

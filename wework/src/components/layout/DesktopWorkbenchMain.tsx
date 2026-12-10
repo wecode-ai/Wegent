@@ -138,7 +138,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
   const resolvePane = useCallback(
     (paneKey: string) => {
       if (paneKey === taskPaneKey) return props.activePane
-      if (paneKey === assistantPaneKey && assistantRetained) return assistantPane
       const resolvedPane = resolveRuntimeWorkbenchPane(state.runtimeWork, paneKey)
       if (resolvedPane) return resolvedPane
 
@@ -154,7 +153,6 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     },
     [
       taskPaneKey,
-      assistantRetained,
       props.activePane,
       props.splitGroups?.activeLayout,
       runtimePanes,
@@ -171,7 +169,7 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
         return props.visible === false ? null : activePaneKey
       }
       return (
-        Array.from(new Set([activePaneKey, taskPaneKey, ...runtimePaneKeys])).find(paneKey => {
+        Array.from(new Set([taskPaneKey, ...runtimePaneKeys])).find(paneKey => {
           const pane = resolvePane(paneKey)
           return pane !== null && requestBaseLabel === getWorkbenchPaneBrowserLabel(pane, paneKey)
         }) ?? null
@@ -197,16 +195,14 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     workspaceSource.getSnapshot
   )
 
-  const retainedResourceKeys = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
-          ...Object.keys(pendingBrowserOpenRequests),
-        ])
-      ),
-    [pendingBrowserOpenRequests, resourceOwnersByPane]
-  )
+  const retainedResourceKeys = useMemo(() => {
+    const keys = new Set([
+      ...Object.keys(resourceOwnersByPane).filter(key => resourceOwnersByPane[key].length > 0),
+      ...Object.keys(pendingBrowserOpenRequests),
+    ])
+    keys.delete(assistantPaneKey)
+    return [...keys]
+  }, [pendingBrowserOpenRequests, resourceOwnersByPane])
   const setPaneResourceRetained = useCallback(
     (paneKey: string, owner: string, retained: boolean) => {
       setResourceOwnersByPane(current => {

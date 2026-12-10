@@ -693,6 +693,14 @@ export function DesktopWorkbenchPaneView({
       </>
     </main>
   )
+  if (assistantSurface)
+    return (
+      <>
+        {content}
+        {model.panelActionDialogs}
+      </>
+    )
+
   return (
     <AttachmentPreviewContext.Provider value={openAttachment}>
       <ImageEditProvider actions={imageEditSubmission} scope={paneSession.scopeKey}>

@@ -439,6 +439,7 @@ export function StandInOverviewPage({
       setReview(null)
       setProfile(null)
       setDetailsAnchor(null)
+      setDelegationTarget(null)
       open()
     })
   const openMemory = useStableEvent(() => leavePanel(() => openProfile('memory')))
@@ -453,8 +454,12 @@ export function StandInOverviewPage({
     conversationScope,
     active,
   ])
+  const delegationAvailable = !deviceStopped && !shared && api && deviceId && saved
   const delegationAnchor =
-    !deviceStopped && active && delegationTarget?.scope === detailsScope
+    delegationAvailable &&
+    active &&
+    delegationTarget?.scope === detailsScope &&
+    delegationTarget.anchor.isConnected
       ? delegationTarget.anchor
       : null
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
@@ -977,7 +982,7 @@ export function StandInOverviewPage({
               }}
             />
           )}
-          {!deviceStopped && !shared && api && deviceId && saved && (
+          {delegationAvailable && (
             <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
