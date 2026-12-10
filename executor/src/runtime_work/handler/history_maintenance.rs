@@ -18,12 +18,27 @@ impl RuntimeWorkRpcHandler {
                 "WEWORK_E2E_HISTORY_MAINTENANCE_INTERVAL_MS",
                 Duration::from_secs(60 * 60),
             ));
+            let mut segment_cursor = None;
+            let mut measurement_cursor = None;
+            let mut segments = tokio::time::interval(super::stand_in::scheduler_interval(
+                "WEWORK_E2E_ASSISTANT_HISTORY_MAINTENANCE_INTERVAL_MS",
+                Duration::from_secs(60),
+            ));
+            segments.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
+                    _ = segments.tick() => {
+                        handler.recover_segment_measurements(&mut measurement_cursor);
+                        handler.maintain_conversation_segments(&mut segment_cursor).await;
+                        continue;
+                    }
                     _ = interval.tick() => {}
                     _ = handler.history_maintenance_wakeup.notified() => {}
                 }
+                handler
+                    .maintain_conversation_segments(&mut segment_cursor)
+                    .await;
                 let roots = roots.clone();
                 let sweep = tokio::task::spawn_blocking(move || {
                     for root in roots {

@@ -8,6 +8,8 @@ use crate::runtime_work::native_transcript::{
     ExportRequest, RestoreSegment, RestoredTranscript, WorkspaceSnapshot,
 };
 
+use super::super::conversation_sessions::HISTORY_PRUNED_THROUGH;
+
 const CLOUD_TRANSCRIPT_HANDLE_KEY: &str = "cloudTranscript";
 
 impl RuntimeWorkRpcHandler {
@@ -93,6 +95,17 @@ impl RuntimeWorkRpcHandler {
             .thread_id
             .clone()
             .ok_or_else(|| AppIpcError::new("thread_missing", "Codex thread is unavailable"))?;
+        if payload["nativeThreadId"]
+            .as_str()
+            .is_some_and(|expected| expected != thread_id)
+        {
+            return Err(AppIpcError::new(
+                "transcript_turn_missing",
+                "The queued turn belongs to a previous execution segment",
+            ));
+        }
+        let native_thread_id = thread_id.clone();
+        let history_pruned_through = link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64();
         let sequence = required_u64(&payload, "sequence")?;
         let base_sequence = alias_u64(&payload, "baseSequence", "base_sequence")?;
         let snapshot = payload
@@ -137,6 +150,7 @@ impl RuntimeWorkRpcHandler {
             },
             snapshot,
             encryption_key,
+            history_pruned_through,
         };
         let exported = tokio::task::spawn_blocking(move || export_segment(request))
             .await
@@ -154,6 +168,8 @@ impl RuntimeWorkRpcHandler {
             "sizeBytes": exported.size_bytes,
             "format": exported.format,
             "rolloutEnd": exported.rollout_end,
+            "nativeThreadId": native_thread_id,
+            "historyPrunedThrough": history_pruned_through,
         }))
     }
 
@@ -176,7 +192,9 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("bad_request", "transcript encryptionKey is required")
             })?;
         let mut superseded_restore = None;
+        let mut minimum_history_watermark = None;
         if let Some(link) = self.local_task_link(&task_id) {
+            minimum_history_watermark = link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64();
             let requested = segments
                 .iter()
                 .map(|segment| segment.sequence)
@@ -211,7 +229,12 @@ impl RuntimeWorkRpcHandler {
         }
         let restore_transcript_id = transcript_id.clone();
         let restored = tokio::task::spawn_blocking(move || {
-            restore_segments(&restore_transcript_id, &segments, &encryption_key)
+            restore_segments(
+                &restore_transcript_id,
+                &segments,
+                &encryption_key,
+                minimum_history_watermark,
+            )
         })
         .await
         .map_err(|error| {
@@ -221,6 +244,19 @@ impl RuntimeWorkRpcHandler {
             )
         })?
         .map_err(|error| AppIpcError::new("transcript_restore_failed", error))?;
+        let current_watermark = self
+            .store
+            .read_task(&task_id, |link| {
+                link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64()
+            })
+            .flatten();
+        if restored.history_pruned_through < current_watermark {
+            let _ = remove_restored_transcript(&restored.workspace_path, &restored.thread_id);
+            return Err(AppIpcError::new(
+                "transcript_restore_failed",
+                "Transcript snapshot predates conversation history retention",
+            ));
+        }
         let link = restored_task_link(&task_id, &transcript_id, &restored);
         if let Some((workspace_path, thread_id)) = superseded_restore {
             match remove_restored_transcript(std::path::Path::new(&workspace_path), &thread_id) {
@@ -261,11 +297,22 @@ impl RuntimeWorkRpcHandler {
         let rollout_end = alias_u64(&payload, "rolloutEnd", "rollout_end")?;
         let parent_id = string_field(&payload, "parentTranscriptId")
             .or_else(|| string_field(&payload, "parent_transcript_id"));
+        let is_current_generation = |link: &RuntimeTaskLink| {
+            payload["nativeThreadId"].as_str().is_none_or(|id| {
+                link.thread_id.as_deref() == Some(id)
+                    && payload["historyPrunedThrough"].as_i64()
+                        == link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64()
+            })
+        };
         let should_rekey = self.local_task_link(&task_id).is_some_and(|link| {
-            task_id != transcript_id
+            is_current_generation(&link)
+                && task_id != transcript_id
                 && parent_id.as_deref() == cloud_transcript_id(&link).as_deref()
         });
         let update = |link: &mut RuntimeTaskLink| {
+            if !is_current_generation(link) {
+                return;
+            }
             let current_id = cloud_transcript_id(link);
             if current_id.as_deref() == Some(transcript_id.as_str())
                 || current_id.is_none()
@@ -308,6 +355,9 @@ fn restored_task_link(
         restored.title.clone(),
     );
     link.thread_id = Some(restored.thread_id.clone());
+    if let Some(watermark) = restored.history_pruned_through {
+        link.runtime_handle[HISTORY_PRUNED_THROUGH] = json!(watermark);
+    }
     set_cloud_transcript(
         &mut link,
         transcript_id,
@@ -427,6 +477,7 @@ mod tests {
             thread_id: "thread-2".to_owned(),
             sequence: 4,
             rollout_end: 2048,
+            history_pruned_through: Some(300),
         };
 
         let link = restored_task_link("local-task", "cloud-transcript", &restored);
@@ -438,5 +489,6 @@ mod tests {
         );
         assert_eq!(imported_through(&link), 4);
         assert!(requires_snapshot(&link));
+        assert_eq!(link.runtime_handle[super::HISTORY_PRUNED_THROUGH], 300);
     }
 }

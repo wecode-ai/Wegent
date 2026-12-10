@@ -1,9 +1,18 @@
 //! Wake a stand-in after a queue-only native subagent result.
 use super::*;
 use crate::runtime_work::lifecycle::{native_execution_state, NativeExecutionPhase};
+use std::collections::BTreeSet;
 
 pub(super) const COMMAND_PREFIX: &str = "stand-in-result:native-subagent:";
 pub(super) const RESUME_MARKER: &str = "standInNativeSubagentResume";
+
+pub(in crate::runtime_work) const NATIVE_CHILDREN: &str = "standInNativeChildren";
+
+pub(super) fn has_pending_native_children(link: &RuntimeTaskLink) -> bool {
+    link.runtime_handle[NATIVE_CHILDREN]
+        .as_array()
+        .is_some_and(|children| !children.is_empty())
+}
 
 pub(super) fn matches_parent_turn(link: &RuntimeTaskLink, command: &str) -> bool {
     // Queued results survive Executor restarts. Match the persisted turn projection.
@@ -181,6 +190,46 @@ impl NativeSubagentCompletion {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn observe_pending_native_children(
+        &self,
+        task: &str,
+        parent: &str,
+        children: &[String],
+        terminal: bool,
+    ) {
+        if children.is_empty() {
+            return;
+        }
+        self.store.update_task_without_snapshot(task, |link| {
+            if !super::super::conversation_sessions::is_identity_conversation(link)
+                || link.thread_id.as_deref() != Some(parent)
+            {
+                return;
+            }
+            let mut pending: BTreeSet<String> = link.runtime_handle[NATIVE_CHILDREN]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            for child in children {
+                if terminal {
+                    pending.remove(child);
+                } else {
+                    pending.insert(child.clone());
+                }
+            }
+            if let Some(handle) = link.runtime_handle.as_object_mut() {
+                if pending.is_empty() {
+                    handle.remove(NATIVE_CHILDREN);
+                } else {
+                    handle.insert(NATIVE_CHILDREN.into(), json!(pending));
+                }
+            }
+        });
+    }
+
     pub(super) fn schedule_stand_in_subagent_completion(
         &self,
         task: &str,
@@ -195,6 +244,12 @@ impl RuntimeWorkRpcHandler {
             })
             .unwrap_or_default()
         {
+            self.observe_pending_native_children(
+                task,
+                &completion.thread,
+                std::slice::from_ref(&completion.child_thread),
+                true,
+            );
             return;
         }
         let handler = self.clone();
@@ -207,6 +262,12 @@ impl RuntimeWorkRpcHandler {
                         .send_stand_in_subagent_result(&task, &completion, &evidence)
                         .await
                     else {
+                        handler.observe_pending_native_children(
+                            &task,
+                            &completion.thread,
+                            std::slice::from_ref(&completion.child_thread),
+                            true,
+                        );
                         break;
                     };
                     let retry = error.code == "worktree_restore_required";

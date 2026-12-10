@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::conversation_sessions::{
+    HISTORY_PRUNED_THROUGH, PENDING_ISSUE_START, ROLLOUT_OBSERVATION, SEGMENT_NATIVE_HOME,
+    SESSIONS_KEY,
+};
 use std::{
     cmp::Reverse,
     collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
@@ -22,7 +25,9 @@ use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
 mod indexed_tasks;
+pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
+use segment_retention::SegmentRetentionIndex;
 
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -70,7 +75,11 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "turnIdsBySubtask",
     "userMessagePresentations",
     "changeRequests",
-    "conversationSessions",
+    SESSIONS_KEY,
+    HISTORY_PRUNED_THROUGH,
+    SEGMENT_NATIVE_HOME,
+    ROLLOUT_OBSERVATION,
+    super::handler::NATIVE_CHILDREN,
     "connectionEventSubscriptions",
 ];
 
@@ -93,6 +102,8 @@ pub(crate) struct RuntimeWorkStore {
 struct RuntimeWorkIndex {
     version: u64,
     tasks: IndexedTasks,
+    #[serde(skip)]
+    segment_retention: SegmentRetentionIndex,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
@@ -196,6 +207,7 @@ impl RuntimeWorkIndex {
         }
         let workspace = task_workspace(&task);
         let role_child = RoleChildKey::from_task(&task);
+        self.segment_retention.replace(&task);
         let previous = self.tasks.insert(id.clone(), task);
         self.update_workspace_task(&id, previous.as_ref().map(task_workspace), workspace);
         self.update_role_child_task(
@@ -209,7 +221,9 @@ impl RuntimeWorkIndex {
         self.workspace_tasks.clear();
         self.workspace_blockers.clear();
         self.role_children.clear();
+        self.segment_retention = SegmentRetentionIndex::default();
         for (id, task) in self.tasks.iter() {
+            self.segment_retention.replace(task);
             let (workspaces, blocker) = task_workspace(task);
             for workspace in workspaces {
                 self.workspace_tasks
@@ -1015,7 +1029,7 @@ impl RuntimeWorkStore {
                     .is_some()
                 {
                     closed.extend(
-                        super::conversation_sessions::closed_sessions(link)
+                        super::conversation_sessions::stored_sessions(link)
                             .unwrap_or_default()
                             .into_iter()
                             .map(|session| session.thread_id),
@@ -1247,6 +1261,7 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
+        index.segment_retention.replace(&updated);
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(
             local_task_id,
@@ -1271,6 +1286,7 @@ impl RuntimeWorkStore {
             return None;
         }
         let mut task = index.tasks.remove(local_task_id)?;
+        index.segment_retention.remove(local_task_id);
         if local_task_id != new_local_task_id {
             index
                 .workspace_last_unlinked
@@ -1376,6 +1392,7 @@ impl RuntimeWorkStore {
         self.refresh_index_from_disk_if_changed();
         let mut index = self.index.lock().ok()?;
         let removed = index.tasks.remove(local_task_id)?;
+        index.segment_retention.remove(local_task_id);
         index
             .workspace_last_unlinked
             .insert(task_unlink_key(local_task_id), current_time_ms());

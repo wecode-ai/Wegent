@@ -6,6 +6,9 @@ use super::response::RuntimeTaskLink;
 
 pub(crate) const PENDING_ISSUE_START: &str = "pendingIssueStartCommand";
 pub(crate) const SESSIONS_KEY: &str = "conversationSessions";
+pub(crate) const SEGMENT_NATIVE_HOME: &str = "conversationSegmentNativeHome";
+pub(crate) const HISTORY_PRUNED_THROUGH: &str = "conversationHistoryPrunedThrough";
+pub(crate) const ROLLOUT_OBSERVATION: &str = "conversationRolloutObservation";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -13,22 +16,36 @@ pub(crate) struct ConversationSession {
     pub thread_id: String,
     pub started_at: i64,
     pub closed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_home: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<i64>,
+}
+
+pub(crate) fn has_rollout_boundary(link: &RuntimeTaskLink) -> bool {
+    link.thread_id
+        .as_deref()
+        .is_some_and(|thread| link.runtime_handle[ROLLOUT_OBSERVATION]["threadId"] == thread)
+}
+
+pub(crate) fn is_identity_origin(origin: &serde_json::Value) -> bool {
+    matches!(
+        origin["type"].as_str(),
+        Some("stand_in_identity" | "stand_in_coordinator")
+    ) || is_stand_in_issue_origin(origin)
 }
 
 pub(crate) fn is_identity_conversation(link: &RuntimeTaskLink) -> bool {
-    link.runtime == "codex"
-        && !link.ephemeral
-        && (matches!(
-            link.runtime_handle["origin"]["type"].as_str(),
-            Some("stand_in_identity" | "stand_in_coordinator")
-        ) || is_stand_in_issue_origin(&link.runtime_handle["origin"]))
+    link.runtime == "codex" && !link.ephemeral && is_identity_origin(&link.runtime_handle["origin"])
 }
 
 pub(crate) fn is_stand_in_issue_origin(origin: &serde_json::Value) -> bool {
     origin["type"] == "issue_dispatch" && origin["initiatedBy"] == "stand_in"
 }
 
-pub(crate) fn closed_sessions(
+pub(crate) fn stored_sessions(
     link: &RuntimeTaskLink,
 ) -> Result<Vec<ConversationSession>, serde_json::Error> {
     link.runtime_handle
@@ -37,6 +54,61 @@ pub(crate) fn closed_sessions(
         .map(serde_json::from_value)
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+pub(crate) fn closed_sessions(
+    link: &RuntimeTaskLink,
+) -> Result<Vec<ConversationSession>, serde_json::Error> {
+    let mut sessions = stored_sessions(link)?;
+    sessions.retain(|session| session.retired_at.is_none());
+    Ok(sessions)
+}
+
+/// Hide a closed segment before asking Codex to reclaim it. Keeping the minimal
+/// reference until deletion is acknowledged makes crashes and retries safe.
+pub(crate) fn retire_closed_session(
+    link: &mut RuntimeTaskLink,
+    thread: &str,
+    closed_at: i64,
+    now: i64,
+) -> bool {
+    if !is_identity_conversation(link) || link.thread_id.as_deref() == Some(thread) {
+        return false;
+    }
+    let Ok(mut sessions) = stored_sessions(link) else {
+        return false;
+    };
+    let Some(session) = sessions
+        .first_mut()
+        .filter(|session| session.thread_id == thread && session.closed_at == closed_at)
+    else {
+        return false;
+    };
+    if session.retired_at.is_none() {
+        session.retired_at = Some(now);
+        link.runtime_handle[SESSIONS_KEY] = json!(sessions);
+        link.runtime_handle[HISTORY_PRUNED_THROUGH] = json!(closed_at);
+        require_cloud_history_snapshot(link);
+        if let Some(presentations) = link.runtime_handle["userMessagePresentations"].as_array_mut()
+        {
+            presentations.retain(|presentation| presentation["sessionThreadId"] != thread);
+        }
+    }
+    true
+}
+
+pub(crate) fn acknowledge_retired_session(link: &mut RuntimeTaskLink, thread: &str) {
+    let Ok(mut sessions) = stored_sessions(link) else {
+        return;
+    };
+    if link.thread_id.as_deref() != Some(thread)
+        && sessions
+            .first()
+            .is_some_and(|session| session.thread_id == thread && session.retired_at.is_some())
+    {
+        sessions.remove(0);
+        link.runtime_handle[SESSIONS_KEY] = json!(sessions);
+    }
 }
 
 pub(crate) fn is_closed_thread(link: &RuntimeTaskLink, thread: &str) -> bool {
@@ -50,7 +122,10 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
         return true;
     }
     if is_identity_conversation(link) {
-        if is_closed_thread(link, thread) {
+        let Ok(mut sessions) = stored_sessions(link) else {
+            return false;
+        };
+        if sessions.iter().any(|session| session.thread_id == thread) {
             return false;
         }
         if let Some(previous) = link.thread_id.as_ref() {
@@ -61,20 +136,31 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
             {
                 return false;
             }
-            let Ok(mut sessions) = closed_sessions(link) else {
-                return false;
-            };
             let started_at = sessions
                 .last()
-                .map_or(link.created_at, |session| session.closed_at);
+                .map(|session| session.closed_at)
+                .or_else(|| link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64())
+                .unwrap_or(link.created_at);
+            let observed = &link.runtime_handle[ROLLOUT_OBSERVATION];
+            let rollout_bytes = (observed["threadId"] == previous.as_str())
+                .then(|| observed["bytes"].as_u64())
+                .flatten();
             sessions.push(ConversationSession {
                 thread_id: previous.clone(),
                 started_at,
                 closed_at: now,
+                rollout_bytes,
+                native_home: link.runtime_handle[SEGMENT_NATIVE_HOME]
+                    .as_str()
+                    .map(str::to_owned),
+                retired_at: None,
             });
             link.runtime_handle[SESSIONS_KEY] = json!(sessions);
+            require_cloud_history_snapshot(link);
             if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove("threadPath");
+                handle.remove(ROLLOUT_OBSERVATION);
+                handle.remove(SEGMENT_NATIVE_HOME);
                 handle.remove("lastTurnId");
             }
             if let Some(state) = link.execution_state.as_mut() {
@@ -86,6 +172,12 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
     }
     link.thread_id = Some(thread.to_owned());
     true
+}
+
+fn require_cloud_history_snapshot(link: &mut RuntimeTaskLink) {
+    if let Some(cloud) = link.runtime_handle["cloudTranscript"].as_object_mut() {
+        cloud.insert("requiresSnapshot".to_owned(), json!(true));
+    }
 }
 
 pub(crate) fn thread_ids(link: &RuntimeTaskLink) -> Result<Vec<String>, serde_json::Error> {
@@ -101,6 +193,20 @@ pub(crate) fn thread_ids(link: &RuntimeTaskLink) -> Result<Vec<String>, serde_js
 
 /// Old history must never borrow the active execution's state or buffered messages.
 pub(crate) fn history_link(link: &RuntimeTaskLink, thread: &str) -> RuntimeTaskLink {
+    let home = stored_sessions(link).ok().and_then(|sessions| {
+        sessions
+            .into_iter()
+            .find(|session| session.thread_id == thread)?
+            .native_home
+    });
+    history_link_for_home(link, thread, home.as_deref())
+}
+
+pub(crate) fn history_link_for_home(
+    link: &RuntimeTaskLink,
+    thread: &str,
+    home: Option<&str>,
+) -> RuntimeTaskLink {
     let mut historical = link.clone();
     historical.thread_id = Some(thread.into());
     historical.running = false;
@@ -110,6 +216,10 @@ pub(crate) fn history_link(link: &RuntimeTaskLink, thread: &str) -> RuntimeTaskL
         &mut historical.runtime_handle,
     );
     if let Some(handle) = historical.runtime_handle.as_object_mut() {
+        handle.remove(SEGMENT_NATIVE_HOME);
+        if let Some(home) = home {
+            handle.insert(SEGMENT_NATIVE_HOME.into(), json!(home));
+        }
         for key in [
             "lastTurnId",
             "threadPath",
@@ -145,7 +255,10 @@ mod tests {
         let path = root.path().join("runtime.json");
         let store = RuntimeWorkStore::new(path.clone());
         let mut link = conversation();
+        link.runtime_handle[ROLLOUT_OBSERVATION] = json!({"threadId":"first","bytes":400});
+        link.runtime_handle[SEGMENT_NATIVE_HOME] = json!("/managed/agents/first");
         assert!(bind_thread(&mut link, "second", 200));
+        assert!(link.runtime_handle.get(ROLLOUT_OBSERVATION).is_none());
         assert!(bind_thread(&mut link, "second", 250));
         assert!(bind_thread(&mut link, "third", 300));
         assert!(!bind_thread(&mut link, "first", 400));
@@ -160,7 +273,39 @@ mod tests {
             link.runtime_handle["userMessagePresentations"]
         );
         assert_eq!(closed_sessions(&restored).unwrap()[0].started_at, 100);
+        assert_eq!(
+            closed_sessions(&restored).unwrap()[0].rollout_bytes,
+            Some(400)
+        );
+        assert_eq!(closed_sessions(&restored).unwrap()[1].rollout_bytes, None);
+        assert_eq!(
+            history_link(&restored, "first").runtime_handle[SEGMENT_NATIVE_HOME],
+            "/managed/agents/first"
+        );
         assert_eq!(closed_sessions(&restored).unwrap()[1].started_at, 200);
+    }
+
+    #[test]
+    fn retired_session_stays_hidden_until_native_delete_is_acknowledged() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("runtime.json");
+        let store = RuntimeWorkStore::new(path.clone());
+        let mut link = conversation();
+        assert!(bind_thread(&mut link, "second", 200));
+        assert!(!retire_closed_session(&mut link, "second", 200, 300));
+        assert!(!retire_closed_session(&mut link, "first", 199, 300));
+        assert!(retire_closed_session(&mut link, "first", 200, 300));
+        assert!(!bind_thread(&mut link, "first", 310));
+        store.upsert_task(link);
+        let mut restored = RuntimeWorkStore::new(path)
+            .get_task("stand-in-chat-7-primary")
+            .unwrap();
+        assert_eq!(thread_ids(&restored).unwrap(), ["second"]);
+        assert_eq!(stored_sessions(&restored).unwrap()[0].retired_at, Some(300));
+        acknowledge_retired_session(&mut restored, "first");
+        assert!(stored_sessions(&restored).unwrap().is_empty());
+        assert!(bind_thread(&mut restored, "third", 400));
+        assert_eq!(closed_sessions(&restored).unwrap()[0].started_at, 200);
     }
 
     #[test]

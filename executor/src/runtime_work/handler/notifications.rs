@@ -339,6 +339,22 @@ impl RuntimeWorkRpcHandler {
                     poisoned.into_inner()
                 });
             if message.claim_runtime_delivery() {
+                if stand_in && !route_nested && !child_thread_ids.is_empty() {
+                    let item = notification_item(notification.params);
+                    let terminal = notification.method == "item/completed"
+                        && matches!(
+                            item["kind"].as_str(),
+                            Some("interrupted" | "cancelled" | "closed")
+                        );
+                    if item["kind"] != "completed" {
+                        self.observe_pending_native_children(
+                            &local_task_id,
+                            &thread_id,
+                            &child_thread_ids,
+                            terminal,
+                        );
+                    }
+                }
                 let mut message = message;
                 let active_execution = self
                     .active_local_executions
@@ -598,7 +614,9 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
         active: bool,
     ) -> bool {
-        if !self.record_local_task_thread(&local_task_id, thread_id) {
+        let home = crate::agents::instance_home::request_home(&request)
+            .unwrap_or_else(crate::agents::wework_codex_home);
+        if !self.record_local_task_thread_in_home(&local_task_id, thread_id, Some(&home)) {
             return false;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
@@ -706,7 +724,17 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        self.record_local_task_thread_in_home(local_task_id, thread_id, None)
+    }
+
+    fn record_local_task_thread_in_home(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        home: Option<&Path>,
+    ) -> bool {
         if thread_id.trim().is_empty() {
             return false;
         }
@@ -716,17 +744,52 @@ impl RuntimeWorkRpcHandler {
             .read_task(local_task_id, |link| {
                 super::super::conversation_sessions::is_identity_conversation(link)
                     && (link.thread_id.as_deref() != Some(thread_id)
-                        || link.runtime_handle[PENDING_ISSUE_START].is_string())
+                        || link.runtime_handle[PENDING_ISSUE_START].is_string()
+                        || (home.is_some()
+                            && !link.runtime_handle
+                                [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
+                                .is_string()))
             })
             .unwrap_or(false);
+        let previous_size = durable_switch
+            .then(|| {
+                let previous = self
+                    .store
+                    .read_loaded_task(local_task_id, |link| link.thread_id.clone())
+                    .flatten()?;
+                let bytes = self.store.active_segment_bytes(local_task_id, &previous)?;
+                Some((previous, bytes))
+            })
+            .flatten();
         let update = |link: &mut RuntimeTaskLink| {
             let changed = link.thread_id.as_deref() != Some(thread_id);
+            if changed && super::stand_in_subagents::has_pending_native_children(link) {
+                accepted = false;
+                return;
+            }
+            if changed {
+                if let Some((prev, bytes)) = previous_size
+                    .as_ref()
+                    .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
+                {
+                    link.runtime_handle[super::super::conversation_sessions::ROLLOUT_OBSERVATION] =
+                        json!({"threadId":prev,"bytes":bytes});
+                }
+            }
             accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
             if !accepted {
                 return;
             }
             if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove(PENDING_ISSUE_START);
+                if durable_switch {
+                    if let Some(home) = home {
+                        handle.insert(
+                            super::super::conversation_sessions::SEGMENT_NATIVE_HOME.into(),
+                            json!(home),
+                        );
+                    }
+                }
             }
             if changed {
                 clear_completed_transcript_messages(&mut link.runtime_handle);

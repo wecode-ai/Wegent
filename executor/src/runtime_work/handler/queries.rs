@@ -648,9 +648,7 @@ impl RuntimeWorkRpcHandler {
             log_runtime_archive_link("runtime task transcript resolved link", link, false);
         }
         let codex_client = match local_link.as_ref() {
-            Some(link) => self
-                .codex_app_server
-                .for_request(&runtime_event_request_from_link(link)),
+            Some(link) => self.conversation_history_client(link),
             None => Ok(self.codex_app_server.clone()),
         }
         .map_err(|error| AppIpcError::new("codex_error", error))?;

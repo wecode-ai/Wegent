@@ -184,6 +184,7 @@ mod robot_queue_rpc;
 mod runner_catalog;
 mod runner_cloud_models;
 mod runtime_owner;
+mod segment_retention;
 mod side_source;
 mod sidebar;
 mod stand_in;
@@ -224,6 +225,7 @@ mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
 mod stand_in_subagents;
+pub(super) use stand_in_subagents::NATIVE_CHILDREN;
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -621,6 +623,7 @@ pub struct RuntimeWorkRpcHandler {
     message_sequence_restored: Arc<AtomicBool>,
     turn_queue_path: Arc<PathBuf>,
     history_maintenance_wakeup: Arc<tokio::sync::Notify>,
+    history_measurement_slots: Arc<Semaphore>,
     quota_wake: Arc<tokio::sync::Notify>,
     retrying_queue_records: Arc<Mutex<HashSet<turns::QueueRecord>>>,
     queue_restore_failed: bool,
@@ -1241,6 +1244,7 @@ impl RuntimeWorkRpcHandler {
             message_sequence_restored: Arc::default(),
             turn_queue_path: Arc::new(turn_queue_path),
             history_maintenance_wakeup: Arc::default(),
+            history_measurement_slots: Arc::new(Semaphore::new(4)),
             quota_wake: Arc::new(tokio::sync::Notify::new()),
             retrying_queue_records: Arc::default(),
             queue_restore_failed: !turn_queue_read,

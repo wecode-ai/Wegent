@@ -68,6 +68,7 @@ export function checkpointScenarioEnv(env, checkpoint) {
     checkpoint === 'project-assignment-notification' ||
     checkpoint === 'collaboration-milestones' ||
     checkpoint === 'collaboration-personal-issues' ||
+    checkpoint === 'stand-in-sessions' ||
     checkpoint === 'stand-in-connections' ||
     checkpoint === 'stand-in-profile-settings' ||
     checkpoint === 'stand-in-git' ||

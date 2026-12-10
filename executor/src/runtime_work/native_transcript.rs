@@ -79,6 +79,8 @@ struct NativeTranscriptManifest {
     base_sequence: u64,
     format: String,
     source_thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_pruned_through: Option<i64>,
     source_workspace_path: String,
     rollout_start: u64,
     rollout_end: u64,
@@ -98,6 +100,7 @@ pub(crate) struct ExportRequest {
     pub sequence: u64,
     pub base_sequence: u64,
     pub rollout_start: u64,
+    pub history_pruned_through: Option<i64>,
     pub snapshot: bool,
     pub encryption_key: String,
 }
@@ -133,6 +136,7 @@ pub(crate) struct RestoredTranscript {
     pub thread_id: String,
     pub sequence: u64,
     pub rollout_end: u64,
+    pub history_pruned_through: Option<i64>,
 }
 
 pub(crate) fn export_segment(request: ExportRequest) -> Result<ExportedSegment, String> {
@@ -177,6 +181,7 @@ pub(crate) fn export_segment(request: ExportRequest) -> Result<ExportedSegment, 
         base_sequence: request.base_sequence,
         format: format.clone(),
         source_thread_id: request.thread_id,
+        history_pruned_through: request.history_pruned_through,
         source_workspace_path: request.workspace_path.to_string_lossy().into_owned(),
         rollout_start,
         rollout_end,
@@ -259,6 +264,7 @@ pub(crate) fn restore_segments(
     transcript_id: &str,
     segments: &[RestoreSegment],
     encryption_key: &str,
+    minimum_history_watermark: Option<i64>,
 ) -> Result<RestoredTranscript, String> {
     if segments.is_empty() {
         return Err("native transcript restore requires at least one segment".to_owned());
@@ -272,7 +278,7 @@ pub(crate) fn restore_segments(
     let ordered = &ordered[snapshot_index..];
     let first_sequence = ordered[0].sequence;
     let mut rollout = Vec::new();
-    let mut final_manifest = None;
+    let mut final_manifest: Option<NativeTranscriptManifest> = None;
     let staging_root = executor_home()
         .join("runtime-work")
         .join("transcript-restore")
@@ -318,6 +324,14 @@ pub(crate) fn restore_segments(
         if manifest.format.contains("snapshot") {
             rollout = segment_rollout;
         } else {
+            if final_manifest.as_ref().is_some_and(|previous| {
+                manifest.source_thread_id != previous.source_thread_id
+                    || manifest.history_pruned_through != previous.history_pruned_through
+            }) {
+                return Err(
+                    "a different native conversation segment requires a full snapshot".into(),
+                );
+            }
             if manifest.rollout_start != rollout.len() as u64 {
                 cleanup(&staging_root);
                 return Err("native transcript rollout delta is not contiguous".to_owned());
@@ -339,6 +353,9 @@ pub(crate) fn restore_segments(
     }
     validate_jsonl(&rollout)?;
     let manifest = final_manifest.expect("segments are non-empty");
+    if manifest.history_pruned_through < minimum_history_watermark {
+        return Err("transcript snapshot predates conversation history retention".into());
+    }
     let destination_workspace = unused_workspace_path(transcript_id);
     if let Some(parent) = destination_workspace.parent() {
         fs::create_dir_all(parent)
@@ -388,6 +405,7 @@ pub(crate) fn restore_segments(
         thread_id,
         sequence: manifest.sequence,
         rollout_end: rewritten_rollout_end,
+        history_pruned_through: manifest.history_pruned_through,
     })
 }
 
@@ -1485,6 +1503,7 @@ mod tests {
             sequence: 1,
             base_sequence: 0,
             rollout_start: 0,
+            history_pruned_through: Some(200),
             snapshot: true,
             encryption_key: BASE64.encode([7_u8; 32]),
         })
@@ -1500,6 +1519,7 @@ mod tests {
             sequence: 1,
             base_sequence: 0,
             rollout_start: 0,
+            history_pruned_through: Some(200),
             snapshot: true,
             encryption_key: BASE64.encode([7_u8; 32]),
         })
@@ -1533,29 +1553,32 @@ mod tests {
             sequence: 2,
             base_sequence: 1,
             rollout_start: snapshot.rollout_end,
+            history_pruned_through: Some(200),
             snapshot: false,
             encryption_key: BASE64.encode([7_u8; 32]),
         })
         .unwrap();
-        let restored = restore_segments(
-            "transcript-1",
-            &[
-                RestoreSegment {
-                    path: snapshot.path,
-                    sha256: snapshot.sha256,
-                    sequence: 1,
-                    format: snapshot.format,
-                },
-                RestoreSegment {
-                    path: delta.path,
-                    sha256: delta.sha256,
-                    sequence: 2,
-                    format: delta.format,
-                },
-            ],
-            &BASE64.encode([7_u8; 32]),
-        )
-        .unwrap();
+        let segments = [
+            RestoreSegment {
+                path: snapshot.path,
+                sha256: snapshot.sha256,
+                sequence: 1,
+                format: snapshot.format,
+            },
+            RestoreSegment {
+                path: delta.path,
+                sha256: delta.sha256,
+                sequence: 2,
+                format: delta.format,
+            },
+        ];
+        let key = BASE64.encode([7_u8; 32]);
+        assert_eq!(
+            restore_segments("transcript-1", &segments, &key, Some(201)).unwrap_err(),
+            "transcript snapshot predates conversation history retention"
+        );
+        let restored = restore_segments("transcript-1", &segments, &key, Some(200)).unwrap();
+        assert_eq!(restored.history_pruned_through, Some(200));
 
         assert_eq!(
             fs::read_to_string(restored.workspace_path.join("result.txt")).unwrap(),
@@ -1620,6 +1643,7 @@ mod tests {
             sequence: 3,
             base_sequence: 2,
             rollout_start: restored.rollout_end,
+            history_pruned_through: None,
             snapshot: false,
             encryption_key: BASE64.encode([7_u8; 32]),
         })
