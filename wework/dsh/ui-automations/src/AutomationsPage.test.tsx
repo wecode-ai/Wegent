@@ -96,6 +96,26 @@ describe('AutomationsPage', () => {
     workbenchMock.state.standaloneWorkspacePath = null
   })
 
+  test('loads the calendar from the assistant execution device', async () => {
+    automationApi.listAutomations.mockResolvedValue({
+      items: [
+        {
+          ...automation,
+          taskRequest: { standInOwner: { userId: 1, roleId: '@primary' }, standInCalendar: {} },
+        },
+      ],
+    })
+    render(
+      <AutomationsPage
+        embedded
+        standInOwner={{ userId: 1, roleId: '@primary' }}
+        standInDeviceId="app-record-72"
+      />
+    )
+    await screen.findByTestId(`automation-open-${automation.id}`)
+    expect(automationApi.listAutomations).toHaveBeenCalledWith('app-record-72')
+  })
+
   test('protects arrangement drafts when creating, selecting or closing details', async () => {
     render(<AutomationsPage embedded />)
     const prompt = await screen.findByTestId('automation-prompt-input')

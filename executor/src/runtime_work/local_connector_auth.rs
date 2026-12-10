@@ -290,6 +290,10 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
     local
 }
 
+pub(crate) fn is_native_git_target(payload: &Value) -> bool {
+    github_cli::is_target(payload) || gitlab_cli::is_target(payload)
+}
+
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     if gitlab_cli::is_target(&payload) {
         return gitlab_cli::start(&payload).await;

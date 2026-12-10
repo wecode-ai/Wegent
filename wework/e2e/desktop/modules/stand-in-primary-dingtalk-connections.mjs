@@ -331,6 +331,28 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
     true
   )
   await captureScreenshot(control, 'connection-dingtalk-group-and-all-private.png', panel)
+  const privateScope = dingtalk('open-scope-direct-*')
+  const confirmPrivate = dingtalk('policy-all-direct-confirm-replies')
+  await control.command('clickWhenEnabled', privateScope)
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="true"]`, { visible: true })
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await control.command('clickWhenEnabled', dingtalk('policy-all-direct-keep-confirmation'))
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="true"]`)
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await control.command('clickWhenEnabled', dingtalk('policy-all-direct-allow-replies'))
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="false"]`)
+  await saveScope(control, privateScope)
+  const granted = selectedSources((await load()).primary)
+  assert.equal(granted.find(row => row.kind === 'direct')?.policy.askBeforeAct, false)
+  assert.equal(granted.find(row => row.kind === 'group')?.policy.askBeforeAct, true)
+  await control.command('clickWhenEnabled', privateScope)
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="false"]`)
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await saveScope(control, privateScope)
+  assert.equal(
+    selectedSources((await load()).primary).find(row => row.kind === 'direct')?.policy.askBeforeAct,
+    true
+  )
   const beforeRemoval = (await load()).primary
   await control.command('clickWhenEnabled', dingtalk('open-scope-group-scoped-group-remove'))
   await control.command('waitFor', dingtalk('open-scope-group-scoped-group-pending-removal'), {
