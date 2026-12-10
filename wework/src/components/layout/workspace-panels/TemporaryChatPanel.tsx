@@ -780,10 +780,9 @@ export function TemporaryChatPanel({
         setAddress,
         setGoalDraftActive,
         setAcceptedSourceMessageIds,
-        onValidSubmit: () => {
-          if (isAssistantView && address) remindOnUse?.(address.deviceId)
-          onValidSubmit?.()
-        },
+        onValidatedSubmit:
+          isAssistantView && address ? () => remindOnUse?.(address.deviceId) : undefined,
+        onValidSubmit,
         sessionCommands,
       },
       valueOverride,
