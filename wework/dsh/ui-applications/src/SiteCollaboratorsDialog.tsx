@@ -8,8 +8,8 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
-import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { Combobox, ComboboxInput, ComboboxItem, ComboboxList } from '@ui-sdk/react/combobox'
 import { AlertCircle, Loader2, Search, UserPlus, X } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createSiteCollaboratorsResource } from './siteCollaboratorsResource'
@@ -41,7 +41,6 @@ function SiteCollaboratorsDialogContent({
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<SiteUserCandidate | null>(null)
   const [resultsOpen, setResultsOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(-1)
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
   const [actionError, setError] = useState<string | null>(null)
@@ -79,15 +78,11 @@ function SiteCollaboratorsDialogContent({
   const listFilter = selected ? '' : searchQuery.toLowerCase()
   const visibleItems = useMemo(
     () =>
-      listFilter
-        ? items.filter(item => item.subject.toLowerCase().includes(listFilter))
-        : items,
+      listFilter ? items.filter(item => item.subject.toLowerCase().includes(listFilter)) : items,
     [items, listFilter]
   )
   const showResults = resultsOpen && Boolean(searchQuery)
   const alreadyCollaborator = Boolean(searchQuery) && collaboratorNames.has(searchQuery)
-  const highlightedIndex =
-    activeIndex < 0 || candidates.length === 0 ? -1 : Math.min(activeIndex, candidates.length - 1)
   const close = () => {
     if (!adding.current && !deleting.current) onClose()
   }
@@ -96,7 +91,6 @@ function SiteCollaboratorsDialogContent({
     setSelected(candidate)
     setQuery(candidate.user_name)
     setResultsOpen(false)
-    setActiveIndex(-1)
     inputRef.current?.focus()
   }
 
@@ -115,7 +109,6 @@ function SiteCollaboratorsDialogContent({
       setQuery('')
       setSelected(null)
       setResultsOpen(false)
-      setActiveIndex(-1)
       inputRef.current?.focus()
     } catch (reason) {
       setError(
@@ -185,60 +178,38 @@ function SiteCollaboratorsDialogContent({
         </header>
 
         <div className="mt-5 shrink-0">
-          <div className="relative">
+          <Combobox<number>
+            open={showResults}
+            value={selected?.id ?? null}
+            query={query}
+            filter={false}
+            autoHighlight="always"
+            onQueryChange={(next, details) => {
+              if (details.reason === 'input-change' || details.reason === 'clear-press') {
+                setQuery(next)
+                setSelected(null)
+                setResultsOpen(true)
+              }
+            }}
+            onValueChange={next => {
+              const candidate = candidates.find(item => item.id === next)
+              if (candidate) choose(candidate)
+            }}
+            onOpenChange={setResultsOpen}
+          >
             <div className="flex gap-2">
               <div className="relative min-w-0 flex-1">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
                   aria-hidden="true"
                 />
-                <ControlInput
+                <ComboboxInput
                   ref={inputRef}
                   data-testid="site-collaborator-subject-input"
-                  value={query}
-                  onChange={event => {
-                    setQuery(event.target.value)
-                    setSelected(null)
-                    setResultsOpen(true)
-                    setActiveIndex(-1)
-                  }}
                   onKeyDown={event => {
-                    if (event.key === 'ArrowDown') {
+                    if (event.key === 'Enter' && selected && !showResults) {
                       event.preventDefault()
-                      if (!searchQuery) return
-                      if (!resultsOpen) {
-                        setResultsOpen(true)
-                        return
-                      }
-                      if (candidates.length) {
-                        setActiveIndex(current =>
-                          current < 0
-                            ? 0
-                            : (Math.min(current, candidates.length - 1) + 1) % candidates.length
-                        )
-                      }
-                    } else if (event.key === 'ArrowUp') {
-                      event.preventDefault()
-                      if (!searchQuery) return
-                      if (!resultsOpen) {
-                        setResultsOpen(true)
-                        return
-                      }
-                      if (candidates.length) {
-                        setActiveIndex(current =>
-                          current < 0
-                            ? candidates.length - 1
-                            : (Math.min(current, candidates.length - 1) - 1 + candidates.length) %
-                              candidates.length
-                        )
-                      }
-                    } else if (event.key === 'Enter') {
-                      event.preventDefault()
-                      if (showResults && highlightedIndex >= 0) {
-                        choose(candidates[highlightedIndex])
-                      } else if (selected && !resultsOpen) {
-                        void add()
-                      }
+                      void add()
                     } else if (event.key === 'Escape' && showResults) {
                       event.preventDefault()
                       event.stopPropagation()
@@ -247,20 +218,11 @@ function SiteCollaboratorsDialogContent({
                   }}
                   placeholder={t('collaborator_search_placeholder', '搜索或添加协作者')}
                   aria-label={t('collaborator_search_label', '搜索或添加协作者')}
-                  aria-autocomplete="list"
-                  aria-expanded={showResults}
-                  aria-controls={showResults ? 'site-collaborator-search-results' : undefined}
                   aria-describedby={
                     searchQuery && !selected ? 'site-collaborator-search-hint' : undefined
                   }
-                  aria-activedescendant={
-                    showResults && highlightedIndex >= 0
-                      ? `site-collaborator-option-${candidates[highlightedIndex].id}`
-                      : undefined
-                  }
-                  role="combobox"
                   disabled={saving}
-                  className="h-9 w-full min-w-0 pl-9"
+                  className="min-h-11 w-full min-w-0 rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 disabled:cursor-not-allowed disabled:opacity-40 md:min-h-9"
                 />
               </div>
               <ControlButton
@@ -270,7 +232,7 @@ function SiteCollaboratorsDialogContent({
                 data-testid="site-collaborator-add"
                 disabled={!selected || saving}
                 onClick={() => void add()}
-                className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm font-medium text-background disabled:opacity-50"
+                className="flex h-11 shrink-0 items-center gap-1.5 rounded-lg bg-text-primary px-3 text-sm font-medium text-background disabled:opacity-50 md:h-9"
               >
                 {saving ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -283,11 +245,8 @@ function SiteCollaboratorsDialogContent({
 
             {showResults ? (
               <div
-                id="site-collaborator-search-results"
-                role="listbox"
-                aria-label={t('collaborator_search_label', '搜索或添加协作者')}
                 data-testid="site-collaborator-search-results"
-                className="mt-2 max-h-[min(13rem,32dvh)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover p-1 shadow-sm"
+                className="mt-2 rounded-lg border border-border bg-popover p-1 shadow-sm"
               >
                 {searchSnapshot.status === 'error' ? (
                   <div
@@ -324,32 +283,31 @@ function SiteCollaboratorsDialogContent({
                       : t('collaborator_search_empty', '未找到匹配成员')}
                   </p>
                 ) : (
-                  candidates.map((candidate, index) => (
-                    <ControlButton
-                      key={candidate.id}
-                      id={`site-collaborator-option-${candidate.id}`}
-                      role="option"
-                      aria-selected={index === highlightedIndex}
-                      variant="unstyled"
-                      type="button"
-                      data-testid={`site-collaborator-option-${candidate.user_name}`}
-                      onMouseDown={event => event.preventDefault()}
-                      onMouseEnter={() => setActiveIndex(index)}
-                      onClick={() => choose(candidate)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-md px-2 py-2 text-left text-sm ${
-                        index === highlightedIndex ? 'bg-surface' : ''
-                      }`}
-                    >
-                      <span className="truncate">{candidate.user_name}</span>
-                      {candidate.email ? (
-                        <span className="truncate text-xs text-text-muted">{candidate.email}</span>
-                      ) : null}
-                    </ControlButton>
-                  ))
+                  <ComboboxList
+                    aria-label={t('collaborator_search_label', '搜索或添加协作者')}
+                    className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain"
+                  >
+                    {candidates.map(candidate => (
+                      <ComboboxItem
+                        key={candidate.id}
+                        value={candidate.id}
+                        label={candidate.user_name}
+                        data-testid={`site-collaborator-option-${candidate.user_name}`}
+                        className="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-text-primary outline-none hover:bg-muted data-[highlighted]:bg-muted md:min-h-9"
+                      >
+                        <span className="truncate">{candidate.user_name}</span>
+                        {candidate.email ? (
+                          <span className="truncate text-xs text-text-muted">
+                            {candidate.email}
+                          </span>
+                        ) : null}
+                      </ComboboxItem>
+                    ))}
+                  </ComboboxList>
                 )}
               </div>
             ) : null}
-          </div>
+          </Combobox>
 
           {searchQuery && !selected ? (
             <p

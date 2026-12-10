@@ -180,10 +180,10 @@ test('supports keyboard selection and submission', async () => {
   await screen.findByTestId('site-collaborator-option-new-member')
   fireEvent.keyDown(input, { key: 'ArrowDown' })
   fireEvent.keyDown(input, { key: 'Enter' })
-  expect(input).toHaveValue('new-member')
+  expect(input).toHaveValue('another-member')
   fireEvent.keyDown(input, { key: 'Enter' })
   await waitFor(() =>
-    expect(f.addCollaborator).toHaveBeenCalledWith('site-a', 'new-member', expect.any(String))
+    expect(f.addCollaborator).toHaveBeenCalledWith('site-a', 'another-member', expect.any(String))
   )
 })
 
