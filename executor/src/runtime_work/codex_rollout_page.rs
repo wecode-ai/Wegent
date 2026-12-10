@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 
@@ -114,9 +114,44 @@ fn file_identity(metadata: &std::fs::Metadata) -> FileIdentity {
     }
 }
 
-fn indexes() -> &'static Mutex<HashMap<PathBuf, Index>> {
-    static INDEXES: OnceLock<Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
+type RolloutIndexes = Mutex<HashMap<PathBuf, Arc<Mutex<Index>>>>;
+
+fn indexes() -> &'static RolloutIndexes {
+    static INDEXES: OnceLock<RolloutIndexes> = OnceLock::new();
     INDEXES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn rollout_index(
+    path: PathBuf,
+    registry: &RolloutIndexes,
+    admit: impl FnOnce() -> Result<bool, AppIpcError>,
+) -> Result<Option<Arc<Mutex<Index>>>, AppIpcError> {
+    let poisoned = || failed("Rollout index registry lock is poisoned");
+    if let Some(index) = registry.lock().map_err(|_| poisoned())?.get(&path) {
+        return Ok(Some(Arc::clone(index)));
+    }
+    if !admit()? {
+        return Ok(None);
+    }
+    let mut indexes = registry.lock().map_err(|_| poisoned())?;
+    if let Some(index) = indexes.get(&path) {
+        return Ok(Some(Arc::clone(index)));
+    }
+    let evicted = if indexes.len() >= INDEX_LIMIT {
+        // Keep in-flight and queued readers on the same source index.
+        indexes
+            .extract_if(|_, index| Arc::strong_count(index) == 1)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let index = Arc::new(Mutex::new(Index::default()));
+    if indexes.len() < INDEX_LIMIT {
+        indexes.insert(path, Arc::clone(&index));
+    }
+    drop(indexes);
+    drop(evicted);
+    Ok(Some(index))
 }
 
 pub(super) fn is_cursor(cursor: &str) -> bool {
@@ -144,14 +179,19 @@ pub(super) async fn load(
     .map_err(Into::into)
 }
 
-fn read_page(
-    mut thread: Value,
-    path: PathBuf,
-    cursor: Option<&str>,
-    direction: CodexTranscriptDirection,
-    cancellation: &Cancellation,
-) -> Result<Option<CodexTranscriptPage>, AppIpcError> {
-    let file = match File::open(&path) {
+struct OpenRollout {
+    file: File,
+    identity: FileIdentity,
+    length: u64,
+    modified: Option<SystemTime>,
+    source: String,
+}
+
+fn open_rollout(
+    path: &std::path::Path,
+    cursor: Option<&RolloutCursor>,
+) -> Result<Option<OpenRollout>, AppIpcError> {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(failed(error)),
@@ -164,20 +204,47 @@ fn read_page(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).map_err(failed)?)
     );
-    let cursor = cursor.map(decode_cursor).transpose()?;
-    if cursor
-        .as_ref()
-        .is_some_and(|cursor| cursor.version.source != source)
-    {
+    if cursor.is_some_and(|cursor| cursor.version.source != source) {
         return Err(failed("Invalid or expired rollout item cursor"));
     }
-    let mut indexes = indexes()
+    Ok(Some(OpenRollout {
+        file,
+        identity,
+        length,
+        modified,
+        source,
+    }))
+}
+
+fn read_page(
+    mut thread: Value,
+    path: PathBuf,
+    cursor: Option<&str>,
+    direction: CodexTranscriptDirection,
+    cancellation: &Cancellation,
+) -> Result<Option<CodexTranscriptPage>, AppIpcError> {
+    cancellation.check()?;
+    let cursor = cursor.map(decode_cursor).transpose()?;
+    let Some(index) = rollout_index(path.clone(), indexes(), || {
+        Ok(open_rollout(&path, cursor.as_ref())?.is_some())
+    })?
+    else {
+        return Ok(None);
+    };
+    let mut index = index
         .lock()
         .map_err(|_| failed("Rollout index lock is poisoned"))?;
-    if !indexes.contains_key(&path) && indexes.len() >= INDEX_LIMIT {
-        indexes.clear();
-    }
-    let index = indexes.entry(path).or_default();
+    cancellation.check()?;
+    let Some(OpenRollout {
+        file,
+        identity,
+        length,
+        modified,
+        source,
+    }) = open_rollout(&path, cursor.as_ref())?
+    else {
+        return Ok(None);
+    };
     if index.identity.as_ref() != Some(&identity)
         || length < index.length
         || (length == index.observed_length && modified != index.modified)
@@ -197,7 +264,7 @@ fn read_page(
         .as_ref()
         .map(|cursor| &cursor.version)
         .filter(|version| !index.versions.contains(version));
-    if let Err(error) = update_index(index, &mut reader, validation, cancellation) {
+    if let Err(error) = update_index(&mut index, &mut reader, validation, cancellation) {
         *index = Index::default();
         return Err(error);
     }
@@ -207,9 +274,9 @@ fn read_page(
         digest: content_digest(&index.content_hash),
     };
     if let Some(cursor) = &cursor {
-        remember_version(index, &cursor.version);
+        remember_version(&mut index, &cursor.version);
     }
-    remember_version(index, &version);
+    remember_version(&mut index, &version);
     let ascending = direction == CodexTranscriptDirection::Ascending;
     let boundary = cursor
         .map(|cursor| {
@@ -799,6 +866,46 @@ mod tests {
                 .unwrap()["id"],
             "item-150"
         );
+    }
+
+    #[test]
+    fn index_pressure_keeps_active_sources_shared_and_other_sources_independent() {
+        let indexes = RolloutIndexes::default();
+        let active_path = PathBuf::from("active.jsonl");
+        let active = rollout_index(active_path.clone(), &indexes, || Ok(true))
+            .unwrap()
+            .unwrap();
+        let _reader = active.lock().unwrap();
+        for source in 1..INDEX_LIMIT {
+            rollout_index(
+                PathBuf::from(format!("idle-{source}.jsonl")),
+                &indexes,
+                || Ok(true),
+            )
+            .unwrap();
+        }
+        let missing =
+            rollout_index(PathBuf::from("missing.jsonl"), &indexes, || Ok(false)).unwrap();
+        assert!(missing.is_none());
+        assert_eq!(indexes.lock().unwrap().len(), INDEX_LIMIT);
+        for source in 0..INDEX_LIMIT {
+            let other = rollout_index(
+                PathBuf::from(format!("other-{source}.jsonl")),
+                &indexes,
+                || Ok(true),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(other.try_lock().is_ok());
+        }
+        let same_source = rollout_index(active_path, &indexes, || {
+            panic!("active source must already be registered")
+        })
+        .unwrap()
+        .unwrap();
+        assert!(Arc::ptr_eq(&active, &same_source));
+        assert!(same_source.try_lock().is_err());
+        assert!(indexes.lock().unwrap().len() <= INDEX_LIMIT);
     }
 
     #[test]
