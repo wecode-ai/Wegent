@@ -56,6 +56,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   historyError?: ReactNode
   isWaitingForAssistant?: boolean
   waitingIndicatorStyle?: MessageListProps['waitingIndicatorStyle']
+  animatedUserMessage?: MessageListProps['animatedUserMessage']
   hasMoreBefore?: boolean
   beforeCursor?: string | null
   loadingMoreBefore?: boolean

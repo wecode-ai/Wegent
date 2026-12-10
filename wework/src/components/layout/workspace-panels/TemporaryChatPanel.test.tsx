@@ -42,6 +42,7 @@ import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchConte
 import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
 import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
 import { TemporaryChatPanel } from './TemporaryChatPanel'
+import { conversationOutcomePresentation } from './conversationOutcomePresentation'
 import { registerProjectSpaceChatDraftTests } from './projectSpaceChatDraftTests'
 import type { ConversationModelControls } from './conversationModelControls'
 import * as runtimeModelSelection from '@/features/workbench/runtimeModelSelection'
@@ -738,6 +739,49 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
     },
     useRuntimeTaskLifecycleStore: currentStore,
   }
+})
+
+it('keeps Dots acknowledgements independent while projecting a newer streamed turn', () => {
+  const createdAt = '2026-01-01T00:00:00.000Z'
+  const block = { subtaskId: 'first', status: 'done', createdAt: Date.parse(createdAt) } as const
+  const first: RuntimeConversationTurn = {
+    id: 'first',
+    status: 'done',
+    items: [
+      {
+        id: 'tool',
+        type: 'block',
+        block: { ...block, id: 'tool', type: 'tool', toolName: 'exec_command' },
+      },
+      {
+        id: 'ack',
+        type: 'block',
+        block: { ...block, id: 'ack', type: 'text', content: 'I will check the disk.' },
+      },
+      { id: 'result', type: 'assistant_text', content: 'The disk has free space.', createdAt },
+    ],
+  }
+  const next: RuntimeConversationTurn = { id: 'next', status: 'streaming', items: [] }
+  const before = conversationOutcomePresentation([], [first, next])
+  const after = conversationOutcomePresentation(
+    [],
+    [
+      first,
+      {
+        ...next,
+        items: [{ id: 'followup', type: 'assistant_text', content: 'Checking again.', createdAt }],
+      },
+    ]
+  )
+
+  expect(after.messages.map(({ content }) => content)).toEqual([
+    'I will check the disk.',
+    'The disk has free space.',
+    'Checking again.',
+  ])
+  expect(after.messages[0]?.blocks).toEqual([])
+  expect(after.messages[0]).toBe(before.messages[0])
+  expect(after.messages[1]).toBe(before.messages[1])
 })
 
 describe('TemporaryChatPanel', () => {

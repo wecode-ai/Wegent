@@ -39,7 +39,7 @@ import {
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
-  sanitizeEmbeddedBrowserLabelSegment,
+  getWorkbenchPaneBrowserLabel,
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
@@ -385,9 +385,7 @@ export function useDesktopPaneContext({
     [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
   )
   const supervisor = runtimeTaskSummary?.supervisor ?? null
-  const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
-    ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
-    : `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(paneKey)}`
+  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
   const currentRuntimeTaskSupportsSupervisor =
     runtimeTaskSummary?.runtime?.toLowerCase() === 'codex'
   const runtimeWorkApi = services?.runtimeWorkApi

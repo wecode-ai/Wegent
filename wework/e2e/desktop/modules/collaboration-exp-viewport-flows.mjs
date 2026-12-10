@@ -94,6 +94,38 @@ export async function verifyCollaborationExpViewports({
     await control.command('waitFor', `${ACTIVE} [data-testid="stand-in-experience"]`, {
       visible: true,
     })
+    if (name === 'wide-light') {
+      const frame = `${ACTIVE} [data-testid="stand-in-workbench-frame"]`
+      const toggle = `${frame} [data-testid="collaboration-exp-pane-header-assistant"] [data-testid="toggle-right-workspace-panel-button"]`
+      assert.equal(
+        await control.command('getElementCount', `${frame} [data-testid="workbench-main-header"]`),
+        '0',
+        'My assistants must use its own header without another workbench toolbar'
+      )
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          `${frame} [data-testid="toggle-bottom-workspace-panel-button"]`,
+          { visible: true }
+        ),
+        '0',
+        'My assistants must only expose the right workspace toggle'
+      )
+      await control.command('clickWhenEnabled', toggle)
+      await control.command(
+        'clickWhenEnabled',
+        `${frame} [data-testid="right-workspace-browser-option"]`
+      )
+      await control.command('waitFor', `${frame} [data-testid="workspace-browser-url-input"]`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', toggle)
+      await control.command('waitFor', `${frame} [data-testid="right-workspace-panel"]`, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+    }
     await control.command('setReducedMotion', 'body', { value: 'no-preference' })
     const relay = testId('collaboration-exp-team-relay')
     const runningRole = `${relay} [data-assistant-id="${COLLABORATION_EXP_RHYTHM_ROLE}"]`

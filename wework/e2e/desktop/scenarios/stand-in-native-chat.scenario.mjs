@@ -29,9 +29,8 @@ const NOTIFICATION_RESULT_ID = 'native-chat-notification-result'
 const CHAT =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
 const WAITING = `${CHAT} [data-testid="message-assistant-waiting"]`
-const TRANSPARENT_BACKGROUND = 'rgba(0, 0, 0, 0)'
 
-async function assertBorderlessAssistantText(control, selector) {
+async function assertAssistantBubble(control, selector) {
   const style = {
     backgroundColor: await control.command('getComputedStyleValue', selector, {
       value: 'background-color',
@@ -41,11 +40,18 @@ async function assertBorderlessAssistantText(control, selector) {
       value: 'border-top-width',
     }),
   }
-  assert.deepEqual(
-    style,
-    { backgroundColor: TRANSPARENT_BACKGROUND, boxShadow: 'none', borderTopWidth: '0px' },
-    'The assistant reply uses borderless text'
+  assert.match(
+    style.backgroundColor,
+    /^rgb\((243, 243, 243|65, 65, 65)\)$/,
+    'The assistant uses a neutral bubble background'
   )
+  assert.match(
+    await control.command('getComputedStyleValue', selector, { value: 'max-width' }),
+    /456px/,
+    'The assistant bubble stays within its compact width'
+  )
+  assert.equal(style.boxShadow, 'none')
+  assert.equal(style.borderTopWidth, '0px')
   return style
 }
 
@@ -232,15 +238,12 @@ export function createNativeChatStory(options, sessions) {
           true,
           'The parent remains active while waiting on its native child'
         )
-        const oldSelector = `${assistantContent}.rounded-3xl`
-        const oldSelectorMatches = await control.command('getElementCount', oldSelector)
         const currentSelectorMatches = await control.command(
           'getElementCount',
           initialAcknowledgement
         )
-        assert.equal(oldSelectorMatches, '0', 'The old bubble selector must no longer match')
         assert.equal(currentSelectorMatches, '1', 'The acknowledgement is rendered exactly once')
-        const style = await assertBorderlessAssistantText(control, initialAcknowledgement)
+        const style = await assertAssistantBubble(control, initialAcknowledgement)
         const childHeld = Boolean(
           childResponse && !released && !childResponse.writableEnded && !childResponse.destroyed
         )
@@ -252,7 +255,6 @@ export function createNativeChatStory(options, sessions) {
         console.log(
           '[stand-in-native-chat] acknowledgement-style',
           JSON.stringify({
-            oldSelectorMatches,
             currentSelectorMatches,
             style,
             parentRunning: primary.task.running,
@@ -337,9 +339,19 @@ export function createNativeChatStory(options, sessions) {
         await control.command('waitFor', `${CHAT} [data-testid="processing-duration-label"]`, {
           visible: false,
         })
-        await control.command('waitFor', `${CHAT} [data-testid="final-processing-toggle"]`, {
-          visible: false,
+        await control.command('waitFor', initialAcknowledgement, {
+          text: ACKNOWLEDGEMENT,
+          visible: true,
+          timeoutMs: options.uiTimeoutMs,
         })
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `${CHAT} :is([data-testid="final-processing-toggle"], [data-testid="processing-summary-header"])`
+          ),
+          '0',
+          'The acknowledgement stays visible without exposing the tool timeline'
+        )
         await control.command('waitFor', badge, { visible: false })
         const after = await rpc('runtime.tasks.get', { taskId: 'stand-in-chat-9001-primary' })
         assert.equal(
@@ -440,16 +452,16 @@ export function createNativeChatStory(options, sessions) {
           text: NOTIFICATION_REQUEST,
           value: 'data-search-region-id',
         })
-        assert.notEqual(
+        assert.match(
           await control.command(
             'getComputedStyleValue',
             `${CHAT} div:has(> ${content}[data-search-region-id=${JSON.stringify(userMessageId)}])`,
             { value: 'background-color' }
           ),
-          TRANSPARENT_BACKGROUND,
-          'The user message keeps its filled bubble'
+          /^rgb\((232, 243, 254|23, 62, 118)\)$/,
+          'The user message uses a blue bubble background'
         )
-        await assertBorderlessAssistantText(control, assistantMessageContent)
+        await assertAssistantBubble(control, assistantMessageContent)
       } finally {
         releaseChild()
         if (notificationResponse && !notificationResponse.writableEnded) notificationResponse.end()

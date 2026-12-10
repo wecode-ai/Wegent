@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
@@ -19,7 +20,7 @@ import {
   type RightWorkspaceExtensionTabState,
 } from './workspace-panels/rightWorkspaceDshSidebar'
 import { getPlatform } from '@/lib/platform'
-import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
+import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
@@ -360,6 +361,7 @@ export function createInitialBrowserWorkspaceState({
 }
 export interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
+  assistantSurface?: { active: boolean; render(rightWorkspaceAction: ReactNode): ReactNode }
   splitGroups?: WorkbenchSplitGroupsController
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
@@ -375,7 +377,7 @@ export interface DesktopWorkbenchMainProps {
   onLocalHarnessSessionClose?: (sessionId: string) => void | Promise<void>
   onLocalHarnessSessionExit?: (sessionId: string) => void
 }
-export function sanitizeEmbeddedBrowserLabelSegment(value: string) {
+function sanitizeEmbeddedBrowserLabelSegment(value: string) {
   return value
     .trim()
     .split('')
@@ -383,9 +385,18 @@ export function sanitizeEmbeddedBrowserLabelSegment(value: string) {
     .join('')
 }
 
+export function getWorkbenchPaneBrowserLabel(
+  pane: WorkbenchPaneIdentity,
+  paneKey = getWorkbenchPaneKey(pane)
+): string {
+  const segment = pane.currentRuntimeTask?.taskId ?? paneKey
+  return `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(segment)}`
+}
+
 export interface DesktopWorkbenchPaneProps {
   workspaceSource: ReturnType<typeof createDesktopWorkbenchWorkspaceSource>
   pane: WorkbenchPaneIdentity
+  renderAssistantContent?: (rightWorkspaceAction: ReactNode) => ReactNode
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
