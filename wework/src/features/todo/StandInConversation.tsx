@@ -157,25 +157,7 @@ export function StandInConversation({
   const persistedTaskExists = Boolean(pipelineTask)
   const subscribe = useCallback(
     (listener: () => void) => {
-      const release = resource.subscribe(listener, persistedTaskExists)
-      let revalidatingFor: RuntimeTaskSummary | null = null
-      const releaseLifecycle = lifecycleStore.subscribeTask(
-        { deviceId, taskId: observedTaskId },
-        () => {
-          const currentData = resource.getSnapshot().data
-          if (!currentData?.address) return
-          const currentLifecycleTask = lifecycleStore.getTask(currentData.address)?.task ?? null
-          if (!currentLifecycleTask || currentLifecycleTask === revalidatingFor) return
-          const currentDetail = detailActiveModelFromSnapshot(currentData, currentData.address)
-          if (
-            resolveConversationActiveModelState(currentDetail, currentLifecycleTask)
-              ?.needsRevalidation
-          ) {
-            revalidatingFor = currentLifecycleTask
-            void resource.reload()
-          }
-        }
-      )
+      const release = owner.subscribe(listener, persistedTaskExists)
       const releaseWorkChanged = chatStream?.subscribe({
         onRuntimeWorkChanged: event => {
           const current = resource.getSnapshot().data?.taskId ?? identityTaskId
@@ -185,21 +167,19 @@ export function StandInConversation({
             (aliases.get(event.deviceId) ?? event.deviceId) !== (aliases.get(deviceId) ?? deviceId)
           )
             return
-          void resource.reload()
+          void owner.reload()
         },
       })
       recordOpened('conversation', openedIdentity, active)
       return () => {
-        releaseLifecycle()
         releaseWorkChanged?.()
         release()
       }
     },
     [
+      owner,
       resource,
       persistedTaskExists,
-      lifecycleStore,
-      observedTaskId,
       chatStream,
       aliases,
       deviceId,
@@ -211,10 +191,7 @@ export function StandInConversation({
   )
   const snapshot = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const taskId = snapshot.data?.taskId ?? identityTaskId
-  const address =
-    snapshot.status !== 'ready' && !persistedTaskExists && snapshot.data?.address
-      ? null
-      : snapshot.data?.address
+  const address = snapshot.data?.address
   const detailActiveModel = useMemo<ConversationActiveModelState | undefined>(
     () =>
       snapshot.data ? detailActiveModelFromSnapshot(snapshot.data, address ?? null) : undefined,
@@ -292,7 +269,14 @@ export function StandInConversation({
         taskId,
         aliases
       )
-  const error = snapshot.status === 'error' ? getStandInErrorMessage(snapshot.error) : null
+  const conflictNeedsRetry =
+    snapshot.status !== 'loading' && Boolean(confirmedActiveModel?.needsRevalidation)
+  const error =
+    snapshot.status === 'error'
+      ? getStandInErrorMessage(snapshot.error)
+      : conflictNeedsRetry
+        ? t('standIn.errors.conversation_model_syncing')
+        : null
   const setAddress = useCallback(
     (value: RuntimeTaskAddress | null) => {
       const previousAddress = resource.getSnapshot().data?.address
@@ -308,9 +292,9 @@ export function StandInConversation({
             null)
           : null,
       }))
-      if (!value && previousAddress) void resource.reload()
+      if (!value && previousAddress) void owner.reload()
     },
-    [resource, identityTaskId, lifecycleStore]
+    [owner, resource, identityTaskId, lifecycleStore]
   )
   const failureNotice = error ? (
     <div role="alert" className="p-5 text-sm text-error">
@@ -321,7 +305,7 @@ export function StandInConversation({
         data-testid="stand-in-conversation-retry"
         className="mt-2 underline"
         onClick={() => {
-          void resource.reload()
+          void owner.reload()
         }}
       >
         {t('standIn.reload')}
@@ -597,6 +581,8 @@ function detailActiveModelFromSnapshot(
   }
 }
 
+const MAX_CONFLICT_REVALIDATIONS = 2
+
 /** API reconnects retain this conversation's accepted address while checking its metadata again. */
 function createConversationSource(
   api: StandInExecutorApi,
@@ -605,56 +591,113 @@ function createConversationSource(
   lifecycleStore: ReturnType<typeof useRuntimeTaskLifecycleStore>,
   initialData?: ConversationSourceSnapshot
 ) {
-  const readOnce = async (
-    targetAddress: RuntimeTaskAddress | null
-  ): Promise<ConversationSourceSnapshot> => {
-    const lifecycleTaskBeforeRead =
-      lifecycleStore.getTask(targetAddress ?? { deviceId, taskId })?.task ?? null
-    const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
-    const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
-    const resolvedAddress = result.task
-      ? {
-          deviceId: result.deviceId ?? deviceId,
-          taskId: resolvedTaskId,
-          runtime: result.task.runtime,
-          threadId: result.task.threadId,
-          workspacePath: result.task.workspacePath,
-          workspaceKind: result.task.workspaceKind,
-          runtimeHandle: result.task.runtimeHandle,
-        }
-      : null
-    return {
-      taskId: resolvedTaskId,
-      modelSelection: result.task
-        ? (result.task.modelSelection ??
-          modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
-          null)
-        : null,
-      address: resolvedAddress,
-      task: result.task ?? null,
-      revalidatedLifecycleTask: lifecycleTaskBeforeRead,
-    }
-  }
+  let revalidatingFor: RuntimeTaskSummary | null = null
+  let autoRevalidationCount = 0
+  let subscriberCount = 0
+  let subscribedAddressKey: string | null = null
+  let releaseLifecycle: (() => void) | undefined
+
   const resource: ReturnType<typeof createAsyncResource<ConversationSourceSnapshot>> =
     createAsyncResource<ConversationSourceSnapshot>(
       JSON.stringify(['stand-in-conversation', deviceId, taskId]),
       async () => {
-        const first = await readOnce(resource.getSnapshot().data?.address ?? null)
-        if (!first.address) return first
-        const currentLifecycleTask = lifecycleStore.getTask(first.address)?.task ?? null
-        if (
-          currentLifecycleTask &&
-          currentLifecycleTask !== first.revalidatedLifecycleTask &&
-          resolveConversationActiveModelState(
-            detailActiveModelFromSnapshot(first, first.address),
-            currentLifecycleTask
-          )?.needsRevalidation
-        ) {
-          return readOnce(first.address)
+        const currentAddress = resource.getSnapshot().data?.address ?? null
+        const lifecycleTaskBeforeRead =
+          lifecycleStore.getTask(currentAddress ?? { deviceId, taskId })?.task ?? null
+        const result = await api.readTask(deviceId, taskId, { resolveIdentityConversation: true })
+        const resolvedTaskId = result.task?.taskId ?? result.conversationTaskId ?? taskId
+        const resolvedAddress = result.task
+          ? {
+              deviceId: result.deviceId ?? deviceId,
+              taskId: resolvedTaskId,
+              runtime: result.task.runtime,
+              threadId: result.task.threadId,
+              workspacePath: result.task.workspacePath,
+              workspaceKind: result.task.workspaceKind,
+              runtimeHandle: result.task.runtimeHandle,
+            }
+          : null
+        return {
+          taskId: resolvedTaskId,
+          modelSelection: result.task
+            ? (result.task.modelSelection ??
+              modelSelectionFromRuntimeHandle(result.task.runtimeHandle) ??
+              null)
+            : null,
+          address: resolvedAddress,
+          task: result.task ?? null,
+          revalidatedLifecycleTask: lifecycleTaskBeforeRead,
         }
-        return first
       },
-      { initialData }
+      {
+        initialData,
+        success: () => {
+          syncLifecycleSubscription()
+          checkConflict()
+        },
+      }
     )
-  return { api, deviceId, taskId, lifecycleStore, resource }
+
+  const syncLifecycleSubscription = () => {
+    if (subscriberCount === 0) return
+    const target = resource.getSnapshot().data?.address ?? { deviceId, taskId }
+    const nextKey = `${target.deviceId}\0${target.taskId}`
+    if (nextKey === subscribedAddressKey) return
+    releaseLifecycle?.()
+    subscribedAddressKey = nextKey
+    releaseLifecycle = lifecycleStore.subscribeTask(target, checkConflict)
+  }
+
+  const checkConflict = () => {
+    const currentSnapshot = resource.getSnapshot()
+    if (currentSnapshot.status === 'loading') return
+    const currentData = currentSnapshot.data
+    if (!currentData?.address) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    const currentLifecycleTask = lifecycleStore.getTask(currentData.address)?.task ?? null
+    if (!currentLifecycleTask) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    const currentDetail = detailActiveModelFromSnapshot(currentData, currentData.address)
+    if (
+      !resolveConversationActiveModelState(currentDetail, currentLifecycleTask)?.needsRevalidation
+    ) {
+      revalidatingFor = null
+      autoRevalidationCount = 0
+      return
+    }
+    if (currentLifecycleTask === revalidatingFor) return
+    if (autoRevalidationCount >= MAX_CONFLICT_REVALIDATIONS) return
+    revalidatingFor = currentLifecycleTask
+    autoRevalidationCount += 1
+    void resource.reload()
+  }
+
+  const subscribe = (listener: () => void, persistedTaskExists: boolean) => {
+    subscriberCount += 1
+    const release = resource.subscribe(listener, persistedTaskExists)
+    syncLifecycleSubscription()
+    return () => {
+      release()
+      subscriberCount -= 1
+      if (subscriberCount === 0) {
+        releaseLifecycle?.()
+        releaseLifecycle = undefined
+        subscribedAddressKey = null
+      }
+    }
+  }
+
+  const reload = () => {
+    revalidatingFor = null
+    autoRevalidationCount = 0
+    return resource.reload()
+  }
+
+  return { api, deviceId, taskId, lifecycleStore, resource, subscribe, reload }
 }

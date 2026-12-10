@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
+import { compareRuntimeTaskSnapshotFreshness } from './projection'
 import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import { initialWorkbenchState, workbenchReducer } from '../workbenchReducer'
 import { mergeRuntimeWorkLists } from '../runtimeWorkMerge'
@@ -233,5 +234,35 @@ describe('persistent metadata and native lifecycle ownership', () => {
         optimistic: true,
       })
     ).toBe(detailState)
+
+    // Same active thread skips scanning closed conversationSessions, and repeated cross-thread checks reuse the cached index.
+    let sessionReads = 0
+    const trackedSessions = [
+      new Proxy(
+        { threadId: 'thread-1', startedAt: 1, closedAt: 2 },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'threadId') sessionReads += 1
+            return Reflect.get(target, prop, receiver)
+          },
+        }
+      ),
+    ]
+    const sameThreadA = {
+      threadId: 'thread-2',
+      runtimeHandle: { threadId: 'thread-2', conversationSessions: trackedSessions },
+    }
+    const sameThreadB = {
+      threadId: 'thread-2',
+      runtimeHandle: { threadId: 'thread-2', conversationSessions: trackedSessions },
+    }
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, sameThreadB)).toBe(0)
+    expect(sessionReads).toBe(0)
+
+    const earlierThread = { threadId: 'thread-1', runtimeHandle: { threadId: 'thread-1' } }
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, earlierThread)).toBe(1)
+    expect(sessionReads).toBe(1)
+    expect(compareRuntimeTaskSnapshotFreshness(sameThreadA, earlierThread)).toBe(1)
+    expect(sessionReads).toBe(1)
   })
 })

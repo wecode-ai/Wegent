@@ -5538,17 +5538,6 @@ describe('TemporaryChatPanel', () => {
       derived: { isRunning: false, isTurnActive: false },
       turn: { id: null },
     }
-    const reminderItem = {
-      key: `${address.deviceId}\0${taskId}`,
-      address: { deviceId: address.deviceId, taskId },
-      task: currentTask,
-      workspace: {
-        deviceId: address.deviceId,
-        workspacePath: '/tmp/shared-workspace',
-        tasks: [],
-      },
-      projectName: 'Shared',
-    } as unknown as (typeof EMPTY_RUNTIME_TASK_REMINDERS.items)[number]
 
     let resolveRevalidationRead: (() => void) | null = null
     let holdNextRead = false
@@ -5587,9 +5576,7 @@ describe('TemporaryChatPanel', () => {
     const onStandInRender = vi.fn(() => null)
     render(
       <I18nextProvider i18n={i18n}>
-        <RuntimeTaskRemindersContext.Provider
-          value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items: [reminderItem] }}
-        >
+        <RuntimeTaskRemindersContext.Provider value={EMPTY_RUNTIME_TASK_REMINDERS}>
           <WorkbenchContext.Provider
             value={
               {
@@ -5661,6 +5648,7 @@ describe('TemporaryChatPanel', () => {
     await waitFor(() => expect(resolveRevalidationRead).not.toBeNull())
     expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Huoshan')
     expect(screen.getByTestId('send-message-button')).toBeDisabled()
+    expect(standInApi.conversation).not.toHaveBeenCalled()
 
     await act(async () => {
       resolveRevalidationRead?.()
@@ -5685,5 +5673,166 @@ describe('TemporaryChatPanel', () => {
       startNewSession: true,
       expectedThreadId: 'thread-2',
     })
+  })
+
+  it('surfaces a retry affordance when consecutive unverifiable conflicts exhaust automatic re-reads and recovers on retry', async () => {
+    const user = userEvent.setup()
+    mocks.realComposer = true
+    mocks.useActualModelExecutionFields = true
+    mocks.globalModelReady = false
+
+    const cloudModel: UnifiedModel = {
+      name: 'Huoshan',
+      displayName: 'Huoshan',
+      modelId: 'huoshan-upstream',
+      type: 'public',
+      provider: 'openai',
+      namespace: 'default',
+      resourceUserId: 0,
+      config: { protocol: 'openai-responses' },
+    }
+    const taskId = 'stand-in-chat-42-shared-17-team-weekly'
+    const cloudSelection: ModelSelectionConfig = {
+      modelName: cloudModel.name,
+      modelType: 'public',
+      options: {
+        weworkCloudModelNamespace: 'default',
+        weworkCloudModelResourceUserId: '0',
+      },
+    }
+    const confirmedTask = {
+      taskId,
+      runtime: 'codex' as const,
+      threadId: 'thread-current',
+      workspacePath: '/tmp/shared-workspace',
+      modelSelection: cloudSelection,
+      runtimeHandle: {
+        threadId: 'thread-current',
+        activeModelProvider: { threadId: 'thread-current', provider: 'router' },
+        modelSelection: cloudSelection,
+      },
+    }
+    const makeConflictingLifecycle = (threadId: string) => ({
+      task: {
+        taskId,
+        threadId,
+        modelSelection: cloudSelection,
+        runtimeHandle: {
+          threadId,
+          activeModelProvider: { threadId, provider: 'router' },
+          modelSelection: cloudSelection,
+        },
+      },
+      derived: { isRunning: false, isTurnActive: false },
+      turn: { id: null },
+    })
+
+    const pendingReads: Array<() => void> = []
+    const readTask = vi.fn(
+      () =>
+        new Promise<{
+          success: true
+          deviceId: string
+          task: typeof confirmedTask
+        }>(resolve => {
+          pendingReads.push(() =>
+            resolve({
+              success: true,
+              deviceId: address.deviceId,
+              task: confirmedTask,
+            })
+          )
+        })
+    )
+    const standInApi = {
+      readTask,
+      conversation: vi.fn(),
+      catalog: vi.fn(async () => ({ models: [] })),
+      remoteRoleBranches: vi.fn(async () => ({ items: [] })),
+      cancelRoleWork: vi.fn(),
+      retryRoleWork: vi.fn(),
+    } as unknown as StandInExecutorApi
+    const services = {
+      standInApi,
+      modelApi: { listModels: vi.fn(async () => ({ data: [cloudModel] })) },
+    } as unknown as WorkbenchServices
+    const i18n = createInstance()
+    await i18n.init({
+      lng: 'en',
+      resources: { en: { common: enCommon } },
+      defaultNS: 'common',
+      interpolation: { escapeValue: false },
+    })
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <WorkbenchContext.Provider
+          value={
+            {
+              services,
+              state: {
+                devices: [],
+                user: { id: 42, preferences: { follow_up_behavior: 'guide' } },
+              },
+            } as unknown as WorkbenchContextValue
+          }
+        >
+          <StandInConversation
+            api={standInApi}
+            services={services}
+            userId={42}
+            deviceId={address.deviceId}
+            scope="shared:17:team:weekly"
+            settings={undefined}
+          />
+        </WorkbenchContext.Provider>
+      </I18nextProvider>
+    )
+
+    // First read starts; conflicting thread-a arrives while it is in flight -> triggers auto re-read #1.
+    await waitFor(() => expect(pendingReads).toHaveLength(1))
+    expect(readTask).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      mocks.lifecycleSnapshot = makeConflictingLifecycle('thread-a')
+      pendingReads.shift()?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(readTask).toHaveBeenCalledTimes(2))
+    expect(pendingReads).toHaveLength(1)
+
+    // Conflicting thread-b arrives while auto re-read #1 is in flight -> triggers auto re-read #2.
+    await act(async () => {
+      mocks.lifecycleSnapshot = makeConflictingLifecycle('thread-b')
+      pendingReads.shift()?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(readTask).toHaveBeenCalledTimes(3))
+    expect(pendingReads).toHaveLength(1)
+
+    // Conflicting thread-c arrives while auto re-read #2 is in flight -> exhausts cap and shows retry.
+    await act(async () => {
+      mocks.lifecycleSnapshot = makeConflictingLifecycle('thread-c')
+      pendingReads.shift()?.()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(pendingReads).toHaveLength(0))
+    expect(readTask).toHaveBeenCalledTimes(3)
+
+    await waitFor(() => expect(screen.getByTestId('stand-in-conversation-retry')).toBeVisible())
+    setComposerValue(screen.getByTestId('chat-message-input'), '达到上限后重试恢复发送')
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+
+    // Clicking retry triggers a fresh readTask that validates against thread-c and unlocks Send.
+    await user.click(screen.getByTestId('stand-in-conversation-retry'))
+    await waitFor(() => expect(pendingReads.length).toBeGreaterThanOrEqual(1))
+    await act(async () => {
+      pendingReads.shift()?.()
+      await Promise.resolve()
+    })
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('stand-in-conversation-retry')).not.toBeInTheDocument()
+    )
+    await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
   })
 })

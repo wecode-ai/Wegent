@@ -191,23 +191,29 @@ function activeThreadIdOfSnapshot(snapshot: RuntimeTaskSnapshotFreshness): strin
   return fromHandle || null
 }
 
+const closedSessionIndexCache = new WeakMap<readonly unknown[], ReadonlySet<string> | null>()
+
 function closedConversationThreadIds(
   runtimeHandle: Record<string, unknown> | null | undefined
-): Set<string> | null {
+): ReadonlySet<string> | null {
   const sessions = runtimeHandle?.conversationSessions
   if (!Array.isArray(sessions) || sessions.length === 0) return null
+  if (closedSessionIndexCache.has(sessions)) {
+    return closedSessionIndexCache.get(sessions) ?? null
+  }
   const ids = new Set<string>()
   for (const entry of sessions) {
-    if (
-      entry &&
-      typeof entry === 'object' &&
-      typeof (entry as { threadId?: unknown }).threadId === 'string'
-    ) {
-      const id = (entry as { threadId: string }).threadId.trim()
-      if (id) ids.add(id)
+    if (entry && typeof entry === 'object') {
+      const rawId = (entry as { threadId?: unknown }).threadId
+      if (typeof rawId === 'string') {
+        const id = rawId.trim()
+        if (id) ids.add(id)
+      }
     }
   }
-  return ids.size > 0 ? ids : null
+  const indexed: ReadonlySet<string> | null = ids.size > 0 ? ids : null
+  closedSessionIndexCache.set(sessions, indexed)
+  return indexed
 }
 
 /**
@@ -250,12 +256,14 @@ export function compareRuntimeTaskSnapshotFreshness(
   }
   const candidateThreadId = activeThreadIdOfSnapshot(candidate)
   const currentThreadId = activeThreadIdOfSnapshot(current)
-  const candidateClosed = closedConversationThreadIds(candidate.runtimeHandle)
-  const currentClosed = closedConversationThreadIds(current.runtimeHandle)
-  const candidateClosedCurrent = Boolean(currentThreadId && candidateClosed?.has(currentThreadId))
-  const currentClosedCandidate = Boolean(candidateThreadId && currentClosed?.has(candidateThreadId))
-  if (candidateClosedCurrent !== currentClosedCandidate) {
-    return candidateClosedCurrent ? 1 : -1
+  if (candidateThreadId && currentThreadId && candidateThreadId !== currentThreadId) {
+    const candidateClosed = closedConversationThreadIds(candidate.runtimeHandle)
+    const currentClosed = closedConversationThreadIds(current.runtimeHandle)
+    const candidateClosedCurrent = Boolean(candidateClosed?.has(currentThreadId))
+    const currentClosedCandidate = Boolean(currentClosed?.has(candidateThreadId))
+    if (candidateClosedCurrent !== currentClosedCandidate) {
+      return candidateClosedCurrent ? 1 : -1
+    }
   }
   const candidateTime = Math.max(
     runtimeTaskTimestamp(candidate.updatedAt),
