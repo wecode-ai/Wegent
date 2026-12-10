@@ -41,7 +41,11 @@ from app.services.knowledge.external_refresh_snapshot import (
     restore_external_refresh_snapshot,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
-from shared.knowledge_contracts.retrieval_scope import WEB_INDEX_SERVED_GENERATION_KEY
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_GUARD_KEY,
+    INDEX_SERVED_GENERATION_KEY,
+    guards_index_generation,
+)
 from shared.knowledge_module import (
     CONVERSION_COMPLETE_STATUSES,
     IndexStateSnapshot,
@@ -103,15 +107,8 @@ def update_running_index(
     ):
         return "inactive_attempt"
     if event == "replace":
-        if not generation_supported:
-            config = document.source_config or {}
-            snapshot = get_external_refresh_snapshot(document, generation)
-            if (
-                (snapshot and snapshot.get("web_auto_update"))
-                or WEB_INDEX_RECOVERY_ATTACHMENT_KEY in config
-                or WEB_INDEX_SERVED_GENERATION_KEY in config
-            ):
-                return "index_generation_unsupported"
+        if not generation_supported and guards_index_generation(document.source_config):
+            return "index_generation_unsupported"
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
             config[_INDEX_REPLACEMENT_GENERATION] = generation
@@ -326,18 +323,24 @@ def _prepare_document_index_enqueue(
 
     superseded_attachment_ids = None
     previous_snapshot_status = current_status
+    pending_web_refresh = (
+        get_external_refresh_snapshot(document, document.index_generation) or {}
+    ).get("web_auto_update")
     if _index_replacement_started(document, document.index_generation):
         superseded_attachment_ids = finalize_external_refresh_snapshot(
             document, generation=document.index_generation
         )
         previous_snapshot_status = DocumentIndexStatus.FAILED
         _clear_index_replacement(document)
-    elif (
+    elif pending_web_refresh or (
         decision.reason == "scheduled_after_stale_recovery" and capture_refresh_snapshot
     ):
+        document_status = document.status
         superseded_attachment_ids = restore_external_refresh_snapshot(
             document, generation=document.index_generation
         )
+        if pending_web_refresh:
+            document.status = document_status
         previous_snapshot_status = (
             document.index_status
             if superseded_attachment_ids is not None
@@ -664,6 +667,11 @@ def mark_document_index_succeeded(
         document.source_type == "web"
         and config.get(WEB_INDEX_RECOVERY_ATTACHMENT_KEY) == document.attachment_id
     )
+    if web_refresh:
+        document.attachment_id = snapshot["staged_attachment_id"]
+        document.file_size = snapshot.get("staged_file_size", document.file_size)
+        document.file_extension = "md"
+        document.converted_attachment_id = None
     cleanup_attachment_ids = finalize_external_refresh_snapshot(
         document,
         generation=generation,
@@ -679,11 +687,11 @@ def mark_document_index_succeeded(
         config = dict(document.source_config or {})
         config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY)
         document.source_config = config
-    if web_refresh or web_recovery or WEB_INDEX_SERVED_GENERATION_KEY in config:
-        document.source_config = {
-            **(document.source_config or {}),
-            WEB_INDEX_SERVED_GENERATION_KEY: generation,
-        }
+    if guards_index_generation(document.source_config):
+        config = dict(document.source_config)
+        config.pop(INDEX_GENERATION_GUARD_KEY, None)
+        config[INDEX_SERVED_GENERATION_KEY] = generation
+        document.source_config = config
     if chunk_storage_enabled:
         document.chunks = chunks
     else:

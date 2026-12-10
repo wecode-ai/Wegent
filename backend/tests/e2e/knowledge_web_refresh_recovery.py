@@ -29,6 +29,7 @@ from knowledge_remote_index_support import (
     _delete_retrieval_resources,
     _load_document_row,
     _log,
+    _public_list_chunks,
     _runtime_query,
     _upload_attachment,
     _wait_for_index_status,
@@ -142,6 +143,8 @@ def _stage_refresh(document_id: int, content: bytes) -> None:
 
 def _assert_web_refresh_recovers(
     fault: QdrantWriteFailure,
+    client: httpx.Client,
+    token: str,
     knowledge_base_id: int,
     document_id: int,
     resource_name: str,
@@ -184,8 +187,16 @@ def _assert_web_refresh_recovers(
         _check(
             not search(), "the document remained searchable after deleting its vectors"
         )
+        _check(
+            _load_document_row(document_id)["attachment_id"]
+            == initial["attachment_id"],
+            "The queued candidate replaced the public body before index completion",
+        )
         _log(
             f"web document {document_id} had no vectors or search hits at the failed write"
+        )
+        _assert_partial_write_is_private(
+            fault, client, token, knowledge_base_id, failed_marker
         )
     finally:
         fault.release.set()
@@ -248,6 +259,31 @@ def _assert_web_refresh_recovers(
             return
         time.sleep(0.1)
     raise AssertionError(f"web document {document_id} did not recover: {last_row}")
+
+
+def _assert_partial_write_is_private(
+    fault: QdrantWriteFailure,
+    client: httpx.Client,
+    token: str,
+    knowledge_base_id: int,
+    failed_marker: str,
+) -> None:
+    _check(fault.rejected_upsert is not None, "No replacement upsert was captured")
+    path, body = fault.rejected_upsert
+    landed = httpx.put(
+        f"{fault.upstream}{path}",
+        content=body,
+        headers={"Content-Type": "application/json"},
+        timeout=FAULT_TIMEOUT,
+        trust_env=False,
+    )
+    landed.raise_for_status()
+    response = _public_list_chunks(client, token, knowledge_base_id)
+    response.raise_for_status()
+    _check(
+        all(failed_marker not in item["content"] for item in response.json()["items"]),
+        "The chunk list returned the partially written candidate",
+    )
 
 
 def _assert_legacy_web_index_can_be_reenabled(
@@ -316,6 +352,8 @@ def run_web_refresh_recovery(
         _wait_for_index_status(client, token, kb_id, document_id, "success")
         _assert_web_refresh_recovers(
             fault,
+            client,
+            token,
             kb_id,
             document_id,
             name,

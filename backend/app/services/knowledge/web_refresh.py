@@ -19,6 +19,7 @@ from app.services.knowledge.index_state_machine import (
     mark_document_index_enqueue_failed,
     prepare_web_refresh_enqueue,
 )
+from shared.knowledge_contracts.retrieval_scope import INDEX_GENERATION_GUARD_KEY
 
 CHECK_KEY = "web_auto_update"
 
@@ -63,13 +64,11 @@ def stage_and_enqueue_web_refresh(
         attachment_id=replacement.id,
         web_auto_update=True,
         web_page_metadata=page_metadata,
+        staged_file_size=len(body),
     ):
         raise RuntimeError("The web refresh reservation lost its attachment snapshot")
-    config.pop("converted_attachment_id", None)
+    config[INDEX_GENERATION_GUARD_KEY] = True
     document.source_config = config
-    document.attachment_id = replacement.id
-    document.file_extension = "md"
-    document.file_size = len(body)
     if caller_user_id is None:
         record_web_check(document, None)
     db.commit()
@@ -81,6 +80,7 @@ def stage_and_enqueue_web_refresh(
             user,
             caller_user_id=caller_user_id,
             prepared_index=decision,
+            staged_web_attachment_id=replacement.id,
             trigger_summary=trigger_summary,
             trigger="web_auto_update" if caller_user_id is None else "web_refresh",
         )

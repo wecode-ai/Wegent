@@ -47,23 +47,23 @@ class TestGetKnowledgeBase:
 
 
 class TestGetSplitterConfig:
-    """Tests for ConfigResolver._get_splitter_config."""
+    """Tests for ConfigResolver._get_document_index_config."""
 
     def test_found(self, resolver: ConfigResolver, mock_db: MagicMock) -> None:
         """Test document found returns its splitter_config."""
         doc = _make_document(document_id=100, splitter_config={"chunk_size": 512})
         mock_db.query.return_value.filter.return_value.first.return_value = doc
 
-        result = resolver._get_splitter_config(mock_db, 100)
+        result = resolver._get_document_index_config(mock_db, 100)
 
-        assert result == {"chunk_size": 512}
+        assert result == ({"chunk_size": 512}, False)
 
     def test_not_found(self, resolver: ConfigResolver, mock_db: MagicMock) -> None:
         """Test document not found raises ConfigResolutionError."""
         mock_db.query.return_value.filter.return_value.first.return_value = None
 
         with pytest.raises(ConfigResolutionError) as exc_info:
-            resolver._get_splitter_config(mock_db, 999)
+            resolver._get_document_index_config(mock_db, 999)
 
         assert exc_info.value.code == "config_not_found"
         assert "999 not found" in str(exc_info.value)
@@ -75,9 +75,9 @@ class TestGetSplitterConfig:
         doc = _make_document(document_id=100, splitter_config=None)
         mock_db.query.return_value.filter.return_value.first.return_value = doc
 
-        result = resolver._get_splitter_config(mock_db, 100)
+        result = resolver._get_document_index_config(mock_db, 100)
 
-        assert result == {}
+        assert result == ({}, False)
 
 
 class TestGetUserName:

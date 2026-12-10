@@ -42,6 +42,9 @@ from app.schemas.knowledge_search import KnowledgeSearchRequest
 
 # Import SplitterConfig from rag.py to use unified splitter configuration
 from app.schemas.rag import SplitterConfig
+from app.services.knowledge.external_refresh_snapshot import (
+    EXTERNAL_REFRESH_SNAPSHOT_KEY,
+)
 from app.services.knowledge.retrieval_capabilities import derive_retrieval_capabilities
 from app.services.knowledge.splitter_config import normalize_splitter_config
 from shared.knowledge_cleanup import ContentDeletionOutcome
@@ -1305,6 +1308,7 @@ class KnowledgeDocumentResponse(BaseModel):
         """Expose a validated error without leaking its storage location."""
         source_config = dict(self.source_config or {})
         source_config.pop(INDEX_SUBMISSION_KEY, None)
+        source_config.pop(EXTERNAL_REFRESH_SNAPSHOT_KEY, None)
         raw_error = source_config.pop("processing_error", None)
         self.source_config = source_config
         if self.index_status != DocumentIndexStatus.FAILED:

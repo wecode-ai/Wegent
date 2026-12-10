@@ -14,12 +14,17 @@ from celery.exceptions import Retry
 from app.core.exceptions import ValidationException
 from app.models.kind import Kind
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
+from app.models.subtask_context import ContextType, SubtaskContext
 from app.models.user import User
 from app.schemas.knowledge import (
     KnowledgeBaseResponse,
     KnowledgeBaseUpdate,
     KnowledgeDocumentCreate,
+    KnowledgeDocumentResponse,
     KnowledgeDocumentUpdate,
+)
+from app.services.knowledge.external_refresh_snapshot import (
+    EXTERNAL_REFRESH_SNAPSHOT_KEY,
 )
 from app.services.knowledge.index_state_machine import (
     mark_document_index_failed,
@@ -30,9 +35,15 @@ from app.services.knowledge.index_state_machine import (
 from app.services.knowledge.knowledge_service import KnowledgeService
 from app.services.knowledge.orchestrator import knowledge_orchestrator
 from app.services.knowledge.web_refresh import CHECK_KEY
+from app.services.rag.direct_injection import (
+    get_original_documents_from_knowledge_base,
+)
 from app.tasks import knowledge_tasks
 from app.tasks import web_auto_update_tasks as tasks
-from shared.knowledge_contracts.retrieval_scope import WEB_INDEX_SERVED_GENERATION_KEY
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_GUARD_KEY,
+    INDEX_SERVED_GENERATION_KEY,
+)
 
 
 @pytest.fixture
@@ -148,7 +159,8 @@ def test_failed_refresh_restores_body_and_only_rebuilds_after_index_replacement(
         )
         == "scheduled"
     )
-    assert web_document.attachment_id == 222
+    assert web_document.attachment_id == 111
+    assert enqueue.call_args.kwargs["staged_web_attachment_id"] == 222
     assert enqueue.call_args.kwargs["prepared_index"].generation == 2
     assert web_document.is_active
     assert mark_document_index_started(test_db, web_document.id, 2).should_execute
@@ -180,6 +192,55 @@ def test_failed_refresh_restores_body_and_only_rebuilds_after_index_replacement(
         assert web_document.index_status == DocumentIndexStatus.SUCCESS
         recover.assert_not_called()
     assert not mark_document_index_failed(test_db, web_document.id, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index_success", [False, True])
+async def test_web_refresh_direct_injection_only_reads_published_body(
+    test_db, test_user, web_document, monkeypatch, index_success
+):
+    for attachment_id, body in [(111, "previous body"), (222, "replacement body")]:
+        test_db.add(
+            SubtaskContext(
+                id=attachment_id,
+                user_id=test_user.id,
+                context_type=ContextType.ATTACHMENT.value,
+                name="page.md",
+                extracted_text=body,
+                text_length=len(body),
+            )
+        )
+    test_db.commit()
+    candidate = test_db.get(SubtaskContext, 222)
+    kb = test_db.get(Kind, web_document.kind_id)
+    monkeypatch.setattr(
+        tasks.context_service, "upload_attachment", Mock(return_value=(candidate, None))
+    )
+    deliver = Mock(return_value=Mock(id="job"))
+    monkeypatch.setattr(knowledge_tasks.index_document_task, "delay", deliver)
+
+    assert (
+        tasks.stage_and_enqueue_web_refresh(
+            test_db, web_document, kb, test_user, b"replacement body"
+        )
+        == "scheduled"
+    )
+    assert deliver.call_args.kwargs["attachment_id"] == candidate.id
+    document_response = KnowledgeDocumentResponse.model_validate(web_document)
+    assert document_response.attachment_id == 111
+    assert EXTERNAL_REFRESH_SNAPSHOT_KEY not in document_response.source_config
+    records = await get_original_documents_from_knowledge_base([kb.id], test_db)
+    assert [record["content"] for record in records] == ["previous body"]
+
+    assert mark_document_index_started(test_db, web_document.id, 2).should_execute
+    if index_success:
+        assert mark_document_index_succeeded(test_db, web_document.id, 2)
+    else:
+        assert mark_document_index_failed(test_db, web_document.id, 2)
+    records = await get_original_documents_from_knowledge_base([kb.id], test_db)
+    assert [record["content"] for record in records] == [
+        "replacement body" if index_success else "previous body"
+    ]
 
 
 def test_switch_round_trips_through_knowledge_base_update(
@@ -341,7 +402,7 @@ def test_lost_recovery_publication_is_reconciled(
     assert web_document.attachment_id == 111
     assert web_document.is_active
     assert tasks.WEB_INDEX_RECOVERY_ATTACHMENT_KEY not in web_document.source_config
-    assert web_document.source_config[WEB_INDEX_SERVED_GENERATION_KEY] == 4
+    assert web_document.source_config[INDEX_SERVED_GENERATION_KEY] == 4
 
 
 def test_document_creation_discards_server_owned_recovery_marker(
@@ -359,6 +420,9 @@ def test_document_creation_discards_server_owned_recovery_marker(
             source_config={
                 "url": "https://example.com/import",
                 tasks.WEB_INDEX_RECOVERY_ATTACHMENT_KEY: 111,
+                INDEX_GENERATION_GUARD_KEY: True,
+                INDEX_SERVED_GENERATION_KEY: 2,
+                EXTERNAL_REFRESH_SNAPSHOT_KEY: {"staged_attachment_id": 111},
             },
         ),
     )

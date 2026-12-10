@@ -120,10 +120,16 @@ class IndexExecutor:
                 document_service=document_service,
                 embed_model=embed_model,
                 replacement=IndexReplacement(
-                    begin=partial(job.check, replace=True),
+                    begin=partial(
+                        job.check,
+                        replace=True,
+                        generation_tagged=config.guard_generation,
+                    ),
                     before_write=job.check,
                     check_running=job.check_running,
-                    generation=request.attempt.generation,
+                    generation=(
+                        request.attempt.generation if config.guard_generation else None
+                    ),
                 ),
             ),
             DocumentIndexRequest(

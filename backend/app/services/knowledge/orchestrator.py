@@ -2413,6 +2413,7 @@ class KnowledgeOrchestrator:
         caller_user_id: int | None = None,
         trigger: str = "upload",
         prepared_index: Optional["IndexEnqueueDecision"] = None,
+        staged_web_attachment_id: int | None = None,
     ) -> Dict[str, Any]:
         """
         Schedule RAG indexing for a document via Celery.
@@ -2432,6 +2433,7 @@ class KnowledgeOrchestrator:
             replace_active: Whether to supersede an in-flight indexing generation
             expected_generation: Reject a stale handoff from an earlier import
             prepared_index: Reservation committed together with a staged refresh attachment
+            staged_web_attachment_id: Private Markdown candidate for that reservation
             multimodal_dispatch_ctx: Pre-resolved multimodal dispatch context
                 produced by resolve_dispatch_for_document_or_none before dispatch.
                 Required when the document is video/image.
@@ -2589,6 +2591,10 @@ class KnowledgeOrchestrator:
             # to the source attachment; the converted branch may replace it so
             # the enqueue log reflects what really enters the RAG pipeline.
             source_attachment_id = document.attachment_id
+            if staged_web_attachment_id is not None:
+                source_attachment_id = staged_web_attachment_id
+                normalized_extension = "md"
+                converted_id = None
             dispatched_attachment_id = source_attachment_id
             pipeline = conversion_pipeline(normalized_extension, settings)
 

@@ -5,18 +5,22 @@
 """Read visibility with real persisted documents and a residual external index."""
 
 import asyncio
+from contextlib import closing
 from threading import Event
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from qdrant_client import QdrantClient, models
 from sqlalchemy.orm import Session, sessionmaker
 
+from knowledge_engine.storage.index_writes import INDEX_GENERATION_METADATA_KEY
 from knowledge_runtime.models.knowledge_document import KnowledgeDocument
 from knowledge_runtime.services.admin_executor import AdminExecutor
 from knowledge_runtime.services.config_loader import RuntimeConfigLoader
 from knowledge_runtime.services.config_resolver import ConfigResolutionError
 from knowledge_runtime.services.query_executor import QueryExecutor
+from shared.knowledge_contracts.retrieval_scope import INDEX_GENERATION_GUARD_KEY
 from shared.models import (
     RemoteAuthorizedIndexResources,
     RemoteAuthorizedRetrievalResources,
@@ -133,6 +137,63 @@ async def test_listing_passes_live_scope_before_the_candidate_limit(
 
     assert [chunk.content for chunk in wider.chunks] == ["body-1-doc_12"]
     assert wider.total == 1
+
+
+@pytest.mark.asyncio
+async def test_listing_hides_partially_written_first_guarded_replacement(
+    shared_model_db: Session, listing: tuple, monkeypatch
+) -> None:
+    from knowledge_engine.storage.qdrant_backend import QdrantBackend
+
+    loader, request, _ = listing
+    document = shared_model_db.get(KnowledgeDocument, 11)
+    document.is_active = False
+    document.source_config = {INDEX_GENERATION_GUARD_KEY: True}
+    shared_model_db.commit()
+
+    with closing(QdrantClient(":memory:")) as client:
+        monkeypatch.setattr(
+            "knowledge_engine.storage.qdrant_backend.QdrantClient", lambda **_: client
+        )
+        backend = QdrantBackend({"url": "http://localhost:6333"})
+        collection = backend.get_index_name("1")
+        client.create_collection(
+            collection,
+            vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE),
+        )
+        client.upsert(
+            collection,
+            [
+                models.PointStruct(
+                    id=1,
+                    vector=[1.0, 0.0],
+                    payload={
+                        "knowledge_id": "1",
+                        "doc_ref": "11",
+                        "_node_content": "partially written candidate",
+                        INDEX_GENERATION_METADATA_KEY: 2,
+                    },
+                ),
+                models.PointStruct(
+                    id=2,
+                    vector=[1.0, 0.0],
+                    payload={
+                        "knowledge_id": "1",
+                        "doc_ref": "doc_12",
+                        "_node_content": "existing inactive document",
+                    },
+                ),
+            ],
+        )
+        with patch(
+            "knowledge_runtime.services.admin_executor.create_storage_backend_from_runtime_config",
+            return_value=backend,
+        ):
+            result = await AdminExecutor(config_loader=loader).list_chunks(
+                request.model_copy(update={"max_chunks": 1})
+            )
+
+    assert [chunk.doc_ref for chunk in result.chunks] == ["doc_12"]
 
 
 @pytest.mark.asyncio

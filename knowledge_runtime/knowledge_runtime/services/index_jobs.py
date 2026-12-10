@@ -75,7 +75,7 @@ class IndexJob:
         if self.stopped.is_set():
             raise IndexAttemptEnded("Index job stopped")
 
-    def check(self, *, replace: bool = False) -> None:
+    def check(self, *, replace: bool = False, generation_tagged: bool = False) -> None:
         """Check ownership immediately before storage mutation, in the write thread."""
         self.check_running()
         update = RemoteIndexUpdate(
@@ -92,7 +92,7 @@ class IndexJob:
                         json=update.model_dump(),
                         headers=(
                             {INDEX_GENERATION_CAPABILITY_HEADER: "1"}
-                            if replace
+                            if generation_tagged
                             else None
                         ),
                     )

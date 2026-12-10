@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Mapping, cast
 
+from sqlalchemy import and_, or_, true
 from sqlalchemy.orm import Session
 
 from knowledge_engine.embedding.capabilities import (
@@ -21,7 +22,11 @@ from knowledge_engine.embedding.capabilities import (
 )
 from knowledge_runtime.models.knowledge_document import KnowledgeDocument
 from shared.db.capability_reference import resolve_model_kind, resolve_retriever_kind
-from shared.knowledge_contracts.retrieval_scope import WEB_INDEX_SERVED_GENERATION_KEY
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_GUARD_KEY,
+    INDEX_SERVED_GENERATION_KEY,
+    guards_index_generation,
+)
 from shared.knowledge_module import (
     AuthorizedRetrievalResources,
     KnowledgeConfigError,
@@ -54,6 +59,7 @@ class IndexConfig:
     retriever_config: RuntimeRetrieverConfig
     embedding_model_config: RuntimeEmbeddingModelConfig
     splitter_config: dict[str, Any] = field(default_factory=dict)
+    guard_generation: bool = False
     user_name: str | None = None
 
 
@@ -145,14 +151,18 @@ class ConfigResolver:
         )
 
         splitter_config: dict[str, Any] = {}
+        guard_generation = False
         if document_id is not None:
-            splitter_config = self._get_splitter_config(db, document_id)
+            splitter_config, guard_generation = self._get_document_index_config(
+                db, document_id
+            )
 
         return IndexConfig(
             index_owner_user_id=index_owner_user_id,
             retriever_config=retriever_config,
             embedding_model_config=embedding_model_config,
             splitter_config=splitter_config,
+            guard_generation=guard_generation,
             user_name=user_name,
         )
 
@@ -384,7 +394,7 @@ class ConfigResolver:
         count = KnowledgeDocument.chunks["qa_pair_count"].as_integer()
         scoped_ids = scope.document_ids if scope is not None else None
         generation = KnowledgeDocument.source_config[
-            WEB_INDEX_SERVED_GENERATION_KEY
+            INDEX_SERVED_GENERATION_KEY
         ].as_integer()
         query = db.query(KnowledgeDocument.id, subtype, count, generation).filter(
             *filters
@@ -437,11 +447,20 @@ class ConfigResolver:
         document_rows = []
         if operation == "list_chunks":
             generation = KnowledgeDocument.source_config[
-                WEB_INDEX_SERVED_GENERATION_KEY
+                INDEX_SERVED_GENERATION_KEY
             ].as_integer()
+            enrolled = KnowledgeDocument.source_config[
+                INDEX_GENERATION_GUARD_KEY
+            ].as_boolean()
             document_rows = (
                 db.query(KnowledgeDocument.id, generation)
-                .filter(KnowledgeDocument.kind_id == knowledge_base_id)
+                .filter(
+                    KnowledgeDocument.kind_id == knowledge_base_id,
+                    or_(
+                        KnowledgeDocument.is_active.is_(True),
+                        and_(generation.is_(None), enrolled.is_not(true())),
+                    ),
+                )
                 .all()
             )
         return AdminResolvedConfig(
@@ -610,10 +629,12 @@ class ConfigResolver:
             user_id=user_id,
         )
 
-    def _get_splitter_config(self, db: Session, document_id: int) -> dict[str, Any]:
-        """Get splitter_config from knowledge_documents table."""
+    def _get_document_index_config(
+        self, db: Session, document_id: int
+    ) -> tuple[dict[str, Any], bool]:
+        """Load document indexing options in one primary-key lookup."""
         doc = (
-            db.query(KnowledgeDocument)
+            db.query(KnowledgeDocument.splitter_config, KnowledgeDocument.source_config)
             .filter(KnowledgeDocument.id == document_id)
             .first()
         )
@@ -622,7 +643,7 @@ class ConfigResolver:
                 "config_not_found",
                 f"Document {document_id} not found",
             )
-        return cast(dict[str, Any], doc.splitter_config or {})
+        return doc.splitter_config or {}, guards_index_generation(doc.source_config)
 
     def _get_user_name(self, db: Session, user_id: int) -> str | None:
         """Get user_name from users table."""

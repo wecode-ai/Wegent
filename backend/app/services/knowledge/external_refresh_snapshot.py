@@ -77,6 +77,7 @@ def stage_external_refresh_attachment(
     attachment_id: int,
     web_auto_update: bool = False,
     web_page_metadata: dict[str, Any] | None = None,
+    staged_file_size: int | None = None,
 ) -> bool:
     """Record the candidate body in a source-config copy before guarded landing."""
     value = source_config.get(EXTERNAL_REFRESH_SNAPSHOT_KEY)
@@ -88,6 +89,8 @@ def stage_external_refresh_attachment(
         snapshot["web_auto_update"] = True
     if web_page_metadata is not None:
         snapshot["web_page_metadata"] = web_page_metadata
+    if staged_file_size is not None:
+        snapshot["staged_file_size"] = staged_file_size
     source_config[EXTERNAL_REFRESH_SNAPSHOT_KEY] = snapshot
     return True
 
@@ -187,9 +190,22 @@ def finalize_external_refresh_snapshot(
         for attachment_id in {
             snapshot.get("previous_attachment_id"),
             snapshot.get("previous_converted_attachment_id"),
+            snapshot.get("staged_attachment_id"),
         }
         if attachment_id and int(attachment_id) not in current_ids
     }
+
+
+def staged_web_attachment_id(document: KnowledgeDocument) -> int | None:
+    """Find the private candidate still owned by this document."""
+    if document.source_type != "web":
+        return None
+    snapshot = get_external_refresh_snapshot(document, document.index_generation)
+    if snapshot and snapshot.get("web_auto_update") is True:
+        attachment_id = snapshot.get("staged_attachment_id")
+        if type(attachment_id) is int and attachment_id > 0:
+            return attachment_id
+    return None
 
 
 def _store_snapshot(document: KnowledgeDocument, snapshot: dict[str, Any]) -> None:

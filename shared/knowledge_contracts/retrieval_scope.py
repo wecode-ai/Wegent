@@ -8,8 +8,20 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-WEB_INDEX_SERVED_GENERATION_KEY = "_web_index_served_generation"
+# The persisted key is also read by existing web refresh deployments.
+INDEX_SERVED_GENERATION_KEY = "_web_index_served_generation"
+INDEX_GENERATION_GUARD_KEY = "_index_generation_guard"
 INDEX_GENERATION_CAPABILITY_HEADER = "X-Wegent-Index-Generation"
+
+
+def guards_index_generation(config: dict | None) -> bool:
+    """Only explicitly enrolled documents use generation-fenced storage writes."""
+    if not isinstance(config, dict):
+        return False
+    return (
+        config.get(INDEX_GENERATION_GUARD_KEY) is True
+        or type(config.get(INDEX_SERVED_GENERATION_KEY)) is int
+    )
 
 
 class RetrievalScope(BaseModel):
