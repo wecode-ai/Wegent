@@ -2084,9 +2084,7 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
         }
-        // A prepared local request defaults to a new native session, while a
-        // continuation must resume its thread. Only the Backend's explicit
-        // unproven-session fallback or a user-selected boundary starts fresh.
+        // The dispatcher checks the bound personal Home after queued turns serialize.
         let backend_fallback = request.legacy_session_fallback;
         request.new_session = start_new_session || backend_fallback;
         let start_fresh_native_session = request.new_session;
@@ -2138,12 +2136,21 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or_else(|| "codex".to_owned());
         if active_stand_in && !start_fresh_native_session {
             if let Some(link) = existing_link.as_ref() {
+                if link.runtime_handle
+                    [crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME]
+                    .is_boolean()
+                {
+                    self.restore_personal_bot_grants(&local_task_id, &mut request)?;
+                }
                 let settled_through = settles_async_questions
                     .then(|| self.current_async_question_seq(&local_task_id));
-                if let Some(receipt) = self
-                    .guide_stand_in_input(link, &payload, &request, owner_input)
-                    .await?
-                {
+                let receipt = if personal_codex_home_changed(&request, link) {
+                    None
+                } else {
+                    self.guide_stand_in_input(link, &payload, &request, owner_input)
+                        .await?
+                };
+                if let Some(receipt) = receipt {
                     if receipt["accepted"] == true {
                         if let Some(settled_through) = settled_through {
                             self.settle_pending_async_questions_through(
@@ -2632,8 +2639,7 @@ impl RuntimeWorkRpcHandler {
         let uses_ephemeral_codex_thread =
             retain_codex_thread_persistence(&mut request, Some(&existing_link));
         let thread_client = self
-            .codex_app_server
-            .for_request(&runtime_event_request_from_link(&existing_link))
+            .codex_client_for_bound_thread(&existing_link)
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let paginated_history = if uses_ephemeral_codex_thread {
             false
@@ -3576,14 +3582,26 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(super) fn codex_client_for_bound_thread(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<CodexAppServerClient, String> {
+        if link.runtime_handle
+            [crate::runtime_work::conversation_sessions::PERSONAL_CODEX_DEVICE_HOME]
+            == true
+        {
+            return Ok(self.codex_app_server.clone());
+        }
+        self.codex_app_server
+            .for_request(&bound_codex_thread_request(link)?)
+    }
+
     pub(super) async fn resume_codex_thread_for_action(
         &self,
         link: &RuntimeTaskLink,
         thread_id: &str,
     ) -> Result<String, String> {
-        let client = self
-            .codex_app_server
-            .for_request(&runtime_event_request_from_link(link))?;
+        let client = self.codex_client_for_bound_thread(link)?;
         self.resume_codex_thread_with_client(&client, link, thread_id)
             .await
     }
@@ -3594,7 +3612,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         thread_id: &str,
     ) -> Result<String, String> {
-        let mut request = runtime_event_request_from_link(link);
+        let mut request = bound_codex_thread_request(link)?;
         // Execution identities are intentionally omitted from the persisted profile.
         // Rebind the authoritative owner before rebuilding managed MCP services.
         crate::runtime_work::api_context::bind_task_identity(

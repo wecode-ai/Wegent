@@ -2,9 +2,17 @@ import { personalNativeMatrix } from '../modules/personal-native-matrix.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import { CLAUDE_BINARY, writeText, writeToolCall } from './claude-runtime.scenario.mjs'
 
-export async function createDesktopScenario({ captureScreenshot, resultDir, uiTimeoutMs }) {
+export async function createDesktopScenario({
+  captureScreenshot,
+  codexHome,
+  homePath,
+  resultDir,
+  uiTimeoutMs,
+}) {
   const matrix = personalNativeMatrix({
     captureScreenshot,
+    codexHome,
+    homePath,
     resultDir,
     uiTimeoutMs,
     writeText,

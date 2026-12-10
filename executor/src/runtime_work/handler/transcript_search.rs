@@ -76,10 +76,7 @@ impl RuntimeWorkRpcHandler {
         };
         let client = link
             .as_ref()
-            .map(|link| {
-                self.codex_app_server
-                    .for_request(&runtime_event_request_from_link(link))
-            })
+            .map(|link| self.codex_client_for_bound_thread(link))
             .unwrap_or_else(|| Ok(self.codex_app_server.clone()))
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let excluded_turn_ids = link

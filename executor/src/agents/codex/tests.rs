@@ -144,7 +144,7 @@ fn global_mcp_backend_context_rebinds_without_argv_credentials() {
 }
 
 #[test]
-fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
+fn coordinate_team_uses_mcp_capabilities_for_its_mode() {
     let _environment = environment::LaunchEnvironment::new();
     let path = crate::local::capabilities::default_manifest_path();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -213,6 +213,23 @@ fn coordinate_manual_team_keeps_explicit_mcp_without_loading_device_registry() {
         1
     );
     assert!(resumed.thread_config["mcp_servers"].get(alias).is_none());
+
+    request.extra.insert("team_id".into(), json!(0));
+    request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-local"));
+    for mode in [Value::Null, json!("follow_device")] {
+        request.bot = json!([
+            {"id":"lead","shell_type":"Codex","capability_mode":mode},
+            {"id":"member","shell_type":"Codex","capability_mode":mode}
+        ]);
+        let mut launch = CodexLaunchConfig::default();
+        super::mcp_config::configure_task_mcp(&request, &mut launch).unwrap();
+        assert_eq!(
+            launch.thread_config["mcp_servers.device-only"]["url"],
+            "https://example.test/device"
+        );
+    }
 }
 
 #[test]

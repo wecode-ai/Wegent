@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { findRolloutPath } from './running-history-fixtures.mjs'
 import {
   checkPersonalBotTurn,
   installPersonalBotCapability,
@@ -13,6 +14,7 @@ import {
   verifyNegativeProbes,
 } from './personal-claude-approvals.mjs'
 import { createPersonalTeamCloudAdoption } from './personal-team-cloud-adoption.mjs'
+import { until } from './plugin-regression-fixture.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import { finishStandInOnboarding } from './stand-in-instance-flows.mjs'
@@ -26,8 +28,16 @@ import {
   responseCompleted,
 } from './response-protocol.mjs'
 
+const sharedSkill = {
+  name: 'personal-native-global-skill-probe',
+  marker: 'Standalone Skill provided by the Wework device',
+  token: 'synthetic-mcp-secret-0',
+}
+
 export function personalNativeMatrix({
   captureScreenshot,
+  codexHome,
+  homePath,
   resultDir,
   uiTimeoutMs,
   writeText,
@@ -42,6 +52,13 @@ export function personalNativeMatrix({
     if (!request.includes(cell.id)) return false
     cell.modelCalls++
     assert.ok(!cell.denied, 'Unequal native Coordinate grants reached the model')
+    if (cell.runtime === 'codex') {
+      assert.equal(
+        input.includes(sharedSkill.name),
+        cell.usesDeviceCapabilities,
+        'Global Skill visibility must follow the Bot capability mode'
+      )
+    }
     const child =
       cell.mode === 'coordinate' &&
       (cell.runtime === 'codex'
@@ -129,13 +146,37 @@ export function personalNativeMatrix({
     assert.ok(user.ok)
     const userId = (await user.json()).id
     const probe = await startPersonalBotProbe(resultDir)
+    const skillDirectory = join(codexHome, 'skills', sharedSkill.name)
+    const setDeviceMcp = value =>
+      requestExecutor(
+        control,
+        'runtime.codex.app_server.request',
+        {
+          method: 'config/value/write',
+          params: { keyPath: 'mcp_servers.personalprobe', value, mergeStrategy: 'replace' },
+        },
+        uiTimeoutMs
+      )
     try {
+      await mkdir(skillDirectory, { recursive: true })
+      await writeFile(
+        join(skillDirectory, 'SKILL.md'),
+        `---\nname: ${sharedSkill.name}\ndescription: E2E fixture for the shared Codex Skill root.\n---\n${sharedSkill.marker}\n`
+      )
+      await setDeviceMcp({
+        url: probe.config.url,
+        http_headers: { 'X-Test-Token': sharedSkill.token },
+      })
       const capabilities = await Promise.all(
         [1, 2].map(slot => installPersonalBotCapability(cloud, resultDir, slot, probe))
       )
       await verifyMatrix(control, cloud, userId, capabilities, probe)
     } finally {
-      await probe.close()
+      await Promise.all([
+        setDeviceMcp(null),
+        probe.close(),
+        rm(skillDirectory, { recursive: true, force: true }),
+      ])
     }
   }
 
@@ -177,6 +218,7 @@ export function personalNativeMatrix({
         const denied = variant === 'coordinate-denied'
         const shared = variant === 'coordinate-shared'
         const mode = variant === unequal ? 'coordinate' : variant
+        const usesDeviceCapabilities = runtime === 'codex' && mode === 'solo'
         const id = 'personal-' + runtime.replace('_', '-') + '-' + variant
         const definition = {
           id,
@@ -190,7 +232,8 @@ export function personalNativeMatrix({
           result: id + ' complete',
           calls: 0,
           modelCalls: 0,
-          capabilities,
+          capabilities: usesDeviceCapabilities ? [sharedSkill, capabilities[1]] : capabilities,
+          usesDeviceCapabilities,
           denied,
           shared,
           probe,
@@ -261,23 +304,25 @@ export function personalNativeMatrix({
           boundBots,
           team.bot.map(({ id, name, role }) => ({ id, name, role }))
         )
-        const provisioned = await rpc('runtime.stand_in.personal.save', {
-          userId,
-          settings: saved,
-          ownedTeam: {
-            roleId: id,
-            botGrants: team.bot.map((bot, index) => ({
-              id: bot.id,
-              ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
-              ...(shared &&
-                index === 1 && {
-                  mcp_servers: {
-                    personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
-                  },
-                }),
-            })),
-          },
-        })
+        const provisioned = usesDeviceCapabilities
+          ? saved
+          : await rpc('runtime.stand_in.personal.save', {
+              userId,
+              settings: saved,
+              ownedTeam: {
+                roleId: id,
+                botGrants: team.bot.map((bot, index) => ({
+                  id: bot.id,
+                  ...capabilities[mode === 'pipeline' || variant === unequal ? index : 0].grants,
+                  ...(shared &&
+                    index === 1 && {
+                      mcp_servers: {
+                        personalprobe_review: capabilities[1].grants.mcp_servers.personalprobe,
+                      },
+                    }),
+                })),
+              },
+            })
         assert.equal(provisioned.roles.find(row => row.id === id)?.teamRef, teamRef)
         cells.push({ ...definition, teamRef, boundBots })
       }
@@ -375,6 +420,35 @@ export function personalNativeMatrix({
         cell.boundBots.map(bot => String(bot.id)).sort()
       )
       const observed = Object.values(cell.observed)
+      if (runtime === 'codex' && (mode === 'pipeline' || cell.usesDeviceCapabilities)) {
+        const threads = new Set(observed.map(bot => bot.threadId))
+        assert.equal(threads.size, cell.boundBots.length)
+        assert.ok(threads.has(task.threadId), 'The task must retain its final native thread')
+        for (const bot of observed) {
+          assert.ok(bot.threadId, 'The model request must identify the Bot thread')
+          if (mode === 'pipeline') {
+            const botHome = join(
+              homePath,
+              '.wegent',
+              'workbench',
+              'personal-teams',
+              String(userId),
+              teamRef,
+              'bots',
+              String(bot.botId)
+            )
+            assert.ok(
+              await findRolloutPath(join(botHome, 'sessions'), bot.threadId),
+              `Bot ${bot.botId} must persist its rollout in its dedicated Home`
+            )
+          }
+          assert.equal(
+            Boolean(await findRolloutPath(join(codexHome, 'sessions'), bot.threadId)),
+            cell.usesDeviceCapabilities,
+            `Bot ${bot.botId} must persist its thread in the Home for its capability mode`
+          )
+        }
+      }
       assert.deepEqual(
         observed.map(row => row.receipt).sort(),
         probe.receipts
@@ -382,7 +456,7 @@ export function personalNativeMatrix({
           .map(row => row.receipt)
           .sort()
       )
-      evidence.push({
+      const run = {
         boundBots: cell.boundBots,
         botCapabilities: Object.values(cell.observed),
         approvals,
@@ -393,9 +467,82 @@ export function personalNativeMatrix({
         taskId: task.taskId,
         teamRef,
         mode,
+        usesDeviceCapabilities: cell.usesDeviceCapabilities,
         runtime: task.runtime,
         result: cell.result,
-      })
+      }
+      if (cell.usesDeviceCapabilities) {
+        await until(
+          () => rpc('runtime.tasks.get', { taskId }),
+          value => value.task?.status === 'done' && value.task.running === false,
+          'The device-capability turn did not settle before granting explicit capabilities'
+        )
+        const settings = await rpc('runtime.stand_in.personal.get', { userId })
+        await rpc('runtime.stand_in.personal.save', {
+          userId,
+          settings,
+          ownedTeam: {
+            roleId: id,
+            botGrants: [{ id: cell.boundBots[0].id, ...capabilities[0].grants }],
+          },
+        })
+        const transitionId = id + '-after-grant'
+        cell = {
+          ...cell,
+          id: transitionId,
+          capabilities,
+          usesDeviceCapabilities: false,
+          observed: {},
+          result: transitionId + ' complete',
+        }
+        await control.command('fill', input, { value: transitionId + ' verify new grants' })
+        await control.command('clickWhenEnabled', chat + ' [data-testid="send-message-button"]')
+        await control.command('waitFor', chat + ' [data-testid="message-assistant"]', {
+          text: cell.result,
+          timeoutMs: 60000,
+        })
+        const { task: continued } = await rpc('runtime.tasks.get', { taskId })
+        const [bot] = Object.values(cell.observed)
+        assert.ok(bot?.threadId, 'The explicitly granted Bot must execute')
+        assert.equal(continued.threadId, bot.threadId)
+        assert.notEqual(
+          continued.threadId,
+          task.threadId,
+          'The Home change must start a new thread'
+        )
+        const sessions = join(
+          homePath,
+          '.wegent',
+          'workbench',
+          'personal-teams',
+          String(userId),
+          teamRef,
+          'sessions'
+        )
+        assert.ok(
+          await findRolloutPath(sessions, bot.threadId),
+          'Expected the new dedicated rollout'
+        )
+        run.threadAfterGrant = bot.threadId
+        const transcript = await rpc('runtime.tasks.transcript', {
+          taskId,
+          includeFullContent: true,
+        })
+        assert.ok(
+          transcript.messages.some(
+            message =>
+              message.sessionThreadId === task.threadId &&
+              JSON.stringify(message).includes(run.result)
+          ),
+          'The archived device thread must retain its readable transcript after the Home changes'
+        )
+        const search = await rpc('runtime.tasks.transcript.search', {
+          taskId,
+          query: run.result,
+        })
+        assert.ok(search.matches.length > 0, 'The archived device thread must remain searchable')
+      }
+      evidence.push(run)
       await writeFile(
         join(resultDir, 'personal-native-execution.json'),
         JSON.stringify(evidence, null, 2)

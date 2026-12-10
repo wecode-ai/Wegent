@@ -25,6 +25,122 @@ fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler) {
     (root, handler)
 }
 
+#[test]
+fn personal_codex_home_follows_the_bound_thread_across_grant_updates() {
+    let (_root, handler) = fixture();
+    let mut device_request = ExecutionRequest::default();
+    device_request.extra.insert("team_id".into(), json!(0));
+    device_request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-test"));
+    device_request.bot = json!([{"id": 1, "shell_type": "Codex"}]);
+    assert!(handler.register_thread_event_route(
+        "device-thread",
+        TASK.into(),
+        device_request.clone(),
+        true
+    ));
+
+    let mut scoped_request = device_request;
+    scoped_request.bot[0]["native_capability_scope"] = json!("bot");
+    handler.store.update_task(TASK, |link| {
+        store_runtime_execution_request(&mut link.runtime_handle, &scoped_request);
+        link.runtime_handle["executionRequest"]["mcp_servers"] =
+            json!([{"name":"named-only","url":"https://example.invalid/mcp"}]);
+    });
+    let before = handler.local_task_link(TASK).unwrap();
+    assert!(personal_codex_home_changed(&scoped_request, &before));
+    let bound_request = bound_codex_thread_request(&before).unwrap();
+    assert_eq!(personal_codex_device_home(&bound_request), Some(true));
+    assert!(bound_request.mcp_servers.is_empty());
+    let mut edit = SpawnTurnRequest::new(TASK.into(), "codex".into(), scoped_request.clone());
+    edit.request.new_session = false;
+    edit.resume_thread_id = before.thread_id.clone();
+    assert!(edit.send_payload.is_none());
+    let mut recovery = edit.clone();
+    recovery.request.new_session = true;
+    assert!(recovery.needs_identity_thread_binding());
+    recovery.request.extra.insert(
+        command_journal::INTERRUPTED_TURN.into(),
+        json!("previous-turn"),
+    );
+    assert_eq!(
+        recovery.rebind_identity_thread(&before).unwrap_err().code,
+        "codex_home_changed"
+    );
+    edit.rebind_identity_thread(&before).unwrap();
+    assert!(edit.request.new_session);
+    assert!(edit.resume_thread_id.is_none());
+
+    assert!(handler.register_thread_event_route(
+        "scoped-thread",
+        TASK.into(),
+        scoped_request.clone(),
+        true
+    ));
+    let after = handler.local_task_link(TASK).unwrap();
+    assert!(!personal_codex_home_changed(&scoped_request, &after));
+    assert!(sessions::is_closed_thread(&after, "device-thread"));
+    let historical = sessions::history_link(&after, "device-thread");
+    assert_eq!(
+        historical.runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME],
+        true
+    );
+    assert!(!handler
+        .codex_client_for_bound_thread(&historical)
+        .unwrap()
+        .has_dedicated_home());
+
+    let mut saved_object = after;
+    saved_object.runtime_handle["executionRequest"]["bot"] = json!({"id":1,"shell_type":"Codex"});
+    let bound_request = bound_codex_thread_request(&saved_object).unwrap();
+    assert_eq!(personal_codex_device_home(&bound_request), Some(false));
+}
+
+#[test]
+fn personal_coordinate_resume_restores_every_bot_to_the_bound_home_mode() {
+    let (_root, handler) = fixture();
+    handler.store.update_task(TASK, |link| {
+        link.runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME] = json!(true);
+        link.runtime_handle["executionRequest"] = json!({
+            "team_id": 0,
+            "team_ref": "stand-in-team-test",
+            "collaboration_model": "coordinate",
+            "bot": [
+                {"id":1,"name":"leader","shell_type":"Codex","native_capability_scope":"bot","plugins":["new-grant"]},
+                {"id":2,"name":"worker","shell_type":"Codex","native_capability_scope":"bot","skills":["new-skill"]}
+            ]
+        });
+    });
+    let link = handler.local_task_link(TASK).unwrap();
+    let request = bound_codex_thread_request(&link).unwrap();
+    for bot in request.bot.as_array().unwrap() {
+        assert_eq!(bot["capability_mode"], "follow_device");
+        assert!(bot.get("plugins").is_none());
+        assert!(bot.get("skills").is_none());
+    }
+    crate::agents::runtime_capabilities::configure_request_mcps(&request, &mut Map::new()).unwrap();
+}
+
+#[test]
+fn personal_coordinator_records_its_codex_home() {
+    let (_root, handler) = fixture();
+    handler.store.update_task(TASK, |link| {
+        link.runtime_handle["origin"]["type"] = json!("stand_in_coordinator");
+    });
+    let mut request = ExecutionRequest::default();
+    request.extra.insert("team_id".into(), json!(0));
+    request
+        .extra
+        .insert("team_ref".into(), json!("stand-in-team-test"));
+    request.bot = json!([{"id":1, "shell_type":"Codex"}]);
+    assert!(handler.register_thread_event_route("coordinator-thread", TASK.into(), request, true));
+    assert_eq!(
+        handler.local_task_link(TASK).unwrap().runtime_handle[sessions::PERSONAL_CODEX_DEVICE_HOME],
+        true
+    );
+}
+
 #[tokio::test]
 async fn conversation_sessions_invalid_link_does_not_break_other_task_search() {
     let (_root, handler) = fixture();

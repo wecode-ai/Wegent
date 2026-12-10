@@ -275,6 +275,20 @@ export async function verifyStandInRoleDeviceChange({
     )
     await waitForCompletionReport(rpc, newBinding.task_id, 'Returned role task')
 
+    const resultPrefix = `任务 ${newBinding.task_id}（done）：`
+    await until(
+      () =>
+        rpc('runtime.tasks.transcript', {
+          taskId: `stand-in-chat-${user.id}-role-${roleId}`,
+          limit: 30,
+        }),
+      transcript =>
+        transcript.messages?.some(
+          message => message.role === 'assistant' && message.content?.startsWith(resultPrefix)
+        ),
+      'The returned role must report this Issue to its main conversation before fixture cleanup'
+    )
+
     // Address the old receiver directly because its role now redirects to the original device.
     const targetSettings = await readTarget()
     assert.equal(findRole(targetSettings).taskPermissions, undefined)

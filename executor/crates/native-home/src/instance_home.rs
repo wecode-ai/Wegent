@@ -40,27 +40,29 @@ impl TaskSkillsDirectory {
 }
 
 /// Backend Bot requests use the executing user's named agent Home.
-/// Shell-only requests retain the application's managed native Home.
+/// Shell-only requests and personal Codex Bots following their device use the
+/// application's managed native Home.
 pub fn request_home(request: &ExecutionRequest) -> Option<PathBuf> {
-    // Direct Wework profiles carry runtime Bot IDs but do not own a backend Team.
-    if request.extra.get("team_id") == Some(&json!(0)) && !personal_team(request) {
-        return None;
-    }
     let bot = match &request.bot {
         Value::Array(bots) => bots.first()?,
         Value::Object(_) => &request.bot,
         _ => return None,
     };
-    if !personal_team(request)
+    let personal = personal_team(request);
+    let kind = request.resolved_agent_kind();
+    // Direct Wework profiles carry runtime Bot IDs but do not own a backend Team.
+    if request.extra.get("team_id") == Some(&json!(0))
+        && (!personal || personal_codex_uses_device_capabilities(request))
+    {
+        return None;
+    }
+    if !personal
         && bot.get("id").and_then(positive_id).is_none()
         && request.extra.get("team_id").and_then(positive_id).is_none()
     {
         return None;
     }
-    if !matches!(
-        request.resolved_agent_kind(),
-        AgentKind::CodeX | AgentKind::ClaudeCode
-    ) {
+    if !matches!(kind, AgentKind::CodeX | AgentKind::ClaudeCode) {
         return None;
     }
     // Invalid explicit roots remain invalid here and are rejected by acquire.
@@ -83,14 +85,26 @@ fn path_component(value: &str) -> Result<&str, String> {
     Ok(value)
 }
 
-pub fn personal_team(request: &ExecutionRequest) -> bool {
+fn has_local_personal_team(request: &ExecutionRequest) -> bool {
     request.extra.get("team_id") == Some(&json!(0))
         && request
             .extra
             .get("team_ref")
             .and_then(Value::as_str)
             .is_some_and(|id| id.starts_with("stand-in-team-"))
-        && request.bot[0]["native_capability_scope"] == "bot"
+}
+
+pub fn personal_team(request: &ExecutionRequest) -> bool {
+    has_local_personal_team(request) && request.bot[0]["native_capability_scope"] == "bot"
+}
+
+pub fn personal_codex_uses_device_capabilities(request: &ExecutionRequest) -> bool {
+    let bot = &request.bot[0];
+    has_local_personal_team(request)
+        && request.resolved_agent_kind() == AgentKind::CodeX
+        && !request.project_group_execution()
+        && (bot["capability_mode"] == "follow_device"
+            || (bot["capability_mode"].is_null() && bot["native_capability_scope"] != "bot"))
 }
 
 fn named_home_at(root: &Path, request: &ExecutionRequest) -> Result<PathBuf, String> {
