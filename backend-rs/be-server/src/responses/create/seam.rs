@@ -962,7 +962,7 @@ mod tests {
             "the persist step must receive the raised message"
         );
         assert!(
-            tail[..end].contains("result.as_ref()"),
+            tail[..end].lines().any(|line| line.trim() == "result,"),
             "the persist step must forward the collected result option, not a fabricated object"
         );
     }

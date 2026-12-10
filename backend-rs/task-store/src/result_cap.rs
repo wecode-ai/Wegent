@@ -7,6 +7,9 @@ use wegent_python_compat::py_json::{python_char_size, python_dumps_size, python_
 
 pub const SUBTASK_RESULT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
+// Failure classifications are short codes, but a caller can supply an arbitrary string.
+const MAX_ERROR_TYPE_BYTES: usize = 128;
+
 const BLOCK_FIELDS: [(&str, &str); 3] = [
     ("tool", "tool_output"),
     ("thinking", "content"),
@@ -23,7 +26,19 @@ fn drop_entry(object: &mut Map<String, Value>, key: &str) -> usize {
 }
 
 fn is_text(block: &Value) -> bool {
-    block.get("type").and_then(Value::as_str) == Some("text")
+    matches!(
+        block.get("type").and_then(Value::as_str),
+        Some("text" | "output_text")
+    )
+}
+
+// Match terminal text collection: even empty string content wins over the text alias.
+fn reply_text_key(block: &Value) -> &'static str {
+    if block.get("content").is_some_and(Value::is_string) {
+        "content"
+    } else {
+        "text"
+    }
 }
 
 fn keep_text_blocks(blocks: &mut Vec<Value>) -> usize {
@@ -41,9 +56,18 @@ fn keep_text_blocks(blocks: &mut Vec<Value>) -> usize {
     removed + before - separators(blocks.len())
 }
 
-/// Keep only the reply fields for a retry after a database size rejection.
-pub fn retain_reply_only(result: &mut Map<String, Value>) {
-    result.retain(|key, _| matches!(key.as_str(), "value" | "blocks"));
+fn is_reply_field(key: &str, value: &Value) -> bool {
+    match key {
+        "value" | "blocks" => true,
+        "error_type" => value
+            .as_str()
+            .is_some_and(|code| code.len() <= MAX_ERROR_TYPE_BYTES),
+        _ => false,
+    }
+}
+
+fn retain_reply_fields(result: &mut Map<String, Value>) {
+    result.retain(|key, value| is_reply_field(key, value));
     if let Some(blocks) = result.get_mut("blocks") {
         if let Some(blocks) = blocks.as_array_mut() {
             blocks.retain(is_text);
@@ -51,6 +75,38 @@ pub fn retain_reply_only(result: &mut Map<String, Value>) {
             result.shift_remove("blocks");
         }
     }
+}
+
+/// Reduce a rejected write to reply text and its failure classification, if any.
+/// Copy only the retained payload; rejected tool results can be very large.
+pub fn compact_reply_for_retry(result: &Map<String, Value>) -> Map<String, Value> {
+    let reply = result.get("value").and_then(Value::as_str);
+    result
+        .iter()
+        .filter_map(|(key, value)| {
+            let value = match key.as_str() {
+                "blocks" => {
+                    let blocks = value.as_array()?.iter().filter(|block| is_text(block));
+                    let mut candidates = blocks.clone();
+                    if let (Some(reply), Some(block), None) =
+                        (reply, candidates.next(), candidates.next())
+                        && !reply.is_empty()
+                        && block.as_object()?.keys().all(|key| {
+                            matches!(key.as_str(), "type" | "id" | "status" | "content" | "text")
+                        })
+                        && block.get(reply_text_key(block)).and_then(Value::as_str) == Some(reply)
+                    {
+                        // The history readers fall back to value without blocks.
+                        return None;
+                    }
+                    Value::Array(blocks.cloned().collect())
+                }
+                _ if is_reply_field(key, value) => value.clone(),
+                _ => return None,
+            };
+            Some((key.clone(), value))
+        })
+        .collect()
 }
 
 /// Cap an object result by its actual `python_dumps` size. `max_bytes` must
@@ -96,7 +152,8 @@ fn reply_texts(result: &mut Value) -> Vec<&mut String> {
             ("value", Value::String(text)) => texts.push(text),
             ("blocks", Value::Array(blocks)) => {
                 for block in blocks.iter_mut().filter(|block| is_text(block)) {
-                    if let Some(Value::String(text)) = block.get_mut("content") {
+                    let key = reply_text_key(block);
+                    if let Some(Value::String(text)) = block.get_mut(key) {
                         texts.push(text);
                     }
                 }
@@ -117,9 +174,9 @@ fn reply_bytes(result: &mut Value) -> usize {
 fn fit_reply(result: &mut Value, mut size: usize, max_bytes: usize) {
     // Don't discard metadata if shortening the reply is enough.
     if size - reply_bytes(result) > max_bytes {
-        retain_reply_only(result.as_object_mut().expect("object result"));
+        retain_reply_fields(result.as_object_mut().expect("object result"));
         size = python_dumps_size(result);
-        for field in ["blocks", "value"] {
+        for field in ["blocks", "error_type", "value"] {
             if size - reply_bytes(result) <= max_bytes {
                 break;
             }
@@ -255,6 +312,80 @@ mod tests {
                 assert_eq!(capped["sources"], json!(["reference"]));
             }
         }
+    }
+
+    #[test]
+    fn preserves_and_truncates_supported_block_text() {
+        let reply = format!("start{}end", "中".repeat(100));
+        for (kind, field) in [("output_text", "content"), ("text", "text")] {
+            let mut block = json!({"type": kind});
+            block[field] = json!(reply);
+            let result = cap_result_size(
+                json!({
+                    "value": "short",
+                    "blocks": [{"type": "tool", "id": "t"}, block],
+                }),
+                200,
+            );
+            assert!(python_dumps(&result).len() <= 200);
+            assert_eq!(result["value"], "short");
+            let blocks = result["blocks"].as_array().unwrap();
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0]["type"], kind);
+            let text = blocks[0][field].as_str().unwrap();
+            assert!(text.starts_with("start") && text.ends_with("end"));
+            assert!(text.contains("truncated to fit the storage limit"));
+        }
+    }
+
+    #[test]
+    fn size_retry_removes_only_a_proven_duplicate_reply() {
+        let reply = "first second".repeat(100);
+        let result = json!({
+            "value": reply,
+            "blocks": [
+                {"type": "output_text", "text": reply},
+                {"type": "thinking", "content": "irrelevant"}
+            ],
+            "error_type": "generic_error",
+        });
+        let small_packet = reply.len() + 100;
+        assert!(python_dumps(&result).len() > small_packet);
+        let result = Value::Object(compact_reply_for_retry(result.as_object().unwrap()));
+        assert!(python_dumps(&result).len() <= small_packet);
+        assert_eq!(
+            result,
+            json!({"value": reply, "error_type": "generic_error"})
+        );
+
+        for value in [Value::Null, json!("alternate answer")] {
+            let blocks = json!([
+                {"type": "text", "content": "", "text": "alternate answer"},
+                {"type": "output_text", "text": reply},
+            ]);
+            let result = json!({"value": value, "blocks": blocks});
+            let result = Value::Object(compact_reply_for_retry(result.as_object().unwrap()));
+            assert_eq!(result, json!({"value": value, "blocks": blocks}));
+        }
+
+        let result = json!({
+            "value": "stale",
+            "blocks": [{"type": "text", "content": "", "text": "stale"}],
+        });
+        let result = Value::Object(compact_reply_for_retry(result.as_object().unwrap()));
+        assert_eq!(result["blocks"][0]["content"], "");
+
+        let result = json!({
+            "value": "firstsecond",
+            "blocks": [
+                {"type": "text", "content": "first"},
+                {"type": "text", "content": "second"},
+            ],
+        });
+        assert_eq!(
+            Value::Object(compact_reply_for_retry(result.as_object().unwrap())),
+            result,
+        );
     }
 
     #[test]

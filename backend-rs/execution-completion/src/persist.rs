@@ -242,7 +242,7 @@ where
         let Err(failure) = outcome else {
             return outcome;
         };
-        if ready_to_commit.load(Ordering::Relaxed) || reply_only.load(Ordering::Relaxed) {
+        if ready_to_commit.load(Ordering::Relaxed) {
             return Err(failure);
         }
         let code = failure.database_code();
@@ -258,7 +258,10 @@ where
             if code != Some(1213) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-        } else if has_result && matches!(code, Some(1118 | 1153 | 1406 | 3150)) {
+        } else if has_result
+            && !reply_only.load(Ordering::Relaxed)
+            && matches!(code, Some(1118 | 1153 | 1406 | 3150))
+        {
             // Row, packet, column or JSON value too large. The parent task
             // also stores a copy of the result, so either UPDATE may fail.
             reply_only.store(true, Ordering::Relaxed);

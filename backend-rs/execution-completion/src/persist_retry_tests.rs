@@ -228,6 +228,20 @@ async fn packet_rejection_on_either_write_retries_with_only_reply_text() {
 }
 
 #[tokio::test]
+async fn deadlock_after_size_rejection_retries_the_reduced_write() {
+    let (outcome, controls, subtasks, parents) = exercise_retry(&[], &[1406, 1213]).await;
+    assert!(matches!(outcome, Ok(Some(Transition::Committed(_)))));
+    assert_eq!(
+        controls,
+        ["BEGIN", "ROLLBACK", "BEGIN", "ROLLBACK", "BEGIN", "COMMIT"]
+    );
+    assert_eq!(subtasks, [full_reply(), minimal_reply(), minimal_reply()]);
+    assert_eq!(parents[0]["status"]["result"], full_reply());
+    assert_eq!(parents[1]["status"]["result"], minimal_reply());
+    assert_eq!(parents[2]["status"]["result"], minimal_reply());
+}
+
+#[tokio::test]
 async fn repeated_size_failure_rolls_back_and_returns_the_last_mysql_error() {
     let (outcome, controls, subtasks, _) = exercise_retry(&[1213], &[1153, 1406]).await;
     assert!(matches!(outcome, Err(error) if error.database_code() == Some(1406)));

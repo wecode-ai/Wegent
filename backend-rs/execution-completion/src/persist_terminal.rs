@@ -16,7 +16,9 @@ use serde_json::Value;
 
 use super::{local_datetime, sql, subtask_column};
 use wegent_python_compat::py_json::python_dumps;
-use wegent_task_store::result_cap::{SUBTASK_RESULT_MAX_BYTES, cap_result_size, retain_reply_only};
+use wegent_task_store::result_cap::{
+    SUBTASK_RESULT_MAX_BYTES, cap_result_size, compact_reply_for_retry,
+};
 
 /// `_update_subtask_sync`'s `result` assignment (`db.py:136-177`).
 ///
@@ -30,10 +32,13 @@ fn stored_result(
     existing: Option<Value>,
     reply_only: bool,
 ) -> Option<Value> {
-    let mut stored = result?.as_object()?.clone();
-    if reply_only {
-        retain_reply_only(&mut stored);
+    let result = result?.as_object()?;
+    let mut stored = if reply_only {
+        compact_reply_for_retry(result)
     } else {
+        result.clone()
+    };
+    if !reply_only {
         stored.shift_remove("_chat_metrics");
         if let Some(Value::Object(mut existing)) = existing {
             // Execution labels belong to the server's guarded startup transition.
@@ -262,6 +267,20 @@ mod tests {
         assert_eq!(
             stored_result(None, Some(json!({"value": "existing"})), false),
             None
+        );
+    }
+
+    #[test]
+    fn a_reduced_failure_preserves_the_error_type_used_by_device_replay() {
+        let input = json!({
+            "value": "partial answer",
+            "error_type": "EXECUTOR_DISPATCH_FAILED",
+            "error_info": {"category": "system"},
+            "sources": ["reference"]
+        });
+        assert_eq!(
+            stored_result(Some(&input), None, true),
+            Some(json!({"value": "partial answer", "error_type": "EXECUTOR_DISPATCH_FAILED"})),
         );
     }
 
