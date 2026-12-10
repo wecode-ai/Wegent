@@ -76,6 +76,63 @@ const knowledgeBase: KnowledgeBase = {
 }
 
 describe('EditKnowledgeBaseDialog direct access requirement', () => {
+  it.each(['notebook', 'code_wiki'] as const)('saves web auto-update for %s', async kb_type => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    const kb = {
+      ...knowledgeBase,
+      kb_type,
+      retrieval_config: { retriever_name: 'retriever', embedding_config: { model_name: 'embed' } },
+    }
+    jest.mocked(getKnowledgeBase).mockResolvedValue({
+      ...kb,
+      dingtalk_auto_sync_enabled: true,
+      web_auto_update_enabled: false,
+    })
+    render(
+      <EditKnowledgeBaseDialog
+        open
+        knowledgeBase={kb}
+        onOpenChange={jest.fn()}
+        onSubmit={onSubmit}
+      />
+    )
+
+    const toggle = await screen.findByTestId('knowledge-web-auto-update')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'common:actions.save' }))
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          dingtalk_auto_sync_enabled: true,
+          web_auto_update_enabled: true,
+        })
+      )
+    )
+  })
+
+  it('omits automatic web refresh when the knowledge base has no retrieval config', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined)
+    jest
+      .mocked(getKnowledgeBase)
+      .mockResolvedValue({ ...knowledgeBase, web_auto_update_enabled: true })
+    render(
+      <EditKnowledgeBaseDialog
+        open
+        knowledgeBase={knowledgeBase}
+        onOpenChange={jest.fn()}
+        onSubmit={onSubmit}
+      />
+    )
+    await screen.findByTestId('knowledge-base-form')
+    expect(screen.queryByTestId('knowledge-web-auto-update')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'common:actions.save' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('web_auto_update_enabled')
+  })
+
   it('preserves saved multimodal prompts when the global pipeline is off', async () => {
     const onSubmit = jest.fn().mockResolvedValue(undefined)
     const savedConfig = {

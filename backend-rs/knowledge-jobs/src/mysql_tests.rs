@@ -17,8 +17,8 @@ use std::{
 use tokio::sync::oneshot;
 
 const SCHEMA: &[&str] = &[
-    "CREATE TABLE kinds (id BIGINT PRIMARY KEY,kind VARCHAR(64) NOT NULL,json JSON NOT NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
-    "CREATE TABLE knowledge_documents (id BIGINT PRIMARY KEY AUTO_INCREMENT,kind_id BIGINT NOT NULL DEFAULT 1,user_id BIGINT NOT NULL DEFAULT 7,attachment_id BIGINT NOT NULL DEFAULT 10,file_extension VARCHAR(32) NOT NULL DEFAULT 'md',file_size BIGINT NOT NULL DEFAULT 42,is_active BOOLEAN NOT NULL DEFAULT TRUE,status VARCHAR(32) NOT NULL DEFAULT 'enabled',index_status VARCHAR(32) NOT NULL DEFAULT 'success',index_generation BIGINT NOT NULL DEFAULT 0,source_config JSON NULL,chunks JSON NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
+    "CREATE TABLE kinds (id BIGINT PRIMARY KEY,kind VARCHAR(64) NOT NULL,json JSON NOT NULL,is_active BOOLEAN NOT NULL DEFAULT TRUE,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
+    "CREATE TABLE knowledge_documents (id BIGINT PRIMARY KEY AUTO_INCREMENT,kind_id BIGINT NOT NULL DEFAULT 1,user_id BIGINT NOT NULL DEFAULT 7,attachment_id BIGINT NOT NULL DEFAULT 10,file_extension VARCHAR(32) NOT NULL DEFAULT 'md',file_size BIGINT NOT NULL DEFAULT 42,is_active BOOLEAN NOT NULL DEFAULT TRUE,status VARCHAR(32) NOT NULL DEFAULT 'enabled',index_status VARCHAR(32) NOT NULL DEFAULT 'success',index_generation BIGINT NOT NULL DEFAULT 0,source_type VARCHAR(50) NOT NULL DEFAULT 'file',source_config JSON NULL,chunks JSON NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB",
     "CREATE TABLE knowledge_document_external_sources (document_id BIGINT PRIMARY KEY,kind_id BIGINT NOT NULL DEFAULT 1,external_provider VARCHAR(64) NOT NULL DEFAULT 'wiki',external_resource_id VARCHAR(64) NOT NULL DEFAULT 'page',UNIQUE KEY source_identity (kind_id,external_provider,external_resource_id)) ENGINE=InnoDB",
 ];
 
@@ -58,6 +58,8 @@ async fn generation_claims_and_snapshot_recovery_hold_under_real_row_locks() {
         rollback_and_snapshot_generations(&mysql).await?;
         legacy_failure_and_timeout_recheck(&mysql).await?;
         import_failures_distinguish_unavailable_from_failed_version(&mysql).await?;
+        stale_scan_leaves_web_refresh_and_recovery_to_python(&mysql).await?;
+        web_cursor_resumes_the_original_knowledge_base_batch(&mysql).await?;
         Ok::<_, anyhow::Error>(())
     })
     .catch_unwind()
@@ -68,6 +70,84 @@ async fn generation_claims_and_snapshot_recovery_hold_under_real_row_locks() {
     result
         .expect("knowledge transaction assertion")
         .expect("knowledge transaction contract");
+}
+
+async fn stale_scan_leaves_web_refresh_and_recovery_to_python(mysql: &MysqlService) -> Result<()> {
+    for (id, source, config) in [
+        (900, "file", json!({})),
+        (901, "web", json!({})),
+        (
+            902,
+            "web",
+            json!({"_pending_external_refresh": {"web_auto_update": true}}),
+        ),
+        (903, "web", json!({"_web_index_recovery_attachment_id": 10})),
+    ] {
+        mysql.execute(
+            "INSERT INTO knowledge_documents (id,source_type,source_config,index_status) VALUES (?,?,?,'indexing')",
+            (id, source, Json(config)),
+        ).await?;
+    }
+    let attempts: BTreeSet<_> = store::active_attempts(mysql)
+        .await?
+        .iter()
+        .map(|attempt| attempt.id)
+        .filter(|id| (900..=903).contains(id))
+        .collect();
+    assert_eq!(attempts, BTreeSet::from([900, 901]));
+    Ok(())
+}
+
+async fn web_cursor_resumes_the_original_knowledge_base_batch(mysql: &MysqlService) -> Result<()> {
+    for kb in 1001..=1101 {
+        mysql.execute(
+            "INSERT INTO kinds (id,kind,json) VALUES (?,'KnowledgeBase',JSON_OBJECT('spec',JSON_OBJECT('webAutoUpdateEnabled',true)))",
+            (kb,),
+        ).await?;
+    }
+    for (id, kb) in [(1001, 1001), (1002, 1101), (1003, 1001), (1004, 1001)] {
+        mysql
+            .execute(
+                "INSERT INTO knowledge_documents (id,kind_id,source_type) VALUES (?,?,'web')",
+                (id, kb),
+            )
+            .await?;
+    }
+    let mut cursor = sync::WebScanCursor {
+        kb_after: 1000,
+        doc_after: 0,
+        batch: sync::load_web_batch(mysql, 1000).await?,
+    };
+    let ids = sync::web_batch_ids(mysql, cursor.batch.as_ref().unwrap()).await?;
+    let first = sync::web_candidates(mysql, &ids, cursor.doc_after, 2).await?;
+    assert_eq!(
+        first.iter().map(|doc| doc.id).collect::<Vec<_>>(),
+        [1001, 1003]
+    );
+    cursor.doc_after = first.last().unwrap().id;
+    let saved = serde_json::to_string(&cursor)?;
+
+    mysql
+        .execute(
+            "UPDATE kinds SET json=JSON_SET(json, '$.spec.webAutoUpdateEnabled', false) WHERE id=1001",
+            (),
+        )
+        .await?;
+    let resumed: sync::WebScanCursor = serde_json::from_str(&saved)?;
+    let batch = resumed.batch.unwrap();
+    let ids = sync::web_batch_ids(mysql, &batch).await?;
+    assert!(
+        sync::web_candidates(mysql, &ids, resumed.doc_after, 100)
+            .await?
+            .is_empty()
+    );
+    let next_batch = sync::load_web_batch(mysql, *batch.ids.last().unwrap())
+        .await?
+        .unwrap();
+    let ids = sync::web_batch_ids(mysql, &next_batch).await?;
+    let second = sync::web_candidates(mysql, &ids, 0, 100).await?;
+    assert_eq!(second.iter().map(|doc| doc.id).collect::<Vec<_>>(), [1002]);
+    Ok(())
 }
 
 async fn ddl(mysql: &MysqlService, sql: &str) -> brz_mysql::MysqlResult<()> {

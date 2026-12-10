@@ -605,6 +605,7 @@ class TestKnowledgeServiceDeleteDocument:
     def test_delete_document_routes_cleanup_with_resolved_owner_scope(self) -> None:
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=20,
@@ -705,6 +706,7 @@ class TestKnowledgeServiceDeleteDocument:
         """
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -790,6 +792,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A failed remote removal keeps the document so the caller can retry."""
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=20,
@@ -864,6 +867,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A broken retrieval config is a server failure, not access denial."""
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -930,6 +934,7 @@ class TestKnowledgeServiceDeleteDocument:
         """A removal the runtime did not confirm must not read as success."""
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=None,
@@ -1004,6 +1009,7 @@ class TestKnowledgeServiceDeleteDocument:
         document."""
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=9,
             kind_id=10,
             attachment_id=30,
@@ -1085,6 +1091,7 @@ class TestKnowledgeServiceDeleteDocument:
     def test_delete_document_treats_deleted_status_as_success(self) -> None:
         db = MagicMock()
         document = SimpleNamespace(
+            source_type="file",
             id=8,
             kind_id=10,
             attachment_id=None,

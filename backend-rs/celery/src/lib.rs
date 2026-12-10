@@ -127,9 +127,8 @@ impl CeleryBroker {
         self.publish(publisher, task).await
     }
 
-    /// `channel.basic_publish` after `maybe_declare`: the first publish in the
-    /// process declares, every publish pushes the message.
-    async fn publish<R>(&self, publisher: &R, task: &CeleryTask<'_>) -> RedisResult<()>
+    /// Publish a task without subscribing to its result channel.
+    pub async fn publish<R>(&self, publisher: &R, task: &CeleryTask<'_>) -> RedisResult<()>
     where
         R: Redis,
     {

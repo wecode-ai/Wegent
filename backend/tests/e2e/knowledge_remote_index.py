@@ -95,6 +95,7 @@ from knowledge_remote_index_support import (
     _wait_for_index_status,
 )
 from knowledge_retrieval_parameters import run_qa_retrieval, run_retrieval_parameters
+from knowledge_web_refresh_recovery import run_web_refresh_recovery
 
 
 def _assert_stale_generation_stands_down(
@@ -921,6 +922,7 @@ def run() -> None:
         run_qa_retrieval(client, token, owner_user_id)
         run_contract_scenarios(client, token, owner_user_id)
         _run_plain_document_scenario(client, token, owner_user_id)
+        run_web_refresh_recovery(client, token, owner_user_id)
         _run_converted_document_scenario(client, token, owner_user_id)
         _run_duplicate_conversion_delivery_scenario(client, token, owner_user_id)
         _run_conversion_failure_scenario(client, token, owner_user_id)

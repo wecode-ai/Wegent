@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from llama_index.core.schema import TextNode
 
+from knowledge_engine.storage.index_writes import guard_index_writes
 from shared.models import RetrievalScope
 
 
@@ -634,10 +635,11 @@ class TestListDocuments:
 
 
 class TestDeleteDocument:
+    @pytest.mark.parametrize("generation", [None, 4])
     @patch("knowledge_engine.storage.elasticsearch_backend.ElasticsearchStore")
     @patch("knowledge_engine.storage.elasticsearch_backend.Elasticsearch")
     def test_delete_document_removes_parent_nodes(
-        self, mock_es_class, mock_store_class
+        self, mock_es_class, mock_store_class, generation
     ):
         from knowledge_engine.storage.elasticsearch_backend import ElasticsearchBackend
 
@@ -657,7 +659,8 @@ class TestDeleteDocument:
             }
         )
 
-        result = backend.delete_document(knowledge_id="kb_1", doc_ref="doc_1")
+        with guard_index_writes(lambda: None, generation=generation):
+            result = backend.delete_document(knowledge_id="kb_1", doc_ref="doc_1")
 
         assert result["deleted_chunks"] == 1
         assert result["deleted_parent_nodes"] == 1
@@ -665,6 +668,11 @@ class TestDeleteDocument:
         assert result["status"] == "deleted"
         mock_store_class.assert_not_called()
         assert mock_client.delete_by_query.call_count == 2
+        generation_filter = (
+            {"must_not": [{"range": {"metadata._wegent_index_generation": {"gt": 4}}}]}
+            if generation is not None
+            else {}
+        )
         mock_client.delete_by_query.assert_any_call(
             index="test_kb_kb_1",
             query={
@@ -672,7 +680,8 @@ class TestDeleteDocument:
                     "filter": [
                         {"term": {"metadata.knowledge_id.keyword": "kb_1"}},
                         {"term": {"metadata.doc_ref.keyword": "doc_1"}},
-                    ]
+                    ],
+                    **generation_filter,
                 }
             },
             refresh=True,
@@ -684,7 +693,8 @@ class TestDeleteDocument:
                     "filter": [
                         {"term": {"knowledge_id.keyword": "kb_1"}},
                         {"term": {"doc_ref.keyword": "doc_1"}},
-                    ]
+                    ],
+                    **generation_filter,
                 }
             },
             refresh=True,

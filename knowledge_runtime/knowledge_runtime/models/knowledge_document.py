@@ -28,3 +28,4 @@ class KnowledgeDocument(Base):
     chunks = Column(JSON, nullable=True)
     attachment_id = Column(Integer, nullable=False, default=0)
     splitter_config = Column(JSON, nullable=False, default={})
+    source_config = Column(JSON, nullable=False, default={})

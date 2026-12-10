@@ -47,6 +47,7 @@ from knowledge_engine.embedding.errors import (
 )
 from knowledge_engine.retrieval.filters import (
     filter_chunk_records,
+    group_scoped_document_refs,
     parse_metadata_filters,
 )
 from knowledge_engine.retrieval.search_hints import resolve_search_queries
@@ -54,7 +55,12 @@ from knowledge_engine.storage.base import BaseStorageBackend
 from knowledge_engine.storage.capabilities import STORAGE_BACKEND_SPECS
 from knowledge_engine.storage.chunk_metadata import ChunkMetadata
 from knowledge_engine.storage.cleanup_timeout import CleanupTimeoutClient
-from knowledge_engine.storage.index_writes import check_index_write, index_write_guarded
+from knowledge_engine.storage.index_writes import (
+    INDEX_GENERATION_METADATA_KEY,
+    check_index_write,
+    index_replacement_generation,
+    index_write_guarded,
+)
 from knowledge_engine.storage.milvus_batching import (
     DEFAULT_BATCH_HEADROOM_BYTES,
     DEFAULT_MAX_BATCH_BYTES,
@@ -976,17 +982,26 @@ class MilvusBackend(BaseStorageBackend):
             return ""
 
         metadata_expr = _to_milvus_filter(metadata_filters)
-        doc_refs = [
-            f'"{self._sanitize_filter_value(str(doc_id))}"'
-            for doc_id in scope.document_ids
-        ]
-        doc_scope_expr = f"doc_ref in [{', '.join(doc_refs)}]"
-
         expressions = []
         if metadata_expr:
             expressions.append(self._parenthesize_filter_expr(metadata_expr))
-        expressions.append(doc_scope_expr)
+        expressions.append(self._scope_expression(scope))
         return " and ".join(expressions)
+
+    @staticmethod
+    def _scope_expression(
+        scope: RetrievalScope, *, include_legacy_ref: bool = False
+    ) -> str:
+        groups = group_scoped_document_refs(
+            scope, include_legacy_ref=include_legacy_ref
+        )
+        conditions = []
+        for generation, refs in groups.items():
+            match = f"doc_ref in {json.dumps(refs)}"
+            if generation is not None:
+                match = f'({match} and $meta["{INDEX_GENERATION_METADATA_KEY}"] == {generation})'
+            conditions.append(match)
+        return conditions[0] if len(conditions) == 1 else f"({' or '.join(conditions)})"
 
     @staticmethod
     def _parenthesize_filter_expr(expression: str) -> str:
@@ -1064,6 +1079,9 @@ class MilvusBackend(BaseStorageBackend):
         """
         client = self._get_client(document_cleanup=True)
         condition = self._build_parent_node_filter_expr(knowledge_id, doc_ref)
+        if (generation := index_replacement_generation()) is not None:
+            field = f'$meta["{INDEX_GENERATION_METADATA_KEY}"]'
+            condition += f" and (not (exists {field}) or {field} <= {generation})"
         byte_budget = self._write_options.get(
             "max_batch_bytes", DEFAULT_MAX_BATCH_BYTES
         ) - self._write_options.get(
@@ -1347,6 +1365,15 @@ class MilvusBackend(BaseStorageBackend):
                 "content": self.get_node_display_text(node),
                 "title": node.metadata.get("source_file", ""),
                 "metadata_json": json.dumps(node.metadata),
+                **(
+                    {
+                        INDEX_GENERATION_METADATA_KEY: node.metadata[
+                            INDEX_GENERATION_METADATA_KEY
+                        ]
+                    }
+                    if INDEX_GENERATION_METADATA_KEY in node.metadata
+                    else {}
+                ),
             }
             for node in parent_nodes
         ]
@@ -1489,12 +1516,9 @@ class MilvusBackend(BaseStorageBackend):
             safe_knowledge_id = self._sanitize_filter_value(knowledge_id)
             filter_expr = f'knowledge_id == "{safe_knowledge_id}"'
             if scope is not None and scope.document_ids is not None:
-                doc_refs = [
-                    reference
-                    for document_id in scope.document_ids
-                    for reference in (str(document_id), f"doc_{document_id}")
-                ]
-                filter_expr += f" and doc_ref in {json.dumps(doc_refs)}"
+                filter_expr += " and " + self._scope_expression(
+                    scope, include_legacy_ref=True
+                )
 
             # Query all records with matching knowledge_id
             results = client.query(

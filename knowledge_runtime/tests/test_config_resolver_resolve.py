@@ -165,8 +165,8 @@ class TestResolveIndexConfig:
             patch.object(resolver, "_get_model_kind", return_value=_make_model_kind()),
             patch.object(
                 resolver,
-                "_get_splitter_config",
-                return_value={"chunk_size": 1024},
+                "_get_document_index_config",
+                return_value=({"chunk_size": 1024}, True),
             ),
         ):
             result = resolver.resolve_index_config(
@@ -181,6 +181,7 @@ class TestResolveIndexConfig:
         assert result.index_owner_user_id == 42
         assert result.user_name == "testuser"
         assert result.splitter_config == {"chunk_size": 1024}
+        assert result.guard_generation
         assert result.retriever_config.name == "test-retriever"
         assert result.embedding_model_config.model_name == "text-embedding-3-small"
 

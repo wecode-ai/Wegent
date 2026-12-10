@@ -550,7 +550,15 @@ pub struct ActiveAttempt {
 }
 
 pub async fn active_attempts<M: Mysql>(mysql: &M) -> MysqlResult<Vec<ActiveAttempt>> {
-    mysql.fetch_all("SELECT id,index_generation,index_status,TIMESTAMPDIFF(SECOND,updated_at,NOW()) AS age_seconds FROM knowledge_documents WHERE index_status IN ('queued','pending_conversion','converting','indexing')", ()).await
+    // Python owns the lease checks and attachment recovery for web refresh attempts.
+    mysql.fetch_all(
+        "SELECT id,index_generation,index_status,TIMESTAMPDIFF(SECOND,updated_at,NOW()) AS age_seconds \
+         FROM knowledge_documents WHERE index_status IN ('queued','pending_conversion','converting','indexing') \
+         AND NOT (source_type = 'web' AND ( \
+             COALESCE(JSON_EXTRACT(source_config, '$._pending_external_refresh.web_auto_update') = true, false) \
+             OR COALESCE(JSON_EXTRACT(source_config, '$._web_index_recovery_attachment_id') = attachment_id, false)))",
+        (),
+    ).await
 }
 
 #[cfg(test)]

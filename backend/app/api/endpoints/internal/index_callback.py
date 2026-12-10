@@ -5,8 +5,9 @@
 """Apply Knowledge Runtime updates to the current document index attempt."""
 
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
@@ -24,6 +25,9 @@ from app.services.knowledge.index_state_machine import (
 )
 from app.services.knowledge.processing_errors import map_indexing_exception
 from app.services.rag.remote_gateway import RemoteRagGatewayError
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_CAPABILITY_HEADER,
+)
 from shared.models.knowledge_runtime_protocol import RemoteIndexUpdate
 from shared.telemetry.decorators import trace_sync
 
@@ -34,7 +38,12 @@ router = APIRouter(dependencies=[Depends(verify_internal_service_token)])
 @router.post("/rag/index/{document_id}/state", status_code=204)
 @trace_sync("knowledge.index.runtime_callback")
 def index_callback(
-    document_id: int, update: RemoteIndexUpdate, db: Session = Depends(get_db)
+    document_id: int,
+    update: RemoteIndexUpdate,
+    db: Session = Depends(get_db),
+    generation_capability: Annotated[
+        str | None, Header(alias=INDEX_GENERATION_CAPABILITY_HEADER)
+    ] = None,
 ) -> Response:
     if update.event in {"heartbeat", "check", "replace"}:
         if update.event == "heartbeat":
@@ -43,7 +52,11 @@ def index_callback(
             )
         else:
             outcome = update_running_index(
-                db, document_id, update.generation, update.event
+                db,
+                document_id,
+                update.generation,
+                update.event,
+                generation_supported=generation_capability == "1",
             )
         if outcome == "document_not_found":
             raise HTTPException(404, detail=outcome)

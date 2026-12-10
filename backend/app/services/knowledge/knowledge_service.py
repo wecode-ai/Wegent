@@ -20,6 +20,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import ValidationException
 from app.models.kind import Kind
 from app.models.knowledge import (
+    WEB_INDEX_RECOVERY_ATTACHMENT_KEY,
     ContentOrigin,
     DocumentIndexStatus,
     DocumentSourceType,
@@ -110,6 +111,10 @@ from shared.event_reporting.catalogs.knowledge import (
     observe,
 )
 from shared.knowledge_cleanup import ContentDeletionOutcome
+from shared.knowledge_contracts.retrieval_scope import (
+    INDEX_GENERATION_GUARD_KEY,
+    INDEX_SERVED_GENERATION_KEY,
+)
 from shared.knowledge_module import normalize_document_extension
 
 batch_logger = logging.getLogger(__name__)
@@ -997,6 +1002,12 @@ class KnowledgeService:
 
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
+        if data.web_auto_update_enabled is not None:
+            if data.web_auto_update_enabled and not spec.get("retrievalConfig"):
+                raise ValidationException(
+                    "Automatic web refresh requires a retrieval configuration"
+                )
+            spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
         # Update summary_enabled if provided
         if data.summary_enabled is not None:
@@ -1714,7 +1725,15 @@ class KnowledgeService:
         # into source_config under the same key the reindex path and re-analyze
         # dialog read. Blank clears the override (inherit KB default); None
         # leaves source_config untouched (no multimodal override requested).
+        from app.services.knowledge.external_refresh_snapshot import (
+            EXTERNAL_REFRESH_SNAPSHOT_KEY,
+        )
+
         source_config = dict(data.source_config) if data.source_config else {}
+        source_config.pop(EXTERNAL_REFRESH_SNAPSHOT_KEY, None)
+        source_config.pop(WEB_INDEX_RECOVERY_ATTACHMENT_KEY, None)
+        source_config.pop(INDEX_GENERATION_GUARD_KEY, None)
+        source_config.pop(INDEX_SERVED_GENERATION_KEY, None)
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:
             prompt_text = prompt_override.strip()
@@ -2094,6 +2113,20 @@ class KnowledgeService:
             raise ValueError("Knowledge base not found for document")
         KnowledgeService._assert_can_manage_document(db, kb, doc, user_id)
 
+        restore_web_index = (
+            data.status == DocumentStatus.ENABLED
+            and doc.source_type == DocumentSourceType.WEB.value
+            and doc.index_status == DocumentIndexStatus.SUCCESS
+            and not doc.is_active
+        )
+        if restore_web_index:
+            doc = KnowledgeService._lock_document_row(db, document_id)
+            if doc is None:
+                return None
+            # Earlier web refreshes could leave a finished index inactive.
+            if doc.index_status == DocumentIndexStatus.SUCCESS:
+                doc.is_active = True
+
         if data.name is not None:
             from app.services.knowledge.external_sync_providers import (
                 is_synchronized_external_document,
@@ -2183,6 +2216,9 @@ class KnowledgeService:
         from app.services.knowledge.attachment_cleanup import (
             delete_attachment_best_effort,
         )
+        from app.services.knowledge.external_refresh_snapshot import (
+            staged_web_attachment_id,
+        )
         from app.services.knowledge.index_runtime import get_kb_index_info_by_record
 
         rag_gateway = _get_rag_gateway()
@@ -2224,6 +2260,7 @@ class KnowledgeService:
         attachment_id = doc.attachment_id
         # Capture converted attachment ID before deleting the document row
         converted_attachment_id = getattr(doc, "converted_attachment_id", None)
+        staged_attachment_id = staged_web_attachment_id(doc)
         retry_orphan_cleanup = (
             getattr(doc, "external_provider", None) == WIKI_PROVIDER_ID
         )
@@ -2326,22 +2363,16 @@ class KnowledgeService:
         )
 
         attachment_cleanup_started_at = perf_counter()
-        # Delete associated attachment (context) if exists
-        if attachment_id:
+        for reference in {attachment_id, converted_attachment_id, staged_attachment_id}:
+            if not reference:
+                continue
             delete_attachment_best_effort(
                 db=db,
                 owner_user_id=context_owner_user_id,
-                attachment_id=attachment_id,
-                retry_orphan_cleanup=retry_orphan_cleanup,
-            )
-
-        # Delete converted attachment if exists
-        if converted_attachment_id:
-            delete_attachment_best_effort(
-                db=db,
-                owner_user_id=context_owner_user_id,
-                attachment_id=converted_attachment_id,
-                retry_orphan_cleanup=retry_orphan_cleanup,
+                attachment_id=reference,
+                retry_orphan_cleanup=(
+                    retry_orphan_cleanup or reference == staged_attachment_id
+                ),
             )
 
         finished_at = perf_counter()

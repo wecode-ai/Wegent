@@ -33,6 +33,9 @@ from app.db.session import SessionLocal
 from app.models.kind import Kind
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.schemas.rag import SplitterConfig
+from app.services.knowledge.external_refresh_snapshot import (
+    get_external_refresh_snapshot,
+)
 from app.services.knowledge.index_runtime import (
     KnowledgeBaseIndexInfo,
     build_kb_index_info,
@@ -241,6 +244,16 @@ def _prepare_indexing_runtime(
         if document:
             file_extension = document.file_extension
             file_size = document.file_size
+            snapshot = get_external_refresh_snapshot(
+                document, document.index_generation
+            )
+            if (
+                snapshot
+                and snapshot.get("web_auto_update")
+                and snapshot.get("staged_attachment_id") == attachment_id
+            ):
+                file_extension = "md"
+                file_size = snapshot.get("staged_file_size", file_size)
     elif attachment_id:
         attachment = (
             db.query(SubtaskContext)

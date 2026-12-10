@@ -14,10 +14,11 @@ use crate::{
     background_jobs::{BackgroundJobRegistry, with_lock_watchdog},
 };
 use anyhow::{Context, Result, bail};
-use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
-use brz_redis::{Redis, cmd};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
+use brz_redis::{Redis, RedisService, RedisServiceOptions, cmd};
 use brz_schedule::{HandlerOptions, JobContext};
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     sync::Arc,
@@ -27,6 +28,13 @@ use std::{
 pub const DAILY: &str = "app.tasks.external_document_sync_tasks.sync_external_documents";
 pub const DINGTALK_SCAN: &str = "app.tasks.dingtalk_auto_sync_tasks.scan_dingtalk_copies";
 pub const DINGTALK_REFRESH: &str = "app.tasks.dingtalk_auto_sync_tasks.refresh_dingtalk_copy";
+pub const WEB_SCAN: &str = "app.tasks.web_auto_update_tasks.scan_web_documents";
+const WEB_REFRESH: &str = "app.tasks.web_auto_update_tasks.refresh_web_document";
+
+pub fn web_auto_update_enabled() -> bool {
+    enabled("WEB_AUTO_UPDATE_SCHEDULE_ENABLED", false)
+}
+
 pub const XIAOXIN: &str = "app.tasks.xiaoxin_knowledge_tasks.sync_xiaoxin_hr_knowledge";
 
 pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobState>) -> Result<()> {
@@ -108,8 +116,9 @@ pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobSta
         }
     })?;
     registry.max_failures(DINGTALK_REFRESH, 1)?;
+    let xiaoxin = state.clone();
     registry.register(XIAOXIN, move |context, _| {
-        let state = state.clone();
+        let state = xiaoxin.clone();
         async move {
             if let Some(reason) = xiaoxin_skip() {
                 return Ok(json!({"status":"skipped","reason":reason}));
@@ -126,12 +135,234 @@ pub fn register(registry: &mut BackgroundJobRegistry, state: Arc<KnowledgeJobSta
         }
     })?;
     registry.max_failures(XIAOXIN, 1)?;
-    registry.cron(XIAOXIN, "0 3 * * *", "Asia/Shanghai")
+    registry.cron(XIAOXIN, "0 3 * * *", "Asia/Shanghai")?;
+
+    registry.register(WEB_SCAN, move |context, _| {
+        let state = state.clone();
+        async move {
+            if !web_auto_update_enabled() {
+                return Ok(json!({"status": "disabled"}));
+            }
+            Ok(with_lock_watchdog(
+                &state.background_jobs,
+                &context,
+                "wegent:lock:scan_web_documents",
+                Duration::from_secs(super::state::seconds(
+                    "EXTERNAL_DOC_SYNC_LOCK_TTL_SECONDS",
+                    3600,
+                ) as u64),
+                scan_web_documents(&state, &context),
+            )
+            .await?
+            .unwrap_or(json!({"status": "locked"})))
+        }
+    })?;
+    registry.max_failures(WEB_SCAN, 1)?;
+    registry.timeout(WEB_SCAN, Some(web_scan_budget() + Duration::from_secs(60)))?;
+    if web_auto_update_enabled() {
+        registry.cron(WEB_SCAN, "0 4 * * *", "UTC")?;
+    }
+    Ok(())
+}
+
+fn web_scan_budget() -> Duration {
+    Duration::from_secs(super::state::seconds("EXTERNAL_DOC_SYNC_TIME_BUDGET_SECONDS", 2700) as u64)
+}
+
+async fn web_celery_publisher(state: &KnowledgeJobState) -> Result<RedisService> {
+    let Some(url) =
+        crate::config::env_or_dotenv("CELERY_BROKER_URL").filter(|url| !url.trim().is_empty())
+    else {
+        return state.redis.clone().context("Web refresh requires Redis");
+    };
+    let config = crate::config::RedisConfig::from_urls(&url, None)?;
+    let endpoint = config.endpoint();
+    let options = RedisServiceOptions::default()
+        .with_resource_name("knowledge-web-celery")
+        .with_password(config.password)
+        .with_timeout(Duration::from_secs(5));
+    Ok(RedisService::noshard_with_options(endpoint.clone(), [endpoint], options).await?)
+}
+
+async fn publish_web_task(
+    state: &KnowledgeJobState,
+    redis: &RedisService,
+    queue: &str,
+    candidate: i64,
+    generation: i64,
+) -> Result<()> {
+    let id = wegent_job_runtime::client::random_id()?;
+    let value = json!({"document_id": candidate, "expected_generation": generation});
+    state
+        .celery
+        .publish(
+            redis,
+            &crate::celery_broker::CeleryTask {
+                task_name: WEB_REFRESH,
+                queue,
+                task_id: &id,
+                kwargs: value.as_object().expect("web task arguments are an object"),
+                expires_at: Some(Utc::now() + chrono::Duration::days(1)),
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 #[derive(FromMysqlRow)]
-struct Candidate {
+struct EnabledWebKnowledgeBase {
     id: i64,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(super) struct WebScanCursor {
+    pub(super) kb_after: i64,
+    pub(super) doc_after: i64,
+    pub(super) batch: Option<WebKbBatch>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct WebKbBatch {
+    pub(super) ids: Vec<i64>,
+    last: bool,
+}
+
+pub(super) async fn load_web_batch<M: Mysql>(
+    mysql: &M,
+    kb_after: i64,
+) -> Result<Option<WebKbBatch>> {
+    let mut owners: Vec<EnabledWebKnowledgeBase> = mysql
+        .fetch_all(
+            "SELECT id FROM kinds WHERE id > ? AND kind = 'KnowledgeBase' AND is_active = true \
+         AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true ORDER BY id LIMIT 101",
+            (kb_after,),
+        )
+        .await?;
+    let last = owners.len() <= 100;
+    owners.truncate(100);
+    Ok((!owners.is_empty()).then(|| WebKbBatch {
+        ids: owners.into_iter().map(|kb| kb.id).collect(),
+        last,
+    }))
+}
+
+pub(super) async fn web_batch_ids<M: Mysql>(mysql: &M, batch: &WebKbBatch) -> Result<String> {
+    let ids = serde_json::to_string(&batch.ids)?;
+    let owners: Vec<EnabledWebKnowledgeBase> = mysql
+        .fetch_all(
+            "SELECT id FROM kinds WHERE id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
+         COLUMNS(kb_id BIGINT PATH '$')) AS batch) AND kind = 'KnowledgeBase' AND is_active = true \
+         AND JSON_EXTRACT(json, '$.spec.webAutoUpdateEnabled') = true",
+            (ids.as_str(),),
+        )
+        .await?;
+    Ok(serde_json::to_string(
+        &owners.into_iter().map(|kb| kb.id).collect::<Vec<_>>(),
+    )?)
+}
+
+pub(super) async fn web_candidates<M: Mysql>(
+    mysql: &M,
+    ids: &str,
+    doc_after: i64,
+    limit: i64,
+) -> Result<Vec<Candidate>> {
+    Ok(mysql
+        .fetch_all(
+            "SELECT id, index_generation FROM knowledge_documents \
+         WHERE id > ? AND kind_id IN (SELECT kb_id FROM JSON_TABLE(?, '$[*]' \
+             COLUMNS(kb_id BIGINT PATH '$')) AS enabled_kbs) \
+         AND source_type = 'web' AND is_active = true AND status = 'enabled' \
+         AND index_status = 'success' ORDER BY id LIMIT ?",
+            (doc_after, ids, limit),
+        )
+        .await?)
+}
+
+async fn scan_web_documents(state: &KnowledgeJobState, context: &JobContext) -> Result<Value> {
+    let redis = state
+        .redis
+        .as_ref()
+        .context("Web refresh scan requires Redis")?;
+    let publisher = web_celery_publisher(state).await?;
+    let queue = crate::config::env_or_dotenv("CELERY_TASK_DEFAULT_QUEUE")
+        .unwrap_or_else(|| "wegent_online".into());
+    let key = "web-auto-update:scan-cursor:v3";
+    let stored: Option<String> = redis.get(key).await?;
+    let mut cursor: WebScanCursor = stored
+        .as_deref()
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    let maximum = super::state::seconds("EXTERNAL_DOC_SYNC_RUN_MAX_DOCUMENTS", 10000);
+    let budget = web_scan_budget();
+    let start = Instant::now();
+    let mut dispatched = 0;
+    let mut eligible_ids = None;
+    while dispatched < maximum && start.elapsed() < budget {
+        if context.cancellation.is_cancelled() {
+            bail!("Web refresh scan cancelled");
+        }
+        if cursor.batch.is_none() {
+            let Some(batch) = load_web_batch(&state.mysql, cursor.kb_after).await? else {
+                cursor = WebScanCursor::default();
+                break;
+            };
+            eligible_ids = Some(serde_json::to_string(&batch.ids)?);
+            cursor.batch = Some(batch);
+            // The document cursor is meaningful only for this set of KBs.
+            store_web_cursor(redis, key, &cursor).await?;
+        }
+        let batch = cursor.batch.as_ref().expect("KB batch was loaded");
+        if eligible_ids.is_none() {
+            eligible_ids = Some(web_batch_ids(&state.mysql, batch).await?);
+        }
+        let limit = (maximum - dispatched).min(100);
+        let rows = web_candidates(
+            &state.mysql,
+            eligible_ids.as_deref().expect("eligible KBs were loaded"),
+            cursor.doc_after,
+            limit + 1,
+        )
+        .await?;
+        let page_end = rows.last().map(|row| row.id).unwrap_or(cursor.doc_after);
+        for row in rows.into_iter().take(limit as usize) {
+            if start.elapsed() >= budget || context.cancellation.is_cancelled() {
+                break;
+            }
+            publish_web_task(state, &publisher, &queue, row.id, row.index_generation).await?;
+            cursor.doc_after = row.id;
+            dispatched += 1;
+        }
+        if cursor.doc_after == page_end {
+            if batch.last {
+                cursor = WebScanCursor::default();
+                break;
+            }
+            cursor.kb_after = *batch.ids.last().expect("KB batch is nonempty");
+            cursor.doc_after = 0;
+            cursor.batch = None;
+            eligible_ids = None;
+        }
+        store_web_cursor(redis, key, &cursor).await?;
+    }
+    store_web_cursor(redis, key, &cursor).await?;
+    Ok(json!({"status": "completed", "dispatched": dispatched}))
+}
+
+async fn store_web_cursor(redis: &RedisService, key: &str, cursor: &WebScanCursor) -> Result<()> {
+    let mut command = cmd("SET");
+    command
+        .arg(key)
+        .arg(serde_json::to_string(cursor)?)
+        .arg("EX")
+        .arg(8 * 86400);
+    let _: String = redis.command(command).await?;
+    Ok(())
+}
+
+#[derive(FromMysqlRow)]
+pub(super) struct Candidate {
+    pub(super) id: i64,
     index_generation: i64,
 }
 #[derive(FromMysqlRow)]

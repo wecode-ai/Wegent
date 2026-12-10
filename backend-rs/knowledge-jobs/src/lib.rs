@@ -39,6 +39,7 @@ use wegent_mcp_providers::mcp_providers;
 use wegent_network_policy::http_trust;
 
 pub use index::{NAME as INDEX_JOB, dispatch_failed};
+pub use sync::{WEB_SCAN, web_auto_update_enabled};
 
 pub struct KnowledgeJobState {
     pub mysql: brz_mysql::MysqlService,

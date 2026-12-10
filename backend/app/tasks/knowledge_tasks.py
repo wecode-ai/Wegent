@@ -19,7 +19,7 @@ from random import randint
 from typing import Optional
 
 from redis.exceptions import RedisError
-from sqlalchemy import case
+from sqlalchemy import case, func, true, tuple_
 
 from app.core.celery_app import celery_app
 from app.core.config import settings
@@ -553,6 +553,7 @@ def update_kb_summary_task(
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.scan_stale_index_tasks")
+@trace_sync(tracer_name="knowledge.tasks")
 def scan_stale_index_tasks():
     """Scan in-flight indexing states and mark stale ones as FAILED.
 
@@ -602,7 +603,7 @@ def scan_stale_index_tasks():
                         DocumentIndexStatus.CONVERTING,
                         DocumentIndexStatus.INDEXING,
                     ]
-                ),
+                )
             )
             .all()
         )
@@ -652,10 +653,47 @@ def scan_stale_index_tasks():
                         f"reason={stale_reason}, status_was={index_status}"
                     )
 
-        logger.info(
-            f"[StaleScanner] Scan complete, marked {marked_count} documents as FAILED"
+    _republish_pending_web_index_recoveries()
+
+    logger.info(
+        f"[StaleScanner] Scan complete, marked {marked_count} documents as FAILED"
+    )
+    return {"marked_count": marked_count, "scanned_count": len(active_docs)}
+
+
+WEB_INDEX_RECOVERY_BATCH_SIZE = 200
+
+
+def _republish_pending_web_index_recoveries() -> None:
+    from app.models.knowledge import KnowledgeDocument
+    from app.tasks.web_auto_update_tasks import enqueue_web_index_recovery
+
+    with SessionLocal() as db:
+        pending = (
+            db.query(KnowledgeDocument.id, KnowledgeDocument.index_generation)
+            .filter(KnowledgeDocument.web_index_recovery_ready == true())
+            .order_by(KnowledgeDocument.updated_at, KnowledgeDocument.id)
+            .limit(WEB_INDEX_RECOVERY_BATCH_SIZE)
+            .all()
         )
-        return {"marked_count": marked_count, "scanned_count": len(active_docs)}
+    published = []
+    for doc_id, generation in pending:
+        if not enqueue_web_index_recovery(doc_id, generation):
+            break
+        published.append((doc_id, generation))
+    if not published:
+        return
+
+    # Rotate successful deliveries behind older pending work until a worker
+    # claims them. Do not touch active attempts or a newer failure.
+    with SessionLocal() as db:
+        db.query(KnowledgeDocument).filter(
+            KnowledgeDocument.web_index_recovery_ready == true(),
+            tuple_(KnowledgeDocument.id, KnowledgeDocument.index_generation).in_(
+                published
+            ),
+        ).update({KnowledgeDocument.updated_at: func.now()}, synchronize_session=False)
+        db.commit()
 
 
 @celery_app.task(name="app.tasks.knowledge_tasks.cleanup_knowledge_attachment_orphans")
