@@ -66,11 +66,13 @@ const BACKGROUND_HOST_CAPABILITIES = new Set([
   'tray.setState',
   'computerUse.status',
   'diagnostics.modelLoading',
+  'workspace.getDefaultFileOpenerIcon',
 ])
 
 export function invokeDesktopHost<Result>(
   capability: string,
-  params: Record<string, unknown> = {}
+  params: Record<string, unknown> = {},
+  signal?: AbortSignal
 ): Promise<Result> {
   const requestId = createRequestId('wework-host')
   const priority =
@@ -83,7 +85,7 @@ export function invokeDesktopHost<Result>(
     priority,
     () =>
       performDesktopHostRequest<Result>(capability, params, requestId, priority === 'background'),
-    undefined,
+    signal,
     undefined,
     { requestId, method: capability }
   )
