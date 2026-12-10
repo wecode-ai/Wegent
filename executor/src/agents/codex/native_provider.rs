@@ -201,10 +201,7 @@ pub(super) fn official_codex_base_url(home: &Path) -> Result<Option<String>, Str
                     home.join("config.toml").display().to_string(),
                 ),
                 ("config_exists", config_bytes.is_some().to_string()),
-                (
-                    "config_bytes",
-                    config_bytes.map_or(0, |bytes| bytes).to_string(),
-                ),
+                ("config_bytes", config_bytes.unwrap_or(0).to_string()),
                 (
                     "openai_base_url_present",
                     config.get("openai_base_url").is_some().to_string(),
