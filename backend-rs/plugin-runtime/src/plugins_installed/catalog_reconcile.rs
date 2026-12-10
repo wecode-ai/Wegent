@@ -528,7 +528,7 @@ async fn repair_current_account_auth<Q: MysqlQuery>(
 #[derive(Default)]
 pub(super) struct CatalogChanges {
     pub count: usize,
-    pub renamed: bool,
+    pub renamed_names: std::collections::BTreeSet<String>,
 }
 
 /// Source `reconcile_stale_installed_catalog_refs`. Returns the changed count.
@@ -682,8 +682,8 @@ where
     // typed transaction early (`brz-mysql` rejects transaction control through
     // `execute`), and on the pooled caller autocommit already persisted each
     // write. Returning `changed` lets the caller keep the source's outcome.
-    let renamed = if changed == 0 {
-        false
+    let renamed_names = if changed == 0 {
+        Default::default()
     } else {
         #[derive(brz_mysql::FromMysqlRow)]
         struct CurrentName {
@@ -701,12 +701,19 @@ where
             )
             .await?;
         names
-            .iter()
-            .any(|row| old_names.get(&row.id).copied() != Some(row.name.as_str()))
+            .into_iter()
+            .flat_map(|row| {
+                old_names
+                    .get(&row.id)
+                    .filter(|old| **old != row.name.as_str())
+                    .map(|old| vec![old.to_string(), row.name])
+                    .unwrap_or_default()
+            })
+            .collect()
     };
     Ok(CatalogChanges {
         count: changed,
-        renamed,
+        renamed_names,
     })
 }
 

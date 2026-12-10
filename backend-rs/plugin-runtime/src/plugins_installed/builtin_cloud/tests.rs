@@ -16,7 +16,7 @@ fn snapshot() -> Snapshot {
         history: history_cache::History {
             rows: vec![],
             stamp: Default::default(),
-            cold_ids: None,
+            ids: Default::default(),
         },
     }
 }
@@ -175,7 +175,8 @@ fn legacy_default_history_preserves_opt_out_and_manual_packages_by_system_identi
             document["spec"]["installState"] = json!("uninstalled");
             row.json = Json(OpaqueJson::from_serializable(&document));
         }
-        state.installations = legacy::installations(&state.plugins, vec![catalog, row]);
+        state.installations =
+            legacy::installations(&state.plugins, vec![catalog, row], &BTreeSet::new());
         let (changes, response) = plan(&state).unwrap();
         assert!(changes.is_empty());
         assert_eq!(response.created_count + response.updated_count, 0);
@@ -195,7 +196,8 @@ fn legacy_default_history_preserves_opt_out_and_manual_packages_by_system_identi
             _ => document["spec"]["pluginId"] = json!(88),
         }
         row.json = Json(OpaqueJson::from_serializable(&document));
-        state.installations = legacy::installations(&state.plugins, vec![catalog, row]);
+        state.installations =
+            legacy::installations(&state.plugins, vec![catalog, row], &BTreeSet::new());
         assert_eq!(
             plan(&state).unwrap().1.created_count,
             1,
@@ -284,7 +286,7 @@ fn adoption_marks_manual_and_unknown_policies_without_changing_the_selected_rele
         let mut original = row.json.0.to_value();
         original["spec"]["updatePolicy"] = policy;
         row.json = Json(OpaqueJson::from_serializable(&original));
-        state.installations = legacy::installations(&state.plugins, vec![row]);
+        state.installations = legacy::installations(&state.plugins, vec![row], &BTreeSet::new());
         let (changes, _) = plan(&state).unwrap();
         assert_eq!(changes.len(), 1, "an unmarked official default is adopted");
         let document = &changes[0].document;

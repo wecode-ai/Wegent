@@ -686,7 +686,9 @@ use sync_device_flush::{flush_timestamp, pending_row_times};
 mod sync_device_writes;
 #[cfg(test)]
 use sync_device_writes::group_preparation_installations;
-pub(super) use sync_device_writes::{prepare_device_plugins_until, record_sync_result_until};
+pub(super) use sync_device_writes::{
+    prepare_bound_device_plugins_until, prepare_device_plugins_until, record_sync_result_until,
+};
 
 /// Source `_ensure_desired_install_pending`. Returns 1 when a new row is
 /// materialized or an existing row is (re)queued, 0 otherwise. The dirty fields

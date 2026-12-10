@@ -31,6 +31,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     };
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
+        builtin_history: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
         completion_app: std::sync::OnceLock::new(),
         callback_subscriptions: None,

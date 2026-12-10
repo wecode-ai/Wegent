@@ -373,7 +373,7 @@ def test_history_index_tracks_creation_and_rename_after_savepoint_rollback(
 
     from app.services.plugin_kind_revision import replace_installed_kind
 
-    def epoch():
+    def history_state():
         test_db.expire_all()
         state = (
             test_db.query(Kind)
@@ -385,7 +385,11 @@ def test_history_index_tracks_creation_and_rename_after_savepoint_rollback(
             )
             .one()
         )
-        return state.json["spec"].get("historyMembershipRevision", 0)
+        spec = state.json["spec"]
+        return (
+            spec.get("historyMembershipRevision", 0),
+            spec.get("historyMembershipRevisions", {}),
+        )
 
     def rename(row, name):
         if writer == "orm":
@@ -407,7 +411,7 @@ def test_history_index_tracks_creation_and_rename_after_savepoint_rollback(
     )
     test_db.add(row)
     test_db.commit()
-    assert epoch() == 1
+    assert history_state() == (1, {"history-original": 1})
 
     coordination.acquire_plugin_write_lock(test_db, test_user.id, installed_id=row.id)
     with test_db.begin_nested() as savepoint:
@@ -417,13 +421,33 @@ def test_history_index_tracks_creation_and_rename_after_savepoint_rollback(
     payload["spec"]["componentStates"] = {"mcp/search": False}
     replace_installed_kind(test_db, row, payload)
     test_db.commit()
-    assert epoch() == 1, "rollback and ordinary preference writes preserve a warm index"
+    assert history_state() == (
+        1,
+        {"history-original": 1},
+    ), "rollback and ordinary preference writes preserve each name's cache version"
 
     coordination.acquire_plugin_write_lock(test_db, test_user.id, installed_id=row.id)
     rename(row, "history-renamed")
     test_db.commit()
-    assert epoch() == 2
+    assert history_state() == (2, {"history-original": 2, "history-renamed": 1})
     assert row.name == "history-renamed"
     assert row.is_active is False
     assert row.json["spec"]["enabled"] is False
     assert row.json["spec"]["updatePolicy"] == "manual"
+
+    coordination.acquire_plugin_write_lock(test_db, test_user.id, name="unrelated")
+    test_db.add(
+        Kind(
+            user_id=test_user.id,
+            kind="InstalledPlugin",
+            namespace="default",
+            name="unrelated",
+            json={"spec": {}},
+            is_active=True,
+        )
+    )
+    test_db.commit()
+    assert history_state() == (
+        3,
+        {"history-original": 2, "history-renamed": 1, "unrelated": 1},
+    ), "an unrelated creation does not advance the retained installation's slots"

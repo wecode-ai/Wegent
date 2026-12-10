@@ -37,6 +37,33 @@ pub(crate) fn installation_write_revision(document: &Value) -> MysqlResult<i64> 
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {
+    /// Keep a read-only history scan alive without extending installation writers.
+    pub(crate) async fn renew_background(&mut self) -> MysqlResult<()> {
+        if self.name != "@builtin-history" || !self.additional.is_empty() {
+            return Err(coordination_error("plugin_write_conflict"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(coordination_error("plugin_write_lease_lost"));
+        }
+        let ttl = OPERATION_BUDGET.as_millis().to_string();
+        let renewed = tokio::time::timeout_at(
+            self.deadline,
+            self.redis.eval::<_, _, _, i64>(
+                "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('pexpire',KEYS[1],ARGV[2]) else return 0 end",
+                [self.key.as_str()],
+                [self.token.as_str(), ttl.as_str()],
+            ),
+        )
+        .await
+        .map_err(|_| coordination_error("plugin_write_lease_lost"))?
+        .map_err(|_| coordination_error("plugin_write_unavailable"))?;
+        if renewed != 1 {
+            return Err(coordination_error("plugin_write_lease_lost"));
+        }
+        self.deadline = Instant::now() + OPERATION_BUDGET;
+        Ok(())
+    }
+
     pub async fn acquire_names(
         redis: Option<&'a R>,
         user_id: i64,

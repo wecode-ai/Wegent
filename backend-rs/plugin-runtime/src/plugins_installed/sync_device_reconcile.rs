@@ -142,9 +142,8 @@ pub(super) async fn reconcile_device_plugins(
     let device_id = binding.canonical_id().to_owned();
     // Reconcile builtin intent before any installation lease or payload snapshot.
     // Older Runtimes already call this entry on their ordinary periodic timer.
-    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_bound(
-        state.mysql.clone(),
-        state.redis.clone(),
+    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
+        state,
         user_id,
         &binding,
         correlation_id.unwrap_or_default(),
@@ -426,10 +425,11 @@ async fn refresh_catalog_snapshot(
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
-                    if changed.renamed {
+                    if !changed.renamed_names.is_empty() {
                         super::super::builtin_cloud::history_cache::invalidate(
                             &mut session,
                             user_id,
+                            &changed.renamed_names,
                         )
                         .await?;
                     } else {

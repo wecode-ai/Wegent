@@ -16,7 +16,9 @@
 pub mod auth;
 mod auto_update;
 mod builtin_cloud;
-pub use builtin_cloud::builtin_plugin_names;
+pub use builtin_cloud::{
+    builtin_plugin_names, reconcile_builtin_for_device, refresh_builtin_history,
+};
 mod catalog_reconcile;
 mod catalog_write;
 mod desired_capabilities;
@@ -51,7 +53,8 @@ use serde_json::{Map, Value};
 
 pub use registration_sync::{
     CapabilityDispatch, DispatchOutcome, PluginPreparation, prepare_plugins_for_registered_device,
-    record_registration_sync_result, sync_registration_capabilities,
+    prepare_plugins_for_registered_device_bound, record_registration_sync_result,
+    sync_registration_capabilities, sync_registration_capabilities_bound,
 };
 
 use wegent_plugin_store::DeviceRow;

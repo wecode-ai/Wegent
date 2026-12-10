@@ -39,8 +39,9 @@ pub(crate) async fn mysql_contract() {
         }).unwrap();
         let unchanged = reconcile_bound(mysql.clone(), None, 7, &desktop_binding, "desktop-noop").await.unwrap();
         assert_eq!(unchanged.created_count + unchanged.updated_count, 0, "desktop sync must not create cloud defaults or require Redis");
-        assert!(load_snapshot(&mut &mysql,7).await.unwrap().installations.is_empty());
+        assert!(load_snapshot(&mut &mysql,7).await.unwrap().is_none());
         assert!(reconcile_bound(mysql.clone(),Some(redis.clone()),8,&binding,"wrong-owner").await.is_err(), "an owned binding never authorizes another account");
+        assert!(history_cache::refresh(&mysql,Some(&redis),7).await.unwrap());
         let created = reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-reconcile").await.unwrap();
         assert_eq!(created.created_count,1);
         assert_eq!(reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"ordinary-device-repeat").await.unwrap().created_count,0);
@@ -56,7 +57,7 @@ pub(crate) async fn mysql_contract() {
             assert_eq!(unchanged.created_count+unchanged.updated_count,0);
             assert_eq!(observed.take_reads().len(),5,"no-op query count is independent of unrelated account installations");
         }
-        let snapshot = load_snapshot(&mut &mysql,7).await.unwrap();
+        let snapshot = load_snapshot(&mut &mysql,7).await.unwrap().unwrap();
         let installed = snapshot.installations.values().next().unwrap();
         let installed_id = installed.id;
         // This probe exercises target projection rather than object-store signing.
@@ -94,13 +95,13 @@ pub(crate) async fn mysql_contract() {
         assert!(desktop_items.is_empty(),"the same cloud default is omitted from the desktop view");
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.enabled',false,'$.spec.componentStates',JSON_OBJECT('mcp/search',false)) WHERE id=?",(installed_id,)).await.unwrap();
         mysql.execute("UPDATE plugins SET latest_release_id=9002 WHERE id=9001",()).await.unwrap();
-        let stale = plan(&load_snapshot(&mut &mysql,7).await.unwrap()).unwrap().0;
+        let stale = plan(&load_snapshot(&mut &mysql,7).await.unwrap().unwrap()).unwrap().0;
         mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.writeRevision',99) WHERE id=?",(installed_id,)).await.unwrap();
         let rejected = mysql.with_transaction(async |tx| write_mutations(tx,7,&stale).await).await;
         assert!(rejected.is_err(),"the batched CAS rejects a changed installation fence");
         let (first,second) = tokio::join!(reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"automatic-update-1"),reconcile_bound(mysql.clone(),Some(redis.clone()),7,&binding,"automatic-update-2"));
         assert_eq!(first.unwrap().updated_count+second.unwrap().updated_count,1);
-        let snapshot = load_snapshot(&mut &mysql,7).await.unwrap();
+        let snapshot = load_snapshot(&mut &mysql,7).await.unwrap().unwrap();
         let document = snapshot.installations.values().next().unwrap().json.0.to_value();
         assert_eq!(document["spec"]["enabled"],false);
         assert_eq!(document["spec"]["componentStates"],json!({"mcp/search":false}));
@@ -111,6 +112,7 @@ pub(crate) async fn mysql_contract() {
         assert_eq!(skipped.created_count+skipped.updated_count,0,"registration must preserve uninstall intent");
         legacy_manual_history_contract(&mysql,&redis,installed_id).await;
         large_batch_documents_preserve_json_and_fences(&mysql).await;
+        super::history::modern_alias_history_contract(&mysql,&redis).await;
         super::cache::history_cache_contract(&mysql,&redis).await;
     }).await;
 }
@@ -309,6 +311,97 @@ async fn registration_alias_snapshot(
                 .any(|plugin| plugin["installed_plugin_id"] == installed_id),
             "explicit zero-receipt alias sync includes the builtin before dispatch"
         );
+        let row:crate::device_identity::DeviceKindRow=mysql.fetch_one("SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=9001",()).await.unwrap();
+        let binding = crate::device_identity::DeviceBinding::from_owned_record(7, &row).unwrap();
+        assert_eq!(
+            crate::prepare_plugins_for_registered_device_bound(&state, 7, &binding).await,
+            crate::PluginPreparation::Ready
+        );
+        let prepared:Vec<String>=mysql.fetch_all("SELECT device_id FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",(installed_id,)).await.unwrap();
+        assert_eq!(
+            prepared,
+            vec!["cloud-fixture"],
+            "deferred prepare pins the cloud despite the colliding App alias"
+        );
+        struct BoundAck(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl CapabilityDispatch for BoundAck {
+            async fn dispatch(
+                &self,
+                socket_id: &str,
+                payload: &Value,
+                _: std::time::Duration,
+            ) -> DispatchOutcome {
+                assert_eq!(socket_id, "builtin-registration-socket");
+                assert_eq!(payload["device_id"], "runtime-route");
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let items:Vec<_>=payload["plugins"].as_array().unwrap().iter().map(|plugin| {
+                    let mut item=json!({"id":plugin["installed_plugin_id"],"status":"synced","operation":"upsert","generation":payload["plugin_sync"]["generation"]});
+                    for field in ["version","checksum"] {if let Some(value)=plugin.get(field) {item[field]=value.clone();}}
+                    item
+                }).collect();
+                let mut ack = json!({"success":true,"scope":"all","plugins":items});
+                if let Some(metadata) = payload.get("plugin_sync") {
+                    ack["plugin_sync"] = metadata.clone();
+                }
+                DispatchOutcome::Ack(json!([ack]))
+            }
+        }
+        let bound_probe = BoundAck(Default::default());
+        let delivered =
+            crate::sync_registration_capabilities_bound(&state, 7, &binding, true, &bound_probe)
+                .await
+                .unwrap();
+        assert!(delivered.success, "bound deferred dispatch succeeds");
+        crate::record_registration_sync_result(&state, 7, &delivered).await;
+        let receipts:Vec<String>=mysql.fetch_all("SELECT device_id FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",(installed_id,)).await.unwrap();
+        assert_eq!(
+            receipts,
+            vec!["cloud-fixture"],
+            "bound receipt remains on the cloud record"
+        );
+        for change in [
+            "is_active=false",
+            "json=JSON_SET(json,'$.spec.deviceType','app')",
+            "json=JSON_SET(json,'$.spec.deviceId','replacement-route')",
+        ] {
+            mysql
+                .execute(format!("UPDATE kinds SET {change} WHERE id=9001"), ())
+                .await
+                .unwrap();
+            let rejected = crate::sync_registration_capabilities_bound(
+                &state,
+                7,
+                &binding,
+                true,
+                &bound_probe,
+            )
+            .await
+            .unwrap();
+            assert!(
+                !rejected.success,
+                "a queued deleted/retyped/rebound record is rejected"
+            );
+            assert_eq!(
+                bound_probe.0.load(Ordering::SeqCst),
+                1,
+                "invalid binding never dispatches to another App/route"
+            );
+            mysql
+                .execute(
+                    "UPDATE kinds SET json=?,is_active=true WHERE id=9001",
+                    (row.json.to_string(),),
+                )
+                .await
+                .unwrap();
+        }
+        mysql
+            .execute(
+                "DELETE FROM plugin_device_installations WHERE user_id=7 AND installed_kind_id=?",
+                (installed_id,),
+            )
+            .await
+            .unwrap();
         redis.del(key).await.unwrap();
         assert!(
             result.is_none(),
@@ -441,6 +534,7 @@ pub(super) fn fixture_plugin_state(
         attachment_http: brz_http::Client::new(),
         entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
         socketio_rpc: None,
+        builtin_history: Default::default(),
     }
 }
 

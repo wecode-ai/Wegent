@@ -801,11 +801,7 @@ class PluginMarketplaceService:
                 detail="Catalog namespace does not match plugin visibility",
             )
         parsed, security_report = self._analyze_package(package)
-        if parsed.name != slug:
-            raise HTTPException(
-                status_code=422,
-                detail="Official plugin slug must match the manifest name",
-            )
+        self.validate_official_slug(slug, parsed.name)
         plugin = ensure_catalog_plugin(
             db,
             {
@@ -846,12 +842,9 @@ class PluginMarketplaceService:
             if plugin.latest_release_id
             else None
         )
-        if current_release and Version(parsed.version) < Version(
-            current_release.version
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Official plugin version must not be older than latest",
+        if current_release:
+            self.validate_official_version_order(
+                parsed.version, current_release.version
             )
         plugin.visibility = visibility
         if featured_rank is not None:
@@ -1589,11 +1582,7 @@ class PluginMarketplaceService:
             .first()
         )
         if existing:
-            if existing.sha256 != digest:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Plugin version already exists with different content",
-                )
+            self.validate_release_content(digest, existing.sha256)
             if existing.status == "ready" and existing.scan_status == "passed":
                 return PublishedRelease(release=existing, created=False)
             raise HTTPException(
@@ -3713,6 +3702,33 @@ class PluginMarketplaceService:
     def _validate_slug(self, value):
         if not SLUG_PATTERN.fullmatch(value):
             raise HTTPException(status_code=422, detail="Invalid plugin slug")
+
+    def validate_official_slug(self, slug: str, manifest_name: str) -> None:
+        """Validate an official identity before either staging or publication."""
+        self._validate_slug(slug)
+        if manifest_name != slug:
+            raise HTTPException(
+                status_code=422,
+                detail="Official plugin slug must match the manifest name",
+            )
+
+    @staticmethod
+    def validate_official_version_order(version: str, latest_version: str) -> None:
+        """Apply the same version ordering to a catalog and a prepared batch."""
+        if Version(version) < Version(latest_version):
+            raise HTTPException(
+                status_code=409,
+                detail="Official plugin version must not be older than latest",
+            )
+
+    @staticmethod
+    def validate_release_content(sha256: str, existing_sha256: str) -> None:
+        """Keep an already-declared release version immutable."""
+        if sha256 != existing_sha256:
+            raise HTTPException(
+                status_code=409,
+                detail="Plugin version already exists with different content",
+            )
 
     def _validate_version(self, value):
         if not SEMVER_PATTERN.fullmatch(value):

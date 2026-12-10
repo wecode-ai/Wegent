@@ -22,13 +22,15 @@ use brz_socket_io::{AckError, EmitterError, SocketError};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::device_identity::{DeviceBinding, DeviceKindRow};
 use crate::json_compat::python_json_value;
 use crate::shutdown_state::ShutdownState;
 use crate::state::AppState;
 use wegent_plugin_runtime::{
     CapabilityDispatch, DispatchOutcome, PluginPreparation, has_pending_removals,
-    prepare_plugins_for_registered_device, record_registration_sync_result,
-    sync_registration_capabilities,
+    prepare_plugins_for_registered_device, prepare_plugins_for_registered_device_bound,
+    record_registration_sync_result, sync_registration_capabilities,
+    sync_registration_capabilities_bound,
 };
 
 use super::runtime::{CallbackIds, DeviceJob, SocketEmitters};
@@ -87,9 +89,28 @@ async fn run_jobs(
             match job {
                 DeviceJob::RegisterSync { user_id, device_id } => {
                     reconcile_device_capabilities(
-                        &state, &emitters, &callbacks, user_id, device_id,
+                        &state, &emitters, &callbacks, user_id, device_id, None,
                     )
                     .await;
+                }
+                DeviceJob::BuiltinHistoryReady {
+                    user_id,
+                    record_id,
+                    device_id,
+                } => {
+                    if let Some(binding) =
+                        history_ready_binding(&state, user_id, record_id, &device_id).await
+                    {
+                        reconcile_device_capabilities(
+                            &state,
+                            &emitters,
+                            &callbacks,
+                            user_id,
+                            device_id,
+                            Some(binding),
+                        )
+                        .await;
+                    }
                 }
                 DeviceJob::PluginRemoval { user_id, device_id } => {
                     if has_pending_removals(&state.plugin_runtime_state(), user_id, &device_id)
@@ -98,7 +119,7 @@ async fn run_jobs(
                         // The authoritative snapshot removes inactive plugins and records
                         // the device's acknowledgement using the existing sync protocol.
                         reconcile_device_capabilities(
-                            &state, &emitters, &callbacks, user_id, device_id,
+                            &state, &emitters, &callbacks, user_id, device_id, None,
                         )
                         .await;
                     }
@@ -107,6 +128,27 @@ async fn run_jobs(
         }
     })
     .await;
+}
+
+async fn history_ready_binding(
+    state: &AppState,
+    user_id: i64,
+    record_id: i64,
+    device_id: &str,
+) -> Option<DeviceBinding> {
+    let row: Option<DeviceKindRow> = match state.mysql.fetch_optional(
+        "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true",
+        (record_id, user_id),
+    ).await {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(%error, user_id, record_id, "deferred builtin device binding read failed");
+            return None;
+        }
+    };
+    row.as_ref()
+        .and_then(|row| DeviceBinding::from_owned_record(user_id, row))
+        .filter(|binding| binding.is_cloud() && binding.canonical_id() == device_id)
 }
 
 async fn run_job_queue<F, J>(
@@ -195,23 +237,60 @@ async fn reconcile_device_capabilities(
     callbacks: &CallbackIds,
     user_id: i64,
     device_id: String,
+    binding: Option<DeviceBinding>,
 ) {
     let plugins = state.plugin_runtime_state();
-    let include_plugins =
-        match prepare_plugins_for_registered_device(&plugins, user_id, &device_id).await {
-            PluginPreparation::Ready => true,
-            PluginPreparation::Deferred => false,
-            PluginPreparation::Failed => return,
-        };
+    let preparation = match binding.as_ref() {
+        Some(binding) => {
+            prepare_plugins_for_registered_device_bound(&plugins, user_id, binding).await
+        }
+        None => prepare_plugins_for_registered_device(&plugins, user_id, &device_id).await,
+    };
+    let include_plugins = match preparation {
+        PluginPreparation::Ready => true,
+        PluginPreparation::Deferred => {
+            if let Some(binding) = binding.as_ref() {
+                if let Err(error) = plugins.builtin_history.request(
+                    user_id,
+                    binding.record_id(),
+                    binding.canonical_id(),
+                ) {
+                    tracing::warn!(%error, user_id, device_id, "deferred builtin device could not be readmitted");
+                }
+                return;
+            }
+            false
+        }
+        PluginPreparation::Failed => return,
+    };
     let dispatch = LocalDispatch {
         state,
         emitters,
         callbacks,
     };
-    let Some(result) =
-        sync_registration_capabilities(&plugins, user_id, &device_id, include_plugins, &dispatch)
+    let result = match binding.as_ref() {
+        Some(binding) => {
+            sync_registration_capabilities_bound(
+                &plugins,
+                user_id,
+                binding,
+                include_plugins,
+                &dispatch,
+            )
             .await
-    else {
+        }
+        None => {
+            sync_registration_capabilities(
+                &plugins,
+                user_id,
+                &device_id,
+                include_plugins,
+                &dispatch,
+            )
+            .await
+        }
+    };
+    let Some(result) = result else {
         return;
     };
     if !result.success {

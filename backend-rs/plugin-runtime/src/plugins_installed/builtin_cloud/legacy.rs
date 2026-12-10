@@ -22,13 +22,6 @@ pub(super) fn kind_name(value: &str) -> String {
     format!("{base}-{}", &digest[..10])
 }
 
-pub(super) fn catalog_names() -> BTreeSet<String> {
-    builtin_plugin_names()
-        .iter()
-        .map(|name| kind_name(name))
-        .collect()
-}
-
 pub(super) fn installation_names() -> BTreeSet<String> {
     builtin_plugin_names()
         .iter()
@@ -81,18 +74,102 @@ pub(super) fn installation_key<'a>(
     (catalogs.get(&catalog_id).map(String::as_str) == Some(key)).then_some(key)
 }
 
+fn modern_key<'a>(document: &'a Value, plugins: &[PluginRow]) -> Option<&'a str> {
+    let source = &document["spec"]["source"];
+    if source["type"] != "marketplace" || source["providerKey"] != "wegent-market" {
+        return None;
+    }
+    let key = source["pluginKey"].as_str()?;
+    let plugin = plugins.iter().find(|plugin| plugin.slug == key)?;
+    (source["marketplace"].as_str()
+        == Some(super::super::auto_update::marketplace_name_for_visibility(
+            &plugin.visibility,
+        )))
+    .then_some(key)
+}
+
+/// A surviving different catalog identity must stay independent of official defaults.
+pub(super) async fn existing_modern_catalogs<Q: MysqlQuery>(
+    query: &mut Q,
+    plugins: &[PluginRow],
+    rows: &[InstalledKindRow],
+) -> MysqlResult<BTreeSet<i64>> {
+    let official: BTreeSet<_> = plugins.iter().map(|plugin| plugin.id).collect();
+    let canonical: BTreeSet<_> = plugins
+        .iter()
+        .map(|plugin| super::super::auto_update::kind_name(OFFICIAL_CATALOG, &plugin.slug))
+        .collect();
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Reference {
+        spec: ReferenceSpec,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct ReferenceSpec {
+        plugin_id: Option<i64>,
+        source: ReferenceSource,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct ReferenceSource {
+        #[serde(rename = "type")]
+        kind: String,
+        provider_key: String,
+        plugin_key: String,
+        marketplace: String,
+    }
+    let ids: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row.kind == "InstalledPlugin" && !canonical.contains(&row.name))
+        .filter_map(|row| {
+            let spec = row.json.0.project::<Reference>()?.spec;
+            let id = spec
+                .plugin_id
+                .filter(|id| *id > 0 && !official.contains(id))?;
+            let plugin = plugins
+                .iter()
+                .find(|plugin| plugin.slug == spec.source.plugin_key)?;
+            (spec.source.kind == "marketplace"
+                && spec.source.provider_key == "wegent-market"
+                && spec.source.marketplace
+                    == super::super::auto_update::marketplace_name_for_visibility(
+                        &plugin.visibility,
+                    ))
+            .then_some(id)
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    #[derive(FromMysqlRow)]
+    struct CatalogId {
+        id: i64,
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let found: Vec<CatalogId> = query
+        .fetch_all(
+            format!("SELECT id FROM plugins FORCE INDEX(PRIMARY) WHERE id IN ({marks})"),
+            ids.into_iter().map(Int).collect::<Vec<_>>(),
+        )
+        .await?;
+    Ok(found.into_iter().map(|row| row.id).collect())
+}
+
 pub(super) fn installations(
     plugins: &[PluginRow],
     rows: Vec<InstalledKindRow>,
+    existing_catalog_ids: &BTreeSet<i64>,
 ) -> BTreeMap<String, InstalledKindRow> {
     let catalogs = catalog_identities(&rows);
     let canonical: BTreeSet<_> = plugins
         .iter()
         .map(|plugin| super::super::auto_update::kind_name(OFFICIAL_CATALOG, &plugin.slug))
         .collect();
-    let legacy: BTreeMap<_, _> = plugins
+    let by_id: BTreeMap<_, _> = plugins.iter().map(|plugin| (plugin.id, plugin)).collect();
+    let by_key: BTreeMap<_, _> = plugins
         .iter()
-        .map(|plugin| (kind_name(&plugin.slug), plugin))
+        .map(|plugin| (plugin.slug.as_str(), plugin))
         .collect();
     let mut installations = BTreeMap::new();
     for row in rows.into_iter().filter(|row| row.kind == "InstalledPlugin") {
@@ -100,13 +177,23 @@ pub(super) fn installations(
             installations.insert(row.name.clone(), row);
             continue;
         }
-        let Some(plugin) = legacy.get(&row.name) else {
-            continue;
-        };
         let document = row.json.0.to_value();
-        if document["spec"]["pluginId"].as_i64() == Some(plugin.id)
-            || installation_key(&document, &catalogs) == Some(plugin.slug.as_str())
-        {
+        // Legacy repair may rename an arbitrary historical alias. Stable,
+        // authoritative source identity survives both sides of that rename.
+        let plugin = document["spec"]["pluginId"]
+            .as_i64()
+            .and_then(|id| by_id.get(&id))
+            .or_else(|| installation_key(&document, &catalogs).and_then(|key| by_key.get(key)))
+            .or_else(|| {
+                let id = document["spec"]["pluginId"].as_i64()?;
+                if existing_catalog_ids.contains(&id) {
+                    return None;
+                }
+                // A missing modern catalog can be repaired by the ordinary key/marketplace
+                // flow. Retain its intent before that rename; never take over its package.
+                modern_key(&document, plugins).and_then(|key| by_key.get(key))
+            });
+        if let Some(plugin) = plugin {
             installations
                 .entry(super::super::auto_update::kind_name(
                     OFFICIAL_CATALOG,
@@ -149,10 +236,7 @@ struct ManualCandidate {
     catalog_id: i64,
 }
 
-fn manual_candidate(row: &InstalledKindRow, names: &BTreeSet<String>) -> Option<ManualCandidate> {
-    if !names.contains(&row.name) {
-        return None;
-    }
+fn manual_candidate(row: &InstalledKindRow) -> Option<ManualCandidate> {
     let spec = row.json.0.project::<LegacyDocument>()?.spec;
     if spec.plugin_id.is_some()
         || spec.release_id.is_some()
@@ -160,7 +244,6 @@ fn manual_candidate(row: &InstalledKindRow, names: &BTreeSet<String>) -> Option<
         || spec.source.kind != "marketplace"
         || spec.source.provider_key != "wegent-marketplace"
         || !builtin_plugin_names().contains(&spec.source.plugin_key)
-        || row.name != kind_name(&spec.source.plugin_key)
     {
         return None;
     }
@@ -176,11 +259,7 @@ pub(in crate::plugins_installed) async fn manual_installations_on<Q: MysqlQuery>
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<BTreeSet<i64>> {
-    let legacy_names = catalog_names();
-    let candidates: Vec<_> = rows
-        .iter()
-        .filter_map(|row| manual_candidate(row, &legacy_names))
-        .collect();
+    let candidates: Vec<_> = rows.iter().filter_map(manual_candidate).collect();
     if candidates.is_empty() {
         return Ok(BTreeSet::new());
     }
@@ -207,10 +286,8 @@ pub(super) async fn referenced_catalogs<Q: MysqlQuery>(
     query: &mut Q,
     rows: &[InstalledKindRow],
 ) -> MysqlResult<Vec<InstalledKindRow>> {
-    let names = catalog_names();
     let ids = rows
         .iter()
-        .filter(|row| names.contains(&row.name))
         .filter_map(|row| {
             let spec = row.json.0.project::<LegacyDocument>()?.spec;
             if spec.plugin_id.is_some()

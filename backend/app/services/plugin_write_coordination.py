@@ -41,6 +41,7 @@ from app.services.plugin_write_revision import (
     advance_plugin_revision,
     read_creation_revision,
     read_plugin_revisions,
+    remember_history_membership,
     write_revision,
 )
 
@@ -430,7 +431,7 @@ def _guard_flush(db: Session, _context: Any, _instances: Any) -> None:
         if updated != 1:
             raise PluginWriteError("plugin_write_conflict")
         if expected.name != row.name:
-            db.info.setdefault(_HISTORY_CHANGED, set()).add(row.user_id)
+            remember_history_membership(db, row.user_id, expected.name, row.name)
         expected.name = row.name
         for attribute in ("json", "name", "is_active"):
             set_committed_value(row, attribute, getattr(row, attribute))
@@ -455,8 +456,8 @@ def _guard_commit(db: Session) -> None:
     if db.in_nested_transaction():
         return
     if not leases:
-        for user_id in sorted(db.info.pop(_HISTORY_CHANGED, set())):
-            advance_history_membership(db, user_id)
+        for user_id, names in sorted(db.info.pop(_HISTORY_CHANGED, {}).items()):
+            advance_history_membership(db, user_id, names)
         return
     _recapture_revisions(db)
     db.flush()
@@ -468,7 +469,7 @@ def _guard_commit(db: Session) -> None:
             read_plugin_revisions(db, row.user_id, row.name)
         )
         creations.add((row.user_id, row.name))
-        db.info.setdefault(_HISTORY_CHANGED, set()).add(row.user_id)
+        remember_history_membership(db, row.user_id, row.name)
     for _, lease in sorted(leases.items()):
         lease.check()
     for expected in db.info.get(_REVISIONS, {}).values():
@@ -478,8 +479,8 @@ def _guard_commit(db: Session) -> None:
         if expected is None:
             raise PluginWriteError("plugin_write_conflict")
         advance_creation_revision(db, expected)
-    for user_id in sorted(db.info.pop(_HISTORY_CHANGED, set())):
-        advance_history_membership(db, user_id)
+    for user_id, names in sorted(db.info.pop(_HISTORY_CHANGED, {}).items()):
+        advance_history_membership(db, user_id, names)
     if db.info.pop(_DESIRED_CHANGED, False):
         from copy import deepcopy
 

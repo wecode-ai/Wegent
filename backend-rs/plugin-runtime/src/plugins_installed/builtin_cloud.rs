@@ -47,7 +47,7 @@ fn official_builtin(plugin: &PluginRow) -> bool {
         && builtin_plugin_names().contains(&plugin.slug)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReconcileRequest {
     device_id: String,
@@ -76,9 +76,8 @@ async fn reconcile_builtin_plugins(
         ));
     }
     let user_id = i64::from(user.id);
-    reconcile_owned(
-        state.mysql.clone(),
-        state.redis.clone(),
+    reconcile_or_defer(
+        state,
         user_id,
         body,
         request_id.unwrap_or_default().to_owned(),
@@ -108,6 +107,102 @@ pub(crate) async fn reconcile_bound(
     reconcile_owned(
         mysql,
         redis,
+        user_id,
+        ReconcileRequest {
+            device_id: binding.canonical_id().to_owned(),
+            device_record_id: binding.record_id(),
+        },
+        request_id.to_owned(),
+    )
+    .await
+}
+
+const HISTORY_PENDING: &str = "builtin_history_pending";
+
+/// Cold work belongs to the startup-owned device worker, never an HTTP request.
+async fn reconcile_or_defer(
+    state: &PluginState,
+    user_id: i64,
+    body: ReconcileRequest,
+    request_id: String,
+) -> MysqlResult<ReconcileResponse> {
+    let result = reconcile_owned(
+        state.mysql.clone(),
+        state.redis.clone(),
+        user_id,
+        body.clone(),
+        request_id,
+    )
+    .await;
+    if !matches!(&result, Err(brz_mysql::MysqlError::InvalidQuery { reason }) if reason == HISTORY_PENDING)
+    {
+        return result;
+    }
+    let binding = owned_binding(state, user_id, body.device_record_id)
+        .await?
+        .filter(|binding| binding.is_cloud())
+        .ok_or_else(|| coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"))?;
+    state
+        .builtin_history
+        .request(user_id, binding.record_id(), binding.canonical_id())?;
+    Ok(ReconcileResponse {
+        skipped_count: builtin_plugin_names().len(),
+        ..Default::default()
+    })
+}
+
+async fn owned_binding(
+    state: &PluginState,
+    user_id: i64,
+    record_id: i64,
+) -> MysqlResult<Option<crate::device_identity::DeviceBinding>> {
+    let row: Option<crate::device_identity::DeviceKindRow> = state.mysql.fetch_optional(
+        "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true", (record_id,user_id)
+    ).await?;
+    Ok(row
+        .as_ref()
+        .and_then(|row| crate::device_identity::DeviceBinding::from_owned_record(user_id, row)))
+}
+
+/// Account admission and cancellation are owned by the existing Socket.IO workers.
+#[tracing::instrument(name = "plugins.builtin_history.refresh", skip_all, fields(user_id))]
+pub async fn refresh_builtin_history(state: &PluginState, user_id: i64) -> MysqlResult<bool> {
+    history_cache::refresh(&state.mysql, state.redis.as_ref(), user_id).await
+}
+
+/// A deferred device retains its exact owned record identity across the cold scan.
+pub async fn reconcile_builtin_for_device(
+    state: &PluginState,
+    user_id: i64,
+    record_id: i64,
+    device_id: &str,
+) -> MysqlResult<()> {
+    let binding = owned_binding(state, user_id, record_id)
+        .await?
+        .filter(|binding| binding.is_cloud() && binding.canonical_id() == device_id)
+        .ok_or_else(|| coordination_error("device_binding_changed"))?;
+    reconcile_bound(
+        state.mysql.clone(),
+        state.redis.clone(),
+        user_id,
+        &binding,
+        "builtin-history-ready",
+    )
+    .await
+    .map(|_| ())
+}
+
+pub(crate) async fn reconcile_state_bound(
+    state: &PluginState,
+    user_id: i64,
+    binding: &crate::device_identity::DeviceBinding,
+    request_id: &str,
+) -> MysqlResult<ReconcileResponse> {
+    if !binding.is_cloud() {
+        return Ok(ReconcileResponse::default());
+    }
+    reconcile_or_defer(
+        state,
         user_id,
         ReconcileRequest {
             device_id: binding.canonical_id().to_owned(),
@@ -149,7 +244,7 @@ async fn reconcile_owned(
             .err()
             .map(|error| match error {
                 brz_mysql::MysqlError::InvalidQuery { reason }
-                    if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" =>
+                    if reason == "BUILTIN_CLOUD_DEVICE_REQUIRED" || reason == HISTORY_PENDING =>
                 {
                     reason.as_str()
                 }
@@ -242,7 +337,10 @@ struct Snapshot {
     history: history_cache::History,
 }
 
-async fn load_snapshot<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResult<Snapshot> {
+async fn load_snapshot<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+) -> MysqlResult<Option<Snapshot>> {
     let names = builtin_plugin_names();
     let marks = vec!["?"; names.len()].join(",");
     let plugins: Vec<PluginRow> = query.fetch_all(format!(
@@ -258,19 +356,22 @@ async fn load_snapshot<Q: MysqlQuery>(query: &mut Q, user_id: i64) -> MysqlResul
         .into_iter()
         .map(|release| (release.id, release))
         .collect();
-    let mut history = history_cache::load(query, user_id).await?;
+    let Some(mut history) = history_cache::load(query, user_id).await? else {
+        return Ok(None);
+    };
     let catalogs = legacy::referenced_catalogs(query, &history.rows).await?;
-    let rows = std::mem::take(&mut history.rows)
+    let rows: Vec<_> = std::mem::take(&mut history.rows)
         .into_iter()
         .chain(catalogs)
         .collect();
-    let installations = legacy::installations(&plugins, rows);
-    Ok(Snapshot {
+    let existing_catalog_ids = legacy::existing_modern_catalogs(query, &plugins, &rows).await?;
+    let installations = legacy::installations(&plugins, rows, &existing_catalog_ids);
+    Ok(Some(Snapshot {
         plugins,
         releases,
         installations,
         history,
-    })
+    }))
 }
 
 struct Mutation {
@@ -411,9 +512,9 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
     let snapshot = tokio::time::timeout_at(
         deadline,
         retry_plugin_receipt(deadline, || async {
-            let snapshot = load_snapshot(&mut &*mysql, user_id).await?;
-            history_cache::publish(mysql, redis, user_id, &snapshot.history).await?;
-            Ok(snapshot)
+            load_snapshot(&mut &*mysql, user_id)
+                .await?
+                .ok_or_else(|| coordination_error(HISTORY_PENDING))
         }),
     )
     .await
@@ -453,7 +554,9 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
                     {
                         return Err(coordination_error("BUILTIN_CLOUD_DEVICE_REQUIRED"));
                     }
-                    let snapshot = load_snapshot(&mut query, user_id).await?;
+                    let snapshot = load_snapshot(&mut query, user_id)
+                        .await?
+                        .ok_or_else(|| coordination_error(HISTORY_PENDING))?;
                     let (mutations, mut response) = plan(&snapshot)?;
                     // Newly published defaults discovered while waiting are handled on the next pass.
                     let owned: BTreeSet<_> =
@@ -466,16 +569,11 @@ async fn reconcile<M: Mysql, R: brz_redis::Redis>(
                         mutations.iter().filter(|item| item.id.is_none()).count();
                     response.updated_count = mutations.len() - response.created_count;
                     response.skipped_count = builtin_plugin_names().len() - mutations.len();
-                    write_mutations(tx, user_id, &mutations).await?;
+                    let created = write_mutations(tx, user_id, &mutations).await?;
                     if !mutations.is_empty() {
                         let mut query = &mut *tx;
-                        history_cache::commit(
-                            &mut query,
-                            user_id,
-                            snapshot.history.stamp.epoch,
-                            response.created_count > 0,
-                        )
-                        .await?;
+                        history_cache::commit(&mut query, user_id, &snapshot.history, &created)
+                            .await?;
                     }
                     lease.verify_owned().await?;
                     Ok(response)
@@ -515,11 +613,10 @@ async fn write_mutations(
     tx: &mut impl MysqlTransaction,
     user_id: i64,
     mutations: &[Mutation],
-) -> MysqlResult<()> {
+) -> MysqlResult<Vec<(String, i64)>> {
     let mut updates = Vec::new();
     let mut inserts = Vec::new();
     let mut update_args = Vec::new();
-    let mut insert_args = Vec::new();
     for item in mutations {
         let document = item.document.to_string();
         if let Some(id) = item.id {
@@ -536,8 +633,7 @@ async fn write_mutations(
                 Int(item.write_revision),
             ]);
         } else {
-            inserts.push("(?,'InstalledPlugin',?,'default',?,true,NOW(),NOW())");
-            insert_args.extend([Int(user_id), Str(item.name.clone()), Str(document)]);
+            inserts.push((item.name.clone(), document));
         }
     }
     if !updates.is_empty() {
@@ -547,10 +643,19 @@ async fn write_mutations(
             return Err(coordination_error("plugin_write_conflict"));
         }
     }
-    if !inserts.is_empty() {
-        tx.execute(format!("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES {}", inserts.join(",")), insert_args).await?;
+    // The domain has at most seven defaults. Retrieve each actual generated ID;
+    // deriving IDs from a batch would assume auto_increment_increment=1.
+    let mut created = Vec::with_capacity(inserts.len());
+    for (name, document) in inserts {
+        let result = tx.execute("INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (?,'InstalledPlugin',?,'default',?,true,NOW(),NOW())", (user_id,name.as_str(),document)).await?;
+        let id = i64::try_from(result.last_insert_id)
+            .map_err(|_| coordination_error("plugin_write_conflict"))?;
+        if id <= 0 {
+            return Err(coordination_error("plugin_write_conflict"));
+        }
+        created.push((name, id));
     }
-    Ok(())
+    Ok(created)
 }
 
 #[derive(FromMysqlRow)]

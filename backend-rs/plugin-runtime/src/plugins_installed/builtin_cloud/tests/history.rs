@@ -11,6 +11,7 @@ pub(super) async fn legacy_manual_history_contract(
     let mut document = original;
     document["spec"]["source"]["catalogItemId"] = json!("78001");
     let legacy_name = legacy::kind_name(name);
+    let old_alias = format!("{legacy_name}-old");
     mysql
         .execute(
             "UPDATE kinds SET name='saved-canonical-history' WHERE id=?",
@@ -18,9 +19,18 @@ pub(super) async fn legacy_manual_history_contract(
         )
         .await
         .unwrap();
-    mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (78001,0,'PluginMarketplaceItem',?,'default',?,false),(78002,7,'InstalledPlugin',?,'default',?,true)",(legacy_name.as_str(),json!({"spec":{"name":name,"visibility":"workspace"}}).to_string(),legacy_name.as_str(),document.to_string())).await.unwrap();
+    mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (78001,0,'PluginMarketplaceItem',?,'default',?,false),(78002,7,'InstalledPlugin',?,'default',?,true)",(legacy_name.as_str(),json!({"spec":{"name":name,"visibility":"workspace"}}).to_string(),old_alias.as_str(),document.to_string())).await.unwrap();
     let personal = json!({"spec":{"source":{"type":"upload","providerKey":"codex-local","pluginKey":name},"installState":"installed","enabled":false}});
     mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (78003,7,'InstalledPlugin',?,'default',?,true)",(legacy_name.as_str(),personal.to_string())).await.unwrap();
+    // These rows predate the v2 cache. Warm them through the real background path.
+    history_cache::invalidate(
+        &mut &*mysql,
+        7,
+        &BTreeSet::from([canonical.clone(), legacy_name.clone(), old_alias.clone()]),
+    )
+    .await
+    .unwrap();
+    assert!(history_cache::refresh(mysql, Some(redis), 7).await.unwrap());
     let state = super::mysql::fixture_plugin_state(mysql, redis);
     for explicit_manual in [false, true] {
         if explicit_manual {
@@ -170,4 +180,46 @@ pub(super) async fn device_removal_lock_contract(mysql: &brz_mysql::MysqlService
         "a deletion that commits first must reject before any installation write"
     );
     mysql.execute("UPDATE kinds SET is_active=true WHERE id=9001 AND user_id=7 AND kind='Device' AND namespace='default'",()).await.unwrap();
+}
+
+/// A reimported modern alias retains opt-out until authoritative catalog repair.
+pub(super) async fn modern_alias_history_contract(
+    mysql: &brz_mysql::MysqlService,
+    redis: &brz_redis::RedisService,
+) {
+    let name = builtin_plugin_names().first().unwrap();
+    let document = json!({"spec":{"pluginId":98761,"releaseId":98762,"updatePolicy":"manual","enabled":false,"installState":"uninstalled","source":{"type":"marketplace","providerKey":"wegent-market","pluginKey":name,"marketplace":"wework","catalogItemId":"98761"}}});
+    mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES (55001,53,'Device','modern-history-cloud','default',JSON_OBJECT('spec',JSON_OBJECT('deviceType','cloud','deviceId','modern-history-route')),true),(55002,53,'InstalledPlugin','modern-import-old','default',?,false)",(document.to_string(),)).await.unwrap();
+    assert!(
+        history_cache::refresh(mysql, Some(redis), 53)
+            .await
+            .unwrap()
+    );
+    let retained = reconcile(mysql, Some(redis), 53, "modern-history-route", 55001)
+        .await
+        .unwrap();
+    assert_eq!(
+        retained.created_count + retained.updated_count,
+        0,
+        "a missing modern catalog does not erase retained uninstall/manual intent before canonical repair"
+    );
+    let actual: serde_json::Value = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=55002", ())
+        .await
+        .unwrap();
+    assert_eq!(actual, document);
+    // A still-existing personal catalog with the same key remains independent.
+    mysql.execute("INSERT INTO plugins(id,catalog_namespace,slug,name,visibility,status,owner_user_id) VALUES (98761,'wework-personal',?,?,'personal','published',53)",(name.as_str(),name.as_str())).await.unwrap();
+    let independent = reconcile(mysql, Some(redis), 53, "modern-history-route", 55001)
+        .await
+        .unwrap();
+    assert_eq!(
+        independent.created_count, 1,
+        "a surviving personal catalog ID cannot be mistaken for an official default"
+    );
+    let actual: serde_json::Value = mysql
+        .fetch_one("SELECT json FROM kinds WHERE id=55002", ())
+        .await
+        .unwrap();
+    assert_eq!(actual, document, "independent personal state is untouched");
 }
