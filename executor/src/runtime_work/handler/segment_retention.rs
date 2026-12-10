@@ -6,7 +6,7 @@ use crate::runtime_work::{
         acknowledge_retired_session, is_identity_conversation, retire_closed_session,
         ConversationSession, SESSIONS_KEY,
     },
-    store::segment_retention::RetentionCandidate,
+    store::segment_retention::{ClosedHistoryChange, RetentionCandidate},
 };
 
 const HISTORY_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
@@ -94,8 +94,9 @@ impl RuntimeWorkRpcHandler {
             if !retired {
                 let mut did_retire = false;
                 let updated = store
-                    .try_update_task_when(
+                    .try_update_task_segments(
                         &target.task_id,
+                        ClosedHistoryChange::Retire,
                         |link| {
                             target.head(link).is_some_and(|current| {
                                 current.retired_at.is_none()
@@ -146,8 +147,9 @@ impl RuntimeWorkRpcHandler {
         let store = self.store.clone();
         let candidate = candidate.clone();
         tokio::task::spawn_blocking(move || {
-            store.try_update_task_when(
+            store.try_update_task_segments(
                 &candidate.task_id,
+                ClosedHistoryChange::Acknowledge,
                 |link| {
                     candidate
                         .head(link)

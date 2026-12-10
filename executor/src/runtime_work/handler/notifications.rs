@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::store::segment_retention::ClosedHistoryChange;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
@@ -805,7 +806,12 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if durable_switch {
-            match self.store.try_update_task(local_task_id, update) {
+            match self.store.try_update_task_segments(
+                local_task_id,
+                ClosedHistoryChange::Bind,
+                |_| true,
+                update,
+            ) {
                 Ok(Some(_)) => {}
                 Ok(None) => return false,
                 Err(error) => {

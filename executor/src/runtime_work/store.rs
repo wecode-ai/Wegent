@@ -27,7 +27,7 @@ use super::util::normalize_workspace_path;
 mod indexed_tasks;
 pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
-use segment_retention::SegmentRetentionIndex;
+use segment_retention::{ClosedHistoryChange, SegmentRetentionIndex};
 
 const INDEX_VERSION: u64 = 1;
 const DELETED_ARCHIVED_TASK_ID_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
@@ -208,7 +208,7 @@ impl RuntimeWorkIndex {
         }
         let workspace = task_workspace(&task);
         let role_child = RoleChildKey::from_task(&task);
-        self.segment_retention.replace(&task);
+        self.segment_retention.replace(&task, self.tasks.get(&id));
         let previous = self.tasks.insert(id.clone(), task);
         self.update_workspace_task(&id, previous.as_ref().map(task_workspace), workspace);
         self.update_role_child_task(
@@ -224,7 +224,7 @@ impl RuntimeWorkIndex {
         self.role_children.clear();
         self.segment_retention = SegmentRetentionIndex::default();
         for (id, task) in self.tasks.iter() {
-            self.segment_retention.replace(task);
+            self.segment_retention.replace(task, None);
             let (workspaces, blocker) = task_workspace(task);
             for workspace in workspaces {
                 self.workspace_tasks
@@ -1203,7 +1203,13 @@ impl RuntimeWorkStore {
         issue_identity: Option<&str>,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
-        self.try_update_task_matching(local_task_id, issue_identity, |_| true, updater)
+        self.try_update_task_matching(
+            local_task_id,
+            issue_identity,
+            |_| true,
+            updater,
+            ClosedHistoryChange::Detect,
+        )
     }
 
     pub(super) fn try_update_task_when(
@@ -1212,7 +1218,23 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
-        self.try_update_task_matching(local_task_id, None, matches, updater)
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            ClosedHistoryChange::Detect,
+        )
+    }
+
+    pub(super) fn try_update_task_segments(
+        &self,
+        local_task_id: &str,
+        change: ClosedHistoryChange<'_>,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(local_task_id, None, matches, updater, change)
     }
 
     fn try_update_task_matching(
@@ -1221,6 +1243,7 @@ impl RuntimeWorkStore {
         issue_identity: Option<&str>,
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
+        change: ClosedHistoryChange<'_>,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
@@ -1287,7 +1310,9 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
-        index.segment_retention.replace(&updated);
+        index
+            .segment_retention
+            .update(&updated, Some(&previous), change);
         index.update_workspace_task(local_task_id, Some(previous_workspace), workspace);
         index.update_role_child_task(
             local_task_id,

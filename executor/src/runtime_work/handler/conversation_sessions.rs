@@ -1,6 +1,7 @@
 //! Session boundaries reuse Runtime history readers, native events and send admission.
 use super::*;
 use crate::runtime_work::conversation_sessions as sessions;
+use crate::runtime_work::store::segment_retention::ClosedRolloutMeasurement;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 
@@ -210,10 +211,43 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
-    pub(super) fn recover_segment_measurements(&self, cursor: &mut Option<String>) {
+    pub(super) fn recover_segment_measurements(
+        &self,
+        cursor: &mut Option<String>,
+        closed_cursor: &mut Option<ClosedRolloutMeasurement>,
+    ) {
+        let closed = self
+            .store
+            .pending_closed_rollout_measurements(closed_cursor.as_ref(), 2);
+        if closed.is_empty() {
+            *closed_cursor = None;
+        }
+        let mut active_slots = 4;
+        for measurement in closed {
+            let Ok(permit) = Arc::clone(&self.history_measurement_slots).try_acquire_owned() else {
+                break;
+            };
+            *closed_cursor = Some(measurement.clone());
+            active_slots -= 1;
+            let handler = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result = handler.measure_closed_rollout(&measurement);
+                if let Err(error) = result {
+                    log_executor_event(
+                        "closed assistant rollout measurement deferred",
+                        &[
+                            ("task_id", measurement.task_id),
+                            ("thread_id", measurement.thread_id),
+                            ("error", error),
+                        ],
+                    );
+                }
+            });
+        }
         let candidates = self
             .store
-            .pending_segment_measurements(cursor.as_deref(), 4);
+            .pending_segment_measurements(cursor.as_deref(), active_slots);
         for (task, thread) in &candidates {
             if let Some(request) = self
                 .store
@@ -223,6 +257,28 @@ impl RuntimeWorkRpcHandler {
             }
         }
         *cursor = candidates.last().map(|(task, _)| task.clone());
+    }
+
+    fn measure_closed_rollout(&self, measurement: &ClosedRolloutMeasurement) -> Result<(), String> {
+        let home = Path::new(&measurement.native_home);
+        let client = self.conversation_history_client_at(home)?;
+        let state_home = if client.has_dedicated_home() {
+            home.to_owned()
+        } else {
+            super::super::native_transcript::codex_state_home(home)
+        };
+        let bytes = super::history_inventory::thread_rollout_bytes(
+            home,
+            &state_home.join("state_5.sqlite"),
+            &measurement.thread_id,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(bytes) = bytes {
+            self.store
+                .observe_closed_rollout(measurement, bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(super) fn read_transcript(

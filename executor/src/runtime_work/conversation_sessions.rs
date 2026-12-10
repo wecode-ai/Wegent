@@ -19,6 +19,8 @@ pub(crate) struct ConversationSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollout_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout_measurement_pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_home: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_at: Option<i64>,
@@ -159,6 +161,7 @@ pub(crate) fn bind_thread(
                 started_at,
                 closed_at,
                 rollout_bytes,
+                rollout_measurement_pending: Some(true),
                 native_home: link.runtime_handle[SEGMENT_NATIVE_HOME]
                     .as_str()
                     .map(str::to_owned),
