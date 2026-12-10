@@ -471,6 +471,7 @@ export function createNativeChatStory(options, sessions) {
       }
       active = false
       await sessions.verifyArchiveRecovery(control)
+      await sessions.verifySegmentRetention(control)
     },
     diagnostics() {
       return {

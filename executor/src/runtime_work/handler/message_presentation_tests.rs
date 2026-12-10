@@ -26,6 +26,7 @@ fn explicit_activity_presentation_restores_the_exact_native_turn_without_changin
         &mut handle,
         "activity-1",
         "turn-activity",
+        None,
     );
     let mut link = RuntimeTaskLink::new_pending("chat".into(), "/work".into(), "Chat".into());
     link.runtime_handle = handle;
@@ -69,7 +70,12 @@ fn guidance_correction_updates_the_guidance_row_without_adding_a_prompt_row() {
         }))
         .expect("guidance presentation"),
     );
-    bind_runtime_handle_user_message_presentation_to_turn(&mut handle, "guidance-1", "turn-1");
+    bind_runtime_handle_user_message_presentation_to_turn(
+        &mut handle,
+        "guidance-1",
+        "turn-1",
+        None,
+    );
 
     let payload = json!({
         "message": "Wrapped correction prompt",
