@@ -195,9 +195,10 @@ impl RuntimeWorkRpcHandler {
         Some(StandInCloudCatalog { connection, models })
     }
 
-    /// Resolve the protected OpenCode model against the current Backend catalog.
-    pub(super) async fn protected_opencode_model_upstream(
+    /// Resolve the protected Provider model against the current Backend catalog.
+    pub(super) async fn protected_runner_model_upstream(
         &self,
+        runner: &str,
         cloud_reference: &Value,
         owner: i64,
         saved_account: Option<ConnectionConfig>,
@@ -224,7 +225,7 @@ impl RuntimeWorkRpcHandler {
             model,
             &connection.backend_url,
             &connection.auth_token,
-            "opencode",
+            runner,
         )?;
         local_model_proxy::upstream_from_model_config(&config)
             .map_err(|_| cloud_error("Invalid authorized cloud model configuration"))?
@@ -867,7 +868,7 @@ mod tests {
         protected_ref["base_url"] = json!("http://untrusted");
         protected_ref["api_key"] = json!("untrusted");
         let upstream = handler
-            .protected_opencode_model_upstream(&protected_ref, 7, None)
+            .protected_runner_model_upstream("opencode", &protected_ref, 7, None)
             .await
             .unwrap();
         assert_eq!(
@@ -883,19 +884,19 @@ mod tests {
         assert!(upstream.request_url.is_none() && upstream.proxy_url.is_none());
 
         assert!(handler
-            .protected_opencode_model_upstream(&protected_ref, 8, None)
+            .protected_runner_model_upstream("opencode", &protected_ref, 8, None)
             .await
             .is_err());
         let mut former = handler.backend_connection_snapshot().unwrap().unwrap();
         former.backend_url = "http://127.0.0.1:1".into();
         let error = handler
-            .protected_opencode_model_upstream(&protected_ref, 7, Some(former))
+            .protected_runner_model_upstream("opencode", &protected_ref, 7, Some(former))
             .await
             .expect_err("A saved grant cannot switch to another backend for the same user");
         assert_eq!(error.message, "The cloud model connection changed");
         protected_ref["resource_user_id"] = json!(30);
         assert!(handler
-            .protected_opencode_model_upstream(&protected_ref, 7, None)
+            .protected_runner_model_upstream("opencode", &protected_ref, 7, None)
             .await
             .is_err());
         server.abort();

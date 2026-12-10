@@ -187,23 +187,6 @@ pub(super) fn default_stand_in_model<'a>(catalog: &'a Value, runtime: &str) -> O
     defaults.next().is_none().then_some(selected)
 }
 
-pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
-    let provider = model["provider"].as_str().unwrap_or_default();
-    if provider != CODEX_OFFICIAL_PROVIDER_ID {
-        return true;
-    }
-    if super::codex_accounts::current_codex_account_type()
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        return true;
-    }
-    env::var("OPENAI_API_KEY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
-}
-
 /// Match an explicit selection or unique native default to its owning Team.
 pub(super) fn background_stand_in_model(
     config: &Value,
@@ -343,24 +326,30 @@ mod background_model_tests {
             crate::test_env::ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
         let _api_key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "");
 
-        assert!(native_codex_default_is_usable(&json!({
-            "runtime": "codex",
-            "provider": "local-gateway",
-            "model_id": "custom"
-        })));
-        assert!(!native_codex_default_is_usable(&json!({
-            "runtime": "codex",
-            "provider": "openai",
-            "model_id": "gpt-5.3-codex"
-        })));
-
-        {
-            let _key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "sk-test");
-            assert!(native_codex_default_is_usable(&json!({
+        assert!(super::super::providers::native_codex_default_is_usable(
+            &json!({
+                "runtime": "codex",
+                "provider": "local-gateway",
+                "model_id": "custom"
+            })
+        ));
+        assert!(!super::super::providers::native_codex_default_is_usable(
+            &json!({
                 "runtime": "codex",
                 "provider": "openai",
                 "model_id": "gpt-5.3-codex"
-            })));
+            })
+        ));
+
+        {
+            let _key = crate::test_env::ScalarEnv::set("OPENAI_API_KEY", "sk-test");
+            assert!(super::super::providers::native_codex_default_is_usable(
+                &json!({
+                    "runtime": "codex",
+                    "provider": "openai",
+                    "model_id": "gpt-5.3-codex"
+                })
+            ));
         }
 
         fs::write(
@@ -368,11 +357,13 @@ mod background_model_tests {
             json!({"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}).to_string(),
         )
         .unwrap();
-        assert!(native_codex_default_is_usable(&json!({
-            "runtime": "codex",
-            "provider": "openai",
-            "model_id": "gpt-5.3-codex"
-        })));
+        assert!(super::super::providers::native_codex_default_is_usable(
+            &json!({
+                "runtime": "codex",
+                "provider": "openai",
+                "model_id": "gpt-5.3-codex"
+            })
+        ));
     }
 
     #[tokio::test]

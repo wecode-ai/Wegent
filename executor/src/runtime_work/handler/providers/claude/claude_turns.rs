@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::BTreeMap,
     future::{ready, Ready},
     sync::{Arc, Mutex},
 };
@@ -23,11 +22,16 @@ pub(super) use protected_launch::{
     supports_protected_delegation, supports_protected_turn, PROTECTED_CLAUDE_SESSION,
 };
 
+#[path = "claude_turns/approvals.rs"]
 mod approvals;
+#[path = "claude_turns/edit.rs"]
 mod edit;
 pub(super) use edit::ClaudeEditIntent;
+#[path = "claude_turns/hosted_commands.rs"]
 mod hosted_commands;
+#[path = "claude_turns/protected_launch.rs"]
 mod protected_launch;
+#[path = "claude_turns/protected_state.rs"]
 mod protected_state;
 pub(super) use approvals::PendingApproval;
 
@@ -80,7 +84,7 @@ pub(super) struct ClaudeTurnSession {
 
 #[derive(Default)]
 pub(super) struct TurnTranscript {
-    blocks: BTreeMap<String, Value>,
+    blocks: super::response_blocks::ResponseBlocks,
     native_session: Option<String>,
     native_journal: Option<ClaudeJournalObservation>,
     native_launch: Option<String>,
@@ -89,40 +93,11 @@ pub(super) struct TurnTranscript {
 
 impl TurnTranscript {
     pub(super) fn record(&mut self, event: &EventEnvelope) {
-        match event.event_type.as_str() {
-            "response.block.created" => {
-                let Some(block) = event.data.get("block").filter(|block| block.is_object()) else {
-                    return;
-                };
-                let Some(id) = string_field(block, "id") else {
-                    return;
-                };
-                self.blocks.insert(id, block.clone());
-            }
-            "response.block.updated" => {
-                let Some(id) = string_field(&event.data, "block_id") else {
-                    return;
-                };
-                let Some(updates) = event.data.get("updates").and_then(Value::as_object) else {
-                    return;
-                };
-                let block = self
-                    .blocks
-                    .entry(id.clone())
-                    .or_insert_with(|| json!({"id": id, "type": "tool"}));
-                let Some(block) = block.as_object_mut() else {
-                    return;
-                };
-                for (key, value) in updates {
-                    block.insert(key.clone(), value.clone());
-                }
-            }
-            _ => {}
-        }
+        self.blocks.record(event);
     }
 
     pub(super) fn blocks(&self) -> Vec<Value> {
-        self.blocks.values().cloned().collect()
+        self.blocks.blocks()
     }
 }
 
@@ -1341,4 +1316,5 @@ pub(super) fn cloud_model_gateway_base_url(backend_url: &str) -> Result<String, 
 }
 
 #[cfg(test)]
+#[path = "claude_turns/tests.rs"]
 mod tests;

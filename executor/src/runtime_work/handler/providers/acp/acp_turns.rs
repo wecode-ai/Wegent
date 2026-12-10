@@ -6,7 +6,7 @@ use super::*;
 use super::{
     acp_sessions::AcpSessionLease,
     claude_turns::ShellRuntimeEventSink,
-    personal_pipeline::{acp_stage, update_acp_stage_session},
+    providers::acp_pipeline::{acp_stage, update_acp_stage_session},
 };
 use crate::{emitter::ResponsesEventBuilder, runner::EventSink, runtime_work::util::prompt_text};
 use std::{
@@ -14,8 +14,11 @@ use std::{
     path::PathBuf,
 };
 use tokio::{sync::mpsc, task::JoinSet};
+#[path = "acp_turns/configured_mcp.rs"]
 mod configured_mcp;
+#[path = "../opencode/protected.rs"]
 mod protected;
+pub(super) use protected::save_model_binding;
 pub(super) use protected::{
     CLOUD_MODEL_KEY, OPENCODE as PROTECTED_OPENCODE, SESSION_KEY as PROTECTED_SESSION_KEY,
 };
@@ -244,7 +247,7 @@ impl RuntimeWorkRpcHandler {
         ))
     }
 
-    pub(super) fn discard_live_acp_session(&self, task: &RuntimeTaskLink) {
+    pub(super) fn discard_provider_sessions(&self, task: &RuntimeTaskLink) {
         let root = &task.runtime_handle;
         let stage = &root["personalPipeline"]["acp"];
         for (instance, revision) in [
@@ -278,19 +281,7 @@ impl RuntimeWorkRpcHandler {
         restored_bot_grants: bool,
         protected_broker: Option<&crate::task_runtime::mcp_http::HostedCommandExecution>,
     ) -> ExecutionOutcome {
-        let antigravity_started = launch.is_antigravity().then(std::time::Instant::now);
-        let trace_stage = |stage: &str| {
-            if let Some(started) = antigravity_started {
-                log_executor_event(
-                    "Antigravity turn stage",
-                    &[
-                        ("task_id", id.to_owned()),
-                        ("stage", stage.to_owned()),
-                        ("elapsed_ms", started.elapsed().as_millis().to_string()),
-                    ],
-                );
-            }
-        };
+        let trace_stage = super::providers::antigravity::turn_observer(id, launch.is_antigravity());
         trace_stage("prepare");
         if let Err(message) = self.validate_project_coordinator_request(request).await {
             return ExecutionOutcome::Failed { message };
@@ -368,7 +359,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let initial_commands =
-            super::composer_catalog::native_commands_from_metadata(session.session_metadata());
+            super::providers::native_commands_from_metadata(session.session_metadata());
         let mut current_stage = false;
         let saved = self
             .with_current_local_task_execution(id, execution_id, || {
@@ -544,7 +535,7 @@ impl RuntimeWorkRpcHandler {
         });
         if protected_broker.is_none() && commands_updated {
             let commands =
-                super::composer_catalog::native_commands_from_metadata(session.session_metadata());
+                super::providers::native_commands_from_metadata(session.session_metadata());
             self.with_current_local_task_execution(id, execution_id, || {
                 self.store.update_task_metadata(id, |task| {
                     let session_state = match acp_stage(task, &request) {
@@ -720,10 +711,9 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
 }
 
 fn acp_failure(error: &wegent_acp_harness::AcpError, antigravity: bool) -> ExecutionOutcome {
-    if antigravity && matches!(error, wegent_acp_harness::AcpError::AuthenticationRequired) {
-        return ExecutionOutcome::Failed {
-            message: "Antigravity requires sign-in. Open Wework Settings → Coding tools → Antigravity → Edit to sign in again.".into(),
-        };
+    if let Some(outcome) = super::providers::antigravity::authentication_failure(error, antigravity)
+    {
+        return outcome;
     }
     ExecutionOutcome::Failed {
         message: crate::agents::redact_diagnostic_text(&error.to_string()),

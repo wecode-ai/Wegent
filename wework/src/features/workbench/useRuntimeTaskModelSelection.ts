@@ -1,3 +1,4 @@
+import { protectedTaskModelName } from '../../../dsh/ui-core-settings/src/providers'
 import { useCallback } from 'react'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
 import {
@@ -52,20 +53,6 @@ interface UseRuntimeTaskModelSelectionOptions {
 
 function runtimeTaskModelScopeKey(userId: number, address: RuntimeTaskAddress): string {
   return `user:${userId}:${getRuntimeTaskChatScopeKey(address)}`
-}
-
-function protectedTaskModelName(
-  address: RuntimeTaskAddress,
-  task: RuntimeTaskSummary | null
-): string | undefined {
-  if ((task?.runtime ?? address.runtime) !== 'acp') return
-  const modelName = (handle: RuntimeTaskAddress['runtimeHandle']) => {
-    const model = handle?.protectedAcpCloudModel
-    if (typeof model === 'object' && model !== null && 'name' in model) {
-      return typeof model.name === 'string' ? model.name.trim() || undefined : undefined
-    }
-  }
-  return modelName(task?.runtimeHandle) ?? modelName(address.runtimeHandle)
 }
 
 export function useRuntimeTaskModelSelection({

@@ -1,4 +1,5 @@
 //! Persistent identity conversations share the ordinary Runtime task lifecycle.
+use super::providers::conversation_runner_model;
 use super::stand_in::settings_error;
 use super::stand_in_shared_conversation::{
     shared_conversation_instructions, shared_conversation_name, SharedConversation,
@@ -945,21 +946,8 @@ impl RuntimeWorkRpcHandler {
             config["model"] = model;
             return Ok((config, None));
         }
-        if let Some(provider) = string_field(&options["modelOptions"], "providerInstanceId") {
-            let model_options = &options["modelOptions"];
-            if string_field(model_options, "runnerModelProvider")
-                .is_some_and(|candidate| candidate != provider)
-            {
-                return Err(AppIpcError::new(
-                    "model_unavailable",
-                    "ACP model and execution tool do not match",
-                ));
-            }
-            let model_id = string_field(model_options, "nativeModelId").ok_or_else(|| {
-                AppIpcError::new("model_unavailable", "Select an ACP model for this tool")
-            })?;
-            config["model"] =
-                json!({"runtime":"acp","provider":provider,"model_id":model_id,"source":"native"});
+        if let Some(model) = super::providers::explicit_provider_model(&options["modelOptions"])? {
+            config["model"] = model;
             return Ok((config, None));
         }
         if let Some(model_id) = options["modelId"].as_str() {
@@ -1019,48 +1007,6 @@ pub(super) fn apply_runtime_model_selection(prepared: &mut Value, options: &Valu
         return;
     }
     prepared["modelSelection"] = json!({"modelName":options["modelId"],"modelType":options["modelType"].as_str().unwrap_or("public"),"options":options["modelOptions"]});
-}
-
-fn conversation_runner_model(model: &Value) -> Result<Option<Value>, AppIpcError> {
-    if model.is_null() {
-        return Ok(None);
-    }
-    let invalid = || AppIpcError::new("model_unavailable", "Select an available execution model");
-    let runtime = model["runtime"].as_str().ok_or_else(invalid)?;
-    if !matches!(runtime, "codex" | "claude_code" | "acp") {
-        return Err(invalid());
-    }
-    let provider = string_field(model, "provider").ok_or_else(invalid)?;
-    let id = string_field(model, "model_id").ok_or_else(invalid)?;
-    let mut selection = json!({"runtime":runtime,"provider":provider,"model_id":id});
-    match model["source"].as_str() {
-        Some("cloud") if runtime != "acp" => {
-            let remote = &model["cloud_model"];
-            let name = string_field(remote, "name").ok_or_else(invalid)?;
-            let namespace = string_field(remote, "namespace").ok_or_else(invalid)?;
-            let owner = remote["resource_user_id"].as_u64().ok_or_else(invalid)?;
-            let kind = remote["type"].as_str().ok_or_else(invalid)?;
-            if !matches!(kind, "public" | "user" | "group") {
-                return Err(invalid());
-            }
-            selection["source"] = json!("cloud");
-            selection["cloud_model"] =
-                json!({"name":name,"namespace":namespace,"resource_user_id":owner,"type":kind});
-        }
-        Some("native") | None if model["cloud_model"].is_null() => {
-            selection["source"] = json!("native");
-            if runtime == "acp" {
-                if string_field(model, "provider_instance_id")
-                    .is_some_and(|instance| instance != provider)
-                {
-                    return Err(invalid());
-                }
-                selection["provider_instance_id"] = json!(provider);
-            }
-        }
-        _ => return Err(invalid()),
-    }
-    Ok(Some(selection))
 }
 
 #[cfg(test)]

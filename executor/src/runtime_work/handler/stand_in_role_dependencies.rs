@@ -13,18 +13,7 @@ use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
 use std::borrow::Cow;
 
 pub(super) fn role_has_native_session(link: &RuntimeTaskLink) -> bool {
-    let handle = &link.runtime_handle;
-    let session = match link.runtime.as_str() {
-        "claude_code" if super::super::stand_in_task_permissions::task_permission_state(link).1 => {
-            handle[super::claude_turns::PROTECTED_CLAUDE_SESSION].as_str()
-        }
-        "acp" if !handle[super::acp_turns::CLOUD_MODEL_KEY].is_null() => {
-            handle[super::acp_turns::PROTECTED_SESSION_KEY].as_str()
-        }
-        "claude_code" | "acp" => handle["executorSession"]["sessionId"].as_str(),
-        _ => link.thread_id.as_deref(),
-    };
-    session.is_some_and(|id| !id.is_empty())
+    super::providers::stored_session_id(link).is_some_and(|id| !id.is_empty())
 }
 
 pub(super) fn role_attempt_waits_for_first_command(link: &RuntimeTaskLink, attempt: u64) -> bool {

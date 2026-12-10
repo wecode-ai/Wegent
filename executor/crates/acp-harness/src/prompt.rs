@@ -36,7 +36,7 @@ pub(crate) async fn run(
 ) -> Result<PromptOutcome, AcpError> {
     let request = json!({"sessionId":session.session_id,"prompt":content});
     let prompt_id = session.transport.request("session/prompt", request).await?;
-    if session.antigravity {
+    if session.reports_prompt_progress() {
         emit(Event::PromptStage(PromptStage::Sent));
     }
     let mut pending = Pending::new();
@@ -55,8 +55,8 @@ async fn receive(
     emit: &mut impl FnMut(Event),
 ) -> Result<PromptOutcome, AcpError> {
     let mut cancel_deadline = None;
-    let mut observe_first_frame = session.antigravity;
-    let mut observe_first_text = session.antigravity;
+    let mut observe_first_frame = session.reports_prompt_progress();
+    let mut observe_first_text = session.reports_prompt_progress();
     loop {
         tokio::select! {
             frame = session.transport.read() => {

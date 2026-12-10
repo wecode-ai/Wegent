@@ -137,7 +137,9 @@ async fn exercise_prompt(action: &str, expected_reason: &str, antigravity: bool)
     assert!(session.models()[0].is_default);
     session.select_model("alternate").await.unwrap();
     assert!(session.models()[1].is_default);
-    session.antigravity = antigravity;
+    if antigravity {
+        session.profile = SessionProfile::Antigravity;
+    }
     let (tx, controls) = mpsc::channel(4);
     let mut notifications = Vec::new();
     let result = timeout(

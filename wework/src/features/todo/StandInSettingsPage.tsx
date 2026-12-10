@@ -1,3 +1,4 @@
+import { usesReadOnlyModelBinding } from '../../../dsh/ui-core-settings/src/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {
@@ -86,15 +87,6 @@ interface StandInSettingsPageProps {
   initialCalendar?: boolean
   onCalendarViewChange?(open: boolean): void
   ref?: Ref<StandInSettingsHandle>
-}
-
-function usesProtectedOpenCode(role: Pick<StandInRole, 'model' | 'taskPermissions'>): boolean {
-  return (
-    role.model?.runtime === 'acp' &&
-    role.model.provider === 'acp-opencode' &&
-    (role.taskPermissions?.permissionMode ?? 'read-only') === 'read-only' &&
-    (role.taskPermissions?.commandApproval ?? 'manual') === 'manual'
-  )
 }
 
 /** Role configuration selects its own execution device. */
@@ -837,7 +829,7 @@ function StandInSettingsEditor({
                   submitDisabled={saving}
                   showPrompt={false}
                   protectedOpenCode={
-                    !changingDevice && usesProtectedOpenCode(role)
+                    !changingDevice && usesReadOnlyModelBinding(role)
                       ? {
                           value: role.protectedOpenCodeModel,
                           onChange: protectedOpenCodeModel =>

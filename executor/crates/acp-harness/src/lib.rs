@@ -4,11 +4,11 @@
 
 //! ACP v1 client for Executor-owned Harness processes.
 
-mod antigravity_login;
 mod models;
 mod prompt;
 
-pub use antigravity_login::AntigravityLogin;
+mod providers;
+pub use providers::AntigravityLogin;
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
@@ -20,6 +20,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use models::{config_options, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
+use providers::SessionProfile;
 use transport::Transport;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
@@ -30,7 +31,7 @@ pub struct Launch {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
-    antigravity: bool,
+    profile: SessionProfile,
     mcp_servers: Vec<ConfiguredMcpServer>,
     read_only: Option<ReadOnlyProcess>,
 }
@@ -53,22 +54,10 @@ impl Launch {
             args,
             cwd,
             env: BTreeMap::new(),
-            antigravity: false,
+            profile: SessionProfile::Standard,
             mcp_servers: Vec::new(),
             read_only: None,
         }
-    }
-
-    /// Antigravity's ACP mode uses the installed CLI and its native sign-in.
-    pub fn antigravity(program: String, cwd: PathBuf) -> Self {
-        Self {
-            antigravity: true,
-            ..Self::stdio(program, vec!["acp".to_owned()], cwd)
-        }
-    }
-
-    pub fn is_antigravity(&self) -> bool {
-        self.antigravity
     }
 
     /// Require an OS read-only process with private writable state and a pinned workspace.
@@ -286,13 +275,17 @@ pub struct AcpSession {
     initialization: Value,
     metadata: Value,
     models: Models,
-    antigravity: bool,
+    profile: SessionProfile,
     session_id: String,
     next_permission_id: u64,
     ready: bool,
 }
 
 impl AcpSession {
+    fn reports_prompt_progress(&self) -> bool {
+        self.profile.reports_prompt_progress()
+    }
+
     pub async fn launch(
         launch: &Launch,
         resume_session_id: Option<&str>,
@@ -356,13 +349,13 @@ impl AcpSession {
             .ok_or(AcpError::InvalidResponse("missing session ID"))?
             .to_owned();
         apply_setup_updates(&mut metadata, updates, &session_id);
-        let models = Models::from_metadata(&metadata, launch.antigravity);
+        let models = launch.profile.models(&metadata);
         Ok(Self {
             transport,
             initialization,
             metadata,
             models,
-            antigravity: launch.antigravity,
+            profile: launch.profile,
             session_id,
             next_permission_id: 0,
             ready: true,
@@ -457,7 +450,7 @@ impl AcpSession {
             metadata.remove("config_options");
         }
         self.metadata["configOptions"] = options;
-        self.models = Models::from_metadata(&self.metadata, self.antigravity);
+        self.models = self.profile.models(&self.metadata);
     }
 }
 

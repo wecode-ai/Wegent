@@ -1,3 +1,4 @@
+import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import { Bot, ChevronDown } from 'lucide-react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -53,7 +54,7 @@ export function WorkbenchHarnessSelector({
               label: tool.label,
               description:
                 (labels.get(tool.label) ?? 0) > 1
-                  ? tool.id.replace(/^acp:/, '')
+                  ? unqualifiedExecutionToolId(tool.id)
                   : disallowEmptySelection && !tool.preferredModel
                     ? t('workbench.conversation_tool_no_models')
                     : undefined,

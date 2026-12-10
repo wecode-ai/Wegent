@@ -1,3 +1,4 @@
+import { hasProviderKeyPrefix } from '@wegent/chat-core/runtime-model-selection'
 import {
   findLocalModelConfigByModelName,
   LOCAL_MODEL_NAME_PREFIX,
@@ -16,7 +17,7 @@ export function isNativeSupervisorSelection(selection: ModelSelectionConfig): bo
   const options = selection.options
   return (
     selection.modelType === 'runtime' &&
-    (selection.modelName.startsWith('acp:') ||
+    (hasProviderKeyPrefix(selection.modelName) ||
       Boolean(
         options?.providerInstanceId || options?.nativeModelId || options?.runnerModelProvider
       ))

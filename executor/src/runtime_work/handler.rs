@@ -123,25 +123,32 @@ impl RestoreStartupGate {
     }
 }
 
+#[path = "handler/providers/acp/acp_providers.rs"]
 mod acp_providers;
+#[path = "handler/providers/acp/acp_sessions.rs"]
 mod acp_sessions;
+#[path = "handler/providers/acp/acp_turns.rs"]
 mod acp_turns;
 mod active_text;
 mod active_transcript;
-mod antigravity_auth;
 mod archives;
 mod assignment_receipts;
 pub(in crate::runtime_work) mod assignment_runtime_states;
 mod async_questions;
+mod providers;
 mod question_replies;
+mod response_blocks;
 use question_replies::PreparedQuestionReply;
 mod automatic_turns;
 mod automation_rpc;
 mod background_terminals;
 mod bounded_history;
+#[path = "handler/providers/claude/claude_turns.rs"]
 mod claude_turns;
+#[path = "handler/providers/codex/codex_accounts.rs"]
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
+#[path = "handler/providers/codex/codex_config.rs"]
 mod codex_config;
 mod collection;
 mod command_items;
@@ -186,6 +193,7 @@ mod project_preparation;
 mod project_router;
 mod queries;
 mod queries_projection;
+#[path = "handler/providers/codex/quota_recovery.rs"]
 mod quota_recovery;
 mod robot_queue_rpc;
 mod runner_catalog;

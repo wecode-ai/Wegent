@@ -178,21 +178,11 @@ impl RuntimeWorkRpcHandler {
             .as_str()
             .ok_or_else(|| creation_error("Model name is required"))?;
         let model_type = selection["modelType"].as_str().unwrap_or("runtime");
-        if runtime == "acp" {
-            let options = &selection["options"];
-            if model_type != "runtime" {
-                return Err(creation_error("Choose a model from the ACP execution tool"));
-            }
-            let id = string_field(options, "providerInstanceId")
-                .or_else(|| string_field(options, "runnerModelProvider"))
-                .ok_or_else(|| creation_error("ACP provider instance is required"))?;
-            let handler = self.clone();
-            tokio::task::spawn_blocking(move || handler.resolve_acp_provider(&id))
-                .await
-                .map_err(|_| creation_error("Could not read the ACP provider instance"))??;
-            let native_name =
-                string_field(options, "nativeModelId").unwrap_or_else(|| name.to_owned());
-            return Ok(json!({"model_id": native_name}));
+        if let Some(config) = self
+            .native_provider_model_config(runtime, selection, name, model_type)
+            .await?
+        {
+            return Ok(config);
         }
         if ["public", "user", "group"].contains(&model_type) {
             let options = &selection["options"];

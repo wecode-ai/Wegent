@@ -626,20 +626,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        let provider_instance = if runtime == "acp" {
-            let id = string_field(&payload, "providerInstanceId")
-                .or_else(|| string_field(&payload["modelOptions"], "providerInstanceId"))
-                .or_else(|| {
-                    string_field(&payload["modelSelection"]["options"], "providerInstanceId")
-                })
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "An ACP provider instance is required")
-                })?;
-            let provider = self.resolve_acp_provider(&id)?;
-            Some((id, provider.revision()))
-        } else {
-            None
-        };
+        let provider_instance = self.resolve_new_task_provider(&runtime, &payload)?;
         let force_start = bool_field(&payload, "forceStart")
             .or_else(|| bool_field(&payload, "force_start"))
             .unwrap_or(false);
@@ -949,7 +936,11 @@ impl RuntimeWorkRpcHandler {
         );
         if let Some((instance_id, revision)) = provider_instance {
             if let Some(model_id) = request.model_config["model_id"].as_str() {
-                super::snapshot_acp_model_labels(&mut payload, &instance_id, model_id);
+                super::providers::snapshot_provider_model_labels(
+                    &mut payload,
+                    &instance_id,
+                    model_id,
+                );
             }
             link.runtime_handle["providerInstanceId"] = json!(instance_id);
             link.runtime_handle["providerRevision"] = json!(revision);
@@ -1101,7 +1092,7 @@ impl RuntimeWorkRpcHandler {
                 link.runtime_handle[PENDING_ISSUE_START] = json!(id);
             }
         }
-        save_protected_opencode_model(
+        super::providers::save_model_binding(
             &mut link,
             &payload,
             initial_permissions.as_ref().map(|grant| grant.permissions),
@@ -2389,24 +2380,13 @@ impl RuntimeWorkRpcHandler {
         if automatic_stand_in_waiting {
             return Ok(MessageDispatch::Completed(stand_in_waiting_for_user()));
         }
-        if runtime == "acp" && pipeline_runtime.is_none() {
-            let link = existing_link
-                .as_ref()
-                .ok_or_else(|| AppIpcError::new("task_not_found", "ACP task is unavailable"))?;
-            if let Some(instance_id) = string_field(&payload, "providerInstanceId") {
-                if link.runtime_handle["providerInstanceId"] != instance_id {
-                    return Err(AppIpcError::new(
-                        "provider_binding_changed",
-                        "Start a new conversation to use another execution tool",
-                    ));
-                }
-            }
-            if let (Some(instance_id), Some(model_id)) = (
-                link.runtime_handle["providerInstanceId"].as_str(),
-                request.model_config["model_id"].as_str(),
-            ) {
-                super::snapshot_acp_model_labels(&mut payload, instance_id, model_id);
-            }
+        if pipeline_runtime.is_none() {
+            self.validate_provider_continuation(
+                &runtime,
+                existing_link.as_ref(),
+                &mut payload,
+                &request,
+            )?;
         }
         if is_claude_runtime(&runtime) {
             ensure_claude_execution_identity(&local_task_id, &mut request);
@@ -4407,43 +4387,6 @@ fn interrupt_codex_thread_id(link: Option<&RuntimeTaskLink>, payload: &Value) ->
     runtime_session_id_from_payload(payload).or_else(|| link.and_then(runtime_session_id_from_link))
 }
 
-fn save_protected_opencode_model(
-    link: &mut RuntimeTaskLink,
-    payload: &Value,
-    initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
-    previous_grant: Option<&RuntimeTaskLink>,
-) -> Result<(), AppIpcError> {
-    use super::acp_turns::{CLOUD_MODEL_KEY, PROTECTED_OPENCODE};
-    if payload.get(CLOUD_MODEL_KEY).is_some() && initial_permissions.is_none() {
-        return Err(AppIpcError::new(
-            "permission_denied",
-            "A cloud model binding must come from the owner’s OpenCode role configuration",
-        ));
-    }
-    let reference = previous_grant
-        .and_then(|link| link.runtime_handle.get(CLOUD_MODEL_KEY))
-        .or_else(|| payload.get(CLOUD_MODEL_KEY));
-    let Some(reference) = reference else {
-        return Ok(());
-    };
-    if link.runtime != "acp"
-        || link.runtime_handle["providerInstanceId"] != PROTECTED_OPENCODE
-        || !super::super::stand_in_task_permissions::task_permissions(link)
-            .is_some_and(super::acp_turns::is_manual_read_only)
-    {
-        return Err(super::acp_turns::unsupported_acp_policy());
-    }
-    let reference = crate::task_runtime::runner_routing::cloud_model_reference(reference)
-        .ok_or_else(|| {
-            AppIpcError::new(
-                "model_unavailable",
-                "Choose an authorized cloud model for the OpenCode role",
-            )
-        })?;
-    link.runtime_handle[CLOUD_MODEL_KEY] = reference;
-    Ok(())
-}
-
 fn apply_runtime_profile_handle(runtime_handle: &mut Value, payload: &Value) {
     if let (Some(handle), Some(profile)) = (
         runtime_handle.as_object_mut(),
@@ -4895,23 +4838,27 @@ mod tests {
             json!({"name":"first","type":"public","namespace":"default","resource_user_id":0});
         let payload = json!({CLOUD_MODEL_KEY:reference});
         assert_eq!(
-            super::save_protected_opencode_model(&mut task, &payload, None, None)
+            super::super::providers::save_model_binding(&mut task, &payload, None, None)
                 .unwrap_err()
                 .code,
             "permission_denied",
         );
-        assert!(
-            super::save_protected_opencode_model(&mut task, &payload, Some(permissions), None)
-                .is_err()
-        );
+        assert!(super::super::providers::save_model_binding(
+            &mut task,
+            &payload,
+            Some(permissions),
+            None
+        )
+        .is_err());
 
         save_task_permissions(&mut task, permissions, uuid::Uuid::new_v4());
-        super::save_protected_opencode_model(&mut task, &payload, Some(permissions), None).unwrap();
+        super::super::providers::save_model_binding(&mut task, &payload, Some(permissions), None)
+            .unwrap();
         assert_eq!(task.runtime_handle[CLOUD_MODEL_KEY], reference);
 
         let saved_task = task.clone();
         let newer = json!({CLOUD_MODEL_KEY:{"name":"second","type":"public","namespace":"default","resource_user_id":0}});
-        super::save_protected_opencode_model(
+        super::super::providers::save_model_binding(
             &mut task,
             &newer,
             Some(permissions),

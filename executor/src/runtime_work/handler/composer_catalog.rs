@@ -73,18 +73,12 @@ impl RuntimeWorkRpcHandler {
                         "Composer task has no workspace",
                     ));
                 }
-                let native_commands = if task.runtime == "acp" {
-                    native_commands_from_metadata(&task.runtime_handle["executorSession"])
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
                 Ok(ComposerCatalogScope {
                     task_id: Some(task_id.clone()),
                     workspace_path: Some(task.workspace_path.clone()),
                     project_plugin_ids: task.project_plugin_ids.clone(),
                     runtime: Some(task.runtime.clone()),
-                    native_commands,
+                    native_commands: super::providers::native_commands_for_task(task),
                 })
             })
             .ok_or_else(|| {
@@ -102,37 +96,6 @@ struct ComposerCatalogScope {
     project_plugin_ids: Vec<String>,
     runtime: Option<String>,
     native_commands: Vec<Value>,
-}
-
-fn native_command(command: &Value) -> Option<Value> {
-    let name = command["name"].as_str()?;
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
-    {
-        return None;
-    }
-    Some(json!({
-        "name": name,
-        "description": command["description"].as_str().unwrap_or_default(),
-    }))
-}
-
-pub(super) fn native_commands_from_metadata(metadata: &Value) -> Option<Vec<Value>> {
-    let mut seen = HashSet::new();
-    Some(
-        metadata["availableCommands"]
-            .as_array()?
-            .iter()
-            .filter(|command| {
-                command["name"]
-                    .as_str()
-                    .is_some_and(|name| seen.insert(name))
-            })
-            .filter_map(native_command)
-            .collect(),
-    )
 }
 
 fn workspace_catalog_scope(payload: &Value) -> Result<ComposerCatalogScope, AppIpcError> {

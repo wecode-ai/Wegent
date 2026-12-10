@@ -11,10 +11,13 @@ use wegent_acp_harness::{AcpError, AcpSession, Launch, SessionModel, SessionMode
 
 use super::*;
 
+#[path = "acp_providers/model_index.rs"]
 pub(super) mod model_index;
+#[path = "../antigravity/verification.rs"]
 mod verification;
 
-pub(super) const ANTIGRAVITY_ID: &str = "antigravity";
+pub(super) use super::providers::antigravity::{antigravity_profile_root, ANTIGRAVITY_ID};
+
 const OPENCODE_ID: &str = "acp-opencode";
 const OPENCODE_KIND: &str = "opencode";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -83,25 +86,11 @@ impl AcpProvider {
         if self.kind != ANTIGRAVITY_ID {
             return Launch::stdio(self.executable.clone(), self.args.clone(), cwd);
         }
-        let mut launch = Launch::antigravity(self.executable.clone(), cwd);
-        let profile =
-            antigravity_profile_root().join(self.profile_directory.as_deref().unwrap_or("default"));
-        let gemini_home = profile.display().to_string();
-        launch.args.extend([
-            "--gemini-dir".into(),
-            gemini_home.clone(),
-            "--app-data-dir".into(),
-            "antigravity-acp".into(),
-        ]);
-        // Antigravity 1.5 uses its shared keyring outside SSH, even with the file-storage flag.
-        launch.env.extend([
-            ("GEMINI_HOME".into(), gemini_home),
-            ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
-            ("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into()),
-            ("PYTHONUNBUFFERED".into(), "1".into()),
-            ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
-        ]);
-        launch
+        super::providers::antigravity::launch(
+            &self.executable,
+            self.profile_directory.as_deref(),
+            cwd,
+        )
     }
 
     pub(crate) fn revision(&self) -> String {
@@ -124,7 +113,7 @@ impl AcpProvider {
             id: ANTIGRAVITY_ID.into(),
             kind: ANTIGRAVITY_ID.into(),
             label: "Antigravity".into(),
-            executable: antigravity_executable(),
+            executable: super::providers::antigravity::antigravity_executable(),
             args: vec!["acp".into()],
             profile_directory: None,
         }
@@ -178,6 +167,55 @@ impl AcpProvider {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn resolve_new_task_provider(
+        &self,
+        runtime: &str,
+        payload: &Value,
+    ) -> Result<Option<(String, String)>, AppIpcError> {
+        if runtime == "acp" {
+            let id = string_field(payload, "providerInstanceId")
+                .or_else(|| string_field(&payload["modelOptions"], "providerInstanceId"))
+                .or_else(|| {
+                    string_field(&payload["modelSelection"]["options"], "providerInstanceId")
+                })
+                .ok_or_else(|| {
+                    AppIpcError::new("bad_request", "An ACP provider instance is required")
+                })?;
+            let revision = self.configured_provider_revision(&id)?;
+            Ok(Some((id, revision)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub(super) fn validate_provider_continuation(
+        &self,
+        runtime: &str,
+        existing_link: Option<&RuntimeTaskLink>,
+        payload: &mut Value,
+        request: &ExecutionRequest,
+    ) -> Result<(), AppIpcError> {
+        if runtime == "acp" {
+            let link = existing_link
+                .ok_or_else(|| AppIpcError::new("task_not_found", "ACP task is unavailable"))?;
+            if let Some(instance_id) = string_field(payload, "providerInstanceId") {
+                if link.runtime_handle["providerInstanceId"] != instance_id {
+                    return Err(AppIpcError::new(
+                        "provider_binding_changed",
+                        "Start a new conversation to use another execution tool",
+                    ));
+                }
+            }
+            if let (Some(instance_id), Some(model_id)) = (
+                link.runtime_handle["providerInstanceId"].as_str(),
+                request.model_config["model_id"].as_str(),
+            ) {
+                super::providers::snapshot_provider_model_labels(payload, instance_id, model_id);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn list_acp_providers(&self) -> Result<Value, AppIpcError> {
         let mut providers = self.local_runner_installation_descriptors();
         let (configured, _) = tokio::task::spawn_blocking(|| read_catalog(true, false))
@@ -269,6 +307,11 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn configured_provider_revision(&self, id: &str) -> Result<String, AppIpcError> {
+        self.resolve_acp_provider(id)
+            .map(|provider| provider.revision())
     }
 
     pub(super) fn resolve_acp_provider(&self, id: &str) -> Result<AcpProvider, AppIpcError> {
@@ -425,18 +468,6 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-}
-
-fn antigravity_executable() -> String {
-    dirs::home_dir()
-        .map(|home| home.join(".local/bin/agy"))
-        .filter(|path| path.is_file())
-        .and_then(|path| path.into_os_string().into_string().ok())
-        .unwrap_or_else(|| "agy".into())
-}
-
-pub(super) fn antigravity_profile_root() -> PathBuf {
-    crate::runtime_work::store::runtime_work_dir().join("antigravity-profiles")
 }
 
 fn provider_db_path() -> PathBuf {

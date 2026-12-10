@@ -550,20 +550,12 @@ impl RuntimeWorkRpcHandler {
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
             }
-            "runtime.runner.acp_provider.auth.start" => {
-                boxed_rpc(move || async move { self.start_antigravity_auth(payload) })
-            }
-            "runtime.runner.acp_provider.auth.verify_account" => {
-                boxed_rpc(move || async move { self.check_antigravity_account().await })
-            }
-            "runtime.runner.acp_provider.auth.status" => {
-                boxed_rpc(move || async move { self.antigravity_auth_status(payload) })
-            }
-            "runtime.runner.acp_provider.auth.complete" => {
-                boxed_rpc(move || async move { self.complete_antigravity_auth(payload) })
-            }
-            "runtime.runner.acp_provider.auth.cancel" => {
-                boxed_rpc(move || async move { self.cancel_antigravity_auth(payload) })
+            "runtime.runner.acp_provider.auth.start"
+            | "runtime.runner.acp_provider.auth.verify_account"
+            | "runtime.runner.acp_provider.auth.status"
+            | "runtime.runner.acp_provider.auth.complete"
+            | "runtime.runner.acp_provider.auth.cancel" => {
+                boxed_rpc(move || async move { self.provider_account_rpc(method, payload).await })
             }
             "runtime.runner.acp_provider.list" => {
                 boxed_rpc(move || async move { self.list_acp_providers().await })

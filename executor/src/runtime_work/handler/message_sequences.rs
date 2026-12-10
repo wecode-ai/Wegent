@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::command_journal::CommandState;
+use super::providers::{
+    message_sequence_policy, message_sequence_session, uses_executor_session, MessageSequencePolicy,
+};
 use super::turn_queue_store::message_sequences as storage;
 use super::*;
 
@@ -23,22 +26,17 @@ pub(super) struct SequenceWake {
 }
 
 struct SequenceContext {
-    acp: bool,
+    provider_policy: MessageSequencePolicy,
     session: Option<String>,
     goal_status: Option<String>,
     waiting_for_user: bool,
 }
 
-fn message_sequence_session(link: &RuntimeTaskLink) -> Option<String> {
-    if link.runtime == "acp" || is_claude_runtime(&link.runtime) {
-        string_field(&link.runtime_handle["executorSession"], "sessionId")
-    } else {
-        runtime_session_id_from_link(link)
-    }
-}
-
-fn validate_sequence_modes(acp: bool, steps: &[storage::Step]) -> Result<(), AppIpcError> {
-    if acp
+fn validate_sequence_modes(
+    policy: MessageSequencePolicy,
+    steps: &[storage::Step],
+) -> Result<(), AppIpcError> {
+    if policy.normal_only
         && steps.iter().any(|step| {
             step.mode != storage::Mode::Normal
                 || step.model_selection.as_ref().is_some_and(|selection| {
@@ -55,7 +53,10 @@ fn validate_sequence_modes(acp: bool, steps: &[storage::Step]) -> Result<(), App
     Ok(())
 }
 
-fn queued_model_selection(payload: &Value, acp: bool) -> Result<Option<Value>, AppIpcError> {
+fn queued_model_selection(
+    payload: &Value,
+    policy: MessageSequencePolicy,
+) -> Result<Option<Value>, AppIpcError> {
     super::creation::normalized_selection(payload)?
         .map(|selection| {
             let name = string_field(&selection, "modelName").ok_or_else(|| {
@@ -80,7 +81,7 @@ fn queued_model_selection(payload: &Value, acp: bool) -> Result<Option<Value>, A
                             | "speed"
                             | "permissionMode"
                             | "collaborationMode"
-                    ) || (acp && matches!(key.as_str(), "providerInstanceId" | "nativeModelId")))
+                    ) || policy.keeps_native_model_option(key))
                         && (value.is_string() || value.is_number())
                 })
                 .collect();
@@ -96,15 +97,14 @@ fn queued_model_selection(payload: &Value, acp: bool) -> Result<Option<Value>, A
 impl RuntimeWorkRpcHandler {
     fn sequence_context(&self, task: &str) -> Result<SequenceContext, AppIpcError> {
         let context = self.store.read_task(task, |link| {
+            let provider_policy = message_sequence_policy(&link.runtime);
             let supported = link.status != "archived"
                 && !link.ephemeral
                 && link.parent.is_none()
-                && (link.runtime == "acp"
-                    || is_codex_runtime(&link.runtime)
-                    || is_claude_runtime(&link.runtime))
+                && provider_policy.supported
                 && super::turns::personal_runtime_handle_scope(&link.runtime_handle);
             supported.then(|| SequenceContext {
-                acp: link.runtime == "acp",
+                provider_policy,
                 session: message_sequence_session(link),
                 goal_status: link.goal_status.clone(),
                 waiting_for_user: link.interaction_status.is_some(),
@@ -158,7 +158,10 @@ impl RuntimeWorkRpcHandler {
         self.queue_isolation.check(&task).map_err(queue_error)?;
         let batch: storage::Batch = serde_json::from_value(raw).map_err(invalid_sequence)?;
         batch.validate()?;
-        validate_sequence_modes(payload["runtime"] == "acp", &batch.steps)?;
+        validate_sequence_modes(
+            message_sequence_policy(payload["runtime"].as_str().unwrap_or_default()),
+            &batch.steps,
+        )?;
         let first = &batch.steps[0];
         if payload["clientUserMessageId"].as_str() != Some(&first.id)
             || payload["message"].as_str().map(str::trim) != Some(first.content.trim())
@@ -237,7 +240,7 @@ impl RuntimeWorkRpcHandler {
                 let batch: storage::Batch =
                     serde_json::from_value(payload["batch"].clone()).map_err(invalid_sequence)?;
                 batch.validate()?;
-                validate_sequence_modes(context.acp, &batch.steps)?;
+                validate_sequence_modes(context.provider_policy, &batch.steps)?;
                 let session = context.session;
                 let result = tokio::task::spawn_blocking(move || {
                     storage::append_sequence(
@@ -279,7 +282,10 @@ impl RuntimeWorkRpcHandler {
                 let change: storage::Mutation =
                     serde_json::from_value(payload["change"].clone()).map_err(invalid_sequence)?;
                 if let storage::Mutation::Edit { step } = &change {
-                    validate_sequence_modes(context.acp, std::slice::from_ref(step.as_ref()))?;
+                    validate_sequence_modes(
+                        context.provider_policy,
+                        std::slice::from_ref(step.as_ref()),
+                    )?;
                 }
                 let result = tokio::task::spawn_blocking(move || {
                     storage::change_sequence(&path, &task_for_storage, expected, change)
@@ -424,7 +430,7 @@ impl RuntimeWorkRpcHandler {
             storage::Mode::Goal
         } else if payload["collaborationMode"] == "plan"
             || payload["modelOptions"]["collaborationMode"] == "plan"
-            || (context.acp && payload["modelOptions"]["collaboration_mode"] == "plan")
+            || context.provider_policy.requests_plan(payload)
         {
             storage::Mode::Plan
         } else {
@@ -442,11 +448,11 @@ impl RuntimeWorkRpcHandler {
                     .get("additionalContext")
                     .or_else(|| payload.get("additional_context"))
                     .cloned(),
-                model_selection: queued_model_selection(payload, context.acp)?,
+                model_selection: queued_model_selection(payload, context.provider_policy)?,
             }],
         };
         batch.validate()?;
-        validate_sequence_modes(context.acp, &batch.steps)?;
+        validate_sequence_modes(context.provider_policy, &batch.steps)?;
         let path = self.turn_queue_path.clone();
         let id = task.clone();
         let check_owner = !self
@@ -720,7 +726,7 @@ impl RuntimeWorkRpcHandler {
             };
             let interrupted_shell = (command.state == CommandState::RecoveryRequired
                 && !command.is_owner_abandoned()
-                && (command.turn.runtime == "acp" || is_claude_runtime(&command.turn.runtime)))
+                && uses_executor_session(&command.turn.runtime))
             .then(|| command.turn.clone());
             (
                 Some(command.state.clone()),
@@ -847,7 +853,10 @@ impl RuntimeWorkRpcHandler {
         step: storage::Step,
     ) -> Result<Value, AppIpcError> {
         let task = &link.local_task_id;
-        validate_sequence_modes(link.runtime == "acp", std::slice::from_ref(&step))?;
+        validate_sequence_modes(
+            message_sequence_policy(&link.runtime),
+            std::slice::from_ref(&step),
+        )?;
         if step.mode == storage::Mode::Goal
             && is_codex_runtime(&link.runtime)
             && link.goal_status.as_deref() == Some("complete")
@@ -869,17 +878,7 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| link.runtime_handle.get("model_selection"));
         let selection = step.model_selection.as_ref().or(inherited_selection);
         if let Some(override_selection) = &step.model_selection {
-            if link.runtime == "acp" {
-                let options = &override_selection["options"];
-                let instance = string_field(options, "providerInstanceId")
-                    .or_else(|| string_field(options, "runnerModelProvider"));
-                if instance.is_some_and(|id| link.runtime_handle["providerInstanceId"] != id) {
-                    return Err(AppIpcError::new(
-                        "provider_binding_changed",
-                        "Start a new conversation to use another execution tool",
-                    ));
-                }
-            }
+            super::providers::validate_sequence_provider(link, override_selection)?;
             if inherited_selection.is_none()
                 || super::tasks::runtime_model_selection_changed(
                     link,

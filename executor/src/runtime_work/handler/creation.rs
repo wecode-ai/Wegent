@@ -212,29 +212,11 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-pub(super) fn creation_acp_provider(payload: &Value) -> Result<Option<&str>, AppIpcError> {
-    let mut instances = [
-        payload["providerInstanceId"].as_str(),
-        payload["modelOptions"]["providerInstanceId"].as_str(),
-        payload["modelSelection"]["options"]["providerInstanceId"].as_str(),
-    ]
-    .into_iter()
-    .flatten();
-    let first = instances.next();
-    if first.is_some_and(|first| instances.any(|other| other != first)) {
-        return Err(creation_error(
-            "Conflicting ACP provider instance selections",
-        ));
-    }
-    Ok(first)
-}
-
 pub(super) fn normalized_selection(payload: &Value) -> Result<Option<Value>, AppIpcError> {
-    let provider = if payload["runtime"] == "acp" {
-        creation_acp_provider(payload)?
-    } else {
-        None
-    };
+    let provider = super::providers::selection_provider_instance(
+        payload["runtime"].as_str().unwrap_or_default(),
+        payload,
+    )?;
     let mut selection = payload.get("modelSelection").filter(|value| !value.is_null()).cloned()
         .or_else(|| payload.get("modelId").map(|name| json!({"modelName":name,"modelType":payload.get("modelType").cloned().unwrap_or(json!("runtime")),"options":payload.get("modelOptions").cloned().unwrap_or(json!({}))})));
     if let Some(selection) = selection.as_mut() {
@@ -414,7 +396,7 @@ pub(super) fn apply_creation_options(
     Ok(())
 }
 
-fn creation_error(message: &str) -> AppIpcError {
+pub(super) fn creation_error(message: &str) -> AppIpcError {
     AppIpcError::new("invalid_creation_options", message)
 }
 

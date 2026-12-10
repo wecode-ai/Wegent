@@ -597,6 +597,16 @@ export async function createDesktopScenario({
         )
       }
       await capture('acp-conversation-03-execution-tools.png')
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${customProviderId}`)
+      )
+      await control.command('waitFor', toolPicker, { text: LABEL })
+      await selectOpenCodeModel(control, customProviderId, uiTimeoutMs, filename =>
+        capture(`custom-${filename}`)
+      )
+
+      await control.command('clickWhenEnabled', toolPicker)
       await control.command('clickWhenEnabled', openCodeTool)
       await control.command('waitFor', toolPicker, { text: 'OpenCode' })
       await selectOpenCodeModel(control, providerId, uiTimeoutMs, capture)

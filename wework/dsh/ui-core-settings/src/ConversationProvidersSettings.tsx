@@ -8,10 +8,15 @@ import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useId, useState, useSyncExternalStore } from 'react'
-import { createAntigravityAccountSession } from './antigravityAccountSession'
-import { AntigravityLoginStatus } from './AntigravityLoginStatus'
-
-type ProviderKind = 'codex' | 'claude_code' | 'antigravity' | 'opencode' | 'acp'
+import {
+  connectedProviderStatus,
+  createProviderAccountSession,
+  CUSTOM_PROVIDER_KIND,
+  INSTALLED_PROVIDER_MISSING_EXECUTABLE,
+  ProviderAccountStatus,
+  providerCapabilities,
+  type ProviderKind,
+} from './providers'
 interface ProviderInstance {
   id: string
   kind: ProviderKind
@@ -23,7 +28,7 @@ interface ProviderInstance {
 }
 interface ProviderDraft {
   id?: string
-  kind: 'antigravity' | 'opencode' | 'acp'
+  kind: ProviderKind
   label: string
   executable: string
   argsText: string
@@ -38,7 +43,8 @@ function providerArguments(value: string): string[] {
 const configurationInputClass = 'w-72 max-w-full py-2 max-sm:w-full'
 
 function toDraft(instance: ProviderInstance): ProviderDraft | null {
-  if (instance.kind !== 'antigravity' && instance.kind !== 'opencode' && instance.kind !== 'acp') {
+  const capabilities = providerCapabilities(instance.kind)
+  if (!capabilities.editable && !capabilities.connectInstalled) {
     return null
   }
   return {
@@ -63,7 +69,7 @@ export function ConversationProvidersSettings() {
     )
   )
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot)
-  const [login] = useState(createAntigravityAccountSession)
+  const [login] = useState(createProviderAccountSession)
   const loginStatus = useSyncExternalStore(login.subscribe, login.getSnapshot)
   const signingIn = loginStatus.phase !== 'idle'
   const [draft, setDraft] = useState<ProviderDraft | null>(null)
@@ -74,7 +80,7 @@ export function ConversationProvidersSettings() {
     | 'remove'
     | 'picker'
     | 'executable'
-    | 'opencode'
+    | 'installed-executable'
     | 'probe'
     | 'timeout'
     | 'refresh'
@@ -82,7 +88,9 @@ export function ConversationProvidersSettings() {
   >(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const instances = snapshot.data?.provider_instances ?? []
-  const requiresSignIn = draft?.kind === 'antigravity' && !draft.connected
+  const draftCapabilities = providerCapabilities(draft?.kind)
+  const account = draftCapabilities.account
+  const requiresSignIn = Boolean(account && !draft?.connected)
   const changedCommand = Boolean(
     draft?.id &&
     draft.original &&
@@ -98,7 +106,7 @@ export function ConversationProvidersSettings() {
           executable: draft?.id
             ? 'workbench.conversation_provider_existing_executable_not_found'
             : 'workbench.conversation_provider_executable_not_found',
-          opencode: 'workbench.opencode_provider_not_installed',
+          'installed-executable': INSTALLED_PROVIDER_MISSING_EXECUTABLE,
           probe: 'workbench.conversation_provider_probe_failed',
           timeout: 'workbench.conversation_provider_timed_out',
           refresh: 'workbench.conversation_provider_refresh_failed',
@@ -130,7 +138,7 @@ export function ConversationProvidersSettings() {
       } else {
         const result = await requestLocalExecutor<ProviderInstance>(
           'runtime.runner.acp_provider.save',
-          draft.kind === 'opencode'
+          providerCapabilities(draft.kind).connectInstalled
             ? { id: draft.id, kind: draft.kind }
             : {
                 id: draft.id,
@@ -144,11 +152,14 @@ export function ConversationProvidersSettings() {
           if (
             action === 'refresh' &&
             result.error === 'authentication_required' &&
-            draft.kind === 'antigravity'
+            providerCapabilities(draft.kind).account
           ) {
             saved()
-          } else if (result.error === 'executable_not_found' && draft.kind === 'opencode') {
-            setFailure('opencode')
+          } else if (
+            result.error === 'executable_not_found' &&
+            providerCapabilities(draft.kind).connectInstalled
+          ) {
+            setFailure('installed-executable')
           } else if (action === 'refresh') setFailure('refresh')
           else if (result.error === 'executable_not_found') setFailure('executable')
           else setFailure(result.error === 'connection_timed_out' ? 'timeout' : 'probe')
@@ -170,113 +181,114 @@ export function ConversationProvidersSettings() {
         {t('workbench.conversation_providers_heading')}
       </h2>
       <SettingsGroup>
-        {instances.map(instance => (
-          <SettingsRow
-            key={instance.id}
-            label={instance.label}
-            description={
-              <>
-                {instance.available
-                  ? t(
-                      instance.kind === 'antigravity'
-                        ? 'workbench.antigravity_provider_connected'
-                        : 'workbench.conversation_provider_ready'
-                    )
-                  : instance.kind === 'antigravity'
-                    ? t('workbench.antigravity_provider_sign_in_required')
-                    : instance.kind === 'opencode'
-                      ? t('workbench.opencode_provider_disconnected')
-                      : instance.error === 'connection_timed_out'
-                        ? t('workbench.conversation_provider_timed_out')
-                        : t('workbench.conversation_provider_unavailable')}
-                {instance.kind === 'antigravity' && draft?.kind !== 'antigravity' ? (
-                  <AntigravityLoginStatus session={login} status={loginStatus} />
-                ) : null}
-              </>
-            }
-          >
-            {(instance.kind === 'antigravity' ||
-              instance.kind === 'opencode' ||
-              instance.kind === 'acp') &&
-            instance.available &&
-            !draft ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving || signingIn}
-                data-testid={`conversation-provider-refresh-${instance.id}`}
-                onClick={() => {
-                  const configuration = toDraft(instance)
-                  if (configuration) void apply(configuration, 'refresh')
-                }}
-              >
-                {t(
-                  refreshingId === instance.id
-                    ? 'workbench.conversation_provider_refreshing_models'
-                    : 'workbench.conversation_provider_refresh_models'
-                )}
-              </Button>
-            ) : null}
-            {instance.kind === 'opencode' && !instance.available && !draft ? (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="conversation-provider-connect-opencode"
-                disabled={saving || signingIn}
-                onClick={() => {
-                  const configuration = toDraft(instance)
-                  if (configuration) void apply(configuration)
-                }}
-              >
-                {t('workbench.opencode_provider_connect')}
-              </Button>
-            ) : null}
-            {instance.kind === 'antigravity' && instance.available && !draft ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving || signingIn}
-                data-testid="antigravity-verify-account"
-                onClick={() => void login.checkAccount(saved)}
-              >
-                {t('workbench.antigravity_verify_account')}
-              </Button>
-            ) : null}
-            {instance.kind === 'antigravity' && !instance.available && !draft ? (
-              <Button
-                type="button"
-                size="sm"
-                data-testid="antigravity-login"
-                disabled={saving || signingIn}
-                onClick={() => startSignIn(instance.executable)}
-              >
-                {t('workbench.antigravity_login')}
-              </Button>
-            ) : null}
-            {instance.kind === 'acp' || instance.kind === 'antigravity' ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={saving || signingIn}
-                data-testid={
-                  instance.error === 'not_configured'
-                    ? 'conversation-provider-setup-antigravity'
-                    : `conversation-provider-edit-${instance.id}`
-                }
-                onClick={() => beginEdit(toDraft(instance))}
-              >
-                {t(
-                  instance.error === 'not_configured'
-                    ? 'workbench.conversation_provider_configure'
-                    : 'workbench.conversation_provider_edit'
-                )}
-              </Button>
-            ) : null}
-          </SettingsRow>
-        ))}
+        {instances.map(instance => {
+          const capabilities = providerCapabilities(instance.kind)
+          const account = capabilities.account
+          return (
+            <SettingsRow
+              key={instance.id}
+              label={instance.label}
+              description={
+                <>
+                  {t(
+                    instance.available
+                      ? connectedProviderStatus(instance.kind)
+                      : (account?.disconnectedStatus ??
+                          capabilities.disconnectedStatus ??
+                          (instance.error === 'connection_timed_out'
+                            ? 'workbench.conversation_provider_timed_out'
+                            : 'workbench.conversation_provider_unavailable'))
+                  )}
+                  {account && !draftCapabilities.account ? (
+                    <ProviderAccountStatus session={login} status={loginStatus} />
+                  ) : null}
+                </>
+              }
+            >
+              {(capabilities.editable || capabilities.connectInstalled) &&
+              instance.available &&
+              !draft ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving || signingIn}
+                  data-testid={`conversation-provider-refresh-${instance.id}`}
+                  onClick={() => {
+                    const configuration = toDraft(instance)
+                    if (configuration) void apply(configuration, 'refresh')
+                  }}
+                >
+                  {t(
+                    refreshingId === instance.id
+                      ? 'workbench.conversation_provider_refreshing_models'
+                      : 'workbench.conversation_provider_refresh_models'
+                  )}
+                </Button>
+              ) : null}
+              {capabilities.connectInstalled &&
+              capabilities.connectLabel &&
+              !instance.available &&
+              !draft ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid={capabilities.connectTestId}
+                  disabled={saving || signingIn}
+                  onClick={() => {
+                    const configuration = toDraft(instance)
+                    if (configuration) void apply(configuration)
+                  }}
+                >
+                  {t(capabilities.connectLabel)}
+                </Button>
+              ) : null}
+              {account && instance.available && !draft ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving || signingIn}
+                  data-testid={account.verifyTestId}
+                  onClick={() => void login.checkAccount(saved)}
+                >
+                  {t(account.verifyLabel)}
+                </Button>
+              ) : null}
+              {account && !instance.available && !draft ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid={account.signInTestId}
+                  disabled={saving || signingIn}
+                  onClick={() => startSignIn(instance.executable)}
+                >
+                  {t(account.signInLabel)}
+                </Button>
+              ) : null}
+              {capabilities.editable ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={saving || signingIn}
+                  data-testid={
+                    instance.error === 'not_configured'
+                      ? (account?.setupTestId ?? `conversation-provider-edit-${instance.id}`)
+                      : `conversation-provider-edit-${instance.id}`
+                  }
+                  onClick={() => beginEdit(toDraft(instance))}
+                >
+                  {t(
+                    instance.error === 'not_configured'
+                      ? 'workbench.conversation_provider_configure'
+                      : 'workbench.conversation_provider_edit'
+                  )}
+                </Button>
+              ) : null}
+            </SettingsRow>
+          )
+        })}
         {!snapshot.settled && instances.length === 0 ? (
           <SettingsRow label={t('workbench.harness_status_detecting')} />
         ) : null}
@@ -306,7 +318,9 @@ export function ConversationProvidersSettings() {
           variant="outline"
           data-testid="conversation-provider-add-acp"
           disabled={signingIn}
-          onClick={() => beginEdit({ kind: 'acp', label: '', executable: '', argsText: '' })}
+          onClick={() =>
+            beginEdit({ kind: CUSTOM_PROVIDER_KIND, label: '', executable: '', argsText: '' })
+          }
         >
           {t('workbench.conversation_provider_add_acp')}
         </Button>
@@ -330,7 +344,7 @@ export function ConversationProvidersSettings() {
           }}
         >
           <SettingsGroup>
-            {draft.kind === 'acp' ? (
+            {draftCapabilities.custom ? (
               <SettingsRow label={t('workbench.conversation_provider_name')}>
                 <TextField
                   aria-label={t('workbench.conversation_provider_name')}
@@ -404,7 +418,7 @@ export function ConversationProvidersSettings() {
                 </Button>
               </div>
             </SettingsRow>
-            {draft.kind === 'acp' ? (
+            {draftCapabilities.custom ? (
               <SettingsRow
                 label={t('workbench.harness_default_args')}
                 description={t('workbench.conversation_provider_arguments_help')}
@@ -465,20 +479,16 @@ export function ConversationProvidersSettings() {
                 )}
               </Button>
             ) : null}
-            {draft.kind === 'antigravity' && !confirmRemove ? (
+            {account && !confirmRemove ? (
               <Button
                 type={requiresSignIn ? 'submit' : 'button'}
                 variant={requiresSignIn ? 'default' : 'outline'}
                 size="sm"
                 disabled={saving || signingIn || !draft.executable.trim()}
-                data-testid="antigravity-login-in-form"
+                data-testid={account.formSignInTestId}
                 onClick={requiresSignIn ? undefined : () => startSignIn(draft.executable.trim())}
               >
-                {t(
-                  requiresSignIn
-                    ? 'workbench.antigravity_login'
-                    : 'workbench.antigravity_sign_in_again'
-                )}
+                {t(requiresSignIn ? account.signInLabel : account.signInAgainLabel)}
               </Button>
             ) : null}
             {!confirmRemove && !requiresSignIn ? (
@@ -498,9 +508,7 @@ export function ConversationProvidersSettings() {
           </div>
         </form>
       ) : null}
-      {draft?.kind === 'antigravity' ? (
-        <AntigravityLoginStatus session={login} status={loginStatus} />
-      ) : null}
+      {account ? <ProviderAccountStatus session={login} status={loginStatus} /> : null}
     </section>
   )
 }

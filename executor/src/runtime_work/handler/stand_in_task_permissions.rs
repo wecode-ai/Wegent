@@ -1096,9 +1096,7 @@ impl RuntimeWorkRpcHandler {
             })?
             .filter(|_| saved)
             .ok_or_else(super::stand_in_role_delegation::denied)?;
-        if updated.runtime == "acp"
-            && updated.runtime_handle["providerInstanceId"] == super::acp_turns::PROTECTED_OPENCODE
-        {
+        if super::providers::requires_stop_on_permission_change(&updated) {
             self.request_active_turn_stop(&updated.local_task_id);
         }
         emit_runtime_work_changed(&self.event_tx, &self.device_id, task);
@@ -1764,6 +1762,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
         let connection = ConnectionConfig {
             backend_url: "http://issue-backend.invalid".to_owned(),
             auth_token: "test".to_owned(),

@@ -1,3 +1,4 @@
+import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
@@ -422,7 +423,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.currentRuntimeTask?.runtimeHandle?.providerInstanceId
   const boundToolId =
     currentRuntime === 'acp' && typeof boundInstance === 'string'
-      ? `acp:${boundInstance}`
+      ? providerExecutionToolId(boundInstance)
       : currentRuntime === 'codex' || currentRuntime === 'claude_code'
         ? currentRuntime
         : undefined

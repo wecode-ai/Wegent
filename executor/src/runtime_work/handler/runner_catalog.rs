@@ -1,6 +1,14 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+#[path = "providers/acp/catalog.rs"]
+mod acp_catalog;
+#[path = "providers/claude/catalog.rs"]
+mod claude_catalog;
+#[path = "providers/codex/catalog.rs"]
+mod codex_catalog;
+
+use claude_catalog::add_claude_catalog;
 
 fn unavailable_local_runner_model() -> AppIpcError {
     AppIpcError::new(
@@ -123,42 +131,6 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
-    pub(super) async fn acp_runner_model_lookup(
-        &self,
-        lookup: Value,
-    ) -> Result<super::acp_providers::model_index::ModelPage, AppIpcError> {
-        tokio::task::spawn_blocking(move || {
-            use super::acp_providers::model_index::{self, ModelPage};
-            if lookup["default"] == true {
-                return Ok(ModelPage {
-                    models: model_index::default_model(lookup["provider"].as_str())?
-                        .into_iter()
-                        .collect(),
-                    next_cursor: None,
-                });
-            }
-            let name = lookup["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .ok_or_else(|| AppIpcError::new("bad_request", "Model name is required"))?;
-            let provider = lookup["provider"].as_str();
-            if lookup["paged"] == true {
-                return model_index::search_page(name, provider, lookup["cursor"].as_str());
-            }
-            Ok(ModelPage {
-                models: model_index::search(name, provider)?,
-                next_cursor: None,
-            })
-        })
-        .await
-        .map_err(|_| {
-            AppIpcError::new(
-                "acp_provider_store_unavailable",
-                "Could not read ACP models",
-            )
-        })?
-    }
-
     pub(super) async fn built_in_runtime_models(&self, runtime: &str) -> Vec<Value> {
         let mut catalog = RunnerCatalog::default();
         match runtime {
@@ -181,7 +153,7 @@ impl RuntimeWorkRpcHandler {
             .filter_map(|instance| instance["runtime"].as_str())
             .collect();
         let mut errors = Vec::new();
-        match tokio::task::spawn_blocking(super::acp_providers::has_configured_provider).await {
+        match tokio::task::spawn_blocking(super::providers::has_configured_acp_provider).await {
             Ok(Ok(true)) => {
                 runtimes.insert("acp");
             }
@@ -194,8 +166,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn runner_catalog_inventory(&self) -> Result<Value, AppIpcError> {
         let mut provider_instances = self.local_runner_installation_descriptors();
         let mut errors = Vec::new();
-        match tokio::task::spawn_blocking(|| super::acp_providers::read_catalog(false, false)).await
-        {
+        match tokio::task::spawn_blocking(|| super::providers::acp_catalog(false, false)).await {
             Ok(Ok((instances, _))) => provider_instances.extend(instances),
             _ => errors.push("acp_provider_store_unavailable"),
         }
@@ -222,7 +193,7 @@ impl RuntimeWorkRpcHandler {
             catalog
         };
         let mut provider_instances = catalog.instance_descriptors();
-        match super::acp_providers::read_catalog(false, true) {
+        match super::providers::acp_catalog(false, true) {
             Ok((instances, models)) => {
                 if instances
                     .iter()
@@ -257,110 +228,6 @@ impl RuntimeWorkRpcHandler {
         self.add_codex_catalog(&mut catalog).await;
         add_claude_catalog(&mut catalog);
         catalog
-    }
-
-    async fn add_codex_catalog(&self, catalog: &mut RunnerCatalog) {
-        let mut models = Vec::new();
-        let RunnerCatalog {
-            runtimes, errors, ..
-        } = catalog;
-        if !self.codex_app_server.binary_available().await {
-            catalog.codex_missing = true;
-            return;
-        }
-        match self
-            .list_codex_models(json!({"includeHidden": false}))
-            .await
-        {
-            Ok(catalog) => {
-                runtimes.push("codex");
-                for model in catalog
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(id) = model
-                        .get("model")
-                        .or_else(|| model.get("id"))
-                        .and_then(Value::as_str)
-                    else {
-                        continue;
-                    };
-                    let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if model.get("hidden").and_then(Value::as_bool) == Some(true) {
-                        continue;
-                    }
-                    let mut entry = json!({
-                        "runtime": "codex", "provider": provider, "model_id": id,
-                        "local_model_id": id,
-                        "label": model.get("displayName").and_then(Value::as_str).unwrap_or(id),
-                        "account_label": model.get("providerName").and_then(Value::as_str).unwrap_or(provider),
-                        "is_default": model.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
-                    });
-                    if let Some(effort) =
-                        model.get("defaultReasoningEffort").and_then(Value::as_str)
-                    {
-                        entry["default_reasoning_effort"] = json!(effort);
-                    }
-                    if let Some(efforts) = model
-                        .get("supportedReasoningEfforts")
-                        .and_then(Value::as_array)
-                    {
-                        entry["supported_reasoning_efforts"] = json!(efforts
-                            .iter()
-                            .filter_map(|effort| {
-                                effort
-                                    .as_str()
-                                    .or_else(|| effort["reasoningEffort"].as_str())
-                            })
-                            .collect::<Vec<_>>());
-                    }
-                    models.push(entry);
-                }
-            }
-            Err(_) => {
-                errors.push("codex_catalog_unavailable");
-                // Installed harnesses can serve cloud models without a native account.
-                if std::path::Path::new(self.codex_app_server.binary()).is_file() {
-                    runtimes.push("codex");
-                }
-            }
-        }
-        let local_models = self.public_local_runner_models();
-        let local_keys: std::collections::HashSet<_> =
-            local_models.iter().map(runner_model_identity).collect();
-        models.retain(|model| !local_keys.contains(&runner_model_identity(model)));
-        models.extend(local_models);
-        if !models.is_empty() && !runtimes.contains(&"codex") {
-            runtimes.push("codex");
-        }
-        for model in &mut models {
-            model["provider_instance_id"] = json!("codex");
-        }
-        catalog.models.extend(models);
-    }
-
-    fn public_local_runner_models(&self) -> Vec<Value> {
-        self.local_runner_models
-            .lock()
-            .expect("local runner models lock")
-            .models
-            .iter()
-            .map(|model| {
-                let mut public = json!({"runtime":model["runtime"],"provider":model["provider"],
-                "model_id":model["model_id"],"local_model_id":model["local_model_id"],
-                "label":model["label"],"account_label":model["account_label"],"is_default":false});
-                for key in ["default_reasoning_effort", "supported_reasoning_efforts"] {
-                    if let Some(value) = model.get(key) {
-                        public[key] = value.clone();
-                    }
-                }
-                public
-            })
-            .collect()
     }
 
     pub(super) fn materialize_local_runner_models(
@@ -520,49 +387,6 @@ fn instance_descriptor(runtime: &str, label: &str, available: bool) -> Value {
         "id": runtime, "kind": runtime, "runtime": runtime,
         "label": label, "available": available,
     })
-}
-
-fn runner_model_identity(model: &Value) -> (Option<&str>, Option<&str>) {
-    (model["provider"].as_str(), model["model_id"].as_str())
-}
-
-fn add_claude_catalog(catalog: &mut RunnerCatalog) {
-    let RunnerCatalog {
-        models,
-        runtimes,
-        errors,
-        ..
-    } = catalog;
-    // Installed harnesses can serve cloud models without a native account.
-    if !std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary()).is_file()
-    {
-        return;
-    }
-    runtimes.push("claude_code");
-    let path = std::env::var_os("WEGENT_CLAUDE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
-        .join("settings.json");
-    match fs::read_to_string(&path) {
-        Ok(contents) => match serde_json::from_str::<Value>(&contents) {
-            Ok(settings) => match claude_runner_models(&settings) {
-                Ok(mut claude_models) => {
-                    if !runtimes.contains(&"claude_code") {
-                        runtimes.push("claude_code");
-                    }
-                    for model in &mut claude_models {
-                        model["provider_instance_id"] = json!("claude_code");
-                    }
-                    models.extend(claude_models);
-                }
-                Err(_) => errors.push("claude_catalog_invalid"),
-            },
-            Err(_) => errors.push("claude_catalog_invalid"),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => errors.push("claude_catalog_unreadable"),
-    }
 }
 
 fn with_request_model_options(authoritative: &Value, requested: &Value) -> Value {

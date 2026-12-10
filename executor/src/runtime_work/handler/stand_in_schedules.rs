@@ -1,4 +1,5 @@
 //! Scheduled work reuses Automations and resolves its identity at execution time.
+use super::providers::validate_independent_schedule_runtime;
 use super::stand_in_arrangements::arrangement_run_command;
 use super::stand_in_tasks::required;
 use super::*;
@@ -747,33 +748,6 @@ pub(super) fn protected_schedule_origin(origin: &Value) -> bool {
         && origin["memoryReview"] != true
         && origin["scheduledSourceRead"] != true
         && origin["scheduledHistoryRead"] != true
-}
-
-fn validate_independent_schedule_runtime(prepared: &Value) -> Result<(), AppIpcError> {
-    let origin = &prepared["origin"];
-    match prepared["runtime"].as_str() {
-        Some(runtime)
-            if is_claude_runtime(runtime)
-                && cfg!(target_os = "macos")
-                && protected_schedule_origin(origin)
-                && prepared["modelSelection"]["modelType"]
-                    .as_str()
-                    .is_some_and(|kind| super::claude_turns::CLOUD_MODEL_TYPES.contains(&kind)) =>
-        {
-            Ok(())
-        }
-        // ACP turn admission rejects a Stand-in schedule. Fail before creating a task
-        // or recording acceptance for a run no ACP provider can currently execute.
-        Some("acp") => Err(AppIpcError::new(
-            "unsupported_execution_policy",
-            "This ACP agent cannot enforce the selected workspace restrictions",
-        )),
-        Some(runtime) if is_claude_runtime(runtime) => Err(AppIpcError::new(
-            "confirmation_runtime_unsupported",
-            "Choose Codex for scheduled operation review controls",
-        )),
-        _ => Ok(()),
-    }
 }
 
 fn schedule_from_args(args: &Value) -> Result<Value, AppIpcError> {

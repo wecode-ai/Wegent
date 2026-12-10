@@ -1,3 +1,7 @@
+import {
+  hasProviderKeyPrefix,
+  providerExecutionToolId,
+} from '@wegent/chat-core/runtime-model-selection'
 export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
@@ -43,7 +47,7 @@ export function conversationExecutionToolLabel(
   if (selectedToolId === 'codex' || selectedToolId === 'claude_code') {
     return nativeExecutionToolLabels[selectedToolId]
   }
-  return selectedToolId?.startsWith('acp:') ? 'ACP' : undefined
+  return hasProviderKeyPrefix(selectedToolId) ? 'ACP' : undefined
 }
 
 export function conversationExecutionTool(
@@ -56,7 +60,7 @@ export function conversationExecutionTool(
     const instance = model.config?.providerInstanceId ?? model.runtime?.provider
     if (typeof instance !== 'string' || !instance) return null
     return {
-      id: `acp:${instance}`,
+      id: providerExecutionToolId(instance),
       runtime,
       label: typeof label === 'string' && label.trim() ? label : 'ACP',
     }
@@ -70,7 +74,7 @@ export function conversationExecutionTools(
 ) {
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
-    const id = instance.runtime === 'acp' ? `acp:${instance.id}` : instance.runtime
+    const id = instance.runtime === 'acp' ? providerExecutionToolId(instance.id) : instance.runtime
     tools.set(id, { ...instance, id, models: [], preferredModel: null })
   }
   for (const model of models) {

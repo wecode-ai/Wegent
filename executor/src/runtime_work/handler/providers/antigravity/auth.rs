@@ -8,10 +8,10 @@ use tokio::sync::oneshot;
 use url::Url;
 use wegent_acp_harness::AntigravityLogin;
 
-use super::acp_providers::{
+use crate::runtime_work::handler::acp_providers::{
     antigravity_profile_root, discover, provider_generation, AcpProvider, Discovery, ANTIGRAVITY_ID,
 };
-use super::*;
+use crate::runtime_work::handler::*;
 
 const FLOW_TIMEOUT: Duration = Duration::from_secs(300);
 const AUTHORIZATION_HOST: &str = "accounts.google.com";
@@ -80,7 +80,7 @@ impl AuthFlow {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) fn start_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
+    fn start_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut provider = AcpProvider::antigravity();
         if let Some(executable) = payload.get("executable") {
             let executable = executable
@@ -118,11 +118,11 @@ impl RuntimeWorkRpcHandler {
         Ok(snapshot)
     }
 
-    pub(super) fn antigravity_auth_status(&self, payload: Value) -> Result<Value, AppIpcError> {
+    fn antigravity_auth_status(&self, payload: Value) -> Result<Value, AppIpcError> {
         Ok(required_flow(&mut lock_flow(), &payload)?.snapshot())
     }
 
-    pub(super) fn complete_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
+    fn complete_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut registry = lock_flow();
         let flow = required_flow(&mut registry, &payload)?;
         let authorization = flow.authorization.as_ref().ok_or_else(flow_error)?;
@@ -142,7 +142,7 @@ impl RuntimeWorkRpcHandler {
         Ok(flow.snapshot())
     }
 
-    pub(super) fn cancel_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
+    fn cancel_antigravity_auth(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut registry = lock_flow();
         let flow = required_flow(&mut registry, &payload)?;
         if let Some(cancel) = flow.cancel.take() {
@@ -374,5 +374,27 @@ mod tests {
         )
         .is_none());
         assert!(login_response(&authorization, "synthetic\nother-command").is_none());
+    }
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn provider_account_rpc(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        match method {
+            "runtime.runner.acp_provider.auth.start" => self.start_antigravity_auth(payload),
+            "runtime.runner.acp_provider.auth.verify_account" => {
+                self.check_antigravity_account().await
+            }
+            "runtime.runner.acp_provider.auth.status" => self.antigravity_auth_status(payload),
+            "runtime.runner.acp_provider.auth.complete" => self.complete_antigravity_auth(payload),
+            "runtime.runner.acp_provider.auth.cancel" => self.cancel_antigravity_auth(payload),
+            _ => Err(AppIpcError::new(
+                "unsupported_method",
+                format!("Unsupported runtime RPC method: {method}"),
+            )),
+        }
     }
 }

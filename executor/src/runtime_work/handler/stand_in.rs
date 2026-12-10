@@ -75,28 +75,6 @@ pub(super) fn stand_in_issue_receipt_binding(config: &Value, issue: &Value) -> V
     json!({"humanAssignmentId":format!("{}-{}", issue["id"].as_str().unwrap_or_default(), history.len())})
 }
 
-fn pinned_stand_in_acp_model<'a>(
-    payload: &'a Value,
-    config: &'a Value,
-    agent: &'a Value,
-) -> Option<&'a Value> {
-    // Member profiles resolve their own selections against the same catalog.
-    if agent["runtime"] != "acp"
-        || payload["memberRuntimeProfiles"]
-            .as_array()
-            .is_some_and(|profiles| !profiles.is_empty())
-    {
-        return None;
-    }
-    if let Some(routing) = payload.get("runnerRouting") {
-        return routing.get("model");
-    }
-    if agent["model_policy"]["mode"] == "fixed" {
-        return Some(&agent["model_policy"]["model"]);
-    }
-    config.get("model").filter(|model| model.is_object())
-}
-
 impl RuntimeWorkRpcHandler {
     /// Notification history follows assignment ownership, including archived work.
     pub(super) fn stand_in_assignment_tasks(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -1117,11 +1095,13 @@ impl RuntimeWorkRpcHandler {
                 json!({"runtimes":if available { vec!["codex"] } else { Vec::new() }})
             } else if let Some(catalog) = native_catalog {
                 catalog
-            } else if let Some(model) = pinned_stand_in_acp_model(&payload, config, &agent) {
+            } else if let Some(model) =
+                super::providers::pinned_stand_in_model(&payload, config, &agent)
+            {
                 let provider = model["provider"].as_str().unwrap_or_default().to_owned();
                 let model_id = model["model_id"].as_str().unwrap_or_default().to_owned();
                 let model = tokio::task::spawn_blocking(move || {
-                    super::acp_providers::model_index::pinned_model(&provider, &model_id)
+                    super::providers::pinned_model(&provider, &model_id)
                 })
                 .await
                 .ok()
@@ -1140,7 +1120,7 @@ impl RuntimeWorkRpcHandler {
                     super::stand_in_agent::background_stand_in_model(config, &catalog, "codex")?;
                 if selected.is_none()
                     && self.active_backend_connection().is_some()
-                    && !super::stand_in_agent::native_codex_default_is_usable(&background_model)
+                    && !super::providers::native_codex_default_is_usable(&background_model)
                 {
                     return Err(AppIpcError::new(
                         "model_unavailable",

@@ -45,7 +45,12 @@ impl RuntimeWorkRpcHandler {
             None
         };
         let upstream = self
-            .protected_opencode_model_upstream(&protected.cloud_reference, protected.owner, account)
+            .protected_runner_model_upstream(
+                "opencode",
+                &protected.cloud_reference,
+                protected.owner,
+                account,
+            )
             .await
             .map_err(|error| error.message)?;
         let gate = self.task_send_gate_for_canonical_id(task);
@@ -164,5 +169,41 @@ fn write_model_config(root: &Path, endpoint: &str) -> Result<(), String> {
         .map_err(|_| "Could not write OpenCode configuration")?;
     file.persist(folder.join("opencode.json"))
         .map_err(|_| "Could not install OpenCode configuration")?;
+    Ok(())
+}
+
+pub(in crate::runtime_work::handler) fn save_model_binding(
+    link: &mut RuntimeTaskLink,
+    payload: &Value,
+    initial_permissions: Option<crate::protocol::StandInTaskPermissions>,
+    previous_grant: Option<&RuntimeTaskLink>,
+) -> Result<(), AppIpcError> {
+    if payload.get(CLOUD_MODEL_KEY).is_some() && initial_permissions.is_none() {
+        return Err(AppIpcError::new(
+            "permission_denied",
+            "A cloud model binding must come from the owner’s OpenCode role configuration",
+        ));
+    }
+    let reference = previous_grant
+        .and_then(|link| link.runtime_handle.get(CLOUD_MODEL_KEY))
+        .or_else(|| payload.get(CLOUD_MODEL_KEY));
+    let Some(reference) = reference else {
+        return Ok(());
+    };
+    if link.runtime != "acp"
+        || link.runtime_handle["providerInstanceId"] != OPENCODE
+        || !crate::runtime_work::stand_in_task_permissions::task_permissions(link)
+            .is_some_and(super::is_manual_read_only)
+    {
+        return Err(super::unsupported_acp_policy());
+    }
+    let reference = crate::task_runtime::runner_routing::cloud_model_reference(reference)
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "model_unavailable",
+                "Choose an authorized cloud model for the OpenCode role",
+            )
+        })?;
+    link.runtime_handle[CLOUD_MODEL_KEY] = reference;
     Ok(())
 }

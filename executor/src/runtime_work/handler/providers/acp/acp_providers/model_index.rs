@@ -4,6 +4,7 @@
 
 use super::*;
 
+#[path = "model_index/page.rs"]
 mod page;
 pub(in crate::runtime_work::handler) use page::{search_page, ModelPage, PAGE_SIZE};
 

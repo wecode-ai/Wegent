@@ -181,11 +181,7 @@ impl RuntimeWorkRpcHandler {
             self.control_assert_device_available(context, &device)
                 .await?;
         }
-        let provider = if runtime == "acp" {
-            super::super::creation::creation_acp_provider(&intent)?
-        } else {
-            None
-        };
+        let provider = super::super::providers::selection_provider_instance(&runtime, &intent)?;
         let source_provider = source.runtime_handle["providerInstanceId"].as_str();
         let inherit_model = !explicit_model
             && device == self.device_id

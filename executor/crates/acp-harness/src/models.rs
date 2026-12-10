@@ -32,15 +32,15 @@ pub struct SessionModelEffort {
 }
 
 pub(crate) struct Models {
-    advertised: Choices,
-    saved_config_choices: Option<Choices>,
+    pub(crate) advertised: Choices,
+    pub(crate) saved_config_choices: Option<Choices>,
 }
 
-struct Choices {
+pub(crate) struct Choices {
     config_id: Option<String>,
-    current: Option<String>,
-    entries: Vec<SessionModel>,
-    by_id: BTreeMap<String, usize>,
+    pub(crate) current: Option<String>,
+    pub(crate) entries: Vec<SessionModel>,
+    pub(crate) by_id: BTreeMap<String, usize>,
 }
 
 pub(crate) fn config_options(metadata: &Value) -> Option<&Value> {
@@ -58,7 +58,7 @@ fn preferred_array<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
         .or_else(|| arrays().next())
 }
 
-fn select_config<'a>(metadata: &'a Value, name: &str) -> Option<&'a Value> {
+pub(crate) fn select_config<'a>(metadata: &'a Value, name: &str) -> Option<&'a Value> {
     let configs = config_options(metadata)?.as_array()?;
     let candidates = || {
         configs.iter().filter(|option| {
@@ -66,7 +66,7 @@ fn select_config<'a>(metadata: &'a Value, name: &str) -> Option<&'a Value> {
                 && (option["type"] == "select" || option["type"].is_null())
         })
     };
-    // Antigravity may identify a selector by ID instead of ACP category.
+    // A selector can be identified by its option ID or category.
     candidates()
         .find(|option| option["id"] == name)
         .or_else(|| candidates().find(|option| option["category"] == name))
@@ -79,23 +79,14 @@ fn string<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 impl Models {
-    pub(crate) fn from_metadata(metadata: &Value, antigravity: bool) -> Self {
-        let configured = select_config(metadata, "model").map(Choices::from_config);
-        let mut legacy = Choices::from_legacy(metadata);
-        // Antigravity returns its individually selectable model IDs in availableModels.
-        // Its model config lists families. Existing sessions can still use those IDs.
-        if antigravity && !legacy.entries.is_empty() {
-            if let Some((families, thoughts)) = configured
-                .as_ref()
-                .zip(select_config(metadata, "thought_level").map(Choices::from_config))
-            {
-                project_antigravity_families(&mut legacy, families, &thoughts);
-            }
-            return Self {
-                advertised: legacy,
-                saved_config_choices: configured,
-            };
-        }
+    pub(crate) fn from_metadata(metadata: &Value) -> Self {
+        Self::from_choices(
+            select_config(metadata, "model").map(Choices::from_config),
+            Choices::from_legacy(metadata),
+        )
+    }
+
+    pub(crate) fn from_choices(configured: Option<Choices>, legacy: Choices) -> Self {
         let advertised = match configured {
             Some(config) if !config.entries.is_empty() || legacy.entries.is_empty() => config,
             _ => legacy,
@@ -131,60 +122,8 @@ impl Models {
     }
 }
 
-fn project_antigravity_families(legacy: &mut Choices, families: &Choices, thoughts: &Choices) {
-    if let Some((family, effort)) = families.current.as_ref().zip(thoughts.current.as_ref()) {
-        let active = format!("{family}-{effort}");
-        if legacy.by_id.contains_key(&active) {
-            legacy.set_current(&active);
-        }
-    }
-
-    let mut counts = vec![0; families.entries.len()];
-    let variants: Vec<_> = legacy
-        .entries
-        .iter()
-        .map(|model| {
-            let (family, effort) = match_antigravity_variant(&model.id, families, thoughts)?;
-            counts[family] += 1;
-            Some((family, effort))
-        })
-        .collect();
-    for (model, variant) in legacy.entries.iter_mut().zip(variants) {
-        if let Some((family, effort)) = variant.filter(|(family, _)| counts[*family] >= 2) {
-            let family = &families.entries[family];
-            let thought = &thoughts.entries[effort];
-            model.family = Some(SessionModelFamily {
-                id: family.id.clone(),
-                label: family.name.clone(),
-                effort: SessionModelEffort {
-                    id: thought.id.clone(),
-                    label: thought.name.clone(),
-                    order: effort,
-                },
-            });
-        }
-    }
-}
-
-fn match_antigravity_variant(
-    model_id: &str,
-    families: &Choices,
-    thoughts: &Choices,
-) -> Option<(usize, usize)> {
-    if families.by_id.contains_key(model_id) {
-        return None;
-    }
-    let mut matches = model_id.match_indices('-').filter_map(|(split, _)| {
-        let family = families.by_id.get(&model_id[..split])?;
-        let effort = thoughts.by_id.get(&model_id[split + 1..])?;
-        Some((*family, *effort))
-    });
-    let choice = matches.next()?;
-    matches.next().is_none().then_some(choice)
-}
-
 impl Choices {
-    fn from_config(config: &Value) -> Self {
+    pub(crate) fn from_config(config: &Value) -> Self {
         let mut models = Self::new(
             config["id"].as_str().map(str::to_owned),
             string(config, &["currentValue", "current_value"]),
@@ -201,7 +140,7 @@ impl Choices {
         models
     }
 
-    fn from_legacy(metadata: &Value) -> Self {
+    pub(crate) fn from_legacy(metadata: &Value) -> Self {
         let value = &metadata["models"];
         let mut models = Self::new(None, string(value, &["currentModelId", "current_model_id"]));
         if let Some(entries) = preferred_array(value, &["availableModels", "available_models"])
@@ -239,7 +178,7 @@ impl Choices {
         });
     }
 
-    fn set_current(&mut self, model: &str) {
+    pub(crate) fn set_current(&mut self, model: &str) {
         if let Some(previous) = self.current.as_ref().and_then(|id| self.by_id.get(id)) {
             self.entries[*previous].is_default = false;
         }
@@ -272,18 +211,15 @@ mod tests {
 
     #[test]
     fn lists_and_selects_uncategorized_model_options_from_all_groups() {
-        let models = Models::from_metadata(
-            &json!({
-                "configOptions": [],
-                "config_options": [
-                    {"id":"model","type":"select","current_value":"second","options":[
-                        {"group":"one","options":[{"value":"first","name":"First"}]},
-                        {"group":"two","options":[{"value":"second","name":"Second"},{"value":"first","name":"Duplicate"}]}
-                    ]}
-                ]
-            }),
-            false,
-        );
+        let models = Models::from_metadata(&json!({
+            "configOptions": [],
+            "config_options": [
+                {"id":"model","type":"select","current_value":"second","options":[
+                    {"group":"one","options":[{"value":"first","name":"First"}]},
+                    {"group":"two","options":[{"value":"second","name":"Second"},{"value":"first","name":"Duplicate"}]}
+                ]}
+            ]
+        }));
         assert_eq!(
             models
                 .entries()
@@ -304,13 +240,10 @@ mod tests {
 
     #[test]
     fn uses_the_legacy_catalog_when_config_option_models_are_absent() {
-        let models = Models::from_metadata(
-            &json!({
-                "configOptions":[{"id":"model","type":"select","options":[]}],
-                "models": {"current_model_id":"one","available_models":[{"model_id":"one"},{"model_id":"two"}]}
-            }),
-            false,
-        );
+        let models = Models::from_metadata(&json!({
+            "configOptions":[{"id":"model","type":"select","options":[]}],
+            "models": {"current_model_id":"one","available_models":[{"model_id":"one"},{"model_id":"two"}]}
+        }));
         assert_eq!(models.entries().len(), 2);
         assert_eq!(
             models.select("two").unwrap(),
@@ -339,7 +272,7 @@ mod tests {
                 {"modelId":"hydrogen-mid-low"}
             ]}
         });
-        let models = Models::from_metadata(&metadata, true);
+        let models = crate::providers::SessionProfile::Antigravity.models(&metadata);
         assert_eq!(models.entries().len(), 7);
         assert_eq!(models.entries()[2].id, "hydrogen-high");
         assert!(models.entries()[2].is_default);
@@ -366,7 +299,7 @@ mod tests {
             models.select("unlisted"),
             Err(AcpError::ModelUnavailable)
         ));
-        let generic = Models::from_metadata(&metadata, false);
+        let generic = Models::from_metadata(&metadata);
         assert_eq!(generic.entries()[0].id, "hydrogen");
         assert_eq!(generic.entries().len(), 3);
         assert!(generic.entries().iter().all(|model| model.family.is_none()));

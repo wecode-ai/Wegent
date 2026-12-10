@@ -278,7 +278,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn mark_archived_link_deleted(&self, link: &RuntimeTaskLink) -> std::io::Result<()> {
         self.store.mark_deleted_archived_link(link)?;
-        self.discard_live_acp_session(link);
+        self.discard_provider_sessions(link);
         Ok(())
     }
 

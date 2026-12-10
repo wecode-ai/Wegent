@@ -5,8 +5,10 @@
   "scenarioOnly": true,
   "paths": [
     "executor/crates/acp-harness/**",
-    "executor/src/runtime_work/handler/acp_providers.rs",
-    "executor/src/runtime_work/handler/acp_turns.rs",
+    "executor/src/runtime_work/handler/providers/acp/**",
+    "executor/src/runtime_work/handler/providers/opencode/**",
+    "executor/src/runtime_work/handler/providers/antigravity/**",
+    "wework/dsh/ui-core-settings/src/providers/**",
     "wework/dsh/ui-core-settings/src/ConversationProvidersSettings.tsx",
     "wework/e2e/desktop/modules/local-issue-dispatch.mjs",
     "wework/e2e/desktop/modules/acp-message-sequence.mjs",

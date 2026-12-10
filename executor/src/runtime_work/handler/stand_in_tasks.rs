@@ -985,15 +985,8 @@ impl RuntimeWorkRpcHandler {
                 config["prompt"].as_str().unwrap_or_default()
             ));
         }
-        if ask
-            && payload["providerInstanceId"] == super::acp_turns::PROTECTED_OPENCODE
-            && super::acp_turns::is_manual_read_only(
-                crate::protocol::StandInTaskPermissions::from_role(config),
-            )
-        {
-            if let Some(model) = config.get("protectedOpenCodeModel") {
-                payload[super::acp_turns::CLOUD_MODEL_KEY] = model.clone();
-            }
+        if ask {
+            super::providers::bind_role_model(&mut payload, config);
         }
         payload["executionRequest"]["standInDelegation"] = delegation;
         if args["execution"].get("projectKey").is_some() {

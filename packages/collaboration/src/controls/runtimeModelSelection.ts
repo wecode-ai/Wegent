@@ -1,3 +1,4 @@
+import { providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
@@ -133,11 +134,7 @@ function selectionForModel(model: UnifiedModel): ModelSelectionConfig {
   };
 }
 
-export function providerModelSelectionName(model: UnifiedModel, options: ModelOptions): string {
-  return model.config?.providerModelByReasoning && options.providerInstanceId && options.nativeModelId
-    ? `acp:${JSON.stringify([options.providerInstanceId, options.nativeModelId])}`
-    : model.name;
-}
+export { providerModelSelectionName };
 
 export function modelSelectionIdentityOptions(
   model: UnifiedModel,
@@ -147,18 +144,7 @@ export function modelSelectionIdentityOptions(
   if (model.runtime?.family === "claude_code") {
     options.runnerModelRuntime = model.runtime.family;
   }
-  if (model.runtime?.family === "acp") {
-    const providerInstanceId = getRawStringConfigValue(model.config, "providerInstanceId");
-    const variants = model.config?.providerModelByReasoning as
-      | Record<string, string>
-      | undefined;
-    const effort = selectedOptions?.reasoning;
-    const nativeModelId =
-      (effort && variants && Object.hasOwn(variants, effort) ? variants[effort] : undefined) ??
-      getRawStringConfigValue(model.config, "nativeModelId");
-    if (providerInstanceId) options.providerInstanceId = providerInstanceId;
-    if (nativeModelId) options.nativeModelId = nativeModelId;
-  }
+  Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",

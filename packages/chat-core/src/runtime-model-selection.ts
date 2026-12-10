@@ -1,5 +1,16 @@
+import { providerModelFromSnapshot } from "./providers/acp/model-snapshot";
+import { providerModelCatalogName } from "./providers/acp/model-identity";
 import type { ModelSelectionConfig } from "./runtime-stream-types";
 import type { ModelOptions, ModelType, UnifiedModel } from "./models";
+
+export {
+  hasProviderKeyPrefix,
+  providerExecutionToolId,
+  providerModelCatalogName,
+  providerModelIdentityOptions,
+  providerModelSelectionName,
+  unqualifiedExecutionToolId,
+} from "./providers/acp/model-identity";
 
 interface ModelSelectionIndex {
   byName: Map<string, UnifiedModel[]>;
@@ -83,7 +94,7 @@ export function findModelForSelection(
   if (!providerInstanceId)
     return byName.get(selection.modelName)?.find(matchesSelection) ?? null;
 
-  const catalogAcpName = `acp:${JSON.stringify([providerInstanceId, nativeModelId])}`;
+  const catalogAcpName = providerModelCatalogName(providerInstanceId, nativeModelId);
   const instanceModels = byInstance.get(providerInstanceId);
   const findExact = (name: string) => {
     const candidate = instanceModels?.get(name);
@@ -186,25 +197,8 @@ export function modelFromTaskSnapshot(
 ): UnifiedModel | null {
   if (!selection?.modelName || !selection.modelType) return null;
 
-  const providerInstanceId = selection.options?.providerInstanceId;
-  if (selection.modelType === "runtime" && providerInstanceId) {
-    return {
-      name: selection.modelName,
-      displayName:
-        selection.options?.acpModelLabel ??
-        selection.options?.nativeModelId ??
-        selection.modelName,
-      modelId: selection.options?.nativeModelId ?? selection.modelName,
-      type: "runtime",
-      provider: "local",
-      config: {
-        providerInstanceId,
-        nativeModelId: selection.options?.nativeModelId,
-        harnessProviderLabel: selection.options?.acpProviderLabel,
-      },
-      runtime: { family: "acp", provider: providerInstanceId },
-    };
-  }
+  const providerModel = providerModelFromSnapshot(selection);
+  if (providerModel) return providerModel;
 
   const resourceUserIdValue = selection.options?.weworkCloudModelResourceUserId;
   const resourceUserId = resourceUserIdValue

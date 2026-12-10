@@ -497,15 +497,8 @@ impl RuntimeWorkRpcHandler {
                             == Some(&account)
                     })
                     .ok_or_else(|| arrangement_error("The arrangement model account changed"))?;
-                let gateway =
-                    super::claude_turns::cloud_model_gateway_base_url(&connection.backend_url)
-                        .map_err(arrangement_error)?;
-                super::claude_turns::bind_scheduled_cloud_selection(
-                    &mut payload,
-                    &gateway,
-                    &connection.auth_token,
-                )
-                .map_err(arrangement_error)?;
+                super::providers::bind_scheduled_model(&mut payload, &connection)
+                    .map_err(arrangement_error)?;
                 let grant = InitialStandInPermissions {
                     permissions: StandInTaskPermissions {
                         command_approval: Some(StandInCommandApproval::Manual),

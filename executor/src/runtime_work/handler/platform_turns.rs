@@ -260,7 +260,7 @@ impl RuntimeWorkRpcHandler {
         session: &str,
         generation: u64,
         request: &ExecutionRequest,
-        transcript: Arc<Mutex<super::claude_turns::TurnTranscript>>,
+        transcript: Arc<Mutex<super::response_blocks::ResponseBlocks>>,
     ) -> TurnObserver {
         let handler = self.clone();
         let task = session.to_owned();
@@ -347,7 +347,7 @@ impl RuntimeWorkRpcHandler {
                     handler.request_execution_generation_stop(&control, generation);
                 }
                 let transcript =
-                    Arc::new(Mutex::new(super::claude_turns::TurnTranscript::default()));
+                    Arc::new(Mutex::new(super::response_blocks::ResponseBlocks::default()));
                 let observer = local_session.as_deref().map(|local| {
                     handler.platform_session_observer(
                         local,

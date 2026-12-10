@@ -156,7 +156,7 @@ impl RuntimeWorkRpcHandler {
             link
         };
         let link = stored;
-        self.discard_live_acp_session(&link);
+        self.discard_provider_sessions(&link);
         log_runtime_archive_link("runtime task archive stored link", &link, true);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         Ok(task_action_success(&link))

@@ -207,21 +207,12 @@ impl RuntimeWorkRpcHandler {
             let mut intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
                 "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":runtime,"origin":origin,
                 "newSession":self.local_task_link(task_id).is_none(),"standaloneChatWorkspace":true});
-            if runtime == "acp" {
-                intent["providerInstanceId"] = config["model"]["provider"]
-                    .as_str()
-                    .map(|id| json!(id))
-                    .or_else(|| {
-                        payload
-                            .pointer("/options/modelOptions/providerInstanceId")
-                            .cloned()
-                    })
-                    .ok_or_else(|| {
-                        AppIpcError::new("provider_unavailable", "Choose an ACP provider instance")
-                    })?;
-                intent["modelId"] = config["model"]["model_id"].clone();
-                intent["modelType"] = json!("runtime");
-            }
+            super::providers::bind_coordinator_provider(
+                &mut intent,
+                runtime,
+                &config["model"],
+                &payload["options"],
+            )?;
             let compiled = self
                 .runtime_http(
                     reqwest::Method::POST,
