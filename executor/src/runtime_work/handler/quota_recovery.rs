@@ -240,15 +240,20 @@ impl RuntimeWorkRpcHandler {
                         {
                             deadline = Some(deadline.map_or(next, |current| current.min(next)));
                         }
+                        let restored_remote_delegation =
+                            scheduler.is_restored_remote_delegation(turn);
                         if !verify_owner
-                            && super::turns::StandInPermissionSource::has_account_scope(
-                                &turn.request,
-                            )
+                            && (restored_remote_delegation
+                                || super::turns::StandInPermissionSource::has_account_scope(
+                                    &turn.request,
+                                ))
                         {
                             verify_owner = readiness
                                 .get_or_init(|| scheduler.owner_verification_readiness())
                                 .as_ref()
-                                .is_some_and(|state| state.waits_for(&turn.request));
+                                .is_some_and(|state| {
+                                    restored_remote_delegation || state.waits_for(&turn.request)
+                                });
                         }
                     }
                     (deadline, verify_owner)

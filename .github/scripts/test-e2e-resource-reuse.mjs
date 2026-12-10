@@ -640,38 +640,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   );
   assert.equal(executorGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(executorGate));
-  const threadTiming = job.steps.find(
-    (step) =>
-      step.name === "Capture renderer thread timing after performance failure",
-  );
-  assert(threadTiming);
   assert.equal(
-    threadTiming.if,
-    "failure() && steps.renderer-profile.outcome == 'failure'",
+    job.steps.filter((step) => step.run?.includes("profile-renderer.mjs")).length,
+    2,
+    "Failure evidence should come from the original performance runs",
   );
-  assert.equal(threadTiming["continue-on-error"], true);
-  assert.equal(
-    threadTiming.env.WEWORK_E2E_RESULT_ROOT,
-    "${{ runner.temp }}/wework-renderer-capture",
-  );
-  assert.equal(
-    threadTiming.run,
-    "node wework/scripts/profile-renderer.mjs --capture --thread-timing",
-  );
-  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(threadTiming));
-  const uploadThreadTiming = job.steps.find(
-    (step) => step.name === "Upload renderer thread timing",
-  );
-  assert.equal(uploadThreadTiming.if, threadTiming.if);
-  assert(job.steps.indexOf(threadTiming) < job.steps.indexOf(uploadThreadTiming));
-  assert.deepEqual(uploadThreadTiming.with.path.trim().split("\n"), [
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json",
-    "${{ runner.temp }}/wework-renderer-capture/*/executor-pending.sample.txt",
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-pending.sample.txt",
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-single.sample.txt",
-    "${{ runner.temp }}/wework-renderer-capture/*/electron-user-data/logs/runtime-launch.log",
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-assets/**",
-  ]);
   const diagnostics = job.steps.find(
     (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",
   );
