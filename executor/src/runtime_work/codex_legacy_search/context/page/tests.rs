@@ -303,6 +303,7 @@ done
             full_content: false,
             bounded_items: true,
             prefer_rollout_history: false,
+            include_context_usage: false,
         },
     )
     .await

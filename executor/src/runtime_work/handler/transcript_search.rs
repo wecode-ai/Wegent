@@ -114,7 +114,7 @@ fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, S
             let content = string_field(presentation, "content").unwrap_or_default();
             user_presentation_restores_content(
                 &content,
-                !normalized_attachments(presentation.get("attachments")).is_empty(),
+                !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
             )
             .then_some((id, content))
         })

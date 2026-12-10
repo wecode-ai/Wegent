@@ -688,6 +688,9 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
         }]
     }))
     .expect("saved attachment message");
+    let mut presentation = presentation;
+    presentation["createdAt"] = json!(1234);
+    presentation["attachments"][0]["created_at"] = json!(567);
     let mut messages = vec![json!({
         "id": "provider-user",
         "clientUserMessageId": "client-user",
@@ -703,6 +706,30 @@ fn transcript_does_not_apply_provider_ranges_after_restoring_attachment_content(
     assert_eq!(attachment["filename"], "abc.pdf");
     assert_eq!(attachment["mime_type"], "application/octet-stream");
     assert_eq!(attachment["file_extension"], ".pdf");
+    assert_eq!(attachment["created_at"], 567);
+}
+
+#[test]
+fn a_legacy_attachment_without_a_timestamp_stays_after_dated_turns() {
+    let presentation = json!({
+        "clientUserMessageId": "legacy-user",
+        "ensureVisible": true,
+        "attachments": [{"filename": "notes.txt"}]
+    });
+    let mut messages = vec![json!({
+        "id": "previous-message",
+        "role": "assistant",
+        "content": "Previous reply",
+        "createdAt": 1000,
+        "turnId": "previous-turn",
+    })];
+
+    attach_user_message_presentations(&mut messages, vec![presentation]);
+
+    assert_eq!(messages[0]["id"], "previous-message");
+    assert_eq!(messages[1]["id"], "legacy-user");
+    assert!(messages[1].get("turnId").is_none());
+    assert_eq!(messages[1]["attachments"][0]["created_at"], 0);
 }
 
 #[tokio::test]
@@ -804,4 +831,30 @@ async fn goal_continuation_events_do_not_reuse_initial_user_presentation() {
             .is_none());
     }
     let _ = fs::remove_file(index_path);
+}
+
+#[test]
+fn interaction_history_keeps_replies_and_runtime_approval_overlays() {
+    let user = json!({"id":"reply","role":"user","content":"Use the second option"});
+    let question = json!({"id":"question","render_payload":{"kind":"request_user_input"}});
+    let tool = json!({"id":"large-tool","tool_output":"unrelated command output"});
+    let mut response = json!({
+        "beforeCursor": "older",
+        "hasMoreBefore": true,
+        "messages": [
+            {"id":"assistant","role":"assistant","blocks":[question,tool]},
+            user,
+        ],
+        "turns": [{"id":"turn","items":[{"type":"block","block":tool}]}],
+        "runtimeTurns": [{"id":"turn","items":[{"type":"block","block":question}]}],
+    });
+
+    project_interaction_history(&mut response);
+
+    assert_eq!(response["beforeCursor"], "older");
+    assert_eq!(response["hasMoreBefore"], true);
+    assert_eq!(response["messages"][1], user);
+    assert_eq!(response["messages"][0]["blocks"], json!([question]));
+    assert_eq!(response["turns"][0]["items"], json!([]));
+    assert_eq!(response["runtimeTurns"][0]["items"][0]["block"], question);
 }
