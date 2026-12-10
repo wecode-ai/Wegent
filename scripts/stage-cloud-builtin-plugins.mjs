@@ -25,20 +25,17 @@ export async function stageCloudBuiltinPlugins(
   const plugins = [];
   for (const plugin of marketplace.plugins) {
     if (plugin.policy?.installation !== "INSTALLED_BY_DEFAULT") continue;
-    for (const format of [".codex-plugin"]) {
-      const path = resolve(
-        destination,
-        "wework-personal/plugins",
-        plugin.name,
-        format,
-        "plugin.json",
-      );
-      const manifest = JSON.parse(await readFile(path, "utf8"));
-      await writeFile(
-        path,
-        `${JSON.stringify({ ...manifest, weworkBuiltin: true }, null, 2)}\n`,
-      );
-    }
+    const path = resolve(
+      destination,
+      "wework-personal/plugins",
+      plugin.name,
+      ".codex-plugin/plugin.json",
+    );
+    const manifest = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(
+      path,
+      `${JSON.stringify({ ...manifest, weworkBuiltin: true }, null, 2)}\n`,
+    );
     plugins.push({
       name: plugin.name,
       sourceHash: await hashComponentPath(

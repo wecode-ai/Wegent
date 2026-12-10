@@ -360,9 +360,9 @@ test.each(
         'concurrent-conversation',
         'concurrent-pending',
       ])
-      expect(
-        traces.result.phases['concurrent-pending'].threadCpu.threads[0].observedCpuUnionUs
-      ).toBe(1)
+      for (const name of ['concurrent-conversation', 'concurrent-pending']) {
+        expect(traces.result.phases[name].threadCpu.threads[0].observedCpuUnionUs).toBe(1)
+      }
       expect(traces.result.traceEvents).toHaveLength(7)
     }
   }

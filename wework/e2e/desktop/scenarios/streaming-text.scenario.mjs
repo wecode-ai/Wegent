@@ -106,6 +106,7 @@ export function createDesktopScenario({
   const guidanceOrder = createStreamingGuidanceOrderChecks({ resultDir, uiTimeoutMs })
   const interactiveVisualization = createInteractiveVisualizationChecks({
     workspacePath,
+    resultDir,
     uiTimeoutMs,
     captureScreenshot,
   })

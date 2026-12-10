@@ -7,6 +7,7 @@ import {
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
+import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
 import { DesktopGitAccountConfigurationProvider } from '@/components/settings/DesktopGitAccountConfigurationProvider'
 import { QuestionDiscussionScope } from '@/features/notifications/QuestionDiscussionScope'
@@ -115,7 +116,9 @@ export function WorkbenchContextProviders({
                         services={paneValue.services}
                         publish={publishTaskReminders}
                       >
-                        <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        <AttachmentPreviewProvider>
+                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        </AttachmentPreviewProvider>
                       </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>

@@ -3045,6 +3045,13 @@ impl RuntimeWorkRpcHandler {
                         .refresh_shared_conversation_request(&mut request)
                         .await
                     {
+                        handler.event_goal_admission_failed(&turn_local_task_id, &request);
+                        if error.code == "cloud_unavailable"
+                            && handler.codex_app_server.executor_shutdown_requested()
+                        {
+                            completion.settle(command_journal::CommandState::RecoveryRequired);
+                            return;
+                        }
                         handler.store.update_task(&turn_local_task_id, |link| {
                             let active = handler
                                 .active_local_executions
@@ -3599,7 +3606,7 @@ impl RuntimeWorkRpcHandler {
                             ExecutionOutcome::Failed { .. } => "failed",
                             ExecutionOutcome::Running => "inProgress",
                         },
-                        Err(_) if interrupted_by_runtime_stop(&result) => "inProgress",
+                        Err(_) if runtime_was_stopped => "inProgress",
                         Err(_) => "failed",
                     };
                     let active_turn = hook_turn
@@ -5436,6 +5443,59 @@ mod tests {
         assert!(scheduler.take_device_registration_wait());
         assert!(!scheduler.take_device_registration_wait());
         assert_eq!(scheduler.take_available()[0].local_task_id, "control");
+        assert!(scheduler.take_available().is_empty());
+    }
+
+    #[test]
+    fn restored_remote_delegation_waits_for_device_registration() {
+        let connection = ConnectionConfig {
+            backend_url: "https://original.example".into(),
+            auth_token: "wg-device-auth".into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        };
+        let snapshot = Arc::new(Mutex::new(None));
+        let owner_cache = super::super::runtime_owner::ConnectionOwnerCache::default();
+        let route = Arc::new(Mutex::new(None));
+        let mut child = scheduled_turn("team-child");
+        child
+            .request
+            .extra
+            .insert(RESTORED_TURN_MARKER.into(), json!(true));
+        child.request.extra.insert(
+            "origin".into(),
+            json!({
+                "type": "stand_in_task",
+                "initiatedBy": "stand_in",
+                "userId": 7,
+                "standInId": "specialist",
+                "sourceDeviceId": "team-coordinator",
+                "roleDelegation": {"root": "branch", "team": true},
+            }),
+        );
+        let mut scheduler = RuntimeTurnScheduler::new(
+            RuntimeSettings::uniform(1),
+            VecDeque::from([child, scheduled_turn("ordinary")]),
+        );
+        scheduler.bind_backend_connection(snapshot.clone());
+        scheduler.bind_connection_owner_cache(owner_cache.clone());
+        scheduler.bind_backend_device_route(Some(route.clone()));
+        assert_eq!(scheduler.take_available()[0].local_task_id, "ordinary");
+        assert!(scheduler.finish("ordinary").is_empty());
+        *snapshot.lock().unwrap() = Some(connection.clone());
+        assert!(scheduler.take_available().is_empty());
+        *owner_cache.lock().unwrap() = Some((
+            super::super::runtime_owner::connection_owner_key(&connection),
+            Some(7),
+        ));
+        assert!(scheduler.force_start("team-child").is_none());
+        assert!(scheduler.take_available().is_empty());
+        assert_eq!(scheduler.queued_position("team-child"), Some(0));
+        *route.lock().unwrap() = Some("registered-target".into());
+        assert!(scheduler.take_device_registration_wait());
+        let dispatched = scheduler.take_available();
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].local_task_id, "team-child");
         assert!(scheduler.take_available().is_empty());
     }
 

@@ -11,7 +11,11 @@ import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 export function sampleNativeProcess(pid, seconds, directory, name) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
-  assert.ok(['renderer-single', 'executor-pending', 'renderer-pending'].includes(name))
+  assert.ok(
+    ['renderer-single', 'renderer-foreground', 'executor-pending', 'renderer-pending'].includes(
+      name
+    )
+  )
   let markReady
   const ready = new Promise(resolve => (markReady = resolve))
   let child
@@ -43,6 +47,10 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
   return {
     ready,
     completed,
+    stop: () => {
+      if (!settled) child.kill('SIGINT')
+      return completed
+    },
     cancel: () => {
       if (!settled) child.kill('SIGTERM')
     },

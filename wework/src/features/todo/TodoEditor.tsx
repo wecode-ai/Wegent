@@ -2,7 +2,10 @@ import type { AITableApi } from '@/api/aitable'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
 import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/deliveries'
 import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
-import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
+import {
+  AttachmentPreviewContext,
+  createDialogAttachmentPreview,
+} from '@/components/chat/AttachmentPreviewContext'
 import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
 import { PendingCommandApprovalContext } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -11,7 +14,6 @@ import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
-import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
   CollaborationAssignment,
@@ -279,20 +281,24 @@ export function TodoEditor(props: TodoEditorProps) {
     },
     [port.attachments]
   )
-  const openStagedAttachment = useCallback((source: WorkspaceAttachmentPreviewSource) => {
-    setPreview({
-      index: 0,
-      files: [
-        {
-          ...source,
-          sizeBytes: 0,
-          download: async () => {
-            await saveBlobToDownloads(await source.loadFile(), source.filename)
-          },
-        },
-      ],
-    })
-  }, [])
+  const openStagedAttachment = useMemo(
+    () =>
+      createDialogAttachmentPreview(source => {
+        setPreview({
+          index: 0,
+          files: [
+            {
+              ...source,
+              sizeBytes: 0,
+              download: async () => {
+                await saveBlobToDownloads(await source.loadFile(), source.filename)
+              },
+            },
+          ],
+        })
+      }),
+    []
+  )
   const loadTeams = useCallback(
     () => props.teamApi?.listTeams() ?? Promise.resolve([]),
     [props.teamApi]
