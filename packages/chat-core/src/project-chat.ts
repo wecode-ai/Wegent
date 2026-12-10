@@ -471,13 +471,15 @@ export function createProjectChatClient(
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
           if (notify) onMessage(current)
-          // An older page invalidates the in-flight access check, but cannot
-          // authorize the reply of a newer live revision. Read it after the page.
+          // The page supersedes the pending access check. An equally recent
+          // row can also omit the completed reply, so authorize it again.
           if (
-            !accepted &&
-            previous.status === 'completed' &&
+            current.status === 'completed' &&
+            previous?.status === 'completed' &&
             previous.traceState === 'restricted' &&
-            typeof source.metadata.public_execution_reply !== 'string' &&
+            current.traceRef === previous.traceRef &&
+            (current.traceState === 'available' || current.traceState === 'restricted') &&
+            typeof current.metadata.public_execution_reply !== 'string' &&
             sourceReads.has(key)
           )
             resolveSource(previous, revision)

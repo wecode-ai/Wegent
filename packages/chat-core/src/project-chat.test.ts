@@ -742,6 +742,58 @@ describe('createProjectChatClient', () => {
     },
   )
 
+  it('reauthorizes a missing reply when a completed page supersedes its exact source read', async () => {
+    const live: ProjectChatMessage = {
+      ...message,
+      taskId: 'issue-1',
+      sender: { type: 'agent', id: '12', name: 'Agent' },
+      status: 'completed',
+      traceRef: 'source',
+      traceState: 'restricted',
+      runtimeAddress: null,
+      content: '',
+      metadata: { runtime_event_sequence: '42' },
+    }
+    const page: ProjectChatMessage = {
+      ...live,
+      traceState: 'available',
+      runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
+    }
+    const response = (row: ProjectChatMessage) => ({
+      ok: true,
+      result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+    })
+    const client = createProjectChatClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const onMessage = vi.fn()
+    const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage)
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+    const receive = socket.on.mock.calls.find(
+      ([event]) => event === 'wework:project_chat:message:created',
+    )![1]
+    receive(live)
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+    socket.emit.mock.calls[0][2](response(page))
+    await subscription
+    socket.emit.mock.calls[1][2](response({
+      ...page,
+      metadata: { ...page.metadata, public_execution_reply: 'Superseded reply' },
+    }))
+
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(3))
+    expect(socket.emit.mock.calls[2][1]).toMatchObject({ messageId: live.messageId, limit: 1 })
+    expect(onMessage.mock.calls).toEqual([[live]])
+    const authorized = {
+      ...page,
+      metadata: { ...page.metadata, public_execution_reply: 'Verified reply' },
+    }
+    socket.emit.mock.calls[2][2](response(authorized))
+    await vi.waitFor(() => expect(onMessage.mock.calls).toEqual([[live], [authorized]]))
+  })
+
   it('keeps the server room while a newer overlapping subscription is active', async () => {
     socket.emit.mockImplementation((event, _payload, ack) => {
       if (event === 'wework:project_chat:subscribe') {
