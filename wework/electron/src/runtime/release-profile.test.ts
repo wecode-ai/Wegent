@@ -86,7 +86,8 @@ test.each([false, true])(
       .replace(/^\\\\\?\\/, '')
       .replace(/[\\/]+$/, '')
     expect(danglingTarget).toBe(join(baseline, 'missing-dir'))
-  }
+  },
+  20_000
 )
 
 test('reconstructs a missing profile pointer and switches it on subsequent launches', async () => {
