@@ -574,11 +574,11 @@ fn remove_expired_snapshots(directory: &Path) -> Result<(), AppIpcError> {
     };
     for entry in entries {
         let entry = entry.map_err(transport_error)?;
-        if !entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "gz")
-        {
+        if !entry.file_name().to_str().is_some_and(|name| {
+            name.strip_suffix(".gz").is_some_and(|stem| {
+                is_snapshot_address(stem.strip_suffix(".native").unwrap_or(stem))
+            })
+        }) {
             continue;
         }
         retain_unexpired_snapshot(&entry.path())?;
@@ -601,7 +601,9 @@ pub(super) fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), A
     };
     for entry in entries {
         let entry = entry.map_err(transport_error)?;
-        if entry.file_type().map_err(transport_error)?.is_dir() {
+        if entry.file_name().to_str().is_some_and(is_snapshot_address)
+            && entry.file_type().map_err(transport_error)?.is_dir()
+        {
             let scope = entry.path();
             remove_expired_snapshots(&scope)?;
             match fs::remove_dir(scope) {
@@ -616,6 +618,13 @@ pub(super) fn remove_expired_transfers(runtime_directory: &Path) -> Result<(), A
         }
     }
     Ok(())
+}
+
+fn is_snapshot_address(address: &str) -> bool {
+    address.len() == 64
+        && address
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
 }
 
 fn transport_error(error: impl std::fmt::Display) -> AppIpcError {

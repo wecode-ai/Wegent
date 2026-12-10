@@ -254,10 +254,22 @@ fn cleanup_only_sweeps_expired_transfer_snapshots() {
     let root = tempfile::tempdir().unwrap();
     let directory = snapshot_directory(root.path(), &json!({"taskId":"old", "threadId":"s"}));
     fs::create_dir_all(&directory).unwrap();
-    let expired_path = directory.join("old.gz");
-    let active_path = directory.join("active.gz");
+    let expired_path = directory.join(format!("{}.gz", "a".repeat(64)));
+    let expired_native = directory.join(format!("{}.native.gz", "b".repeat(64)));
+    let active_path = directory.join(format!("{}.gz", "c".repeat(64)));
+    let unowned_gzip = directory.join("other.gz");
+    let unknown_scope = directory.with_file_name("unknown");
+    fs::create_dir_all(&unknown_scope).unwrap();
+    let unowned_scope_snapshot = unknown_scope.join(format!("{}.gz", "d".repeat(64)));
     let unrelated_path = root.path().join("unrelated.gz");
-    for path in [&expired_path, &active_path, &unrelated_path] {
+    for path in [
+        &expired_path,
+        &expired_native,
+        &active_path,
+        &unowned_gzip,
+        &unowned_scope_snapshot,
+        &unrelated_path,
+    ] {
         fs::write(path, "test snapshot").unwrap();
     }
     let expire = |path: &Path| {
@@ -269,9 +281,15 @@ fn cleanup_only_sweeps_expired_transfer_snapshots() {
             .unwrap();
     };
     expire(&expired_path);
+    expire(&expired_native);
+    expire(&unowned_gzip);
+    expire(&unowned_scope_snapshot);
     expire(&unrelated_path);
     remove_expired_transfers(root.path()).unwrap();
     assert!(!expired_path.exists());
+    assert!(!expired_native.exists());
     assert!(active_path.exists());
+    assert!(unowned_gzip.exists());
+    assert!(unowned_scope_snapshot.exists());
     assert!(unrelated_path.exists());
 }
