@@ -377,7 +377,6 @@ export function createMcpAppState(
       }
     },
     bindFrame: frame.attach,
-    wheel: frame.wheel,
     close: closeApp,
     retry() {
       if (live()) {

@@ -127,11 +127,16 @@ export function createRendererPhaseTrace({
           phase
         )
         const window = summary[rendererPhaseWindows[phase]]
+        const foreground = summary.concurrentConversationWindowUs
         result = {
           ...summary,
           complete:
             Number.isFinite(window.start) &&
             Number.isFinite(window.end) &&
+            (phase !== 'concurrent-pending' ||
+              (Number.isFinite(foreground?.start) &&
+                Number.isFinite(foreground?.end) &&
+                summary.foregroundThreadCpu.omittedThreads === 0)) &&
             !traceDataLoss &&
             lost === 0 &&
             summary.retention.discardedSlices === 0 &&
