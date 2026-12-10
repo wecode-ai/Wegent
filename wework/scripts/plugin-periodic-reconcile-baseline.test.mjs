@@ -189,11 +189,13 @@ test.each(['account-failed', 'missing-repair', 'duplicate-builtin', 'late'])(
       statusCode: 200,
     }
     const observation = { registrations: [registration], writes: [], reconciliations: [request] }
-    expect(completedBuiltinRegistration(observation, registration, 90_000)).toEqual({
+    const runtime = registrationRuntime(registration)
+    expect(completedBuiltinRegistration(observation, registration, 90_000, runtime)).toEqual({
       registration,
       builtin: { entryPoint: request.path },
       request,
       deadline: 90_120,
+      firstPeriodicAt: 90_120,
     })
     if (fault === 'account-failed') request.statusCode = 503
     if (fault === 'missing-repair') request.reconcile = false
@@ -204,7 +206,7 @@ test.each(['account-failed', 'missing-repair', 'duplicate-builtin', 'late'])(
         at: 122,
       })
     if (fault === 'late') request.completedAt = 90_120
-    expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow()
+    expect(() => completedBuiltinRegistration(observation, registration, 90_000, runtime)).toThrow()
   }
 )
 
@@ -252,7 +254,8 @@ test('does not substitute a reconnect for the first successful builtin registrat
       },
     ],
   }
-  expect(completedBuiltinRegistration(observation, registration, 90_000)).toBeNull()
+  const runtime = registrationRuntime(registration)
+  expect(completedBuiltinRegistration(observation, registration, 90_000, runtime)).toBeNull()
   observation.reconciliations.unshift({
     path: '/api/plugins/installed/sync-device',
     reconcile: true,
@@ -261,8 +264,13 @@ test('does not substitute a reconnect for the first successful builtin registrat
     completedAt: 201,
     statusCode: 200,
   })
-  expect(() => completedBuiltinRegistration(observation, registration, 90_000)).toThrow(
+  expect(() => completedBuiltinRegistration(observation, registration, 90_000, runtime)).toThrow(
     'another registration'
+  )
+  observation.reconciliations[0].completedAt = 180
+  runtime.forRegistration = () => ({ at_ms: 220, next_due_ms: 90_220 })
+  expect(() => completedBuiltinRegistration(observation, registration, 90_000, runtime)).toThrow(
+    'selected registration'
   )
 })
 
@@ -345,7 +353,21 @@ test.each(['version', 'checksum', 'releaseId', 'pluginId', 'enabled', 'identity'
       checksum: 'sha256:expected',
       enabled: false,
     }
-    const request = { at: 100, completedAt: 200, deviceId: 'runtime-route' }
+    const registration = {
+      at: 80,
+      acknowledgedAt: 90,
+      deviceRecordId: 73,
+      deviceRouteId: 'runtime-route',
+      runtimeInstanceId: 'runtime-instance',
+      namespace: '/local-executor,',
+    }
+    const request = {
+      at: 100,
+      completedAt: 200,
+      deviceId: registration.deviceRouteId,
+      trigger: 'registration',
+    }
+    const window = { registration, request, deadline: 400, firstPeriodicAt: 400 }
     const capability = {
       at: 110,
       id: '6',
@@ -364,16 +386,133 @@ test.each(['version', 'checksum', 'releaseId', 'pluginId', 'enabled', 'identity'
       pluginSync: { version: 2, generation: 32, complete: true },
     }
     const observation = {
+      registrations: [registration],
+      reconciliations: [request],
       capabilities: [capability, later],
       acknowledgements: [acknowledgement, { ...later, at: 310, success: true }],
     }
-    expect(registrationPluginAcknowledgement(observation, request, expected)).toBe(acknowledgement)
+    expect(registrationPluginAcknowledgement(observation, window, expected)).toBe(acknowledgement)
     if (fault === 'identity') capability.pluginIds = ['76']
     else if (fault === 'late-ack') acknowledgement.at = 201
     else capability.pluginPackages[75][fault] = 'different'
-    expect(registrationPluginAcknowledgement(observation, request, expected)).toBeNull()
+    expect(registrationPluginAcknowledgement(observation, window, expected)).toBeNull()
   }
 )
+
+function registrationRuntime(registration) {
+  return {
+    forRegistration: selected =>
+      selected === registration
+        ? {
+            at_ms: registration.acknowledgedAt,
+            runtime_instance_id: registration.runtimeInstanceId,
+            next_due_ms: registration.acknowledgedAt + 90_000,
+          }
+        : null,
+  }
+}
+
+function deferredRegistrationFixture() {
+  const registration = {
+    at: 80,
+    acknowledgedAt: 90,
+    deviceRecordId: 73,
+    deviceRouteId: 'runtime-route',
+    runtimeInstanceId: 'runtime-instance',
+    namespace: '/local-executor,',
+  }
+  const request = {
+    at: 100,
+    completedAt: 200,
+    deviceId: registration.deviceRouteId,
+    trigger: 'registration',
+  }
+  const expected = {
+    id: 75,
+    pluginId: 11,
+    releaseId: 22,
+    version: '2.0.0',
+    checksum: 'sha256:expected',
+    enabled: false,
+  }
+  const capability = {
+    at: 210,
+    namespace: registration.namespace,
+    id: '3',
+    deviceId: request.deviceId,
+    scope: 'all',
+    mode: 'replace',
+    pluginSync: { version: 2, generation: 31, complete: true },
+    pluginIds: ['75'],
+    pluginPackages: { 75: { ...expected } },
+  }
+  const acknowledgement = { ...capability, at: 220, success: true }
+  return {
+    expected,
+    capability,
+    acknowledgement,
+    window: { registration, request, deadline: 400, firstPeriodicAt: 350 },
+    observation: {
+      registrations: [registration],
+      reconciliations: [request],
+      capabilities: [capability],
+      acknowledgements: [acknowledgement],
+    },
+  }
+}
+
+test.each(['before-http', 'after-http'])(
+  'accepts the exact deferred registration snapshot and ACK %s',
+  timing => {
+    const fixture = deferredRegistrationFixture()
+    if (timing === 'before-http') {
+      fixture.capability.at = 95
+      fixture.acknowledgement.at = 96
+    }
+    expect(
+      registrationPluginAcknowledgement(fixture.observation, fixture.window, fixture.expected)
+    ).toBe(fixture.acknowledgement)
+  }
+)
+
+test.each([
+  'namespace',
+  'route',
+  'generation',
+  'ack-scope',
+  'partial-snapshot',
+  'merge',
+  'before-registration',
+  'timer-ack',
+  'periodic-ack',
+  'manual-sync-ack',
+  'next-registration-ack',
+])('rejects deferred delivery outside the exact registration boundary: %s', fault => {
+  const fixture = deferredRegistrationFixture()
+  const { observation, window, capability, acknowledgement } = fixture
+  expect(registrationPluginAcknowledgement(observation, window, fixture.expected)).toBe(
+    acknowledgement
+  )
+  if (fault === 'namespace') capability.namespace = '/other-runtime,'
+  if (fault === 'route') capability.deviceId = 'other-route'
+  if (fault === 'generation')
+    acknowledgement.pluginSync = { ...capability.pluginSync, generation: 32 }
+  if (fault === 'ack-scope') acknowledgement.scope = 'plugins'
+  if (fault === 'partial-snapshot')
+    capability.pluginSync = { ...capability.pluginSync, complete: false }
+  if (fault === 'merge') capability.mode = 'merge'
+  if (fault === 'before-registration') capability.at = 89
+  if (fault === 'timer-ack') window.firstPeriodicAt = acknowledgement.at
+  if (fault === 'periodic-ack' || fault === 'manual-sync-ack')
+    observation.reconciliations.push({
+      at: 215,
+      deviceId: window.request.deviceId,
+      trigger: fault === 'periodic-ack' ? 'periodic' : 'e2e-duplicate',
+    })
+  if (fault === 'next-registration-ack')
+    observation.registrations.push({ ...window.registration, at: 215, acknowledgedAt: 216 })
+  expect(registrationPluginAcknowledgement(observation, window, fixture.expected)).toBeNull()
+})
 
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'plugin-reconcile-baseline-'))

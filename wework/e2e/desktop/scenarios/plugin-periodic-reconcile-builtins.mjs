@@ -23,7 +23,7 @@ export function builtinRegistrationDeadline(registration, windowMs) {
   return registration.acknowledgedAt + windowMs
 }
 
-export function completedBuiltinRegistration(observation, registration, windowMs) {
+export function completedBuiltinRegistration(observation, registration, windowMs, runtime) {
   const deadline = builtinRegistrationDeadline(registration, windowMs)
   const index = observation.registrations.indexOf(registration)
   assert.ok(index >= 0, 'Builtin delivery has no selected observed registration')
@@ -35,8 +35,8 @@ export function completedBuiltinRegistration(observation, registration, windowMs
       value.at < epochEnd
   )
   if (!request?.completedAt) return null
-  // Builtin intent is committed inside the ordinary reconcile, including for
-  // deployed Runtimes that never called the separate builtin endpoint.
+  // A cold history cache resumes delivery asynchronously after this ordinary
+  // registration request; a separate builtin HTTP request is never required.
   assert.equal(request.path, '/api/plugins/installed/sync-device')
   assert.equal(request.reconcile, true, 'Registration omitted automatic desired-state repair')
   assert.equal(
@@ -53,18 +53,64 @@ export function completedBuiltinRegistration(observation, registration, windowMs
   assert.equal(request.statusCode, 200, 'Automatic registration package sync failed')
   assert.ok(request.completedAt < epochEnd, 'Builtin delivery crossed into another registration')
   assert.ok(request.completedAt < deadline, 'Builtin registration waited for a periodic timer')
-  return { registration, builtin: { entryPoint: request.path }, request, deadline }
+  const schedule = runtime.forRegistration(registration)
+  if (!schedule) return null
+  assert.equal(schedule.runtime_instance_id, registration.runtimeInstanceId)
+  assert.ok(
+    schedule.at_ms >= registration.acknowledgedAt && schedule.at_ms < epochEnd,
+    'The timer does not belong to the selected registration'
+  )
+  assert.ok(Number.isFinite(schedule.next_due_ms), 'Registration has no observed first timer due')
+  return {
+    registration,
+    builtin: { entryPoint: request.path },
+    request,
+    deadline,
+    firstPeriodicAt: schedule.next_due_ms,
+  }
 }
 
-export function registrationPluginAcknowledgement(observation, request, expected) {
+function registrationDeliveryBoundary(observation, window) {
+  const { registration, request, deadline, firstPeriodicAt } = window
+  const index = observation.registrations.indexOf(registration)
+  if (
+    index < 0 ||
+    !(registration.deviceRecordId > 0) ||
+    !registration.runtimeInstanceId ||
+    registration.deviceRouteId !== request.deviceId ||
+    request.trigger !== 'registration' ||
+    !Number.isFinite(firstPeriodicAt)
+  )
+    return null
+  const nextSync = observation.reconciliations.find(
+    value =>
+      value !== request &&
+      value.deviceId === request.deviceId &&
+      value.at >= registration.acknowledgedAt
+  )
+  return Math.min(
+    deadline,
+    firstPeriodicAt,
+    observation.registrations[index + 1]?.at ?? Infinity,
+    nextSync?.at ?? Infinity
+  )
+}
+
+export function registrationPluginAcknowledgement(observation, window, expected) {
   if (!expected?.id || !expected.checksum) return null
+  const beforeAt = registrationDeliveryBoundary(observation, window)
+  if (beforeAt === null) return null
+  const { registration, request } = window
   const capability = observation.capabilities.find(value => {
     const plugin = value.pluginPackages?.[expected.id]
+    const synchronous = value.scope === 'plugins'
     return (
-      value.at >= request.at &&
-      value.at <= request.completedAt &&
+      value.at >= (synchronous ? request.at : registration.acknowledgedAt) &&
+      value.at < beforeAt &&
+      (!synchronous || value.at <= request.completedAt) &&
+      value.namespace === registration.namespace &&
       value.deviceId === request.deviceId &&
-      value.scope === 'plugins' &&
+      (synchronous || (value.scope === 'all' && value.mode === 'replace')) &&
       value.pluginSync?.complete === true &&
       value.pluginIds.includes(String(expected.id)) &&
       ['pluginId', 'releaseId', 'version', 'checksum', 'enabled'].every(
@@ -73,18 +119,21 @@ export function registrationPluginAcknowledgement(observation, request, expected
     )
   })
   if (!capability) return null
-  // Bind early delivery to the exact observed package and generation even if
-  // a later timer advances the manifest before Electron can inspect its state.
-  return acknowledgedPluginGeneration(
+  // Keep both the exact frame ACK and its package generation inside this
+  // registration epoch, even when deferred delivery follows the HTTP response.
+  const acknowledgement = acknowledgedPluginGeneration(
     observation,
     { plugin_sync_generation: capability.pluginSync.generation },
     expected.id,
     {
       at: capability.at,
-      beforeAt: request.completedAt,
+      beforeAt: capability.scope === 'plugins' ? Math.min(beforeAt, request.completedAt) : beforeAt,
       pluginSync: capability.pluginSync,
     }
   )
+  return acknowledgement?.at < beforeAt && acknowledgement.scope === capability.scope
+    ? acknowledgement
+    : null
 }
 
 export function cloudRegistrationReadiness(observation, baseline) {
@@ -258,7 +307,7 @@ function assertBuiltinSnapshot(snapshot, expected, offline) {
   }
 }
 
-async function readSnapshot(cloud, target, expected, after, registrationRequest) {
+async function readSnapshot(cloud, target, expected, after, registrationWindow) {
   const ids = new Set(expected.map(plugin => plugin.pluginId))
   const byInstalledId = new Map(expected.map(plugin => [plugin.id, plugin]))
   const [inventory, text, [kinds, receipts]] = await Promise.all([
@@ -287,10 +336,10 @@ async function readSnapshot(cloud, target, expected, after, registrationRequest)
       enabled: plugin.enabled,
       generation: plugin.plugin_sync_generation,
       receivedGeneration: target.observation.receivedPluginGeneration(plugin.installed_plugin_id),
-      acknowledgement: registrationRequest
+      acknowledgement: registrationWindow
         ? registrationPluginAcknowledgement(
             target.observation,
-            registrationRequest,
+            registrationWindow,
             byInstalledId.get(Number(plugin.installed_plugin_id))
           )
         : acknowledgedPluginGeneration(target.observation, plugin, plugin.installed_plugin_id, {
@@ -315,7 +364,7 @@ async function waitForSnapshot(cloud, target, expected, after, label, timeoutMs,
   try {
     await until(
       async () => {
-        snapshot = await readSnapshot(cloud, target, expected, after, window?.request)
+        snapshot = await readSnapshot(cloud, target, expected, after, window)
         assert.equal(
           new Set(snapshot.accounts.map(plugin => plugin.pluginId)).size,
           snapshot.accounts.length,
@@ -433,7 +482,15 @@ async function reconnectCloud(cloud, target, timeoutMs, registrationWindowMs) {
   assert.equal(registration.deviceRouteId, target.deviceRouteId)
   const deadline = builtinRegistrationDeadline(registration, registrationWindowMs)
   return until(
-    () => completedBuiltinRegistration(target.observation, registration, registrationWindowMs),
+    async () => {
+      await target.runtime.refresh()
+      return completedBuiltinRegistration(
+        target.observation,
+        registration,
+        registrationWindowMs,
+        target.runtime
+      )
+    },
     Boolean,
     'Automatic registration did not complete its ordinary plugin sync after reconnect',
     Math.min(timeoutMs, Math.max(1, deadline - Date.now()))

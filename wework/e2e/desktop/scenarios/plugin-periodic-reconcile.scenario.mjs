@@ -397,10 +397,12 @@ export async function createDesktopScenario({
       async () => {
         progress.at = Date.now()
         progress.stage = 'waiting-registration-sync'
+        await target.runtime.refresh()
         const completed = completedBuiltinRegistration(
           target.observation,
           registration,
-          MIN_RECONCILE_DELAY_MS
+          MIN_RECONCILE_DELAY_MS,
+          target.runtime
         )
         const request = completed?.request
         progress.request = request ?? null
@@ -430,7 +432,7 @@ export async function createDesktopScenario({
           const runtime = runtimes.get(id)
           const listing = builtinListings.find(value => value.name === item.spec.source.pluginKey)
           const persisted = byId.get(id)
-          const acknowledgement = registrationPluginAcknowledgement(target.observation, request, {
+          const acknowledgement = registrationPluginAcknowledgement(target.observation, completed, {
             id,
             pluginId: Number(item.spec.pluginId),
             releaseId: listing.latestReleaseId,
@@ -473,7 +475,8 @@ export async function createDesktopScenario({
     const { builtin } = completedBuiltinRegistration(
       target.observation,
       registration,
-      MIN_RECONCILE_DELAY_MS
+      MIN_RECONCILE_DELAY_MS,
+      target.runtime
     )
     assert.equal(settled.request.deviceId, target.deviceRouteId)
     assert.ok(
@@ -517,6 +520,7 @@ export async function createDesktopScenario({
       persistedDeviceId: CLOUD_DEVICE_ID,
       home: dirname(cloud.remoteCodexHome),
       observation: cloudObservation,
+      runtime: cloudRuntime,
     })
     const cloudTarget = await configOnlyCloudTarget()
     builtinTarget = cloudTarget
