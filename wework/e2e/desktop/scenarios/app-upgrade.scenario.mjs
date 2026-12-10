@@ -325,7 +325,7 @@ export async function createDesktopScenario(options) {
         }
       : {}),
     appEnvironment,
-    async prepareApp({ appEnvironment: sourceEnvironment }) {
+    async prepareApp({ appEnvironment: sourceEnvironment, control: preparationControl }) {
       launchEnvironment = sourceEnvironment
       // Exercise each delivered package's own executor and coding CLIs. Fixed
       // runner binary overrides would otherwise survive into the target release.
@@ -408,12 +408,7 @@ export async function createDesktopScenario(options) {
           }
         )
         try {
-          await Promise.race([
-            preparation,
-            control.fatalErrorPromise.then(() => {
-              throw new Error('Source preparation interrupted before completion')
-            }),
-          ])
+          await preparationControl.guard(preparation)
         } catch (error) {
           if (preparation.child?.pid) await stopProcessGroup(preparation.child).catch(() => {})
           await writeFile(
