@@ -65,6 +65,11 @@ pub(crate) fn closed_sessions(
     Ok(sessions)
 }
 
+pub(crate) fn first_closed_session(link: &RuntimeTaskLink) -> Option<ConversationSession> {
+    let first = link.runtime_handle.get(SESSIONS_KEY)?.as_array()?.first()?;
+    Deserialize::deserialize(first).ok()
+}
+
 /// Hide a closed segment before asking Codex to reclaim it. Keeping the minimal
 /// reference until deletion is acknowledged makes crashes and retries safe.
 pub(crate) fn retire_closed_session(
@@ -76,18 +81,13 @@ pub(crate) fn retire_closed_session(
     if !is_identity_conversation(link) || link.thread_id.as_deref() == Some(thread) {
         return false;
     }
-    let Ok(mut sessions) = stored_sessions(link) else {
-        return false;
-    };
-    let Some(session) = sessions
-        .first_mut()
+    let Some(session) = first_closed_session(link)
         .filter(|session| session.thread_id == thread && session.closed_at == closed_at)
     else {
         return false;
     };
     if session.retired_at.is_none() {
-        session.retired_at = Some(now);
-        link.runtime_handle[SESSIONS_KEY] = json!(sessions);
+        link.runtime_handle[SESSIONS_KEY][0]["retiredAt"] = json!(now);
         link.runtime_handle[HISTORY_PRUNED_THROUGH] = json!(closed_at);
         require_cloud_history_snapshot(link);
         if let Some(presentations) = link.runtime_handle["userMessagePresentations"].as_array_mut()
@@ -99,16 +99,13 @@ pub(crate) fn retire_closed_session(
 }
 
 pub(crate) fn acknowledge_retired_session(link: &mut RuntimeTaskLink, thread: &str) {
-    let Ok(mut sessions) = stored_sessions(link) else {
-        return;
-    };
     if link.thread_id.as_deref() != Some(thread)
-        && sessions
-            .first()
+        && first_closed_session(link)
             .is_some_and(|session| session.thread_id == thread && session.retired_at.is_some())
     {
-        sessions.remove(0);
-        link.runtime_handle[SESSIONS_KEY] = json!(sessions);
+        if let Some(sessions) = link.runtime_handle[SESSIONS_KEY].as_array_mut() {
+            sessions.remove(0);
+        }
     }
 }
 

@@ -3,8 +3,8 @@
 use super::*;
 use crate::runtime_work::{
     conversation_sessions::{
-        acknowledge_retired_session, is_identity_conversation, retire_closed_session,
-        ConversationSession, SESSIONS_KEY,
+        acknowledge_retired_session, first_closed_session, is_identity_conversation,
+        retire_closed_session, ConversationSession,
     },
     store::segment_retention::{ClosedHistoryChange, RetentionCandidate},
 };
@@ -81,7 +81,7 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             let Some(segment) = store
-                .read_task(&target.task_id, |link| target.head(link))
+                .read_retention_head(&target.task_id, |link| target.head(link))
                 .flatten()
             else {
                 return Ok(None);
@@ -115,7 +115,7 @@ impl RuntimeWorkRpcHandler {
                     .map_err(|error| error.to_string())?;
                 if updated.is_none() {
                     let pending = store
-                        .read_task(&target.task_id, |link| {
+                        .read_retention_head(&target.task_id, |link| {
                             target.head(link).is_some_and(|current| {
                                 current.retired_at.is_some()
                                     && current.native_home.as_deref() == Some(home.as_str())
@@ -172,8 +172,7 @@ impl RetentionCandidate {
         {
             return None;
         }
-        let first = link.runtime_handle[SESSIONS_KEY].as_array()?.first()?;
-        let segment: ConversationSession = serde::Deserialize::deserialize(first).ok()?;
+        let segment = first_closed_session(link)?;
         (segment.thread_id == self.thread_id && segment.closed_at == self.closed_at)
             .then_some(segment)
     }

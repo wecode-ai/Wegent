@@ -46,6 +46,11 @@ pub(super) struct SegmentRetentionIndex {
 }
 
 impl SegmentRetentionIndex {
+    // Hydration indexes a head only after decoding that conversation's closed history.
+    pub(super) fn has_valid_head(&self, task: &str) -> bool {
+        self.by_task.contains_key(task)
+    }
+
     pub(super) fn remove(&mut self, task_id: &str) {
         if let Some((_, bytes)) = self.active_bytes.remove(task_id) {
             self.active_total_bytes -= bytes;
@@ -266,6 +271,19 @@ impl SegmentRetentionIndex {
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) fn read_retention_head<T>(
+        &self,
+        task: &str,
+        read: impl FnOnce(&RuntimeTaskLink) -> T,
+    ) -> Option<T> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().ok()?;
+        if !index.segment_retention.has_valid_head(task) {
+            return None;
+        }
+        index.tasks.get(task).map(read)
+    }
+
     pub(in crate::runtime_work) fn pending_closed_rollout_measurements(
         &self,
         after: Option<&ClosedRolloutMeasurement>,
@@ -448,6 +466,35 @@ mod tests {
         SEGMENT_NATIVE_HOME,
     };
     use serde_json::json;
+
+    #[test]
+    fn cleanup_rejects_a_stale_candidate_after_history_becomes_unreadable() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("runtime.json");
+        let store = RuntimeWorkStore::new(path.clone());
+        let mut task = RuntimeTaskLink {
+            local_task_id: "task".into(),
+            thread_id: Some("first".into()),
+            runtime_handle: json!({"origin":{"type":"stand_in_identity"}}),
+            ..Default::default()
+        };
+        assert!(bind_thread(&mut task, "second", 10, None));
+        assert!(bind_thread(&mut task, "third", 20, None));
+        store.upsert_task(task.clone());
+        assert!(store.read_retention_head("task", |_| ()).is_some());
+
+        task.runtime_handle[SESSIONS_KEY][1] = json!({"invalid": true});
+        RuntimeWorkStore::new(path).upsert_task(task);
+
+        assert!(store.read_retention_head("task", |_| ()).is_none());
+        let updated = store.try_update_task_segments(
+            "task",
+            ClosedHistoryChange::Retire,
+            |_| true,
+            |_| panic!("a malformed history must not be retired"),
+        );
+        assert!(updated.unwrap().is_none());
+    }
 
     #[test]
     fn releasing_a_conversation_head_reinserts_its_next_segment_by_global_age() {

@@ -1283,6 +1283,13 @@ impl RuntimeWorkStore {
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if matches!(
+            change,
+            ClosedHistoryChange::Retire | ClosedHistoryChange::Acknowledge
+        ) && !index.segment_retention.has_valid_head(local_task_id)
+        {
+            return Ok(None);
+        }
         if issue_identity.is_some_and(|identity| {
             index.issue_conversations.get(identity).map(String::as_str) != Some(local_task_id)
         }) {
