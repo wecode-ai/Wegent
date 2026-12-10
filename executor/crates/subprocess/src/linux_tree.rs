@@ -117,20 +117,45 @@ fn descendant_identities(root: LinuxProcessIdentity, own_pid: u32) -> Vec<LinuxP
             stat.live,
         ));
     }
-    if !saw_matching_root || !root_matches(root) {
+    if !saw_matching_root {
         return Vec::new();
     }
 
+    verified_descendants(root, own_pid, children, read_proc_stat)
+}
+
+fn verified_descendants(
+    root: LinuxProcessIdentity,
+    own_pid: u32,
+    mut children: HashMap<u32, Vec<(LinuxProcessIdentity, bool)>>,
+    mut read_stat: impl FnMut(u32) -> Option<ProcStat>,
+) -> Vec<LinuxProcessIdentity> {
     let mut descendants = Vec::new();
-    let mut queue = VecDeque::from([root.pid]);
+    let mut queue = VecDeque::from([root]);
     while let Some(parent) = queue.pop_front() {
-        for (identity, live) in children.remove(&parent).into_iter().flatten() {
-            if identity.pid != root.pid {
-                if live && identity.pid != own_pid {
-                    descendants.push(identity);
-                }
-                queue.push_back(identity.pid);
+        let Some(mut candidates) = children.remove(&parent.pid) else {
+            continue;
+        };
+        candidates.retain_mut(|(child, live)| {
+            let Some(stat) = read_stat(child.pid) else {
+                return false;
+            };
+            *live = stat.live;
+            stat.start_ticks == child.start_ticks && stat.ppid == parent.pid
+        });
+        // Check the parent's identity after reading the child edges so a
+        // numeric PPID is only accepted for the parent's recorded lifetime.
+        if !read_stat(parent.pid).is_some_and(|stat| stat.start_ticks == parent.start_ticks) {
+            continue;
+        }
+        for (identity, live) in candidates {
+            if identity.pid == root.pid {
+                continue;
             }
+            if live && identity.pid != own_pid {
+                descendants.push(identity);
+            }
+            queue.push_back(identity);
         }
     }
     descendants
@@ -161,7 +186,81 @@ fn parse_stat(stat: &str) -> Option<ProcStat> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_stat, ProcStat};
+    use super::{parse_stat, verified_descendants, LinuxProcessIdentity, ProcStat};
+    use std::collections::HashMap;
+
+    fn identity(pid: u32, start_ticks: u64) -> LinuxProcessIdentity {
+        LinuxProcessIdentity { pid, start_ticks }
+    }
+
+    fn live_stat(ppid: u32, start_ticks: u64) -> ProcStat {
+        ProcStat {
+            ppid,
+            live: true,
+            start_ticks,
+        }
+    }
+
+    #[test]
+    fn descendant_scan_prunes_branch_when_parent_identity_changes() {
+        let root = identity(10, 100);
+        let parent = identity(20, 200);
+        let child = identity(30, 300);
+        let sibling = identity(40, 400);
+        let sibling_child = identity(50, 500);
+        let snapshot = HashMap::from([
+            (root.pid, vec![(parent, true), (sibling, true)]),
+            (parent.pid, vec![(child, true)]),
+            (sibling.pid, vec![(sibling_child, true)]),
+        ]);
+        // The parent matches when observed as a child of the root. Its
+        // identity no longer matches when its own children are considered.
+        let mut parent_stats = [live_stat(root.pid, 200), live_stat(1, 350)].into_iter();
+
+        let descendants = verified_descendants(root, 99, snapshot, |pid| match pid {
+            10 => Some(live_stat(1, 100)),
+            20 => parent_stats.next(),
+            30 => Some(live_stat(parent.pid, 300)),
+            40 => Some(live_stat(root.pid, 400)),
+            50 => Some(live_stat(sibling.pid, 500)),
+            _ => None,
+        });
+
+        assert_eq!(descendants, [parent, sibling, sibling_child]);
+    }
+
+    #[test]
+    fn descendant_scan_skips_children_with_changed_metadata() {
+        let root = identity(10, 100);
+        let reparented = identity(20, 200);
+        let changed_identity = identity(30, 300);
+        let stable = identity(40, 400);
+        let disappeared = identity(50, 500);
+        let nested = identity(60, 600);
+        let snapshot = HashMap::from([
+            (
+                root.pid,
+                vec![
+                    (reparented, true),
+                    (changed_identity, true),
+                    (stable, true),
+                    (disappeared, true),
+                ],
+            ),
+            (changed_identity.pid, vec![(nested, true)]),
+        ]);
+
+        let descendants = verified_descendants(root, 99, snapshot, |pid| match pid {
+            10 => Some(live_stat(1, 100)),
+            20 => Some(live_stat(1, 200)),
+            30 => Some(live_stat(root.pid, 301)),
+            40 => Some(live_stat(root.pid, 400)),
+            60 => Some(live_stat(changed_identity.pid, 600)),
+            _ => None,
+        });
+
+        assert_eq!(descendants, [stable]);
+    }
 
     fn sample_stat(
         comm: &str,
