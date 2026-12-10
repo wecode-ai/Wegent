@@ -100,6 +100,34 @@ const PROMPT = 'WEWORK_UPGRADE_PERSISTENCE'
 const ANSWER = 'WEWORK_UPGRADE_REAL_RUNTIME_OK'
 const STORAGE_KEY = 'wework:upgrade-regression-marker'
 
+async function seedLegacyUpdaterCache(home, environment, namespace) {
+  const workbench = environment.WEGENT_WORKBENCH_HOME || join(home, '.wegent', 'workbench')
+  const desktop = join(workbench, 'wework', namespace || 'default')
+  const target = join(desktop, 'updater-cache')
+  const journal = join(desktop, 'migrations', 'desktop-updater-cache-v1.json')
+  const marker = join(target, 'pending', 'retained-download')
+  const payload = randomUUID()
+  await mkdir(dirname(marker), { recursive: true })
+  await mkdir(dirname(journal), { recursive: true })
+  await writeFile(marker, payload)
+  const identity = await stat(target, { bigint: true })
+  const record = JSON.stringify({
+    source: join(home, 'retired-native-updater-cache'),
+    target,
+    journal,
+    version: 1,
+    device: String(identity.dev + 1n),
+    inode: String(identity.ino),
+    directory: true,
+    completed: true,
+  })
+  await writeFile(journal, record)
+  return async stage => {
+    assert.equal(await readFile(marker, 'utf8'), payload, `${stage} modified the old updater cache`)
+    assert.equal(await readFile(journal, 'utf8'), record, `${stage} modified the cache receipt`)
+  }
+}
+
 /** One reusable flow for fixed A -> B pairs. Version numbers never select assertions. */
 // The source is still running this isolated fixture after preparation has
 // finished. Model the snapshot and journal left by an earlier confirmed update.
@@ -175,6 +203,7 @@ export async function createDesktopScenario(options) {
     (pair.kind === 'regression' || Boolean(pair.from.installedSource))
   let legacyDataDirectory
   let launchEnvironment
+  let verifyLegacyUpdaterCache
   assert.equal(pair.schemaVersion, 1)
   assert.equal(
     pair.suiteVersion,
@@ -660,6 +689,12 @@ export async function createDesktopScenario(options) {
         checkpoint === 'app-rollback' || verifiesRetry
           ? await seedSupersededRollbackSnapshot(root)
           : null
+      if (checkpoint === 'app-rollback')
+        verifyLegacyUpdaterCache = await seedLegacyUpdaterCache(
+          options.homePath,
+          launchEnvironment,
+          namespace
+        )
       const readyCount = control.readyCount
       await writerWait.beforeRestart(workspace)
       const captureStoppedQueue = await goalContinuity.beforeRestart()
@@ -736,6 +771,7 @@ export async function createDesktopScenario(options) {
         assert.equal(preparedTarget.packageSha256, pair.to.sha256)
       if (supersededSnapshot)
         await verifySupersededRollbackSnapshot(root, supersededSnapshot, targetReleaseId)
+      await verifyLegacyUpdaterCache?.('Upgrade')
       console.log(`[upgrade-e2e] Running target ${pair.to.version}`)
       await verifyCredentials('upgraded')
       await control.command(
@@ -931,6 +967,7 @@ export async function createDesktopScenario(options) {
           })
         }
         await pruneWithRolledBackSource(root, resultDir, options.homePath)
+        await verifyLegacyUpdaterCache?.('Rollback')
         await goalContinuity.verifyResumed('rollback')
         await auxiliaryHistory.verify('rollback')
         await send(`${PROMPT} continue after rollback`)
