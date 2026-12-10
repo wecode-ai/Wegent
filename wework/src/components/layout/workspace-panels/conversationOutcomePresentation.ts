@@ -163,6 +163,12 @@ function visibleOutcomeTurn(turn: RuntimeConversationTurn): OutcomeTurn {
   return outcome
 }
 
+export function projectConversationOutcomeTurn(
+  turn: RuntimeConversationTurn
+): RuntimeConversationTurn {
+  return visibleOutcomeTurn(turn).turn
+}
+
 /** Change only the view: native history, approvals and input coordination stay intact. */
 export function conversationOutcomePresentation(
   messages: WorkbenchMessage[],
