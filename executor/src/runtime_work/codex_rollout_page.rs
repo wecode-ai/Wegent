@@ -50,8 +50,7 @@ struct Index {
     context_usage: Option<Value>,
     item_ids: HashMap<(usize, String), usize>,
     identity: Option<FileIdentity>,
-    modified: Option<SystemTime>,
-    observed_length: u64,
+    observed: Option<RolloutObservation>,
     content_hash: Sha256,
     versions: Vec<SourceVersion>,
 }
@@ -182,9 +181,32 @@ pub(super) async fn load(
 struct OpenRollout {
     file: File,
     identity: FileIdentity,
+    observed: RolloutObservation,
+    source: String,
+}
+
+#[derive(PartialEq)]
+struct RolloutObservation {
     length: u64,
     modified: Option<SystemTime>,
-    source: String,
+    changed: Option<(i64, i64)>,
+}
+
+impl RolloutObservation {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let changed = {
+            use std::os::unix::fs::MetadataExt;
+            Some((metadata.ctime(), metadata.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let changed = None;
+        Self {
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+            changed,
+        }
+    }
 }
 
 fn open_rollout(
@@ -197,9 +219,7 @@ fn open_rollout(
         Err(error) => return Err(failed(error)),
     };
     let metadata = file.metadata().map_err(failed)?;
-    let length = metadata.len();
     let identity = file_identity(&metadata);
-    let modified = metadata.modified().ok();
     let source = format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&identity).map_err(failed)?)
@@ -210,8 +230,7 @@ fn open_rollout(
     Ok(Some(OpenRollout {
         file,
         identity,
-        length,
-        modified,
+        observed: RolloutObservation::from_metadata(&metadata),
         source,
     }))
 }
@@ -238,16 +257,18 @@ fn read_page(
     let Some(OpenRollout {
         file,
         identity,
-        length,
-        modified,
+        observed,
         source,
     }) = open_rollout(&path, cursor.as_ref())?
     else {
         return Ok(None);
     };
     if index.identity.as_ref() != Some(&identity)
-        || length < index.length
-        || (length == index.observed_length && modified != index.modified)
+        || observed.length < index.length
+        || index
+            .observed
+            .as_ref()
+            .is_some_and(|previous| observed.length == previous.length && observed != *previous)
         || cursor.as_ref().is_some_and(|cursor| {
             !index.versions.contains(&cursor.version)
                 && (cursor.version.length != index.length
@@ -257,17 +278,12 @@ fn read_page(
         *index = Index::default();
         index.identity = Some(identity);
     }
-    index.modified = modified;
-    index.observed_length = length;
     let mut reader = BufReader::new(file);
     let validation = cursor
         .as_ref()
         .map(|cursor| &cursor.version)
         .filter(|version| !index.versions.contains(version));
-    if let Err(error) = update_index(&mut index, &mut reader, validation, cancellation) {
-        *index = Index::default();
-        return Err(error);
-    }
+    refresh_index(&mut index, &mut reader, observed, validation, cancellation)?;
     let version = SourceVersion {
         source,
         length: index.length,
@@ -358,6 +374,30 @@ fn read_page(
         before_cursor,
         after_cursor,
     }))
+}
+
+fn refresh_index(
+    index: &mut Index,
+    reader: &mut BufReader<File>,
+    observed: RolloutObservation,
+    validation: Option<&SourceVersion>,
+    cancellation: &Cancellation,
+) -> Result<(), AppIpcError> {
+    // An unchanged incomplete record will still be incomplete. Re-read the
+    // tail when the file changes or when a cursor prefix needs verification.
+    if validation.is_none()
+        && observed.modified.is_some()
+        && (observed.changed.is_some() || index.length == observed.length)
+        && index.observed.as_ref() == Some(&observed)
+    {
+        return Ok(());
+    }
+    if let Err(error) = update_index(index, reader, validation, cancellation) {
+        *index = Index::default();
+        return Err(error);
+    }
+    index.observed = Some(observed);
+    Ok(())
 }
 
 fn update_index(
@@ -809,6 +849,19 @@ mod tests {
                 .len(),
             1
         );
+        let mut reader = BufReader::new(File::open(&path).unwrap());
+        let observed = || RolloutObservation::from_metadata(&std::fs::metadata(&path).unwrap());
+        let mut index = Index::default();
+        let cancellation = Cancellation::new();
+        refresh_index(&mut index, &mut reader, observed(), None, &cancellation).unwrap();
+        assert!(index.length < observed().length);
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        refresh_index(&mut index, &mut reader, observed(), None, &cancellation).unwrap();
+        if observed().changed.is_some() {
+            assert_eq!(reader.stream_position().unwrap(), 0);
+        } else {
+            assert_eq!(reader.stream_position().unwrap(), observed().length);
+        }
         writer
             .write_all(format!("{}\n", &next[30..]).as_bytes())
             .unwrap();
