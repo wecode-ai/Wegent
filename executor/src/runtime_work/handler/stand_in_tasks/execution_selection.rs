@@ -1,6 +1,10 @@
 use super::*;
-use crate::runtime_work::handler::stand_in_role_delegation::{
-    delegation_metadata, denied, AssistantTaskReservation, ISSUE_GRANT, OWNER_GRANT,
+use crate::runtime_work::{
+    handler::stand_in_role_delegation::{
+        delegation_metadata, denied, role_issue_budget, AssistantTaskReservation, ISSUE_GRANT,
+        OWNER_GRANT,
+    },
+    reader::RuntimeReader,
 };
 
 fn model_catalog(mut native: Value, cloud: Vec<Value>, query: Option<&str>) -> Value {
@@ -245,9 +249,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             _ if identity.user != 0 => {
-                let connection = self.require_runtime_connection()?;
+                self.require_runtime_connection()?;
                 intent[OWNER_GRANT] = json!({"root":root,"rootTaskId":identity.task_id,
-                    "userId":identity.user,"backend":connection.backend_url,"ownerRequest":owner});
+                    "userId":identity.user,"ownerRequest":owner});
             }
             _ => {}
         }
@@ -351,7 +355,7 @@ impl RuntimeWorkRpcHandler {
         let connection = self.assistant_dispatch_connection(identity.user).await?;
         self.control_assert_device_available(&context, device)
             .await?;
-        let relay = super::super::stand_in_role_delegation::connect_role_relay(&connection).await?;
+        let relay = RuntimeReader::connect_account(&connection, role_issue_budget(None)).await?;
         let native = relay.request(device, "runtime.runner.catalog", payload);
         let result = if kind == "models" {
             let (native, cloud) = tokio::join!(
@@ -504,7 +508,7 @@ async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
             "origin":{"type":"stand_in_task","initiatedBy":"stand_in","userId":7,
                 "deviceId":"worker-device","standInId":"specialist","sourceTaskId":parent},
             "executionRequest":{"user_id":7,"runtime_command_id":"current"},
-            "standInTaskPermissionsAccount":{"controlUserId":7,"controlBackendUrl":backend}
+            "standInTaskPermissionsAccount":{"controlUserId":7}
         });
         let identity = StandInMcpIdentity {
             task_id: task.into(),
@@ -584,4 +588,193 @@ fn stand_in_model_query_filters_native_and_cloud_options() {
         unavailable["cloud_models_error"]["code"],
         "cloud_unavailable"
     );
+}
+
+#[cfg(test)]
+async fn serve_execution_options_socket(
+    mut socket: axum::extract::ws::WebSocket,
+    expected_namespace: &'static str,
+    expected_token: &'static str,
+) {
+    use axum::extract::ws::Message;
+
+    let _ = socket
+        .send(Message::Text(
+            r#"0{"sid":"options-test","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}"#
+                .into(),
+        ))
+        .await;
+    let connect_prefix = format!("40{expected_namespace},");
+    let event_prefix = format!("42{expected_namespace},");
+    while let Some(Ok(message)) = socket.next().await {
+        let Message::Text(packet) = message else {
+            continue;
+        };
+        if let Some(auth) = packet.strip_prefix(&connect_prefix) {
+            let auth: Value = serde_json::from_str(auth).unwrap();
+            assert_eq!(auth["token"], expected_token);
+            let _ = socket
+                .send(Message::Text(
+                    format!("40{expected_namespace},{{\"sid\":\"options-test\"}}").into(),
+                ))
+                .await;
+            continue;
+        }
+        if let Some(rest) = packet.strip_prefix("40") {
+            let namespace = rest.split(',').next().unwrap_or("");
+            let _ = socket
+                .send(Message::Text(
+                    format!("44{namespace},{{\"message\":\"Unauthorized\"}}").into(),
+                ))
+                .await;
+            break;
+        }
+        if packet.starts_with("41") {
+            break;
+        }
+        if packet == "3" {
+            continue;
+        }
+        let packet = packet
+            .strip_prefix(&event_prefix)
+            .expect("expected account relay namespace");
+        let (ack_id, args) = packet.split_at(packet.find('[').unwrap());
+        let args: Value = serde_json::from_str(args).unwrap();
+        assert_eq!(args[0], "runtime:request");
+        let request = &args[1];
+        assert_eq!(request["device_id"], "remote-device");
+        assert_eq!(request["method"], "runtime.runner.catalog");
+        let timeout_seconds = request["timeout_seconds"].as_u64().unwrap();
+        assert!((25..=35).contains(&timeout_seconds));
+        let result = if request["params"].get("codeProjects").is_some() {
+            assert_eq!(request["params"]["codeProjects"]["query"], "wegent");
+            json!({"items":[{"key":"wegent","name":"Wegent","workspace_path":"/code/Wegent"}],"total":1})
+        } else {
+            assert_eq!(request["params"], json!({}));
+            json!({"models":[{"model_id":"deepseek-local","label":"DeepSeek Local"},{"model_id":"other"}]})
+        };
+        let ack = json!({"id":request["id"],"ok":true,"result":result});
+        if socket
+            .send(Message::Text(
+                format!("43{expected_namespace},{ack_id}[{ack}]").into(),
+            ))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+async fn start_execution_options_server(
+    expected_namespace: &'static str,
+    token: &'static str,
+) -> (ConnectionConfig, tokio::task::JoinHandle<()>) {
+    use axum::{extract::WebSocketUpgrade, http::HeaderMap, routing::get, Json, Router};
+
+    let expected_auth = format!("Bearer {token}");
+    let owner_auth = expected_auth.clone();
+    let models_auth = expected_auth;
+    let router = Router::new()
+        .route(
+            "/api/devices/runtime-owner",
+            get(move |headers: HeaderMap| {
+                let owner_auth = owner_auth.clone();
+                async move {
+                    assert_eq!(headers["authorization"], owner_auth);
+                    Json(json!({"id":7}))
+                }
+            }),
+        )
+        .route(
+            "/api/devices",
+            get(|| async {
+                Json(json!({"items":[{"device_id":"remote-device","device_type":"remote","status":"online"}]}))
+            }),
+        )
+        .route(
+            "/api/models/unified",
+            get(move |headers: HeaderMap| {
+                let models_auth = models_auth.clone();
+                async move {
+                    assert_eq!(headers["authorization"], models_auth);
+                    Json(json!({"data":[
+                        {"name":"deepseek-cloud","displayName":"DeepSeek Cloud","type":"public","provider":"deepseek"},
+                        {"name":"other-cloud","displayName":"Other Cloud","type":"public","provider":"other"}
+                    ]}))
+                }
+            }),
+        )
+        .route(
+            "/socket.io/",
+            get(move |upgrade: WebSocketUpgrade| async move {
+                upgrade.on_upgrade(move |socket| {
+                    serve_execution_options_socket(socket, expected_namespace, token)
+                })
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let connection = ConnectionConfig {
+        backend_url: format!("http://{address}"),
+        socket_url: format!("ws://{address}/socket.io/"),
+        auth_token: token.into(),
+        authenticated_user_id: (!token.starts_with("wg-")).then_some(7),
+        ..Default::default()
+    };
+    (connection, server)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cross_device_execution_options_use_account_relay_namespace() {
+    for (token, expected_namespace) in [
+        ("wg-device-options-test", "/wework-runtime-read"),
+        ("jwt-desktop-options-test", "/wework-runtime"),
+    ] {
+        let (connection, server) = start_execution_options_server(expected_namespace, token).await;
+        let handler = RuntimeWorkRpcHandler::new("cloud-device", "/nonexistent")
+            .with_backend_connection(Arc::new(Mutex::new(Some(connection))));
+        let identity = StandInMcpIdentity {
+            task_id: "assistant-task".into(),
+            user: 7,
+            device: "cloud-device".into(),
+            role: Some("@primary".into()),
+            work: None,
+            ask_before_act: false,
+            coordinator_batch: None,
+            project: None,
+            review: false,
+            memory_review: false,
+            readonly_worker: false,
+        };
+
+        let projects = handler
+            .list_assistant_task_execution_options(
+                &identity,
+                &json!({"kind":"projects","deviceId":"remote-device","query":"wegent"}),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(projects["items"][0]["name"], "Wegent");
+
+        let models = handler
+            .list_assistant_task_execution_options(
+                &identity,
+                &json!({"kind":"models","deviceId":"remote-device","query":"deepseek"}),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            models["models"],
+            json!([{"model_id":"deepseek-local","label":"DeepSeek Local"}])
+        );
+        assert_eq!(models["cloud_models"][0]["model_id"], "deepseek-cloud");
+        assert_eq!(models["cloud_models"].as_array().unwrap().len(), 1);
+        server.abort();
+    }
 }

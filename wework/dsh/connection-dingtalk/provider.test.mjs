@@ -1188,3 +1188,539 @@ test('check and readiness enrich missing account display names via getSelf with 
   assert.equal(fallback.accountName, undefined)
   assert.equal(fallback.organizationName, undefined)
 })
+
+test('direct inquiry collection overlaps recent windows to catch delayed search indexing and deduplicates replies', async t => {
+  const startMs = Date.parse('2026-12-07T07:00:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: startMs + 15_000 })
+  const log = t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const source = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const emptyScoped = {
+    result: {
+      complete: true,
+      conversationMessagesList: [],
+      hasMore: false,
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: true,
+      targetsValidated: true,
+    },
+  }
+  const delayedMessage = {
+    openMessageId: 'delayed-reply-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'Confidential reply text',
+    createTime: '2026-12-07T07:00:25.000Z',
+  }
+  const withReply = {
+    ...emptyScoped,
+    result: {
+      ...emptyScoped.result,
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [delayedMessage],
+        },
+      ],
+    },
+  }
+
+  let checkpoint = await provider.initialize(ctx, source)
+  state.scopedSearch = emptyScoped
+  const poll1 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll1.events, [])
+  assert.equal(poll1.nextCheckpoint.after, '2026-12-07T07:00:15.000Z')
+  assert.equal(poll1.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
+  assert.equal(log.mock.calls.length, 0)
+  checkpoint = poll1.nextCheckpoint
+
+  // Reply is sent at 07:00:25, but search index is still empty during the 07:00:30 poll.
+  t.mock.timers.tick(15_000)
+  const poll2 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll2.events, [])
+  assert.equal(poll2.nextCheckpoint.after, '2026-12-07T07:00:30.000Z')
+  assert.equal(poll2.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
+  assert.equal(log.mock.calls.length, 0)
+  checkpoint = poll2.nextCheckpoint
+
+  // Reply becomes searchable at 07:00:45 — after watermark 07:00:30 already passed 07:00:25.
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = withReply
+  const poll3 = await provider.collect(ctx, { source, checkpoint })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.deepEqual(
+    poll3.events.map(event => event.id),
+    ['delayed-reply-1']
+  )
+  assert.ok(poll3.nextCheckpoint.seen['delayed-reply-1'])
+  assert.equal(log.mock.calls.length, 1)
+  const receivedLog = JSON.parse(log.mock.calls.at(-1).arguments[1])
+  assert.equal(receivedLog.kind, 'direct')
+  assert.equal(receivedLog.targetId, 'peer')
+  assert.equal(receivedLog.conversationId, 'direct')
+  assert.equal(receivedLog.inquiryScope, true)
+  assert.deepEqual(receivedLog.acceptedMessageIds, ['delayed-reply-1'])
+  assert.ok(!JSON.stringify(receivedLog).includes('Confidential reply text'))
+  checkpoint = poll3.nextCheckpoint
+
+  // Next poll still overlaps 07:00:25; provider deduplicates silently without idle log noise.
+  t.mock.timers.tick(15_000)
+  const poll4 = await provider.collect(ctx, { source, checkpoint })
+  assert.deepEqual(poll4.events, [])
+  assert.equal(log.mock.calls.length, 1)
+  checkpoint = poll4.nextCheckpoint
+
+  // After a 20-minute sleep, persisted overlapAfter still covers pre-sleep delayed messages.
+  t.mock.timers.tick(20 * 60_000)
+  const preSleepDelayed = {
+    openMessageId: 'pre-sleep-reply',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'Arrived right before sleep',
+    createTime: '2026-12-07T07:00:55.000Z',
+  }
+  state.scopedSearch = {
+    ...emptyScoped,
+    result: {
+      ...emptyScoped.result,
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [delayedMessage, preSleepDelayed],
+        },
+      ],
+    },
+  }
+  const pollAfterWake = await provider.collect(ctx, { source, checkpoint })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:00:00.000Z'
+  )
+  assert.deepEqual(
+    pollAfterWake.events.map(event => event.id),
+    ['pre-sleep-reply']
+  )
+  const wakeLog = JSON.parse(log.mock.calls.at(-1).arguments[1])
+  assert.equal(wakeLog.alreadyCollectedCount, 1)
+  assert.deepEqual(wakeLog.acceptedMessageIds, ['pre-sleep-reply'])
+  // Both old messages are older than (07:21:00 - 5m - 1m = 07:15:00), so seen is pruned cleanly.
+  assert.equal(pollAfterWake.nextCheckpoint.seen, undefined)
+  assert.equal(pollAfterWake.nextCheckpoint.overlapAfter, '2026-12-07T07:16:00.000Z')
+})
+
+test('hot pagination preserves window bounds and caps checkpoint seen entries by count and bytes', async t => {
+  const { MAX_SEEN_BYTES, MAX_SEEN_IDS } = await import('./collection-window.js')
+  const baseMs = Date.parse('2026-12-07T07:10:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const source = {
+    profile,
+    kind: 'direct',
+    id: 'peer',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+
+  // Page 1 returns 2 messages with hasMore=true; page 2 repeats one message and finishes.
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [
+            {
+              openMessageId: 'p1-a',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'first',
+              createTime: '2026-12-07T07:09:00.000Z',
+            },
+            {
+              openMessageId: 'p1-b',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'second',
+              createTime: '2026-12-07T07:09:10.000Z',
+            },
+          ],
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'page-2',
+    },
+  }
+  const page1 = await provider.collect(ctx, {
+    source,
+    checkpoint: {
+      after: '2026-12-07T07:09:45.000Z',
+      overlapAfter: '2026-12-07T07:04:45.000Z',
+      cursor: '0',
+    },
+  })
+  assert.deepEqual(
+    page1.events.map(event => event.id),
+    ['p1-a', 'p1-b']
+  )
+  assert.equal(page1.nextCheckpoint.after, '2026-12-07T07:04:45.000Z')
+  assert.equal(page1.nextCheckpoint.until, '2026-12-07T07:10:00.000Z')
+  assert.equal(page1.nextCheckpoint.cursor, 'page-2')
+
+  // Page 2 keeps exact [start, until] and deduplicates p1-b across pages.
+  t.mock.timers.tick(5_000)
+  const overflowMessages = Array.from({ length: MAX_SEEN_IDS + 5 }, (_, index) => ({
+    openMessageId: `burst-${index}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: `msg ${index}`,
+    createTime: new Date(baseMs - (MAX_SEEN_IDS + 5 - index) * 100).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        {
+          openConversationId: 'direct',
+          singleChat: true,
+          messages: [
+            {
+              openMessageId: 'p1-b',
+              senderOpenDingTalkId: 'peer',
+              sendType: 'user',
+              content: 'second',
+              createTime: '2026-12-07T07:09:10.000Z',
+            },
+            ...overflowMessages,
+          ],
+        },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const page2 = await provider.collect(ctx, { source, checkpoint: page1.nextCheckpoint })
+  const lastSearch = calls.filter(call => call.tool === 'searchMessages').at(-1).arguments
+  assert.equal(lastSearch.start, '2026-12-07T07:04:45.000Z')
+  assert.equal(lastSearch.end, '2026-12-07T07:10:00.000Z')
+  assert.equal(lastSearch.cursor, 'page-2')
+  assert.ok(!page2.events.some(event => event.id === 'p1-b'))
+  assert.equal(page2.events.length, MAX_SEEN_IDS + 5)
+  assert.equal(Object.keys(page2.nextCheckpoint.seen).length, MAX_SEEN_IDS)
+  assert.ok(Buffer.byteLength(JSON.stringify(page2.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  // Capping seen and paginating both preserve the full 5-minute lookback window so late-indexed messages are not skipped.
+  assert.equal(page2.nextCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
+
+  // Broad wildcard direct scope uses a narrower 60s overlap and honors MAX_SEEN_BYTES for long IDs.
+  const longMessages = Array.from({ length: 80 }, (_, index) => ({
+    openMessageId: `long-${String(index).padStart(3, '0')}-${'x'.repeat(400)}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'msg',
+    createTime: new Date(baseMs - (80 - index) * 200).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        { openConversationId: 'direct', singleChat: true, messages: longMessages },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const broad = await provider.collect(ctx, {
+    source: { ...source, id: '*', scope: 'all' },
+    checkpoint: { after: '2026-12-07T07:09:50.000Z', cursor: '0' },
+  })
+  assert.ok(Buffer.byteLength(JSON.stringify(broad.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  assert.ok(Object.keys(broad.nextCheckpoint.seen).length < longMessages.length)
+
+  // Escaped characters in message IDs still stay strictly within MAX_SEEN_BYTES.
+  const escapedMessages = Array.from({ length: 80 }, (_, index) => ({
+    openMessageId: `esc-${String(index).padStart(3, '0')}-${'"\\'.repeat(120)}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'msg',
+    createTime: new Date(baseMs - (80 - index) * 200).toISOString(),
+  }))
+  state.scopedSearch = {
+    success: true,
+    result: {
+      conversationMessagesList: [
+        { openConversationId: 'direct', singleChat: true, messages: escapedMessages },
+      ],
+      hasMore: false,
+      nextCursor: '0',
+    },
+  }
+  const escaped = await provider.collect(ctx, {
+    source: { ...source, id: '*', scope: 'all' },
+    checkpoint: { after: '2026-12-07T07:09:50.000Z', cursor: '0' },
+  })
+  assert.ok(
+    Buffer.byteLength(JSON.stringify(escaped.nextCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES
+  )
+})
+
+test('multi-page drain across 30s preserves seen and seen-cap overflow still catches late same-timestamp messages', async t => {
+  const { MAX_SEEN_BYTES, MAX_SEEN_IDS } = await import('./collection-window.js')
+  const t0 = Date.parse('2026-12-07T07:05:00.000Z')
+  t.mock.timers.enable({ apis: ['Date'], now: t0 })
+  t.mock.method(console, 'info', () => {})
+  const { ctx, provider, calls, state, accounts } = readinessFixture()
+  const profile = accounts[0].profile
+  const broadSource = {
+    profile,
+    kind: 'direct',
+    id: '*',
+    scope: 'all',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+
+  // Case 1: A broad direct poll drains three pages before an older message becomes searchable.
+  const p1Msg = {
+    openMessageId: 'broad-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'one',
+    createTime: '2026-12-07T07:04:50.000Z',
+  }
+  const p2Msg = {
+    openMessageId: 'broad-2',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'two',
+    createTime: '2026-12-07T07:04:55.000Z',
+  }
+  const p3Msg = {
+    openMessageId: 'broad-3',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'three',
+    createTime: '2026-12-07T07:04:59.000Z',
+  }
+  const wrap = (messages, hasMore, nextCursor) => ({
+    success: true,
+    result: {
+      conversationMessagesList: [{ openConversationId: 'direct', singleChat: true, messages }],
+      hasMore,
+      nextCursor,
+    },
+  })
+
+  state.scopedSearch = wrap([p1Msg], true, 'c1')
+  const b1 = await provider.collect(ctx, {
+    source: broadSource,
+    checkpoint: { after: '2026-12-07T07:04:45.000Z', cursor: '0' },
+  })
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = wrap([p2Msg], true, 'c2')
+  const b2 = await provider.collect(ctx, { source: broadSource, checkpoint: b1.nextCheckpoint })
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = wrap([p3Msg], false, '0')
+  const b3 = await provider.collect(ctx, { source: broadSource, checkpoint: b2.nextCheckpoint })
+  assert.deepEqual(Object.keys(b3.nextCheckpoint.seen).sort(), ['broad-1', 'broad-2', 'broad-3'])
+
+  t.mock.timers.tick(15_000)
+  const lateDirect = {
+    ...p3Msg,
+    openMessageId: 'broad-late',
+    content: 'Task ID and link',
+    createTime: '2026-12-07T07:03:30.000Z',
+  }
+  state.scopedSearch = ({ arguments: { start, end } }) =>
+    wrap(
+      [p3Msg, p2Msg, p1Msg, lateDirect].filter(
+        message => message.createTime >= start && message.createTime < end
+      ),
+      false,
+      '0'
+    )
+  const b4 = await provider.collect(ctx, { source: broadSource, checkpoint: b3.nextCheckpoint })
+  assert.deepEqual(
+    b4.events.map(event => [event.id, event.text]),
+    [['broad-late', lateDirect.content]]
+  )
+  assert.equal(b3.nextCheckpoint.overlapAfter, '2026-12-07T07:00:00.000Z')
+
+  // Case 2: 4 pages totaling 301 same-timestamp messages overflow MAX_SEEN_IDS; overlapAfter must
+  // stay before that timestamp so a late-indexed 302nd message with the same timestamp is caught.
+  const burstNow = Date.parse('2026-12-07T07:10:00.000Z')
+  t.mock.timers.setTime(burstNow)
+  const exactSource = {
+    profile,
+    kind: 'direct',
+    id: 'peer',
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const sharedTimestamp = '2026-12-07T07:09:50.000Z'
+  const sameTsBatch = Array.from({ length: MAX_SEEN_IDS + 1 }, (_, index) => ({
+    openMessageId: `same-ts-${index}`,
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: `msg ${index}`,
+    createTime: sharedTimestamp,
+  }))
+  const pages = [
+    sameTsBatch.slice(0, 100),
+    sameTsBatch.slice(100, 200),
+    sameTsBatch.slice(200, 300),
+    sameTsBatch.slice(300),
+  ]
+
+  let burstCheckpoint = { after: '2026-12-07T07:09:45.000Z', cursor: '0' }
+  for (let index = 0; index < pages.length; index++) {
+    const hasMore = index < pages.length - 1
+    state.scopedSearch = wrap(pages[index], hasMore, hasMore ? `page-${index + 2}` : '0')
+    const pageResult = await provider.collect(ctx, {
+      source: exactSource,
+      checkpoint: burstCheckpoint,
+    })
+    burstCheckpoint = pageResult.nextCheckpoint
+    if (hasMore) t.mock.timers.tick(1_000)
+  }
+
+  assert.equal(Object.keys(burstCheckpoint.seen).length, MAX_SEEN_IDS)
+  assert.ok(Buffer.byteLength(JSON.stringify(burstCheckpoint.seen), 'utf8') <= MAX_SEEN_BYTES)
+  assert.equal(burstCheckpoint.overlapAfter, '2026-12-07T07:05:00.000Z')
+  assert.ok(Date.parse(burstCheckpoint.overlapAfter) <= Date.parse(sharedTimestamp))
+
+  // Next poll: a late-indexed message sharing the exact same timestamp arrives and must be collected.
+  t.mock.timers.tick(15_000)
+  const lateMessage = {
+    openMessageId: 'same-ts-late-301',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'delayed index message at shared timestamp',
+    createTime: sharedTimestamp,
+  }
+  state.scopedSearch = wrap([lateMessage], false, '0')
+  const followUp = await provider.collect(ctx, {
+    source: exactSource,
+    checkpoint: burstCheckpoint,
+  })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:05:00.000Z'
+  )
+  assert.deepEqual(
+    followUp.events.map(event => event.id),
+    ['same-ts-late-301']
+  )
+
+  // Case 3: Exact direct inquiry pagination must keep its full 5-minute lookback window so a reply
+  // sent 90 seconds before window end that enters the search index after pagination is still caught.
+  const inquiryUntilMs = Date.parse('2026-12-07T07:20:00.000Z')
+  t.mock.timers.setTime(inquiryUntilMs)
+  const { accountId } = activeAccountIdentity({ currentProfile: profile, profiles: accounts })
+  const inquirySource = {
+    profile,
+    accountId,
+    kind: 'direct',
+    id: 'peer',
+    inquiryScope: true,
+    enabledAfter: '2026-12-07T07:00:00.000Z',
+  }
+  const scopedWrap = (messages, hasMore, nextCursor) => ({
+    result: {
+      complete: !hasMore,
+      conversationMessagesList: messages.length
+        ? [{ openConversationId: 'direct', singleChat: true, messages }]
+        : [],
+      hasMore,
+      ...(hasMore ? { nextCursor } : {}),
+      pagesFetched: 1,
+    },
+    scope: {
+      filterApplied: true,
+      requestedConversationIds: ['direct'],
+      resultsWithinScope: true,
+      sourceComplete: !hasMore,
+      targetsValidated: true,
+    },
+  })
+  const page1Reply = {
+    openMessageId: 'inq-page-1',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 1 message',
+    createTime: '2026-12-07T07:19:50.000Z',
+  }
+  const page2Reply = {
+    openMessageId: 'inq-page-2',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'page 2 message',
+    createTime: '2026-12-07T07:19:40.000Z',
+  }
+  const delayed90sReply = {
+    openMessageId: 'inq-delayed-90s',
+    senderOpenDingTalkId: 'peer',
+    sendType: 'user',
+    content: 'sent 90s before window end, indexed after pagination',
+    createTime: '2026-12-07T07:18:30.000Z',
+  }
+
+  state.scopedSearch = scopedWrap([page1Reply], true, 'inq-cursor-2')
+  const iq1 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: {
+      after: '2026-12-07T07:19:45.000Z',
+      overlapAfter: '2026-12-07T07:14:45.000Z',
+      cursor: '0',
+    },
+  })
+  t.mock.timers.tick(2_000)
+  state.scopedSearch = scopedWrap([page2Reply], false, '0')
+  const iq2 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq1.nextCheckpoint,
+  })
+  assert.equal(iq2.nextCheckpoint.after, '2026-12-07T07:20:00.000Z')
+  assert.equal(iq2.nextCheckpoint.overlapAfter, '2026-12-07T07:15:00.000Z')
+  assert.ok(Date.parse(iq2.nextCheckpoint.overlapAfter) <= Date.parse(delayed90sReply.createTime))
+
+  t.mock.timers.tick(15_000)
+  state.scopedSearch = scopedWrap([page1Reply, page2Reply, delayed90sReply], false, '0')
+  const iq3 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq2.nextCheckpoint,
+  })
+  assert.equal(
+    calls.filter(call => call.tool === 'searchMessages').at(-1).arguments.start,
+    '2026-12-07T07:15:00.000Z'
+  )
+  assert.deepEqual(
+    iq3.events.map(event => event.id),
+    ['inq-delayed-90s']
+  )
+
+  // Follow-up overlap poll re-fetches all 3 messages and emits zero duplicates.
+  t.mock.timers.tick(15_000)
+  const iq4 = await provider.collect(ctx, {
+    source: inquirySource,
+    checkpoint: iq3.nextCheckpoint,
+  })
+  assert.deepEqual(iq4.events, [])
+})

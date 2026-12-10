@@ -398,6 +398,7 @@ export function useDesktopPaneContext({
   const paneEnvironment = useWorkbenchPaneEnvironment({
     pane,
     projectWork,
+    presentationActive: paneVisible && workbenchVisible,
     environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
   })
   const {

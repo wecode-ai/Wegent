@@ -198,7 +198,7 @@ mod tests {
         let _activation = crate::services::capability_activation::activate().await;
         ensure_codex_mcp_endpoints().await.unwrap();
         let mut client = CodexAppServerClient::new("model-action-idle-cleanup");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let mut child = super::super::tests::spawn_idle_app_server_child();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         client.state.lock().await.process = Some(CodexAppServerProcess {

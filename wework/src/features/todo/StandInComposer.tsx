@@ -192,6 +192,7 @@ export function StandInComposerFields({
             onChange={onChange}
             disabled={disabled}
             models={models}
+            menuAlign="start"
           />
         </div>
       </div>
@@ -236,13 +237,19 @@ export function StandInModelFields({
   disabled,
   models,
   buttonTestId,
+  buttonClassName,
   loadingTestId = 'stand-in-models-loading',
   retryTestId = 'stand-in-models-retry',
+  menuAlign,
+  maxClosedWidth,
 }: Pick<StandInComposerProps, 'draft' | 'onChange' | 'disabled'> & {
   models: ReturnType<typeof useStandInComposerDraft>['models']
   buttonTestId?: string
+  buttonClassName?: string
   loadingTestId?: string
   retryTestId?: string
+  menuAlign?: 'start' | 'end'
+  maxClosedWidth?: number
 }) {
   const { t } = useTranslation('common')
   return (
@@ -250,10 +257,13 @@ export function StandInModelFields({
       <ModelSelector
         models={models.models}
         buttonTestId={buttonTestId}
+        buttonClassName={buttonClassName}
         getModelOptionId={models.getModelOptionId}
         selectedModel={models.selectedModel}
         selectedModelOptions={standInModelOptions(draft.modelOptions ?? {})}
         disabled={disabled}
+        menuAlign={menuAlign}
+        maxClosedWidth={maxClosedWidth}
         onOpenChange={open => {
           if (open) models.refresh()
         }}

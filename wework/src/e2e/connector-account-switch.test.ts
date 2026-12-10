@@ -87,7 +87,19 @@ function fixture(polluteOldSync = false) {
     if (action === 'getElementCount') return 0
     return ''
   })
-  return { input: { control: { command }, backend, api, slug, mcpUrl: 'http://provider.test/mcp' } }
+  const authorizeFromSettings = vi.fn(async () => {
+    expect(page).toBe('/settings/connections')
+  })
+  return {
+    input: {
+      control: { command },
+      backend,
+      api,
+      slug,
+      mcpUrl: 'http://provider.test/mcp',
+      authorizeFromSettings,
+    },
+  }
 }
 
 test('connector account switching establishes both identity and settings page prerequisites', async () => {
@@ -100,6 +112,7 @@ test('connector account switching establishes both identity and settings page pr
   })
 
   expect(switchPersonalPluginAccount).toHaveBeenCalledTimes(2)
+  expect(input.authorizeFromSettings).toHaveBeenCalledOnce()
   expect(pathExists).toHaveBeenCalledWith(
     '/runtime/skills/wegent-connector-desktop-connector-oauth-admin-only/SKILL.md'
   )

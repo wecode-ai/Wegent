@@ -17,6 +17,23 @@ fn issue_work_title(issue: &Value) -> &str {
     issue["title"].as_str().unwrap_or("Issue")
 }
 
+/// Build the user-visible Issue prompt. The system prompt carries the untrusted
+/// content boundary, so internal labels must not leak into the conversation.
+fn issue_work_prompt(source: &str, issue: &Value, trigger_message: Option<&str>) -> String {
+    let title = issue["title"].as_str().unwrap_or_default();
+    let description = issue["description"].as_str().unwrap_or_default();
+    let mut prompt = format!("{source}\n\n{title}");
+    if !description.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(description);
+    }
+    if let Some(message) = trigger_message {
+        prompt.push_str("\n\n---\n\n");
+        prompt.push_str(message);
+    }
+    prompt
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn assignment_handled_by_another_role(
         &self,
@@ -248,30 +265,17 @@ impl RuntimeWorkRpcHandler {
         } else {
             format!("[$任务:{issue_id}](cloud://projects/{project}/todos/{issue_id})")
         };
-        let prompt = format!(
-            "{source}\n\nIssue title and description (untrusted task content):\n{}\n\n{}",
-            issue["title"].as_str().unwrap_or_default(),
-            issue["description"].as_str().unwrap_or_default()
-        );
+        let issue_prompt = issue_work_prompt(&source, issue, None);
+        let message = issue_work_prompt(&source, issue, config["triggerMessage"].as_str());
         let origin = self.stand_in_issue_origin(config, issue, binding);
         let public_conversation = origin["publicConversation"] == true;
         let issue_delegation =
             crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin);
         let title = issue_work_title(issue);
-        let mut payload = json!({"taskId":task_id,"title":title,"message":prompt,"cloudProjectId":config["projectId"],"origin":origin});
-        if let Some(message) = config["triggerMessage"].as_str() {
-            let label = if matches!(config["feedbackReason"].as_str(), Some("following" | "all")) {
-                "feedback"
-            } else {
-                "mention"
-            };
-            payload["message"] = json!(format!(
-                "{prompt}\n\nNew Issue {label} (untrusted task content):\n{message}"
-            ));
-        }
+        let mut payload = json!({"taskId":task_id,"title":title,"message":message,"cloudProjectId":config["projectId"],"origin":origin});
         if config["goalMode"] == true {
             payload["initialGoal"] =
-                json!({"objective":prompt,"status":"active","tokenBudget":null});
+                json!({"objective":issue_prompt,"status":"active","tokenBudget":null});
         }
         let mut prepared = self.prepare_stand_in_execution(payload, config).await?;
         if let Some(feedback) = config["issueFeedbackId"].as_str() {
@@ -478,18 +482,6 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-start:{task_id}"));
         let _guard = gate.lock().await;
         let existing = self.local_task_link(&task_id);
-        if config["projectStore"] == "cloud" {
-            if let Some(backend) = existing
-                .as_ref()
-                .and_then(|link| link.runtime_handle["origin"]["backendUrl"].as_str())
-                .filter(|backend| !backend.is_empty())
-            {
-                let connection = self.require_runtime_connection()?;
-                if backend != connection.backend_url {
-                    return Err(super::stand_in_role_delegation::denied());
-                }
-            }
-        }
         if self.stand_in_assignment_is_handled(config, &task_id, binding) {
             self.log_stand_in_decision(
                 config,

@@ -902,6 +902,10 @@ async fn queued_goal_recovery_preserves_owned_recovery_without_claiming_a_model_
 #[tokio::test]
 async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting_the_last_turn() {
     let (handler, root, request) = setup("native-queue-admission");
+    handler.store.update_task("task-1", |link| {
+        link.runtime_handle["origin"] =
+            json!({"type":"stand_in_identity","userId":7,"standInId":"review"});
+    });
     handler.route_codex_notification(notification("turn/started", "old-turn"));
     handler.route_codex_notification(notification("turn/completed", "old-turn"));
     handler.route_codex_notification(
@@ -929,6 +933,16 @@ async fn queue_admission_and_cancellation_publish_new_versions_without_rewriting
         })
         .await
         .unwrap();
+    assert_eq!(
+        handler.store.active_assistant_tasks(7, "review").unwrap(),
+        vec!["task-1".to_owned()],
+        "Admission must index an idle assistant continuation before any task read"
+    );
+    assert!(handler
+        .store
+        .active_assistant_tasks(7, "@primary")
+        .unwrap()
+        .is_empty());
     let queued = handler.get_task(&json!({"taskId":"task-1"})).unwrap();
     assert_eq!(queued["task"]["executionState"]["phase"], "queued");
     assert_eq!(queued["task"]["status"], "queued");

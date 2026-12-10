@@ -240,6 +240,8 @@ pub(super) struct RuntimeTurnScheduler {
     queued_task_counts: HashMap<String, usize>,
     waiting_automatic_task_ids: HashSet<String>,
     backend_connection: Option<Arc<Mutex<Option<ConnectionConfig>>>>,
+    backend_device_route: Option<Arc<Mutex<Option<String>>>>,
+    waiting_for_device_registration: Arc<AtomicBool>,
     connection_owner_cache: Option<super::runtime_owner::ConnectionOwnerCache>,
     bound_sessions: HashMap<String, String>,
     occupied_sessions: HashSet<String>,
@@ -270,6 +272,8 @@ impl RuntimeTurnScheduler {
             queued_turns,
             waiting_automatic_task_ids: HashSet::new(),
             backend_connection: None,
+            backend_device_route: None,
+            waiting_for_device_registration: Arc::default(),
             connection_owner_cache: None,
             platform_turns: Default::default(),
             bound_sessions: Default::default(),
@@ -291,6 +295,15 @@ impl RuntimeTurnScheduler {
         self.connection_owner_cache = Some(cache);
     }
 
+    pub(super) fn bind_backend_device_route(&mut self, route: Option<Arc<Mutex<Option<String>>>>) {
+        self.backend_device_route = route;
+    }
+
+    pub(super) fn take_device_registration_wait(&self) -> bool {
+        self.waiting_for_device_registration
+            .swap(false, Ordering::Relaxed)
+    }
+
     pub(super) fn owner_verification_readiness(&self) -> Option<ControlConnectionReadiness> {
         let connection = self.backend_connection.as_ref()?.lock().ok()?;
         let connection = connection
@@ -300,7 +313,7 @@ impl RuntimeTurnScheduler {
             Some(connection),
             self.connection_owner_cache.as_ref(),
         );
-        matches!(readiness, ControlConnectionReadiness::Authenticating(_)).then_some(readiness)
+        matches!(readiness, ControlConnectionReadiness::Authenticating).then_some(readiness)
     }
 
     pub(super) fn active(&self, kind: RuntimeTaskKind) -> usize {
@@ -386,28 +399,58 @@ impl RuntimeTurnScheduler {
             .is_some_and(|reservation| reservation.handing_off)
     }
 
+    pub(super) fn is_restored_remote_delegation(&self, turn: &SpawnTurnRequest) -> bool {
+        self.backend_device_route.is_some()
+            && turn.request.extra.get(RESTORED_TURN_MARKER) == Some(&Value::Bool(true))
+            && turn.request.extra.get("origin").is_some_and(|origin| {
+                origin["roleDelegation"].is_object() && origin["sourceDeviceId"].is_string()
+            })
+    }
+
     fn account_waits(
         &self,
         turn: &SpawnTurnRequest,
         control: &OnceCell<ControlConnectionReadiness>,
     ) -> bool {
-        if !super::turns::StandInPermissionSource::has_account_scope(&turn.request) {
+        let restored_remote_delegation = self.is_restored_remote_delegation(turn);
+        if !restored_remote_delegation
+            && !super::turns::StandInPermissionSource::has_account_scope(&turn.request)
+        {
             return false;
         }
-        control
-            .get_or_init(|| {
-                self.backend_connection
-                    .as_ref()
-                    .and_then(|connection| connection.lock().ok())
-                    .map(|connection| {
-                        ControlConnectionReadiness::from_connection(
-                            connection.as_ref(),
-                            self.connection_owner_cache.as_ref(),
-                        )
+        let readiness = control.get_or_init(|| {
+            let readiness = self
+                .backend_connection
+                .as_ref()
+                .and_then(|connection| connection.lock().ok())
+                .map(|connection| {
+                    ControlConnectionReadiness::from_connection(
+                        connection.as_ref(),
+                        self.connection_owner_cache.as_ref(),
+                    )
+                })
+                .unwrap_or(ControlConnectionReadiness::Resolved);
+            if matches!(readiness, ControlConnectionReadiness::Resolved)
+                && self.backend_device_route.as_ref().is_some_and(|slot| {
+                    !slot.lock().is_ok_and(|route| {
+                        route.as_ref().is_some_and(|value| !value.trim().is_empty())
                     })
-                    .unwrap_or(ControlConnectionReadiness::Resolved)
-            })
-            .waits_for(&turn.request)
+                })
+            {
+                ControlConnectionReadiness::AwaitingRegistration
+            } else {
+                readiness
+            }
+        });
+        // The persisted admission still needs to verify placement on the registered device.
+        let waits = readiness.waits_for(&turn.request)
+            || (restored_remote_delegation
+                && !matches!(readiness, ControlConnectionReadiness::Resolved));
+        if waits && matches!(readiness, ControlConnectionReadiness::AwaitingRegistration) {
+            self.waiting_for_device_registration
+                .store(true, Ordering::Relaxed);
+        }
+        waits
     }
 
     pub(super) fn waiting_for_control_account(&self, turn: &SpawnTurnRequest) -> bool {

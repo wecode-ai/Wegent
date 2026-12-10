@@ -9,7 +9,9 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
+import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
+import { createDirectDelayedIndexInquiry } from './stand-in-direct-delayed-index.mjs'
 import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
 import {
   openStandInActivity,
@@ -47,6 +49,11 @@ export function createDirectRecoveryVerification(options) {
   const resultDeliveries = []
   let round = 0
   let dispatchBatch = false
+  const delayedInquiry = createDirectDelayedIndexInquiry({
+    root,
+    executorHome: options.executorHome,
+    modelResponseTimeoutMs: options.modelResponseTimeoutMs,
+  })
   const rpc = (control, method, params) =>
     requestExecutor(control, method, params, options.uiTimeoutMs)
   const source = kind => ({
@@ -169,6 +176,14 @@ export function createDirectRecoveryVerification(options) {
           model: body.model,
           effort: body.reasoning?.effort,
         })
+      }
+      if (!events) events = delayedInquiry.handleModelRequest(body)
+      if (!events) {
+        const latestText = JSON.stringify(latestUser?.content ?? '')
+        const directIndexId = latestText.match(
+          new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
+        )?.[0]
+        if (directIndexId) events = [assistantMessage(`Handled ${directIndexId}`)]
       }
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
@@ -457,6 +472,13 @@ export function createDirectRecoveryVerification(options) {
           timeoutMs: options.modelResponseTimeoutMs,
         })
         assert.equal(collectionLockCalls, 1, 'The recovered all-contact message executes once')
+        await verifyAllDirectDelayedIndex({
+          database,
+          rpc: (method, params) => rpc(control, method, params),
+          root,
+          userId: USER,
+          providerId: PROVIDER,
+        })
         await rpc(control, 'runtime.tasks.archive', { taskId: direct.taskId })
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
@@ -491,13 +513,30 @@ export function createDirectRecoveryVerification(options) {
           })
         )
         await options.captureScreenshot(control, 'stand-in-direct-recovery.png')
-        await verifyStandInGroupCatchUp({
-          database,
-          rpc: (method, params) => rpc(control, method, params),
-          root,
-          userId: USER,
-          providerId: PROVIDER,
-        })
+        try {
+          await delayedInquiry.start({
+            control,
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+          await verifyStandInGroupCatchUp({
+            database,
+            rpc: (method, params) => rpc(control, method, params),
+            root,
+            userId: USER,
+            providerId: PROVIDER,
+          })
+          await delayedInquiry.verify({
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+        } finally {
+          await delayedInquiry.cleanup({
+            control,
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+        }
       } finally {
         active = false
         await writeFile(join(root, 'active'), '')
@@ -509,8 +548,25 @@ export function createDirectRecoveryVerification(options) {
         })
       }
     },
+    isActive() {
+      return active
+    },
+    reviewApproval() {
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'Only this isolated direct-recovery inquiry fixture is authorized.',
+      }
+    },
     diagnostics() {
-      return { coordinatorCalls, workCalls, collectionLockCalls, round }
+      return {
+        coordinatorCalls,
+        workCalls,
+        collectionLockCalls,
+        round,
+        delayedInquiry: delayedInquiry.diagnostics(),
+      }
     },
   }
 }

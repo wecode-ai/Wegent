@@ -103,9 +103,10 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 配置助理工具审核 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 人工审核工具调用 | 控制谁审核需要确认的工具调用。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 限制事项跨设备执行 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 事项允许跨设备执行 | 默认开启。关闭并保存后，事项会话只能在当前执行设备上新建或续跑任务。见[限制事项跨设备执行](./personal-stand-in.md#stand-in-issue-cross-device)。 |
 | 配置助理运行环境                | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境                        | 默认助理在运行环境页选择执行设备，选择后立即生效，点击运行环境行可配置模型、思考档位和工作目录。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)                                                                                                                                                          |
-| 停止助理 / 切换设备 | 左侧栏 → 我的助理 → 助理中心顶部“停止助理”（开启预览），或 默认助理 → 助理详情 → 管理助理 → 设置面板左下角“停止助理”（关闭预览） | 停止默认助理当前执行设备上的助理接收与任务。设备离线且绑定仍处于运行状态时，可在离线提示中停止。停止后在原对话底部点 **恢复助理**。开启预览且未打开对话时，从助理中心底部点 **恢复助理**。选设备后点 **确认恢复**。停止中也可切换到其他在线执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
+| 停止或启动单个助理 | 左侧栏 → 我的助理 → 选择助理 → 助理详情 → 管理助理 | 停止该助理并取消它运行中和排队的任务，或重新启动助理。见[助理档案逐项操作](./personal-stand-in.md#role-execution-device)。 |
+| 停止或恢复设备上的助理 | 左侧栏 → 云端工作 → 设备 → 设备上的助理 | 停止或恢复默认助理当前执行设备上的助理接收与任务。设备不可用或已停止时，可选择其他可用执行设备。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 删除已停止的助理 | 左侧栏 → 我的助理 → 在停止页面找到自己添加的助理 → 删除助理 | 删除后设备保持停止。见[设置助理](./personal-stand-in.md#assistant-first-use)。 |
-| 迁移助理 | 左侧栏 → 我的助理 → 停止助理或待处理的旧档案、旧设备 | 有可用目标设备时显示迁移流程。复制成功后打开导入助理的设置；未复制档案的恢复返回「我的助理」。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
+| 迁移助理到云端 | 左侧栏 → 我的助理 → 首次设置 | 云端账号没有助理定义且检测到旧档案时，可导入助理名称和职责。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 下载助理定义备份 | 左侧栏 → 我的助理 → 默认助理 → 助理详情 → 管理助理 → 下载助理定义备份 | 登录云端后导出此实例发现的冲突定义。见[执行设备与旧档案恢复](./personal-stand-in.md#instance-binding-and-stopping)。 |
 | 从 IM 联系助理 | 已登记的机器人私聊 → 发送 `/standin` | 使用账号的默认助理。见[连接 IM 对话](./personal-stand-in.md#im-conversations)。 |
 | 连接钉钉 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 连接 → 钉钉 | 首次引导也使用同一连接界面。选择全部消息或筛选来源后保存，见[连接钉钉](./personal-stand-in.md#dingtalk-delegation)。 |
@@ -171,7 +172,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 浏览器搜索、地址栏历史候选、下载列表                                                | [地址栏候选](./browser.md#browser-address-suggestions)、[下载列表](./browser.md#browser-download-controls) |
 | 浏览器完全控制、敏感操作确认、浮动审批、浏览器权限、链接打开目标、历史管理、下载位置、清除浏览数据、设备模拟 | [敏感操作确认](./browser.md#browser-agent-approvals)、[浏览器控件](./browser.md#browser-controls)及同页工具栏说明 |
 | 桌面端一步配置连接与模型、模型搜索、单模型测试、手机版单独配置、模型能力和 Catalog  | [模型页逐项操作](./user-guide/model-settings.md#model-controls)                                            |
-| 附件、绘图、计划模式、Goal、排队、任务视图、个人定时任务                            | [输入区与任务控制](./tasks.md#task-controls)                                                               |
+| 附件、绘图、编辑草图、计划模式、Goal、排队、任务视图、个人定时任务                                           | [输入区与任务控制](./tasks.md#task-controls)                                                                      |
 | 对话内操作、选择结果、补充表单或跳转功能                                            | [向 Codex 描述需要完成的操作](./tasks.md#conversation-interactions)                                        |
 | 工具调用、连接事件来源摘要和完整结果                                                | [查看处理过程](./tasks.md#processing-activity)                                                             |
 | 项目菜单、成员、转派、归档所有聊天、归档恢复、看板和执行环境                        | [项目操作](./projects.md#project-controls)                                                                 |

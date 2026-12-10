@@ -1345,12 +1345,58 @@ impl RuntimeWorkRpcHandler {
         }) {
             return Ok(json!({"success": false, "accepted": false, "code": "owner_unavailable"}));
         }
+        self.send_stand_in_result_under_gate(&task, user, payload)
+            .await
+    }
+
+    pub(super) async fn send_stand_in_subagent_result(
+        &self,
+        task: &str,
+        completion: &super::stand_in_subagents::NativeSubagentCompletion,
+        evidence: &str,
+    ) -> Result<(), AppIpcError> {
+        let gate = self.task_send_gate(task);
+        let _guard = gate.lock().await;
+        let Some(link) = self.local_task_link(task) else {
+            return Ok(());
+        };
+        let Some(user) = completion.eligible_owner(&link, &self.device_id) else {
+            return Ok(());
+        };
+        if self
+            .parent_role_result_receipt(task, user, &completion.command_id())
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let Some(payload) = self
+            .local_task_link(task)
+            .and_then(|link| completion.activity(&link, &self.device_id, evidence))
+        else {
+            return Ok(());
+        };
+        let result =
+            Box::pin(self.send_message_with_activity_checks(payload, true, None, true, None, None))
+                .await?;
+        if !super::stand_in_role_results::role_result_was_accepted(&result) {
+            return Err(AppIpcError::new(
+                result["code"].as_str().unwrap_or("not_accepted"),
+                "The native subagent result continuation was not accepted",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn send_stand_in_result_under_gate(
+        &self,
+        task: &str,
+        user: i64,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
         let command = super::stand_in_tasks::required(&payload, "commandId")?;
         // The result ID identifies a single child completion across parent profile changes.
-        if let Some(receipt) = self
-            .parent_role_result_receipt(&task, user, command)
-            .await?
-        {
+        if let Some(receipt) = self.parent_role_result_receipt(task, user, command).await? {
             return Ok(receipt);
         }
         self.send_message_with_activity_checks(payload, true, None, true, None, None)
@@ -2276,10 +2322,17 @@ impl RuntimeWorkRpcHandler {
             role_attempt: role_uses_saved_permissions,
             role_result: activity
                 && from_event
-                && request
+                && (request
                     .extra
                     .get("standInRoleResultRoot")
-                    .is_some_and(Value::is_string),
+                    .is_some_and(Value::is_string)
+                    || request
+                        .extra
+                        .get("runtime_command_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| {
+                            id.starts_with(super::stand_in_subagents::COMMAND_PREFIX)
+                        })),
         };
         let turn = SpawnTurnRequest {
             // A verified retry already restored its origin and advanced only the attempt.

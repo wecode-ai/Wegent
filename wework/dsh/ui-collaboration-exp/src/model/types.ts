@@ -49,6 +49,7 @@ export interface ExperiencePrivateConversation {
   key: string
   bindingIds: string[]
   ownerUserId: number
+  assistantRoleId?: string
   address: RuntimeTaskAddress
   title: string | null
   linkedAt: string | null

@@ -63,6 +63,7 @@ import type { ChatSubmitOptions } from '@/components/chat/ChatInput'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { retryRuntimeConversation } from '@wegent/collaboration/execution/retryRuntimeConversation'
 import { DESKTOP_MESSAGE_LIST_CLASS } from '@/components/layout/desktopChatLayout'
+import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
@@ -949,12 +950,15 @@ export function TemporaryChatPanel({
     [sourceMessageId, focusRequestKey]
   )
 
+  const imageEditScope = JSON.stringify([instanceId, address?.deviceId, address?.taskId])
   const imageEditSubmission = useImageEditSubmission({
     enabled: active && !readOnly && scopedHistory.available,
-    scope: JSON.stringify([instanceId, address?.deviceId, address?.taskId]),
+    scope: imageEditScope,
     attachmentScope: instanceId,
     upload: services.attachmentApi?.uploadAttachment,
     submit: send,
+    addDraftAttachment: attachmentSelection.addExistingAttachmentForScope,
+    deleteAttachment: services.attachmentApi?.deleteAttachment,
     replaceImageAttachment: attachmentSelection.replaceImageAttachmentForScope,
     releaseDraftAttachment: attachmentSelection.releaseAttachmentForScope,
     getDraftAttachment: attachmentSelection.getAttachment,
@@ -1012,6 +1016,11 @@ export function TemporaryChatPanel({
   const showStarter = Boolean(
     renderStarter && (starterOpen ?? (!messageCount && !historyLoading && !historyError))
   )
+  const showComposer =
+    active &&
+    scopedHistory.available &&
+    (!readOnly || Boolean(allowRequestUserInput && pendingRequest))
+  const hasExpandedComposerOverlay = expanded && (showComposer || Boolean(onRestoreConversation))
   const layout = (
     <TemporaryConversationLayout
       messageCount={messageCount}
@@ -1034,9 +1043,7 @@ export function TemporaryChatPanel({
       onRestoreConversation={onRestoreConversation}
       translate={conversationTranslate}
       composer={
-        !active ||
-        !scopedHistory.available ||
-        (readOnly && !(allowRequestUserInput && pendingRequest)) ? null : (
+        !showComposer ? null : (
           <>
             {!readOnly && nativeConversation && !pendingRequest && (
               <StandInNotificationPrompt scopeKey={lifecycleStore.notificationScope} />
@@ -1256,7 +1263,10 @@ export function TemporaryChatPanel({
         conversationKey={address?.taskId ?? instanceId}
         className="min-h-0 flex-1"
         contentClassName="min-h-full shrink-0"
-        messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} pb-4 pt-5`}
+        messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} ${
+          hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
+        } pt-5`}
+        scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
         contentFooter={
@@ -1282,8 +1292,13 @@ export function TemporaryChatPanel({
             )}
           </>
         }
-        contentFooterClassName={DESKTOP_MESSAGE_LIST_CLASS}
+        contentFooterClassName={
+          hasExpandedComposerOverlay
+            ? `${DESKTOP_MESSAGE_LIST_CLASS} shrink-0 pb-6`
+            : DESKTOP_MESSAGE_LIST_CLASS
+        }
         scrollTestId="right-workspace-chat-scroll-area"
+        overlayScrollbar
         onRetryFailedMessage={
           address && active && !readOnly
             ? message => {
@@ -1324,5 +1339,9 @@ export function TemporaryChatPanel({
       />
     </TemporaryConversationLayout>
   )
-  return <ImageEditProvider actions={imageEditSubmission}>{layout}</ImageEditProvider>
+  return (
+    <ImageEditProvider actions={imageEditSubmission} scope={imageEditScope}>
+      {layout}
+    </ImageEditProvider>
+  )
 }

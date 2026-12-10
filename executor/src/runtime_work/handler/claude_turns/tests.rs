@@ -119,6 +119,85 @@ fn cloud_model_selection_rejects_invalid_resource_user_id() {
 }
 
 #[test]
+fn restored_claude_stand_in_cloud_session_preserves_saved_proxy_for_harness_route() {
+    let connection = ConnectionConfig {
+        backend_url: "https://wegent.example".to_owned(),
+        auth_token: "active-session".to_owned(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    let handler = RuntimeWorkRpcHandler::new("mac", "unused")
+        .with_backend_connection(Arc::new(Mutex::new(Some(connection.clone()))));
+    let original = ExecutionRequest {
+        task_id: "stand-in-chat-7-primary".to_owned(),
+        bot: json!([{"id": 1, "shell_type": "ClaudeCode"}]),
+        model_config: json!({
+            "model": "openai",
+            "model_id": "claude-cloud-model",
+            "wework_model_kind": "cloud",
+            "api_format": "responses",
+            "protocol": "openai-responses",
+            "upstream_api_format": "openai-responses",
+            "base_url": "https://wegent.example/api/runtime-work/llm-responses-proxy",
+            "api_key": "previous-session",
+            "default_headers": {"Authorization": "private"},
+            "proxy": {"url": "http://127.0.0.1:7890"},
+            "runtime_config": {"codex": {"use_proxy": true, "proxy_configured": true}},
+        }),
+        extra: serde_json::Map::from_iter([
+            (
+                "origin".to_owned(),
+                json!({"type": "stand_in_identity", "userId": 7}),
+            ),
+            ("user_id".to_owned(), json!(7)),
+            (
+                "modelSelection".to_owned(),
+                json!({
+                    "modelName": "claude-cloud-model",
+                    "modelType": "group",
+                    "options": {
+                        "weworkCloudModelNamespace": "team",
+                        "weworkCloudModelResourceUserId": "23",
+                    },
+                }),
+            ),
+        ]),
+        ..ExecutionRequest::default()
+    };
+
+    let mut handle = json!({});
+    store_runtime_execution_request(&mut handle, &original);
+    let mut restored = execution_request(&handle).unwrap();
+    restored.task_id = original.task_id.clone();
+
+    handler.apply_backend_connection(&mut restored);
+    assert_eq!(
+        restored.model_config["proxy"]["url"],
+        "http://127.0.0.1:7890"
+    );
+
+    let backend_credentials = BackendSessionCredentials::try_from(&connection).unwrap();
+    prepare_claude_cloud_model_route(&mut restored, Some(&backend_credentials)).unwrap();
+    let upstream = local_model_proxy::upstream_from_model_config(&restored.model_config)
+        .unwrap()
+        .expect("Claude cloud route should produce a local harness upstream");
+
+    assert_eq!(
+        upstream.base_url,
+        "https://wegent.example/api/runtime-work/llm-responses-proxy"
+    );
+    assert_eq!(upstream.api_key, "active-session");
+    assert_eq!(upstream.proxy_url.as_deref(), Some("http://127.0.0.1:7890"));
+    assert!(upstream
+        .default_headers
+        .iter()
+        .any(|(key, value)| key == "X-Wegent-Model-Type" && value == "group"));
+    assert!(upstream.default_headers.iter().any(|(key, value)| key
+        == "X-Wegent-Upstream-Header-wecode-executor"
+        && value == "claudecode"));
+}
+
+#[test]
 fn local_harness_route_overrides_claude_provider_and_login_environment() {
     let mut model_config = serde_json::Map::from_iter([(
         "env".to_owned(),

@@ -6,6 +6,7 @@ import { TransientNotice } from '@/components/common/TransientNotice'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
   PendingCommandApprovalContext,
+  PendingInteractionCountContext,
   RuntimeInteractionsContext,
 } from './RuntimeInteractionsContext'
 import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreferences'
@@ -92,9 +93,13 @@ export function RuntimeInteractionsProvider({
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
   return (
     <RuntimeInteractionsContext.Provider value={value}>
-      <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
-        <QuestionDiscussionProvider accountKey={accountKey}>{children}</QuestionDiscussionProvider>
-      </PendingCommandApprovalContext.Provider>
+      <PendingInteractionCountContext.Provider value={value.pending.length}>
+        <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
+          <QuestionDiscussionProvider accountKey={accountKey}>
+            {children}
+          </QuestionDiscussionProvider>
+        </PendingCommandApprovalContext.Provider>
+      </PendingInteractionCountContext.Provider>
       <TransientNotice
         message={snapshot.replyNotice}
         tone="success"
