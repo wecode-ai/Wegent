@@ -280,6 +280,12 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                     if !retry {
+                        handler.observe_pending_native_children(
+                            &task,
+                            &completion.thread,
+                            std::slice::from_ref(&completion.child_thread),
+                            true,
+                        );
                         break;
                     }
                     tokio::time::sleep(delay).await;

@@ -88,7 +88,8 @@ impl RuntimeWorkRpcHandler {
                 "The active conversation session changed; refresh before starting a session",
             ));
         }
-        if !self.conversation_session_can_close(link)
+        if self.is_busy_local_task(&link.local_task_id)
+            || !Self::conversation_session_can_close(link)
             || request_user_input_response(payload).is_some()
             || super::tasks::retry_source_turn_id(payload).is_some()
         {
@@ -100,9 +101,8 @@ impl RuntimeWorkRpcHandler {
         Ok(true)
     }
 
-    pub(super) fn conversation_session_can_close(&self, link: &RuntimeTaskLink) -> bool {
-        !self.is_busy_local_task(&link.local_task_id)
-            && !link.running
+    fn conversation_session_can_close(link: &RuntimeTaskLink) -> bool {
+        !link.running
             && !super::stand_in_subagents::has_pending_native_children(link)
             && link.interaction_status.as_deref().is_none_or(str::is_empty)
             && link.goal_status.as_deref() != Some("active")
@@ -126,7 +126,8 @@ impl RuntimeWorkRpcHandler {
                         > 0))
             || request_user_input_response(payload).is_some()
             || super::tasks::retry_source_turn_id(payload).is_some()
-            || !self.conversation_session_can_close(link)
+            || !Self::conversation_session_can_close(link)
+            || self.is_busy_for_message_sequence(&link.local_task_id)
         {
             return None;
         }

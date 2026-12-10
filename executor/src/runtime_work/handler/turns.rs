@@ -3687,10 +3687,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn is_queued_local_task(&self, local_task_id: &str) -> bool {
-        self.turn_scheduler
-            .lock()
-            .expect("runtime turn scheduler lock should not be poisoned")
-            .has_queued_task(local_task_id)
+        self.queued_local_task_position(local_task_id).is_some()
     }
 
     pub(super) fn queued_local_task_position(&self, local_task_id: &str) -> Option<usize> {

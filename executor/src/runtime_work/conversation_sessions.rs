@@ -136,11 +136,13 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
             {
                 return false;
             }
-            let started_at = sessions
+            let previous_boundary = sessions
                 .last()
                 .map(|session| session.closed_at)
-                .or_else(|| link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64())
-                .unwrap_or(link.created_at);
+                .or_else(|| link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64());
+            let started_at = previous_boundary.unwrap_or_else(|| link.created_at.min(now));
+            // Keep synchronization watermarks ordered across device clock adjustments.
+            let closed_at = previous_boundary.map_or(now, |at| now.max(at.saturating_add(1)));
             let observed = &link.runtime_handle[ROLLOUT_OBSERVATION];
             let rollout_bytes = (observed["threadId"] == previous.as_str())
                 .then(|| observed["bytes"].as_u64())
@@ -148,7 +150,7 @@ pub(crate) fn bind_thread(link: &mut RuntimeTaskLink, thread: &str, now: i64) ->
             sessions.push(ConversationSession {
                 thread_id: previous.clone(),
                 started_at,
-                closed_at: now,
+                closed_at,
                 rollout_bytes,
                 native_home: link.runtime_handle[SEGMENT_NATIVE_HOME]
                     .as_str()
@@ -304,8 +306,10 @@ mod tests {
         assert_eq!(stored_sessions(&restored).unwrap()[0].retired_at, Some(300));
         acknowledge_retired_session(&mut restored, "first");
         assert!(stored_sessions(&restored).unwrap().is_empty());
-        assert!(bind_thread(&mut restored, "third", 400));
-        assert_eq!(closed_sessions(&restored).unwrap()[0].started_at, 200);
+        assert!(bind_thread(&mut restored, "third", 199));
+        let sessions = closed_sessions(&restored).unwrap();
+        assert_eq!(sessions[0].started_at, 200);
+        assert_eq!(sessions[0].closed_at, 201);
     }
 
     #[test]

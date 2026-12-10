@@ -50,7 +50,7 @@ impl RuntimeWorkRpcHandler {
                 break;
             };
             if !candidate.retired && candidate.closed_at > cutoff && bytes <= budget {
-                *cursor = Some(candidate);
+                *cursor = None;
                 break;
             }
             match self.delete_conversation_segment(&candidate).await {
