@@ -225,7 +225,9 @@ mod stand_in_share_sync;
 mod stand_in_shared_conversation;
 mod stand_in_source_tasks;
 mod stand_in_subagents;
-pub(super) use stand_in_subagents::{NATIVE_CHILDREN, NATIVE_CHILD_RESULTS};
+pub(super) use stand_in_subagents::{
+    NATIVE_CHILDREN, NATIVE_CHILD_PARENT_OUTCOME, NATIVE_CHILD_RESULTS,
+};
 mod stand_in_task_permissions;
 mod stand_in_task_results;
 mod stand_in_tasks;
@@ -1687,9 +1689,14 @@ impl RuntimeWorkRpcHandler {
         }
         if configure_before_startup_recovery && result.is_ok() {
             let was_deferred = self.startup_recovery_deferred.swap(false, Ordering::AcqRel);
-            dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
+            let reconciled =
+                dispatch::boxed_rpc(|| self.reconcile_and_resume_persisted_turns()).await;
             if was_deferred {
-                self.schedule_worktree_prune();
+                if reconciled {
+                    self.schedule_worktree_prune();
+                } else {
+                    self.spawn_startup_worktree_reconciliation();
+                }
             }
         }
         result

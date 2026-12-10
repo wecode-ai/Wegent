@@ -27,13 +27,15 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
 ];
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn reconcile_and_resume_persisted_turns(&self) {
-        if self.reconcile_worktrees_once().await {
-            self.resume_persisted_turns().await;
-            self.resume_personal_handoffs().await;
-            self.start_native_child_result_delivery();
-            self.spawn_message_sequence_restore();
+    pub(super) async fn reconcile_and_resume_persisted_turns(&self) -> bool {
+        if !self.reconcile_worktrees_once().await {
+            return false;
         }
+        self.resume_persisted_turns().await;
+        self.resume_personal_handoffs().await;
+        self.start_native_child_result_delivery();
+        self.spawn_message_sequence_restore();
+        true
     }
 
     pub(super) fn spawn_startup_worktree_reconciliation(&self) {
@@ -42,7 +44,16 @@ impl RuntimeWorkRpcHandler {
         };
         let handler = self.clone();
         runtime.spawn(async move {
-            handler.reconcile_and_resume_persisted_turns().await;
+            let mut delay = WORKTREE_RECONCILIATION_RETRY_INTERVAL;
+            while !handler.reconcile_and_resume_persisted_turns().await
+                && !handler
+                    .store
+                    .deferred_native_child_results(None, 1)
+                    .is_empty()
+            {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
             handler.schedule_worktree_prune();
         });
     }

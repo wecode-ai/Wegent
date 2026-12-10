@@ -549,6 +549,15 @@ impl RuntimeWorkRpcHandler {
                 goal_recovered = true;
             }
             project_native_execution(link, &state);
+            if let (Some(thread), Some(outcome)) = (thread_id.as_deref(), state.outcome.as_deref())
+            {
+                super::stand_in_subagents::record_native_child_parent_outcome(
+                    link,
+                    thread,
+                    &turn_id,
+                    outcome == "succeeded",
+                );
+            }
             changed = true;
         });
         let Some(link) = updated.filter(|_| changed) else {

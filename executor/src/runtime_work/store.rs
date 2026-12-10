@@ -82,6 +82,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     ROLLOUT_OBSERVATION,
     super::handler::NATIVE_CHILDREN,
     super::handler::NATIVE_CHILD_RESULTS,
+    super::handler::NATIVE_CHILD_PARENT_OUTCOME,
     "connectionEventSubscriptions",
 ];
 
@@ -1221,6 +1222,7 @@ impl RuntimeWorkStore {
             |_| true,
             updater,
             ClosedHistoryChange::Detect,
+            None,
         )
     }
 
@@ -1236,6 +1238,25 @@ impl RuntimeWorkStore {
             matches,
             updater,
             ClosedHistoryChange::Detect,
+            None,
+        )
+    }
+
+    /// Persist a single child result and update its delivery index after the write commits.
+    pub(super) fn try_update_native_child_result(
+        &self,
+        local_task_id: &str,
+        child: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            ClosedHistoryChange::Detect,
+            Some(child),
         )
     }
 
@@ -1246,7 +1267,7 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
-        self.try_update_task_matching(local_task_id, None, matches, updater, change)
+        self.try_update_task_matching(local_task_id, None, matches, updater, change, None)
     }
 
     fn try_update_task_matching(
@@ -1256,6 +1277,7 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
         change: ClosedHistoryChange<'_>,
+        native_child: Option<&str>,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
@@ -1300,7 +1322,7 @@ impl RuntimeWorkStore {
         // Leave the derived indexes untouched until the atomic write succeeds.
         let previous = index
             .tasks
-            .insert(local_task_id.to_owned(), updated.clone())
+            .replace_preserving_child_results(local_task_id.to_owned(), updated.clone())
             .expect("task still indexed");
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
@@ -1311,7 +1333,9 @@ impl RuntimeWorkStore {
         let payload = match written {
             Ok(payload) => payload,
             Err(error) => {
-                index.tasks.insert(local_task_id.to_owned(), previous);
+                index
+                    .tasks
+                    .replace_preserving_child_results(local_task_id.to_owned(), previous);
                 for (key, prior) in previous_unlinks {
                     if let Some(time) = prior {
                         index.workspace_last_unlinked.insert(key, time);
@@ -1322,6 +1346,11 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
+        if let Some(child) = native_child {
+            index
+                .tasks
+                .update_native_child_result_key(local_task_id, child);
+        }
         index
             .segment_retention
             .update(&updated, Some(&previous), change);

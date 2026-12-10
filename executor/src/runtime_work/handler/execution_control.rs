@@ -789,7 +789,12 @@ impl RuntimeWorkRpcHandler {
         parent_outcome: Option<(&str, bool)>,
     ) -> bool {
         self.finish_local_task_with_update(local_task_id, execution_id, status, |link| {
-            if let Some((turn, succeeded)) = parent_outcome {
+            if let Some((turn, succeeded)) = parent_outcome.filter(|(turn, _)| {
+                crate::runtime_work::lifecycle::native_execution_state(link).is_none_or(|state| {
+                    state.outcome.is_none()
+                        && state.latest_turn_id.as_deref().is_none_or(|id| id == *turn)
+                })
+            }) {
                 super::stand_in_subagents::record_native_child_parent_outcome(
                     link, &thread_id, turn, succeeded,
                 );

@@ -9,6 +9,8 @@ pub(super) const RESUME_MARKER: &str = "standInNativeSubagentResume";
 
 pub(in crate::runtime_work) const NATIVE_CHILDREN: &str = "standInNativeChildren";
 pub(in crate::runtime_work) const NATIVE_CHILD_RESULTS: &str = "standInNativeChildResults";
+pub(in crate::runtime_work) const NATIVE_CHILD_PARENT_OUTCOME: &str =
+    "standInNativeChildParentOutcome";
 
 pub(super) fn has_pending_native_children(link: &RuntimeTaskLink) -> bool {
     link.runtime_handle[NATIVE_CHILDREN]
@@ -52,7 +54,6 @@ struct DeferredNativeChildResult {
     completion: NativeSubagentCompletion,
     evidence: String,
     executor_epoch: String,
-    parent_completed: Option<bool>,
 }
 
 pub(super) enum ChildEvent {
@@ -271,60 +272,80 @@ impl RuntimeWorkRpcHandler {
         let task = task.to_owned();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let result = DeferredNativeChildResult {
+                let result = Arc::new(DeferredNativeChildResult {
                     completion,
                     evidence,
                     executor_epoch: crate::runtime_work::lifecycle::native_execution_epoch().into(),
-                    parent_completed: None,
-                };
-                let store = handler.store.clone();
-                let saved_task = task.clone();
-                let child = result.completion.child_thread.clone();
-                let parent = result.completion.thread.clone();
-                let device = handler.device_id.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    store.try_update_task_when(
-                        &saved_task,
-                        |link| {
-                            link.thread_id.as_deref() == Some(parent.as_str())
-                                && link.runtime_handle[NATIVE_CHILD_RESULTS][&child].is_null()
-                        },
-                        |link| {
-                            if result.completion.eligible_owner(link, &device).is_some() {
-                                let mut result = result;
-                                if native_execution_state(link).is_some_and(|state| {
-                                    state.phase == NativeExecutionPhase::Idle
-                                        && state.outcome.as_deref() == Some("succeeded")
-                                }) {
-                                    result.parent_completed = Some(true);
-                                }
-                                link.runtime_handle[NATIVE_CHILD_RESULTS][&child] = json!(result);
-                            } else {
-                                update_pending_native_children(
-                                    link,
-                                    std::slice::from_ref(&child),
-                                    true,
-                                );
+                });
+                for attempt in 0..3 {
+                    let writer = handler.clone();
+                    let saved_task = task.clone();
+                    let result = result.clone();
+                    let saved = tokio::task::spawn_blocking(move || {
+                        writer.persist_native_child_result(&saved_task, &result)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|saved| saved.map_err(|error| error.to_string()));
+                    match saved {
+                        Ok(saved) => {
+                            if saved {
+                                handler.start_native_child_result_delivery();
+                                handler.native_child_result_ready.notify_one();
                             }
-                        },
-                    )
-                })
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|saved| saved.map_err(|error| error.to_string()));
-                match saved {
-                    Ok(Some(_)) => {
-                        handler.start_native_child_result_delivery();
-                        handler.native_child_result_ready.notify_one();
+                            return;
+                        }
+                        Err(error) => log_executor_event(
+                            "could not persist native subagent result",
+                            &[("task_id", task.clone()), ("error", error)],
+                        ),
                     }
-                    Ok(None) => {}
-                    Err(error) => log_executor_event(
-                        "could not persist native subagent result",
-                        &[("task_id", task), ("error", error)],
-                    ),
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                    }
                 }
             });
         }
+    }
+
+    fn persist_native_child_result(
+        &self,
+        task: &str,
+        result: &DeferredNativeChildResult,
+    ) -> std::io::Result<bool> {
+        let child = &result.completion.child_thread;
+        self.store
+            .try_update_native_child_result(
+                task,
+                child,
+                |link| {
+                    link.thread_id.as_deref() == Some(result.completion.thread.as_str())
+                        && link.runtime_handle[NATIVE_CHILD_RESULTS][child].is_null()
+                },
+                |link| {
+                    if result
+                        .completion
+                        .eligible_owner(link, &self.device_id)
+                        .is_none()
+                    {
+                        update_pending_native_children(link, std::slice::from_ref(child), true);
+                        return;
+                    }
+                    link.runtime_handle[NATIVE_CHILD_RESULTS][child] = json!(result);
+                    if native_execution_state(link).is_some_and(|state| {
+                        state.phase == NativeExecutionPhase::Idle
+                            && state.outcome.as_deref() == Some("succeeded")
+                    }) {
+                        record_native_child_parent_outcome(
+                            link,
+                            &result.completion.thread,
+                            &result.completion.parent_turn,
+                            true,
+                        );
+                    }
+                },
+            )
+            .map(|saved| saved.is_some())
     }
 
     pub(super) fn start_native_child_result_delivery(&self) {
@@ -383,10 +404,15 @@ impl RuntimeWorkRpcHandler {
     ) -> bool {
         let still_pending =
             |link: &RuntimeTaskLink| link.runtime_handle[NATIVE_CHILD_RESULTS][child] == *record;
-        let Some(link) = self
+        let Some((link, parent_outcome)) = self
             .store
             .read_loaded_task(task, |link| {
-                still_pending(link).then(|| link.list_summary())
+                still_pending(link).then(|| {
+                    (
+                        link.list_summary(),
+                        link.runtime_handle[NATIVE_CHILD_PARENT_OUTCOME].clone(),
+                    )
+                })
             })
             .flatten()
         else {
@@ -400,20 +426,25 @@ impl RuntimeWorkRpcHandler {
                 || native_execution_state(&link).is_some_and(|state| {
                     state.process_generation != Some(completion.process_generation)
                 });
-            completion.parent_confirmed = result.parent_completed == Some(true);
+            let parent_completed = native_child_parent_success(
+                &parent_outcome,
+                &completion.thread,
+                &completion.parent_turn,
+            );
+            completion.parent_confirmed = parent_completed == Some(true);
             if completion.recovered
-                && result.parent_completed != Some(false)
+                && parent_completed != Some(false)
                 && completion.parent_owner(&link, &self.device_id).is_some()
                 && (link.runtime_handle["lastTurnId"].is_null()
                     || link.runtime_handle["lastTurnId"] == completion.parent_turn)
                 && (link.running
-                    || result.parent_completed.is_none()
+                    || parent_completed.is_none()
                     || link.runtime_handle["lastTurnId"].is_null())
                 && completion.eligible_owner(&link, &self.device_id).is_none()
             {
                 return true;
             }
-            let delivery = if result.parent_completed == Some(false) {
+            let delivery = if parent_completed == Some(false) {
                 Ok(())
             } else {
                 self.send_stand_in_subagent_result(task, completion, &result.evidence)
@@ -442,13 +473,22 @@ impl RuntimeWorkRpcHandler {
         let child = child.to_owned();
         let record = record.clone();
         let saved = tokio::task::spawn_blocking(move || {
-            store.try_update_task_when(
+            store.try_update_native_child_result(
                 &saved_task,
+                &child,
                 |link| link.runtime_handle[NATIVE_CHILD_RESULTS][&child] == record,
                 |link| {
-                    if let Some(results) = link.runtime_handle[NATIVE_CHILD_RESULTS].as_object_mut()
-                    {
-                        results.remove(&child);
+                    if let Some(handle) = link.runtime_handle.as_object_mut() {
+                        if let Some(results) = handle
+                            .get_mut(NATIVE_CHILD_RESULTS)
+                            .and_then(Value::as_object_mut)
+                        {
+                            results.remove(&child);
+                            if results.is_empty() {
+                                handle.remove(NATIVE_CHILD_RESULTS);
+                                handle.remove(NATIVE_CHILD_PARENT_OUTCOME);
+                            }
+                        }
                     }
                     if parent
                         .as_ref()
@@ -479,19 +519,19 @@ pub(super) fn record_native_child_parent_outcome(
     turn: &str,
     succeeded: bool,
 ) {
-    if let Some(results) = link
-        .runtime_handle
-        .get_mut(NATIVE_CHILD_RESULTS)
-        .and_then(Value::as_object_mut)
+    if link.runtime_handle[NATIVE_CHILD_RESULTS]
+        .as_object()
+        .is_some_and(|results| !results.is_empty())
     {
-        for result in results.values_mut() {
-            if result["completion"]["thread"] == thread
-                && result["completion"]["parent_turn"] == turn
-            {
-                result["parent_completed"] = json!(succeeded);
-            }
-        }
+        link.runtime_handle[NATIVE_CHILD_PARENT_OUTCOME] =
+            json!({"threadId": thread, "turnId": turn, "succeeded": succeeded});
     }
+}
+
+fn native_child_parent_success(outcome: &Value, thread: &str, turn: &str) -> Option<bool> {
+    (outcome["threadId"] == thread && outcome["turnId"] == turn)
+        .then(|| outcome["succeeded"].as_bool())
+        .flatten()
 }
 
 fn update_pending_native_children(link: &mut RuntimeTaskLink, children: &[String], terminal: bool) {
@@ -637,17 +677,24 @@ mod tests {
                 completion: result,
                 evidence: "verified result".into(),
                 executor_epoch: "previous-executor".into(),
-                parent_completed: Some(true),
             });
         record_native_child_parent_outcome(&mut link, "parent-thread", "replacement-turn", false);
         assert_eq!(
-            link.runtime_handle[NATIVE_CHILD_RESULTS]["child-thread"]["parent_completed"],
-            true
+            native_child_parent_success(
+                &link.runtime_handle[NATIVE_CHILD_PARENT_OUTCOME],
+                "parent-thread",
+                "parent-turn",
+            ),
+            None
         );
         record_native_child_parent_outcome(&mut link, "parent-thread", "parent-turn", false);
         assert_eq!(
-            link.runtime_handle[NATIVE_CHILD_RESULTS]["child-thread"]["parent_completed"],
-            false
+            native_child_parent_success(
+                &link.runtime_handle[NATIVE_CHILD_PARENT_OUTCOME],
+                "parent-thread",
+                "parent-turn",
+            ),
+            Some(false)
         );
         record_native_child_parent_outcome(&mut link, "parent-thread", "parent-turn", true);
         store.upsert_task(link);
@@ -667,7 +714,11 @@ mod tests {
             .completion
             .eligible_owner(&restored, "device")
             .is_none());
-        restored_result.completion.parent_confirmed = true;
+        restored_result.completion.parent_confirmed = native_child_parent_success(
+            &restored.runtime_handle[NATIVE_CHILD_PARENT_OUTCOME],
+            "parent-thread",
+            "parent-turn",
+        ) == Some(true);
         assert_eq!(
             restored_result
                 .completion

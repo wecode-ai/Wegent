@@ -534,11 +534,8 @@ fn synchronized_rollout_bytes(link: &RuntimeTaskLink) -> u64 {
 }
 
 fn requires_snapshot(link: &RuntimeTaskLink) -> bool {
-    link.runtime_handle
-        .get(CLOUD_TRANSCRIPT_HANDLE_KEY)
-        .and_then(|value| value.get("requiresSnapshot"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    synchronized_rollout_bytes(link) == 0
+        || link.runtime_handle[CLOUD_TRANSCRIPT_HANDLE_KEY]["requiresSnapshot"] == true
 }
 
 fn set_cloud_transcript(
@@ -565,8 +562,19 @@ mod tests {
 
     use super::{
         cloud_transcript_id, imported_through, requires_snapshot, restored_task_link,
-        RestoredTranscript,
+        set_cloud_transcript, RestoredTranscript, RuntimeTaskLink,
     };
+
+    #[test]
+    fn export_requires_a_snapshot_without_an_acknowledged_rollout_cursor() {
+        let mut link =
+            RuntimeTaskLink::new_pending("task".into(), "/tmp/task".into(), "Task".into());
+        assert!(requires_snapshot(&link));
+        set_cloud_transcript(&mut link, "transcript", 1, 0, false);
+        assert!(requires_snapshot(&link));
+        set_cloud_transcript(&mut link, "transcript", 1, 1024, false);
+        assert!(!requires_snapshot(&link));
+    }
 
     #[test]
     fn restore_preserves_the_requested_local_task_identity() {

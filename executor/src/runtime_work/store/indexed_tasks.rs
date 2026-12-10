@@ -30,7 +30,12 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
-    pub(super) fn insert(
+    pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
+        self.update_native_child_results(&id, native_child_result_keys(&task));
+        self.replace_preserving_child_results(id, task)
+    }
+
+    pub(super) fn replace_preserving_child_results(
         &mut self,
         id: String,
         mut task: RuntimeTaskLink,
@@ -39,7 +44,6 @@ impl IndexedTasks {
         self.encoded.remove(&id);
         let count = count_background_terminals(&task);
         let next_assistant = active_assistant(&task);
-        self.update_native_child_results(&id, native_child_result_keys(&task));
         let previous = self.links.insert(id.clone(), task);
         self.update_assistant_index(
             &id,
@@ -74,9 +78,13 @@ impl IndexedTasks {
         self.background_terminal_count =
             self.background_terminal_count - previous_count + count_background_terminals(task);
         let next_assistant = active_assistant(task);
-        let results = native_child_result_keys(task);
+        let no_child_results = task.runtime_handle[super::super::handler::NATIVE_CHILD_RESULTS]
+            .as_object()
+            .is_none_or(|results| results.is_empty());
         self.update_assistant_index(id, previous_assistant, next_assistant);
-        self.update_native_child_results(id, results);
+        if no_child_results {
+            self.native_child_results.remove(id);
+        }
         Some(result)
     }
 
@@ -113,6 +121,23 @@ impl IndexedTasks {
             self.native_child_results.remove(task);
         } else {
             self.native_child_results.insert(task.to_owned(), results);
+        }
+    }
+
+    pub(super) fn update_native_child_result_key(&mut self, task: &str, child: &str) {
+        let present = self.links[task].runtime_handle[super::super::handler::NATIVE_CHILD_RESULTS]
+            .get(child)
+            .is_some();
+        if present {
+            self.native_child_results
+                .entry(task.to_owned())
+                .or_default()
+                .insert(child.to_owned());
+        } else if let Some(children) = self.native_child_results.get_mut(task) {
+            children.remove(child);
+            if children.is_empty() {
+                self.native_child_results.remove(task);
+            }
         }
     }
 
