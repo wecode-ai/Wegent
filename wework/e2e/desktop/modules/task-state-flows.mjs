@@ -294,6 +294,10 @@ async function verifyBackgroundCompletionRestore({
     )
   }
 
+  if (verifyModifierWheel) {
+    await verifyModifierWheelConversation({ composerSelector, control, resultDir })
+  }
+
   const completedTaskDebugSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
@@ -350,9 +354,6 @@ async function verifyBackgroundCompletionRestore({
     false,
     'The local task board revived a completed task from the stale running transcript'
   )
-  if (verifyModifierWheel) {
-    await verifyModifierWheelConversation({ composerSelector, control, resultDir })
-  }
   await control.command('click', '[data-testid="new-chat-button"]')
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
