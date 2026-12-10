@@ -73,6 +73,7 @@ async function verifyBackgroundCompletionRestore({
   otherTaskRowTestId,
   newChatSelector = '[data-testid="new-chat-button"]',
   resultDir,
+  verifyModifierWheel = true,
   verifyCompletedTask,
 }) {
   const knownTaskRows = new Set(
@@ -359,6 +360,7 @@ async function verifyBackgroundCompletionRestore({
     newChatSelector,
     resultDir,
     taskRowTestId,
+    verifyModifierWheel,
   })
 }
 
@@ -491,6 +493,7 @@ async function verifyModifierWheelScroll({
   const renderer = (method, params) => client({ action: 'command', target, method, params })
   const rendererJson = async expression =>
     (await renderer('Runtime.evaluate', { returnByValue: true, expression })).result.value
+  const modifierMask = modifierKey === 'Meta' ? 4 : 2
   const geometry = await rendererJson(`(() => {
       const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
       if (!scroller) return null
@@ -518,12 +521,26 @@ async function verifyModifierWheelScroll({
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: modifierKey })
   try {
+    await rendererJson(`(() => {
+        window.__weworkModifierWheelEvent = null
+        window.addEventListener(
+          'wheel',
+          event => {
+            window.__weworkModifierWheelEvent = {
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+            }
+          },
+          { once: true, passive: true }
+        )
+      })()`)
     await renderer('Input.dispatchMouseEvent', {
       type: 'mouseWheel',
       x: geometry.x,
       y: geometry.y,
       deltaX: 0,
       deltaY: 240,
+      modifiers: modifierMask,
     })
     const after = await waitForValue(
       async () =>
@@ -543,7 +560,22 @@ async function verifyModifierWheelScroll({
       beforeDevicePixelRatio,
       'Modifier-assisted wheel input changed the page zoom factor'
     )
-    const evidence = { before: geometry, after, modifierKey }
+    const observedWheelEvent = await rendererJson('window.__weworkModifierWheelEvent')
+    assert.ok(
+      observedWheelEvent,
+      'The conversation did not observe the modifier-assisted wheel event'
+    )
+    assert.equal(
+      observedWheelEvent.metaKey,
+      modifierKey === 'Meta',
+      'The dispatched wheel event did not carry the Meta modifier'
+    )
+    assert.equal(
+      observedWheelEvent.ctrlKey,
+      modifierKey === 'Control',
+      'The dispatched wheel event did not carry the Control modifier'
+    )
+    const evidence = { before: geometry, after, modifierKey, observedWheelEvent }
     await writeFile(
       join(resultDir, 'modifier-wheel-scroll.json'),
       `${JSON.stringify(evidence, null, 2)}
@@ -567,6 +599,7 @@ async function verifySidebarShortcutNumbering({
   newChatSelector,
   resultDir,
   taskRowTestId,
+  verifyModifierWheel = true,
 }) {
   const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
   const numberedTaskSelector =
@@ -610,42 +643,44 @@ async function verifySidebarShortcutNumbering({
   }
   const titleMetricsBefore = await readFirstTitleMetrics()
 
-  const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
-  const conversationScroller = await getSingleElementMetrics(
-    control,
-    conversationScrollerSelector,
-    'The modifier-wheel conversation scroll container'
-  )
-  assert.ok(
-    conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
-    `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
-  )
-  await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
-    value: '0.5',
-  })
-  const conversationMiddle = await getSingleElementMetrics(
-    control,
-    conversationScrollerSelector,
-    'The conversation after moving away from the boundary'
-  )
-  assert.ok(
-    conversationMiddle.scrollTop > 100 &&
-      conversationMiddle.scrollHeight -
-        conversationMiddle.clientHeight -
-        conversationMiddle.scrollTop >
-        100,
-    `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
-  )
+  if (verifyModifierWheel) {
+    const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
+    const conversationScroller = await getSingleElementMetrics(
+      control,
+      conversationScrollerSelector,
+      'The modifier-wheel conversation scroll container'
+    )
+    assert.ok(
+      conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
+      `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
+    )
+    await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
+      value: '0.5',
+    })
+    const conversationMiddle = await getSingleElementMetrics(
+      control,
+      conversationScrollerSelector,
+      'The conversation after moving away from the boundary'
+    )
+    assert.ok(
+      conversationMiddle.scrollTop > 100 &&
+        conversationMiddle.scrollHeight -
+          conversationMiddle.clientHeight -
+          conversationMiddle.scrollTop >
+          100,
+      `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
+    )
 
-  await verifyModifierWheelScroll({
-    control,
-    resultDir,
-    scrollerSelector: conversationScrollerSelector,
-    composerSelector,
-    modifierKey: primary,
-    beforeScrollTop: conversationMiddle.scrollTop,
-    beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
-  })
+    await verifyModifierWheelScroll({
+      control,
+      resultDir,
+      scrollerSelector: conversationScrollerSelector,
+      composerSelector,
+      modifierKey: primary,
+      beforeScrollTop: conversationMiddle.scrollTop,
+      beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
+    })
+  }
 
   await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
   const holdWatchDeadline = Date.now() + 150
