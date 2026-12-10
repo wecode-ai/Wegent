@@ -166,21 +166,78 @@ def test_remote_process_command_repairs_missing_connection_runtime_or_dws(
     )
     assert darwin_standalone_run.returncode == 0, darwin_standalone_run.stderr
 
-    # On Linux, an offline standalone host warns and continues launching the existing binary.
+    # On Linux, an offline or hung standalone upgrade must bound its wait time,
+    # pass explicit connect/max-time flags to curl, continue launching the existing
+    # binary, and remain launchable across repeated restarts until upgrade succeeds.
     uname_stub.write_text("#!/usr/bin/env bash\necho Linux\n", encoding="utf-8")
-    linux_offline_run = subprocess.run(
+    curl_args_log = tmp_path / "curl-args.log"
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{curl_args_log}"\n'
+        "sleep 30\n",
+        encoding="utf-8",
+    )
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+    standalone_env = {
+        "PATH": f"{stub_bin}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "WEGENT_EXECUTOR_HOME": str(standalone_home),
+        "WEGENT_STANDALONE_UPGRADE_TIMEOUT_SECONDS": "1",
+    }
+    linux_hung_download_run = subprocess.run(
         ["bash", "-c", command],
-        env={
-            "PATH": f"{stub_bin}:{os.environ['PATH']}",
-            "HOME": str(tmp_path),
-            "WEGENT_EXECUTOR_HOME": str(standalone_home),
-        },
+        env=standalone_env,
         capture_output=True,
         text=True,
+        timeout=10,
         check=False,
     )
-    assert linux_offline_run.returncode == 0, linux_offline_run.stderr
-    assert "continuing with existing binary" in linux_offline_run.stderr
+    assert linux_hung_download_run.returncode == 0, linux_hung_download_run.stderr
+    assert "wegent-executor started with PID" in linux_hung_download_run.stdout
+    assert "continuing with existing binary" in linux_hung_download_run.stderr
+    assert (standalone_home / "bin" / ".install-mode").read_text(
+        encoding="utf-8"
+    ).strip() == "standalone"
+    logged_args = curl_args_log.read_text(encoding="utf-8")
+    assert "--connect-timeout 1" in logged_args
+    assert "--max-time 1" in logged_args
+
+    # Restarting after a failed/timed-out upgrade (including when the downloaded
+    # installer script itself hangs) must still time out cleanly and launch the existing binary.
+    curl_stub.write_text(
+        "#!/usr/bin/env bash\n" "printf '%s\\n' 'sleep 30'\n",
+        encoding="utf-8",
+    )
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+    linux_hung_script_restart = subprocess.run(
+        ["bash", "-c", command],
+        env=standalone_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert linux_hung_script_restart.returncode == 0, linux_hung_script_restart.stderr
+    assert "wegent-executor started with PID" in linux_hung_script_restart.stdout
+    assert "continuing with existing binary" in linux_hung_script_restart.stderr
+    assert (standalone_home / "bin" / ".install-mode").read_text(
+        encoding="utf-8"
+    ).strip() == "standalone"
+
+    # Restarting again when the network fails immediately must still launch the existing binary.
+    curl_stub.write_text("#!/usr/bin/env bash\nexit 7\n", encoding="utf-8")
+    curl_stub.chmod(curl_stub.stat().st_mode | stat.S_IXUSR)
+    linux_offline_restart = subprocess.run(
+        ["bash", "-c", command],
+        env=standalone_env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert linux_offline_restart.returncode == 0, linux_offline_restart.stderr
+    assert "wegent-executor started with PID" in linux_offline_restart.stdout
+    assert "continuing with existing binary" in linux_offline_restart.stderr
     assert (standalone_home / "bin" / ".install-mode").read_text(
         encoding="utf-8"
     ).strip() == "standalone"
