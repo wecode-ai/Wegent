@@ -1,3 +1,8 @@
+:root {
+  --color-assistant-reply-surface: var(--color-muted);
+  --color-assistant-reply-text: var(--color-text-primary);
+}
+
 .assistant-chat-transcript,
 .assistant-send-overlay {
   --assistant-user-bubble-background: light-dark(#e8f3fe, #173e76);
@@ -8,10 +13,9 @@
   --conversation-text-bubble-max-width: 456px;
   --conversation-assistant-bubble-padding: 12px;
   --assistant-bubble-max-width: min(var(--conversation-text-bubble-max-width), 100%);
-  --assistant-reply-background: rgb(var(--color-muted));
   --assistant-status-background: color-mix(
     in srgb,
-    var(--assistant-reply-background),
+    rgb(var(--color-assistant-reply-surface)),
     rgb(var(--color-bg-base)) 35%
   );
 }
@@ -41,8 +45,8 @@
 
 .assistant-chat-transcript [data-testid='assistant-message-content'] {
   padding: 0.5rem var(--conversation-assistant-bubble-padding);
-  background: var(--assistant-reply-background);
-  color: rgb(var(--color-text-primary));
+  background: rgb(var(--color-assistant-reply-surface));
+  color: rgb(var(--color-assistant-reply-text));
   overflow-wrap: anywhere;
 }
 
