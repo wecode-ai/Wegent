@@ -9,6 +9,57 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { withTimeout } from '../e2e/desktop/modules/shared.mjs'
 import { peakTenSecondCpuWindow } from './profile-renderer-cpu.mjs'
 
+/** Separate one warmup collection and its observation costs from measured phases. */
+export async function measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, result) {
+  const started = performance.now()
+  Object.assign(result, {
+    preparationOnly: true,
+    completed: false,
+    stepTimeoutMs: 5000,
+    startedAtUnixMs: Date.now(),
+    commandStartedAtUnixMs: null,
+    commandFinishedAtUnixMs: null,
+  })
+  try {
+    result.stage = 'before'
+    result.before = {
+      cpu: await sampleCpu(),
+      heap: await sampleHeap('warmup-cleanup-before'),
+      dom: await command('Memory.getDOMCounters'),
+    }
+    result.stage = 'collect-garbage'
+    result.commandStartedAtUnixMs = Date.now()
+    const commandStarted = performance.now()
+    await withTimeout(
+      command('HeapProfiler.collectGarbage'),
+      result.stepTimeoutMs,
+      'The renderer warmup garbage collection did not finish within 5 seconds'
+    )
+    result.commandDurationMs = performance.now() - commandStarted
+    result.commandFinishedAtUnixMs = Date.now()
+    result.stage = 'after'
+    result.after = {
+      heap: await sampleHeap('warmup-cleanup-after'),
+      dom: await command('Memory.getDOMCounters'),
+      cpu: await sampleCpu(),
+    }
+    for (const [name, counter] of [
+      ['rendererCpuMs', 'seconds'],
+      ['executorCpuMs', 'executorSeconds'],
+    ]) {
+      assert.ok(result.after.cpu[counter] >= result.before.cpu[counter])
+      result[name] = (result.after.cpu[counter] - result.before.cpu[counter]) * 1000
+    }
+    result.reclaimedHeapBytes = result.before.heap.usedSize - result.after.heap.usedSize
+    result.reclaimedDomNodes = result.before.dom.nodes - result.after.dom.nodes
+    result.completed = true
+    result.stage = 'completed'
+  } finally {
+    result.durationMs = performance.now() - started
+    result.finishedAtUnixMs = Date.now()
+  }
+}
+
 export function sampleNativeProcess(pid, seconds, directory, name, { intervalMs = 2 } = {}) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)

@@ -44,6 +44,7 @@ import {
   archiveRendererAssets,
   createExecutorPendingNativeSampling,
   executorCpuDiagnostics,
+  measureRendererWarmupCleanup,
   readRendererCatalogActivity,
   readRendererCpuDiagnostics,
   resolveRendererLongFrames,
@@ -1609,13 +1610,15 @@ export function createDesktopScenario({
         }
       }
       const sampleHeap = async phase => {
-        const { usedSize } = await client({
+        const { usedSize, totalSize } = await client({
           action: 'command',
           target,
           method: 'Runtime.getHeapUsage',
         })
         assert.ok(Number.isFinite(usedSize), 'The renderer did not report its used JS heap')
-        samples.push({ phase, at: Date.now(), usedSize })
+        const sample = { phase, at: Date.now(), usedSize, totalSize }
+        samples.push(sample)
+        return sample
       }
       const reportPath = join(
         resultDir,
@@ -1726,6 +1729,7 @@ export function createDesktopScenario({
       let rendererNativeSample
       let concurrentNativeSamples = []
       let executorNativeSampling
+      const warmupCleanup = {}
       try {
         // Bundled plugin synchronization can restart the shared app-server during warmup.
         const readCatalogActivity = () => evaluate(`(${readRendererCatalogActivity.toString()})()`)
@@ -1819,6 +1823,7 @@ export function createDesktopScenario({
         if (sampleExecutorNative)
           executorNativeSampling = createExecutorPendingNativeSampling(executorPid, resultDir)
         sampleCpu = () => cpuSnapshot(pids, executorPid)
+        await measureRendererWarmupCleanup(command, sampleCpu, sampleHeap, warmupCleanup)
         await idleGcTrace?.start()
         let idleStart
         let idleStartMetrics
@@ -2140,6 +2145,7 @@ export function createDesktopScenario({
         const report = {
           measurements,
           startupMaintenance,
+          warmupCleanup,
           idleMaintenanceEnd,
           boundRefresh,
           idleWindow: {
@@ -2254,6 +2260,8 @@ export function createDesktopScenario({
             await executorNativeCompletion
             await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), {
               incomplete: true,
+              warmupCleanup,
+              heapSamples: samples,
               idleTrace: idleGcTrace?.result,
               singleTaskTrace: singleTaskTrace?.result,
               pendingRendererTrace: pendingTrace?.result,

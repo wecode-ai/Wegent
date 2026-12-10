@@ -258,7 +258,11 @@ def export():
     return credential
 def execute(credential, arguments):
     expected = Path(${JSON.stringify(join(resultDir, 'account-provider-current-password'))})
-    if expected.exists() and credential["password"] != expected.read_text():
+    if (
+        credential["username"] == "alice@example.test"
+        and expected.exists()
+        and credential["password"] != expected.read_text()
+    ):
         from wegent_plugin_auth import AuthError
         print("provider rejected the old account", end="")
         raise AuthError("plugin_auth_reconnect_required", stage="run", credential_effect="none")

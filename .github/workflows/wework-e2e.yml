@@ -1416,9 +1416,6 @@ jobs:
         id: renderer-profile
         if: needs.changes.outputs.wework_desktop_renderer_profile == 'true'
         timeout-minutes: 8
-        env:
-          # Temporary diagnostic: remove before the final uninstrumented budget verification.
-          WEWORK_RENDERER_PROFILE_EXECUTOR_NATIVE_SAMPLE: "true"
         run: node wework/scripts/profile-renderer.mjs --check
 
       - name: Enforce Executor performance budgets
