@@ -4,6 +4,9 @@
 
 use super::*;
 
+mod page;
+pub(in crate::runtime_work::handler) use page::{search_page, ModelPage, PAGE_SIZE};
+
 const SCHEMA: &str = "
     CREATE TABLE provider_models (
         provider_id TEXT NOT NULL REFERENCES providers(id) ON DELETE CASCADE,
@@ -69,6 +72,7 @@ fn initialize_pinned_index(db: &Connection) -> Result<(), AppIpcError> {
 pub(super) fn initialize(db: &mut Connection) -> Result<(), AppIpcError> {
     db.pragma_update(None, "foreign_keys", true)
         .map_err(store_error)?;
+    page::initialize(db)?;
     if table_exists(db, "provider_model_search").map_err(store_error)? {
         return initialize_pinned_index(db);
     }
@@ -321,19 +325,23 @@ fn exact_query(scoped: bool) -> &'static str {
     }
 }
 
+fn fuzzy_query_text(name: &str, provider: Option<&str>) -> String {
+    let phrase = format!(
+        "{{model_id label}} : \"{}\"",
+        search_text(&name.to_lowercase())
+    );
+    match provider {
+        Some(provider) => format!("scope : \"{}\" AND {phrase}", search_scope(provider)),
+        None => phrase,
+    }
+}
+
 fn fuzzy_matches(
     db: &Connection,
     name: &str,
     provider: Option<&str>,
 ) -> Result<Vec<Value>, AppIpcError> {
-    let phrase = format!(
-        "{{model_id label}} : \"{}\"",
-        search_text(&name.to_lowercase())
-    );
-    let query = match provider {
-        Some(provider) => format!("scope : \"{}\" AND {phrase}", search_scope(provider)),
-        None => phrase,
-    };
+    let query = fuzzy_query_text(name, provider);
     let mut statement = db.prepare_cached(FUZZY_QUERY).map_err(store_error)?;
     let rows = statement
         .query_map([query], |row| row.get::<_, String>(0))

@@ -523,8 +523,11 @@ impl RuntimeWorkRpcHandler {
                     return self.control_list_projects(projects, true);
                 }
                 if let Some(lookup) = payload.get("acpLookup") {
-                    let models = self.acp_runner_model_lookup(lookup.clone()).await?;
-                    return Ok(json!({"acpLookup":true, "models":models}));
+                    let page = self.acp_runner_model_lookup(lookup.clone()).await?;
+                    return Ok(json!({
+                        "acpLookup":true, "paged":lookup["paged"] == true,
+                        "models":page.models, "next_cursor":page.next_cursor
+                    }));
                 }
                 if payload["runtimesOnly"] == true {
                     return Ok(self.runner_catalog_available_runtimes().await);

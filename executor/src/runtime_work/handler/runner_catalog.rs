@@ -126,19 +126,29 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn acp_runner_model_lookup(
         &self,
         lookup: Value,
-    ) -> Result<Vec<Value>, AppIpcError> {
+    ) -> Result<super::acp_providers::model_index::ModelPage, AppIpcError> {
         tokio::task::spawn_blocking(move || {
-            use super::acp_providers::model_index;
+            use super::acp_providers::model_index::{self, ModelPage};
             if lookup["default"] == true {
-                return Ok(model_index::default_model(lookup["provider"].as_str())?
-                    .into_iter()
-                    .collect());
+                return Ok(ModelPage {
+                    models: model_index::default_model(lookup["provider"].as_str())?
+                        .into_iter()
+                        .collect(),
+                    next_cursor: None,
+                });
             }
             let name = lookup["name"]
                 .as_str()
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| AppIpcError::new("bad_request", "Model name is required"))?;
-            model_index::search(name, lookup["provider"].as_str())
+            let provider = lookup["provider"].as_str();
+            if lookup["paged"] == true {
+                return model_index::search_page(name, provider, lookup["cursor"].as_str());
+            }
+            Ok(ModelPage {
+                models: model_index::search(name, provider)?,
+                next_cursor: None,
+            })
         })
         .await
         .map_err(|_| {

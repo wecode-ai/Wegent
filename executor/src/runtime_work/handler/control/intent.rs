@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime_work::handler::acp_providers::model_index::{ModelPage, PAGE_SIZE};
 use crate::workbench_control::read_budget::ReadBudget;
 use std::time::Duration;
 
@@ -191,8 +192,7 @@ impl RuntimeWorkRpcHandler {
         let model = if runtime == "acp" {
             let mut models = self
                 .control_acp_model_lookup(context, device, json!({"default":true,"provider":provider}))
-                .await?
-                .into_iter();
+                .await?.models.into_iter();
             models.next().filter(|_| models.next().is_none())
         } else {
             let catalog = if device == self.device_id {
@@ -245,12 +245,26 @@ impl RuntimeWorkRpcHandler {
         let mut candidates = Vec::new();
         let mut failures = Vec::new();
 
+        let cursor = args["cursor"].as_str();
         if runtime == Some("acp") {
-            let models = self
-                .control_acp_model_lookup(context, device, json!({"name":name,"provider":provider}))
+            let page = self
+                .control_acp_model_lookup(
+                    context,
+                    device,
+                    json!({"name":name,"provider":provider,"paged":true,"cursor":cursor}),
+                )
                 .await?;
-            collect_runtime_candidates(&json!({"models":models}), runtime, &mut candidates);
-            return Ok(model_resolution(device, name, candidates));
+            collect_runtime_candidates(&json!({"models":page.models}), runtime, &mut candidates);
+            let is_partial = cursor.is_some() || page.next_cursor.is_some();
+            let mut resolved = model_resolution(device, name, candidates, is_partial);
+            resolved["next_cursor"] = json!(page.next_cursor);
+            return Ok(resolved);
+        }
+        if cursor.is_some() {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Model search cursors require the ACP runtime",
+            ));
         }
 
         let catalog = match runtime {
@@ -302,17 +316,26 @@ impl RuntimeWorkRpcHandler {
         if matched.is_empty() && !failures.is_empty() {
             return Err(failures.remove(0));
         }
-        Ok(model_resolution(device, name, matched))
+        Ok(model_resolution(device, name, matched, false))
     }
 
     async fn control_acp_model_lookup(
         &self,
         context: &ControlContext,
         device: &str,
-        lookup: Value,
-    ) -> Result<Vec<Value>, AppIpcError> {
+        mut lookup: Value,
+    ) -> Result<ModelPage, AppIpcError> {
         if device == self.device_id {
             return self.acp_runner_model_lookup(lookup).await;
+        }
+        let requested_page = lookup["paged"] == true;
+        let cursor = lookup["cursor"].as_str().map(str::to_owned);
+        let legacy_cursor = cursor
+            .as_deref()
+            .is_some_and(|cursor| cursor.starts_with("legacy:"));
+        if legacy_cursor {
+            lookup["paged"] = json!(false);
+            lookup["cursor"] = Value::Null;
         }
         let reader = self
             .control_runtime_reader(context, ReadBudget::catalog())
@@ -326,71 +349,142 @@ impl RuntimeWorkRpcHandler {
             .await;
         reader.close().await;
         let response = response?;
-        if response["acpLookup"] == true {
+        let provider = lookup["provider"].as_str();
+        if response["acpLookup"] == true && response["paged"] == true {
+            let page: ModelPage = serde_json::from_value(response)
+                .map_err(|_| invalid_response("Invalid ACP model page"))?;
+            if !requested_page
+                || page.models.len() > PAGE_SIZE
+                || page.models.iter().any(|model| {
+                    model["runtime"] != "acp" || provider.is_some_and(|id| model["provider"] != id)
+                })
+            {
+                return Err(invalid_response(
+                    "ACP model page did not match the requested search",
+                ));
+            }
+            return Ok(page);
+        }
+        if cursor.is_some() && !legacy_cursor {
+            return Err(AppIpcError::new(
+                "configuration_changed",
+                "ACP model search changed. Start the search again.",
+            ));
+        }
+        let name = lookup["name"].as_str().unwrap_or_default();
+        let models = if response["acpLookup"] == true {
             let models: Vec<Value> = serde_json::from_value(response["models"].clone())
                 .map_err(|_| invalid_response("Invalid ACP model lookup response"))?;
-            return Ok(models
-                .into_iter()
-                .filter(|model| {
-                    lookup["provider"]
-                        .as_str()
-                        .is_none_or(|provider| model["provider"] == provider)
-                })
-                .collect());
-        }
-        // Older devices return a complete catalog for this method.
-        if lookup["default"] == true {
-            return Ok(
-                default_runner_model(&response, "acp", lookup["provider"].as_str())
-                    .cloned()
-                    .into_iter()
-                    .collect(),
-            );
-        }
-        let query = lookup["name"].as_str().unwrap_or_default();
-        let provider = lookup["provider"].as_str();
-        let models = response["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|model| {
-                model["runtime"] == "acp"
-                    && provider.is_none_or(|provider| model["provider"] == provider)
-            });
-        let model_matches = |model: &&Value, exact| {
-            ["model_id", "label"].iter().any(|key| {
-                model[*key].as_str().is_some_and(|name| {
-                    if exact {
-                        name.eq_ignore_ascii_case(query)
-                    } else {
-                        name.to_lowercase().contains(&query.to_lowercase())
-                    }
-                })
-            })
-        };
-        let matched = models
-            .clone()
-            .filter(|model| model_matches(model, true))
-            .cloned()
-            .collect::<Vec<_>>();
-        Ok(if matched.is_empty() {
             models
-                .filter(|model| model_matches(model, false))
+                .into_iter()
+                .filter(|model| provider.is_none_or(|provider| model["provider"] == provider))
+                .collect()
+        } else if lookup["default"] == true {
+            default_runner_model(&response, "acp", provider)
                 .cloned()
+                .into_iter()
                 .collect()
         } else {
-            matched
-        })
+            legacy_acp_matches(&response, name, provider)
+        };
+        if requested_page {
+            legacy_model_page(models, device, name, provider, cursor.as_deref())
+        } else {
+            Ok(ModelPage {
+                models,
+                next_cursor: None,
+            })
+        }
     }
 }
 
-fn model_resolution(device: &str, name: &str, matched: Vec<Value>) -> Value {
-    let resolution = match matched.len() {
-        0 => "missing",
-        1 => "unique",
+fn legacy_acp_matches(response: &Value, name: &str, provider: Option<&str>) -> Vec<Value> {
+    let models = response["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|model| {
+            model["runtime"] == "acp"
+                && provider.is_none_or(|provider| model["provider"] == provider)
+        });
+    let lowered = name.to_lowercase();
+    let exact: Vec<_> = models
+        .clone()
+        .filter(|model| {
+            ["model_id", "label"].iter().any(|key| {
+                model[*key]
+                    .as_str()
+                    .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name))
+            })
+        })
+        .cloned()
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    models
+        .filter(|model| {
+            ["model_id", "label"].iter().any(|key| {
+                model[*key]
+                    .as_str()
+                    .is_some_and(|candidate| candidate.to_lowercase().contains(&lowered))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn legacy_model_page(
+    models: Vec<Value>,
+    device: &str,
+    name: &str,
+    provider: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<ModelPage, AppIpcError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let invalid = || AppIpcError::new("bad_request", "Invalid ACP model cursor for this search");
+    use sha2::{Digest, Sha256};
+    let query = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(device, name, provider, &models)).map_err(|_| invalid())?
+        )
+    );
+    let offset = if let Some(cursor) = cursor {
+        let encoded = cursor.strip_prefix("legacy:").ok_or_else(invalid)?;
+        let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
+        let (cursor_query, offset): (String, usize) =
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if cursor_query != query || offset >= models.len() {
+            return Err(AppIpcError::new(
+                "configuration_changed",
+                "ACP model search changed. Start the search again.",
+            ));
+        }
+        offset
+    } else {
+        0
+    };
+    let next = offset.saturating_add(PAGE_SIZE);
+    let next_cursor = if next < models.len() {
+        let bytes = serde_json::to_vec(&(query, next)).map_err(|_| invalid())?;
+        Some(format!("legacy:{}", URL_SAFE_NO_PAD.encode(bytes)))
+    } else {
+        None
+    };
+    Ok(ModelPage {
+        models: models.into_iter().skip(offset).take(PAGE_SIZE).collect(),
+        next_cursor,
+    })
+}
+
+fn model_resolution(device: &str, name: &str, matched: Vec<Value>, is_partial: bool) -> Value {
+    let resolution = match (is_partial, matched.len()) {
+        (false, 0) => "missing",
+        (false, 1) => "unique",
         _ => "ambiguous",
     };
-    let model = if matched.len() == 1 {
+    let model = if resolution == "unique" {
         matched[0].clone()
     } else {
         Value::Null
@@ -704,6 +798,35 @@ fn project_page(catalog: Value, args: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_legacy_final_page_does_not_become_a_unique_match() {
+        let models: Vec<_> = (0..=PAGE_SIZE).map(|id| json!({"model_id":id})).collect();
+        let first =
+            legacy_model_page(models.clone(), "device", "model", Some("provider"), None).unwrap();
+        assert_eq!(first.models.len(), PAGE_SIZE);
+        let last = legacy_model_page(
+            models.clone(),
+            "device",
+            "model",
+            Some("provider"),
+            first.next_cursor.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(last.models, [json!({"model_id":PAGE_SIZE})]);
+        assert!(last.next_cursor.is_none());
+        let result = model_resolution("device", "model", last.models, true);
+        assert_eq!(result["resolution"], "ambiguous");
+        assert_eq!(result["model"], Value::Null);
+        assert!(legacy_model_page(
+            models,
+            "another",
+            "model",
+            Some("provider"),
+            first.next_cursor.as_deref()
+        )
+        .is_err());
+    }
 
     #[test]
     fn acp_choices_preserve_instance_identity_and_never_pick_an_ambiguous_default() {
