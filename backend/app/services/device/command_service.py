@@ -566,13 +566,18 @@ async def execute_configured_device_command(
         "timeout_seconds": timeout_seconds,
         "max_output_bytes": max_output_bytes,
     }
-    if uses_native_git_command or uses_native_home_query or command_key in {
-        "environment_prepare",
-        "git_apply_patch",
-        "workspace_tree",
-        "workspace_read_text_file",
-        "workspace_read_file_chunk",
-    }:
+    if (
+        uses_native_git_command
+        or uses_native_home_query
+        or command_key
+        in {
+            "environment_prepare",
+            "git_apply_patch",
+            "workspace_tree",
+            "workspace_read_text_file",
+            "workspace_read_file_chunk",
+        }
+    ):
         execute_kwargs["command_key"] = command_key
     result = await local_device_command_service.execute_command(**execute_kwargs)
 
