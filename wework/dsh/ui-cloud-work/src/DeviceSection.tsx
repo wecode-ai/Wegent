@@ -29,6 +29,7 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
+import { DeleteIconButton } from '@wegent/collaboration/controls/DeleteIconButton'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
@@ -95,35 +96,6 @@ function StatusPill({
       )}
       {label}
     </span>
-  )
-}
-
-function DeviceIconActionButton({
-  testId,
-  icon: Icon,
-  label,
-  onClick,
-  disabled,
-}: {
-  testId: string
-  icon: ComponentType<{ className?: string }>
-  label: string
-  onClick?: () => void
-  disabled?: boolean
-}) {
-  return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      data-testid={testId}
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      disabled={disabled}
-      className="inline-flex h-11 w-11 items-center justify-center rounded-md border border-border bg-background text-text-secondary hover:bg-muted hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50 md:h-7 md:w-7"
-    >
-      <Icon className="h-3.5 w-3.5" />
-    </ControlButton>
   )
 }
 
@@ -706,10 +678,12 @@ function DeviceCard({
               />
             )}
             {canDeleteOfflineDevice && (
-              <DeviceIconActionButton
-                testId={`connection-delete-button-${device.device_id}`}
-                icon={Trash2}
-                label={t('workbench.connection_delete_action')}
+              <DeleteIconButton
+                type="button"
+                density="compact"
+                data-testid={`connection-delete-button-${device.device_id}`}
+                aria-label={t('workbench.connection_delete_action')}
+                title={t('workbench.connection_delete_action')}
                 onClick={openDeleteDialog}
                 disabled={deleting}
               />
