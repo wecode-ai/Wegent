@@ -29,14 +29,16 @@ const turns = [
 
 const title = '核对测试网页'
 
-export function createOwnerFollowupStory({ tool, reply }) {
+export function createOwnerFollowupStory({ tool, reply, modelResponseTimeoutMs }) {
   const [dispatcher, specialist] = ownerFollowupRoles
   let taskId
+  let followupModelRequested = false
   return {
     handleRequest(body, response, latest, fixtureOrigin) {
       const work = turns.find(turn => latest.includes(turn.brief))
       if (work) {
         const first = work === turns[0]
+        if (!first) followupModelRequested = true
         const pageUrl = new URL('/?owner-followup=', fixtureOrigin).href
         const call = first ? 'specialist-open-page' : 'specialist-read-original-page'
         if (!requestContainsToolOutput(body, call)) {
@@ -168,7 +170,15 @@ export function createOwnerFollowupStory({ tool, reply }) {
         'The first delegation must open the browser belonging to the specialist task'
       )
 
+      assert.equal(followupModelRequested, false)
       await send(turns[1].input)
+      // UI send precedes the owner-to-specialist handoff; observe this turn before timing approval.
+      await storyUntil(
+        () => followupModelRequested,
+        Boolean,
+        Math.min(modelResponseTimeoutMs, 20_000),
+        'The resumed specialist must reach its model turn before requesting browser approval'
+      )
       // The read must find the original page before the restricted task asks to navigate.
       await allowBrowserCall('browser_open')
       await waitForReply(turns[1].result)

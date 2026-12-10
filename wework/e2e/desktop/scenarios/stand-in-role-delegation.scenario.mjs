@@ -145,7 +145,7 @@ export function createDesktopScenario({
     uiTimeoutMs,
     modelResponseTimeoutMs,
   })
-  const ownerFollowup = createOwnerFollowupStory({ reply, tool })
+  const ownerFollowup = createOwnerFollowupStory({ reply, tool, modelResponseTimeoutMs })
   const multiRepo = createMultiRepoDelegationStory({ reply, tool })
 
   function delegate(body, index) {
