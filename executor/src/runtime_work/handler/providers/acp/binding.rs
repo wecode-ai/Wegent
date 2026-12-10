@@ -55,32 +55,6 @@ pub(in crate::runtime_work::handler) fn snapshot_provider_model_labels(
     payload["modelSelection"] = selection;
 }
 
-#[cfg(test)]
-mod model_selection_diagnostics_tests {
-    use super::*;
-
-    #[test]
-    fn model_selection_logs_only_identity_without_configuration_secrets() {
-        let handle = json!({
-            "modelSelection": {"modelName":"model-a", "modelType":"public",
-                "options":{"api_key":"SYNTHETIC_SECRET","custom":"private option"}},
-            "executionRequest":{"auth_token":"SYNTHETIC_SECRET"}
-        });
-        let fields = model_selection_log_fields(&handle);
-        assert_eq!(
-            fields,
-            vec![
-                ("model_selection_present", "true".to_owned()),
-                ("model_selection_name", "model-a".to_owned()),
-                ("model_selection_type", "public".to_owned()),
-            ]
-        );
-        let encoded = serde_json::to_string(&fields).unwrap();
-        assert!(!encoded.contains("SYNTHETIC_SECRET"));
-        assert!(!encoded.contains("private option"));
-    }
-}
-
 pub(in crate::runtime_work::handler) fn pinned_stand_in_model<'a>(
     payload: &'a Value,
     config: &'a Value,
@@ -143,4 +117,30 @@ pub(in crate::runtime_work::handler) fn bind_coordinator_provider(
         intent["modelType"] = json!("runtime");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod model_selection_diagnostics_tests {
+    use super::*;
+
+    #[test]
+    fn model_selection_logs_only_identity_without_configuration_secrets() {
+        let handle = json!({
+            "modelSelection": {"modelName":"model-a", "modelType":"public",
+                "options":{"api_key":"SYNTHETIC_SECRET","custom":"private option"}},
+            "executionRequest":{"auth_token":"SYNTHETIC_SECRET"}
+        });
+        let fields = model_selection_log_fields(&handle);
+        assert_eq!(
+            fields,
+            vec![
+                ("model_selection_present", "true".to_owned()),
+                ("model_selection_name", "model-a".to_owned()),
+                ("model_selection_type", "public".to_owned()),
+            ]
+        );
+        let encoded = serde_json::to_string(&fields).unwrap();
+        assert!(!encoded.contains("SYNTHETIC_SECRET"));
+        assert!(!encoded.contains("private option"));
+    }
 }

@@ -333,6 +333,28 @@ fn one_parameter(url: &Url, name: &str) -> Option<String> {
     values.next().is_none().then(|| value.into_owned())
 }
 
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn provider_account_rpc(
+        &self,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        match method {
+            "runtime.runner.acp_provider.auth.start" => self.start_antigravity_auth(payload),
+            "runtime.runner.acp_provider.auth.verify_account" => {
+                self.check_antigravity_account().await
+            }
+            "runtime.runner.acp_provider.auth.status" => self.antigravity_auth_status(payload),
+            "runtime.runner.acp_provider.auth.complete" => self.complete_antigravity_auth(payload),
+            "runtime.runner.acp_provider.auth.cancel" => self.cancel_antigravity_auth(payload),
+            _ => Err(AppIpcError::new(
+                "unsupported_method",
+                format!("Unsupported runtime RPC method: {method}"),
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,27 +396,5 @@ mod tests {
         )
         .is_none());
         assert!(login_response(&authorization, "synthetic\nother-command").is_none());
-    }
-}
-
-impl RuntimeWorkRpcHandler {
-    pub(in crate::runtime_work::handler) async fn provider_account_rpc(
-        &self,
-        method: &str,
-        payload: Value,
-    ) -> Result<Value, AppIpcError> {
-        match method {
-            "runtime.runner.acp_provider.auth.start" => self.start_antigravity_auth(payload),
-            "runtime.runner.acp_provider.auth.verify_account" => {
-                self.check_antigravity_account().await
-            }
-            "runtime.runner.acp_provider.auth.status" => self.antigravity_auth_status(payload),
-            "runtime.runner.acp_provider.auth.complete" => self.complete_antigravity_auth(payload),
-            "runtime.runner.acp_provider.auth.cancel" => self.cancel_antigravity_auth(payload),
-            _ => Err(AppIpcError::new(
-                "unsupported_method",
-                format!("Unsupported runtime RPC method: {method}"),
-            )),
-        }
     }
 }

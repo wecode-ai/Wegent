@@ -382,6 +382,19 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
+    let provider = model["provider"].as_str().unwrap_or_default();
+    if provider != CODEX_OFFICIAL_PROVIDER_ID {
+        return true;
+    }
+    if current_codex_account_type().ok().flatten().is_some() {
+        return true;
+    }
+    env::var("OPENAI_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,17 +605,4 @@ mod tests {
         assert_eq!(account.plan_type.as_deref(), Some("pro"));
         assert_eq!(account.token_account_id.as_deref(), Some("workspace-1"));
     }
-}
-
-pub(super) fn native_codex_default_is_usable(model: &Value) -> bool {
-    let provider = model["provider"].as_str().unwrap_or_default();
-    if provider != CODEX_OFFICIAL_PROVIDER_ID {
-        return true;
-    }
-    if current_codex_account_type().ok().flatten().is_some() {
-        return true;
-    }
-    env::var("OPENAI_API_KEY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
 }
