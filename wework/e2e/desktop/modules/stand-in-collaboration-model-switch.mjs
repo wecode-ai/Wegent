@@ -277,6 +277,8 @@ export function createCollaborationUnavailableModelSwitchRegression({
       await control.command('scrollIntoView', cloudOption)
       await control.command('clickWhenEnabled', cloudOption)
       const confirmSwitch = '[data-testid="model-switch-warning-confirm-button"]'
+      const simpleSelectedName =
+        '[data-testid="model-selector-menu"] [data-testid="model-simple-name"]'
       await until(
         async () => {
           if (Number(await control.command('getElementCount', confirmSwitch, { visible: true }))) {
@@ -286,6 +288,12 @@ export function createCollaborationUnavailableModelSwitchRegression({
               timeoutMs: uiTimeoutMs,
             })
             return true
+          }
+          if (
+            Number(await control.command('getElementCount', simpleSelectedName, { visible: true }))
+          ) {
+            const selectedName = await control.command('getText', simpleSelectedName)
+            if (selectedName.includes(cloudLabel)) return true
           }
           const triggerText = await control.command('getText', COLLAB_MODEL_TRIGGER)
           return triggerText.includes(cloudLabel)
