@@ -261,6 +261,7 @@ test('Inspector failures archive bounded evidence before cleanup can stall', () 
   assert.deepEqual(paths, [
     'wework/test-results/desktop-e2e/*/failure.txt',
     'wework/test-results/desktop-e2e/*/renderer-threshold-measurements.json',
+    'wework/test-results/desktop-e2e/*/executor-pending.sample.txt',
     'wework/test-results/desktop-e2e/*/executor-plugin-sync-performance.json',
     'wework/test-results/desktop-e2e/*/executor-task-list-performance.json',
     'wework/test-results/desktop-e2e/*/scenario-state.json',

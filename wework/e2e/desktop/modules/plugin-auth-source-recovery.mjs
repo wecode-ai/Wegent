@@ -324,13 +324,35 @@ export async function verifyPluginAuthSourceRecovery({
       [foregroundClaim.queue_name]
     )
     assert.equal(Number(stillQueued.n), 1, 'Foreground QR enrollment deleted the recovery queue')
+    // Advance only this durable claim's clock before asking the real source to resume.
+    const expiredClaim = await cloud.executeDatabase(
+      `UPDATE kinds SET json=JSON_SET(json, '$.spec.authRecovery.claim_expires_at', 1)
+       WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.request_id'))=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.claim_id'))=%s
+       AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.authRecovery.state'))='claimed'`,
+      [account.id, foregroundClaim.request_id, foregroundClaim.claim_id]
+    )
+    assert.equal(expiredClaim.affected, 1, 'Only the held foreground recovery claim may expire')
     await rm(gate)
     await signalAutomaticRetry()
-    await until(
-      slot,
-      value => value?.state === 'completed' && value.request_id === foregroundClaim.request_id,
-      'Source auditing did not complete the deferred recovery after foreground QR enrollment'
-    )
+    let lastForegroundRecovery = deferred
+    try {
+      await until(
+        async () => (lastForegroundRecovery = await slot()),
+        value => value?.state === 'completed' && value.request_id === foregroundClaim.request_id,
+        'Source auditing did not complete the deferred recovery after foreground QR enrollment'
+      )
+    } catch (error) {
+      const { state, request_id, claim_id, claim_expires_at, reason } = lastForegroundRecovery ?? {}
+      await writeFile(
+        join(resultDir, 'plugin-auth-foreground-recovery-failure.json'),
+        JSON.stringify({ state, request_id, claim_id, claim_expires_at, reason }, null, 2)
+      ).catch(diagnosticError =>
+        console.warn('[desktop-e2e-account] Recovery diagnostics unavailable', diagnosticError.name)
+      )
+      throw error
+    }
     assert.ok((await connectionFor('mail')).revision > current.revision)
     await invokeCloud('cloud-account-updated')
     const foregroundRecoveryElapsedMs = Date.now() - foregroundRecoveryStartedAt

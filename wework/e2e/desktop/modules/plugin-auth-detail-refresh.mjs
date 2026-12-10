@@ -17,7 +17,13 @@ export async function verifyPluginAuthDetailRefresh({
   const auth = async action =>
     JSON.parse(
       await control.command('localConnectorAuth', 'body', {
-        value: JSON.stringify({ pluginKey: slug, connectorSlug: 'conversation-qr', action }),
+        value: JSON.stringify({
+          pluginKey: slug,
+          connectorSlug: 'conversation-qr',
+          purpose: 'local',
+          actionScope: 'local',
+          action,
+        }),
       })
     )
   try {
