@@ -1257,7 +1257,8 @@ async function verifyCloudCheckpoint({
           executorLogPath: remoteExecutorLogPath,
           readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
           readRuntimeWork: () => rpc('runtime.tasks.list', {}),
-          setMaxConcurrentTasks: limit => rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          setMaxConcurrentTasks: limit =>
+            rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
           restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
           restoredConcurrencyLimit: maxConcurrentTasks,
         })
@@ -1661,6 +1662,8 @@ async function verifyCloudCheckpoint({
         control,
         otherTaskRowTestId,
         newChatSelector,
+        resultDir,
+        verifyModifierWheel: false,
         verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-foreground-guidance')
