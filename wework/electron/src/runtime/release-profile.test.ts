@@ -1,3 +1,4 @@
+import * as fsPromises from 'node:fs/promises'
 import { lstat, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,6 +7,7 @@ import {
   cloneReleaseProfile,
   currentCoreProfile,
   profileRevision,
+  relocateInternalProfileLinks,
   retainReleaseProfile,
   selectReleaseProfile,
 } from './release-profile.js'
@@ -29,9 +31,10 @@ test.each([false, true])(
     await writeFile(join(source, 'nested', 'real-dir', 'data.txt'), 'running-alias-payload')
     await writeFile(join(external, 'ext.txt'), 'external-payload')
     const linkType = process.platform === 'win32' ? 'junction' : 'dir'
-    // Nested chained internal junctions + dangling internal junction + external junction.
+    // Nested chained internal junctions + logical wework-core entry alias + dangling internal + external junction.
     await symlink(join(source, 'nested', 'real-dir'), join(source, 'nested', 'alias-1'), linkType)
     await symlink(join(source, 'nested', 'alias-1'), join(source, 'alias-2'), linkType)
+    await symlink(join(live, 'nested', 'real-dir'), join(source, 'logical-alias'), linkType)
     await symlink(join(source, 'missing-dir'), join(source, 'dangling-internal'), linkType)
     await symlink(external, join(source, 'external-link'), linkType)
     if (pointer) {
@@ -46,6 +49,9 @@ test.each([false, true])(
     expect(retained.ino).toBe(before.ino)
     expect(await readFile(join(live, 'package.json'), 'utf8')).toContain('running')
     expect(await readFile(join(live, 'alias-2', 'data.txt'), 'utf8')).toBe('running-alias-payload')
+    expect(await readFile(join(live, 'logical-alias', 'data.txt'), 'utf8')).toBe(
+      'running-alias-payload'
+    )
 
     // Simulate online update switching to a new slot, mutating it, then rolling back to retained-profile.
     const target = join(root, 'target-profile')
@@ -55,16 +61,27 @@ test.each([false, true])(
     await symlink(join(target, 'nested', 'real-dir'), join(target, 'alias-2'), linkType)
     await selectReleaseProfile(root, target, join(root, 'legacy'))
     expect(await readFile(join(live, 'alias-2', 'data.txt'), 'utf8')).toBe('target-alias-payload')
+    // Retained copy's logical-alias must stay isolated from the newly active target slot.
+    expect(await readFile(join(baseline, 'logical-alias', 'data.txt'), 'utf8')).toBe(
+      'running-alias-payload'
+    )
 
     await selectReleaseProfile(root, baseline, join(root, 'legacy'))
     await rm(target, { recursive: true, force: true })
     expect(await readFile(join(live, 'package.json'), 'utf8')).toBe('{"version":"running"}')
     expect(await readFile(join(live, 'alias-2', 'data.txt'), 'utf8')).toBe('running-alias-payload')
+    expect(await readFile(join(live, 'logical-alias', 'data.txt'), 'utf8')).toBe(
+      'running-alias-payload'
+    )
     expect(await readFile(join(live, 'external-link', 'ext.txt'), 'utf8')).toBe('external-payload')
     const relocatedAlias = (await readlink(join(baseline, 'alias-2')))
       .replace(/^\\\\\?\\/, '')
       .replace(/[\\/]+$/, '')
     expect(relocatedAlias).toBe(join(baseline, 'nested', 'alias-1'))
+    const relocatedLogical = (await readlink(join(baseline, 'logical-alias')))
+      .replace(/^\\\\\?\\/, '')
+      .replace(/[\\/]+$/, '')
+    expect(relocatedLogical).toBe(join(baseline, 'nested', 'real-dir'))
     const danglingTarget = (await readlink(join(baseline, 'dangling-internal')))
       .replace(/^\\\\\?\\/, '')
       .replace(/[\\/]+$/, '')
@@ -131,4 +148,144 @@ test('cloning an active profile pointer isolates rollback changes from the live 
   await writeFile(join(cloned, 'package.json'), '{"version":"old"}')
   expect(await readFile(join(pointer, 'package.json'), 'utf8')).toBe('{"version":"new"}')
   expect(await profileRevision(pointer)).toBe(before)
+})
+
+test('preserves and resumes interrupted link relocation on transient failure or crash, and copies resolved file chains without EPERM races', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-relocate-recovery-'))
+  roots.push(root)
+  const oldRoot = join(root, 'old-profile')
+  const movedProfile = join(root, 'retained-profile-crash')
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+  await mkdir(join(movedProfile, 'nested', 'real-dir'), { recursive: true })
+  await writeFile(join(movedProfile, 'package.json'), '{"version":"recovered"}')
+  await writeFile(join(movedProfile, 'nested', 'real-dir', 'leaf.txt'), 'leaf-payload')
+
+  // 1. Transient Windows swap failure: rename(newTemp -> entryPath) fails after entryPath was parked
+  //    at oldTemp. Original link must be restored intact, never deleted.
+  const aliasPath = join(movedProfile, 'nested', 'alias-dir')
+  await symlink(join(oldRoot, 'nested', 'real-dir'), aliasPath, linkType)
+  let injectedFailure = false
+  await expect(
+    relocateInternalProfileLinks(movedProfile, [oldRoot], movedProfile, {
+      platform: 'win32',
+      ops: {
+        symlink: (target, path, type) =>
+          fsPromises.symlink(
+            target,
+            path,
+            process.platform === 'win32' ? type : type === 'junction' ? 'dir' : type
+          ),
+        rename: async (src, dst) => {
+          if (!injectedFailure && String(dst) === aliasPath) {
+            injectedFailure = true
+            throw Object.assign(new Error('EACCES: transient rename failure'), { code: 'EACCES' })
+          }
+          await fsPromises.rename(src, dst)
+        },
+      },
+    })
+  ).rejects.toMatchObject({ code: 'EACCES' })
+  // Original link survived the failed swap.
+  expect((await lstat(aliasPath)).isSymbolicLink()).toBe(true)
+  expect((await readlink(aliasPath)).replace(/^\\\\\?\\/, '').replace(/[\\/]+$/, '')).toBe(
+    join(oldRoot, 'nested', 'real-dir')
+  )
+
+  // 2. Crash mid-swap + un-relocated sibling + journal on disk: selectReleaseProfile resumes
+  //    and recovers both the mid-swap link and the un-relocated link, then clears the journal.
+  const midSwapAlias = join(movedProfile, 'mid-swap-alias')
+  await symlink(
+    join(movedProfile, 'nested', 'real-dir'),
+    `${midSwapAlias}.wework-relocate-new.tmp`,
+    linkType
+  )
+  await symlink(
+    join(oldRoot, 'nested', 'real-dir'),
+    `${midSwapAlias}.wework-relocate-old.tmp`,
+    linkType
+  )
+  await writeFile(
+    join(movedProfile, '.wework-profile-relocation.json'),
+    JSON.stringify({ version: 1, oldRoots: [oldRoot], target: movedProfile })
+  )
+  await selectReleaseProfile(root, movedProfile, join(root, 'legacy'))
+  const live = currentCoreProfile(root)
+  expect(await readFile(join(live, 'mid-swap-alias', 'leaf.txt'), 'utf8')).toBe('leaf-payload')
+  expect(await readFile(join(live, 'nested', 'alias-dir', 'leaf.txt'), 'utf8')).toBe('leaf-payload')
+  await expect(lstat(join(movedProfile, '.wework-profile-relocation.json'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+  await expect(lstat(`${midSwapAlias}.wework-relocate-new.tmp`)).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+  await expect(lstat(`${midSwapAlias}.wework-relocate-old.tmp`)).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+
+  // 3. File link chain crossing an un-relocated directory alias under unprivileged Windows EPERM:
+  //    fallback copyFile must read the resolved final physical file, never the stale intermediate alias.
+  const chainRoot = join(root, 'chain-profile')
+  const staleDirAlias = join(chainRoot, 'dir-alias')
+  const fileLink = join(chainRoot, 'a-file-link.txt')
+  const copiedSources: string[] = []
+  await mkdir(join(chainRoot, 'real-dir'), { recursive: true })
+  await writeFile(join(chainRoot, 'real-dir', 'leaf.txt'), 'chain-file-data')
+  await symlink(join(oldRoot, 'real-dir'), staleDirAlias, linkType)
+  // Simulate a file symlink pointing through the still-stale dir-alias into oldRoot.
+  await relocateInternalProfileLinks(chainRoot, [oldRoot], chainRoot, {
+    platform: 'win32',
+    ops: {
+      opendir: async (path, opts) => {
+        const dir = await fsPromises.opendir(path, opts)
+        let injected = false
+        return new Proxy(dir, {
+          get(target, prop, receiver) {
+            if (prop === 'read' && String(path) === chainRoot) {
+              return async () => {
+                if (!injected) {
+                  injected = true
+                  return {
+                    name: 'a-file-link.txt',
+                    isSymbolicLink: () => true,
+                    isDirectory: () => false,
+                    isFile: () => false,
+                  }
+                }
+                return target.read()
+              }
+            }
+            const value = Reflect.get(target, prop, receiver)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      },
+      readlink: async path => {
+        if (String(path) === fileLink) return join(oldRoot, 'dir-alias', 'leaf.txt')
+        return fsPromises.readlink(path)
+      },
+      symlink: async (target, path, type) => {
+        if (type === 'file') {
+          throw Object.assign(new Error('EPERM: operation not permitted, symlink'), {
+            code: 'EPERM',
+          })
+        }
+        await fsPromises.symlink(
+          target,
+          path,
+          process.platform === 'win32' ? type : type === 'junction' ? 'dir' : type
+        )
+      },
+      copyFile: async (src, dst) => {
+        copiedSources.push(String(src))
+        await fsPromises.copyFile(src, dst)
+      },
+      rename: async (src, dst) => {
+        if (String(src) === fileLink) return
+        await fsPromises.rename(src, dst)
+      },
+    },
+  })
+  expect(copiedSources).toEqual([join(chainRoot, 'real-dir', 'leaf.txt')])
+  expect(await readFile(fileLink, 'utf8')).toBe('chain-file-data')
+  expect(await readFile(join(chainRoot, 'dir-alias', 'leaf.txt'), 'utf8')).toBe('chain-file-data')
 })
