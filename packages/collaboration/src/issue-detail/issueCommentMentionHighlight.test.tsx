@@ -167,12 +167,22 @@ describe('issueCommentMentionHighlight', () => {
     expect(container.querySelector('.issue-comment-mention')?.textContent).toBe('@alex')
   })
 
-  it('requires type and id parity when reusing a shared mention target list', () => {
+  it('requires type and id parity when reusing a shared mention target list and applies overlay mentions', () => {
     const shared: CommentMentionTarget[] = [{ type: 'user', id: '1', label: 'Alice' }]
     expect(mentionsCoverTargets(shared, [{ type: 'user', id: '1', label: 'Alice' }])).toBe(true)
     expect(mentionsCoverTargets(shared, [{ type: 'agent', id: 'bot-1', label: 'Alice' }])).toBe(
       false
     )
     expect(mentionsCoverTargets(shared, [{ type: 'user', id: '2', label: 'Alice' }])).toBe(false)
+
+    const overlay: CommentMentionTarget[] = [
+      { type: 'agent', id: 'bot-1', label: 'Alice' },
+      { type: 'user', id: '99', label: 'FormerMember' },
+    ]
+    const parts = splitPlainTextMentions('请 @Alice 和 @FormerMember 复核', shared, overlay)
+    expect(parts.filter(part => part.mention)).toEqual([
+      { text: '@Alice', mention: { type: 'agent', id: 'bot-1', label: 'Alice' } },
+      { text: '@FormerMember', mention: { type: 'user', id: '99', label: 'FormerMember' } },
+    ])
   })
 })

@@ -1,7 +1,7 @@
 import { localizeStandardStatusName } from '../i18n'
 import type { CollaborationProject } from '../types'
 import type { WorkspaceMyWorkItem, WorkspaceTaskBinding } from '../ports/SharedWorkspaceApi'
-import { extractComposerMarkdownSummary, type ComposerMarkdownSummaryLink } from '../composer'
+import { extractComposerMarkdownSummary, type ComposerMarkdownSummarySegment } from '../composer'
 import { resolveIssueCardAssignee } from '../issue-card/model'
 import { AvatarMark } from '../issue-detail/IssueEditorControls'
 import { IssuePriorityIcon } from '../issue-detail/IssueDetailControls'
@@ -22,7 +22,7 @@ import {
   FolderOpen,
   GitPullRequest,
 } from 'lucide-react'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useClock } from '../clock'
 import { personalHomeAssignmentAt, personalHomeAssignmentDuration } from './personalHomeAssignment'
 import type { PersonalHomeIssueOrder, usePersonalHomeIssues } from './usePersonalHomeIssues'
@@ -131,7 +131,7 @@ export function collectPersonalHomeGroups({
   return groups
 }
 
-const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()，。；：！？、】」』）]+/gi
+const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()，。；：！？、（）【】「」『』]+/gi
 const TRAILING_URL_PUNCTUATION = /[.,;:!?'"\]，。；：！？】」』）]+$/
 const CHANGE_REQUEST_SUBPAGES = new Set(['files', 'commits', 'checks', 'diffs', 'changes'])
 
@@ -189,40 +189,14 @@ function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
   return null
 }
 
-export function parseSummaryChangeRequests(
-  text: string,
-  markdownLinks: readonly ComposerMarkdownSummaryLink[] = []
-): {
+export type ParsedIssueSummary = {
   refs: Array<{ key: string; label: string }>
   cleaned: string
-} {
-  if (!text && !markdownLinks.length) return { refs: [], cleaned: '' }
-  const seen = new Set<string>()
-  const parsedRefs: ParsedChangeRequestRef[] = []
-  const registerParsed = (rawUrl: string): boolean => {
-    const parsed = parseChangeRequestUrl(rawUrl)
-    if (!parsed) return false
-    if (seen.has(parsed.key)) return true
-    if (parsedRefs.length >= 2) return false
-    seen.add(parsed.key)
-    parsedRefs.push(parsed)
-    return true
-  }
-  for (const link of markdownLinks) {
-    if (link.explicit) {
-      registerParsed(link.url)
-      continue
-    }
-    const token = link.url.match(SUMMARY_URL_TOKEN_PATTERN)?.[0] ?? link.url
-    const trailing = token.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
-    registerParsed(trailing ? token.slice(0, -trailing.length) : token)
-  }
-  const stripped = text.replace(SUMMARY_URL_TOKEN_PATTERN, match => {
-    const trailing = match.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
-    const candidate = trailing ? match.slice(0, -trailing.length) : match
-    return registerParsed(candidate) ? trailing : match
-  })
-  if (!parsedRefs.length) return { refs: [], cleaned: text }
+}
+
+function formatParsedChangeRequestRefs(
+  parsedRefs: readonly ParsedChangeRequestRef[]
+): Array<{ key: string; label: string }> {
   const numberCounts = new Map<string, number>()
   const shortRepoCounts = new Map<string, number>()
   const repoWithOwnerCounts = new Map<string, number>()
@@ -234,7 +208,7 @@ export function parseSummaryChangeRequests(
     const ownerKey = `${id}:${ref.repoWithOwner.toLowerCase()}`
     repoWithOwnerCounts.set(ownerKey, (repoWithOwnerCounts.get(ownerKey) ?? 0) + 1)
   }
-  const refs = parsedRefs.map(ref => {
+  return parsedRefs.map(ref => {
     const id = `${ref.kind}:${ref.number}`
     const sigil = ref.kind === 'PR' ? '#' : '!'
     let label: string
@@ -249,48 +223,155 @@ export function parseSummaryChangeRequests(
     }
     return { key: ref.key, label }
   })
-  const cleaned = stripped
+}
+
+function cleanupSummaryText(value: string): string {
+  return value
     .replace(/[（(]\s*[)）]/g, '')
     .replace(/^(?:关联\s*)?(?:pr|mr)(?:\s*[:：]\s*|\s+|$)/i, '')
     .replace(/^[,，、;；·\-\s]+/, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
-  return { refs, cleaned }
 }
 
-const MAX_ISSUE_SUMMARY_CACHE_ENTRIES = 500
-const issueSummaryCache = new Map<
-  string,
-  { refs: Array<{ key: string; label: string }>; cleaned: string }
->()
+export function parseSummaryChangeRequests(text: string): ParsedIssueSummary {
+  if (!text) return { refs: [], cleaned: '' }
+  return parseSegmentsChangeRequests([{ kind: 'text', text }], 0)
+}
+
+function parseSegmentsChangeRequests(
+  segments: readonly ComposerMarkdownSummarySegment[],
+  skipNormalizedChars: number
+): ParsedIssueSummary {
+  if (!segments.length) return { refs: [], cleaned: '' }
+  const seen = new Set<string>()
+  const parsedRefs: ParsedChangeRequestRef[] = []
+  const registerParsed = (rawUrl: string): boolean => {
+    const parsed = parseChangeRequestUrl(rawUrl)
+    if (!parsed) return false
+    if (seen.has(parsed.key)) return true
+    if (parsedRefs.length >= 2) return false
+    seen.add(parsed.key)
+    parsedRefs.push(parsed)
+    return true
+  }
+
+  // Strip the duplicate leading title prefix while keeping normalized whitespace accounting exact.
+  let remainingSkip = skipNormalizedChars
+  let prevWasSpace = true
+  const sliceAfterTitle = (chunk: string): string => {
+    if (remainingSkip <= 0) return chunk
+    let index = 0
+    while (index < chunk.length && remainingSkip > 0) {
+      const ch = chunk[index]
+      if (/\s/.test(ch)) {
+        if (!prevWasSpace) {
+          remainingSkip -= 1
+          prevWasSpace = true
+        }
+      } else {
+        remainingSkip -= 1
+        prevWasSpace = false
+      }
+      index += 1
+    }
+    return chunk.slice(index)
+  }
+
+  const outputParts: string[] = []
+  const processBareText = (chunk: string) =>
+    chunk.replace(SUMMARY_URL_TOKEN_PATTERN, match => {
+      const trailing = match.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
+      const candidate = trailing ? match.slice(0, -trailing.length) : match
+      return registerParsed(candidate) ? trailing : match
+    })
+
+  for (const segment of segments) {
+    if (segment.kind === 'link') {
+      if (segment.explicit) {
+        const matched = registerParsed(segment.url)
+        const visibleLabel = sliceAfterTitle(segment.label)
+        if (!(matched && segment.label.trim() === segment.url)) {
+          outputParts.push(visibleLabel)
+        }
+      } else {
+        const token = segment.url.match(SUMMARY_URL_TOKEN_PATTERN)?.[0] ?? segment.url
+        const trailing = token.match(TRAILING_URL_PUNCTUATION)?.[0] ?? ''
+        registerParsed(trailing ? token.slice(0, -trailing.length) : token)
+        const visibleLabel = sliceAfterTitle(segment.label)
+        outputParts.push(processBareText(visibleLabel))
+      }
+      continue
+    }
+    if (segment.code) {
+      outputParts.push(sliceAfterTitle(segment.text))
+      continue
+    }
+    // Register any bare URLs even if they sit inside the duplicate leading title,
+    // while only emitting text after the title prefix.
+    if (remainingSkip > 0) {
+      processBareText(segment.text)
+    }
+    const visibleText = sliceAfterTitle(segment.text)
+    if (visibleText) {
+      outputParts.push(processBareText(visibleText))
+    }
+  }
+
+  const joined = outputParts.join('').replace(/\s+/g, ' ').trim()
+  if (!parsedRefs.length) {
+    return { refs: [], cleaned: joined }
+  }
+  return {
+    refs: formatParsedChangeRequestRefs(parsedRefs),
+    cleaned: cleanupSummaryText(joined),
+  }
+}
 
 export function parseIssueDescriptionSummary(
   description: string,
   title: string
-): { refs: Array<{ key: string; label: string }>; cleaned: string } {
+): ParsedIssueSummary {
   const normalizedTitle = title.trim().replace(/\s+/g, ' ')
-  const cacheKey = `${normalizedTitle}\0${description}`
-  const cached = issueSummaryCache.get(cacheKey)
-  if (cached) {
-    issueSummaryCache.delete(cacheKey)
-    issueSummaryCache.set(cacheKey, cached)
-    return cached
-  }
-  const { text, links } = extractComposerMarkdownSummary(description)
+  const { text, segments } = extractComposerMarkdownSummary(description)
   const following = text.charAt(normalizedTitle.length)
-  const rawSummaryText =
+  const hasTitlePrefix =
+    normalizedTitle.length > 0 &&
     !normalizedTitle.endsWith('…') &&
     text.startsWith(normalizedTitle) &&
     (!following || /\s/.test(following))
-      ? text.slice(normalizedTitle.length).trim()
-      : text
-  const result = parseSummaryChangeRequests(rawSummaryText, links)
-  issueSummaryCache.set(cacheKey, result)
-  if (issueSummaryCache.size > MAX_ISSUE_SUMMARY_CACHE_ENTRIES) {
-    const oldest = issueSummaryCache.keys().next().value
-    if (oldest !== undefined) issueSummaryCache.delete(oldest)
+  return parseSegmentsChangeRequests(segments, hasTitlePrefix ? normalizedTitle.length : 0)
+}
+
+type CachedIssueSummaryEntry = {
+  title: string
+  description: string
+  summary: ParsedIssueSummary
+}
+
+function summaryItemKey(item: Pick<WorkspaceMyWorkItem, 'cloud_project_id' | 'id'>): string {
+  return `${item.cloud_project_id}\0${item.id}`
+}
+
+function buildSummaryCache(
+  items: readonly WorkspaceMyWorkItem[],
+  previous?: ReadonlyMap<string, CachedIssueSummaryEntry>
+): Map<string, CachedIssueSummaryEntry> {
+  const next = new Map<string, CachedIssueSummaryEntry>()
+  for (const item of items) {
+    const key = summaryItemKey(item)
+    const cached = previous?.get(key)
+    if (cached && cached.title === item.title && cached.description === item.description) {
+      next.set(key, cached)
+    } else {
+      next.set(key, {
+        title: item.title,
+        description: item.description,
+        summary: parseIssueDescriptionSummary(item.description, item.title),
+      })
+    }
   }
-  return result
+  return next
 }
 
 function PersonalIssueStatusIcon({ status }: { status: string }) {
@@ -402,6 +483,18 @@ export function PersonalIssueList({
       recentIssue,
       order,
     })
+  const [summaryCache, setSummaryCache] = useState<{
+    items: readonly WorkspaceMyWorkItem[]
+    map: Map<string, CachedIssueSummaryEntry>
+  }>(() => ({
+    items: state.items,
+    map: buildSummaryCache(state.items),
+  }))
+  let activeSummaryMap = summaryCache.map
+  if (summaryCache.items !== state.items) {
+    activeSummaryMap = buildSummaryCache(state.items, summaryCache.map)
+    setSummaryCache({ items: state.items, map: activeSummaryMap })
+  }
   return (
     <>
       {!hideEmpty &&
@@ -532,7 +625,13 @@ export function PersonalIssueList({
                   const assignedAt = personalHomeAssignmentAt(item, viewerIds)
                   const waiting =
                     pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                  const parsedSummary = parseIssueDescriptionSummary(item.description, item.title)
+                  const cachedSummary = activeSummaryMap.get(summaryItemKey(item))
+                  const parsedSummary =
+                    cachedSummary &&
+                    cachedSummary.title === item.title &&
+                    cachedSummary.description === item.description
+                      ? cachedSummary.summary
+                      : parseIssueDescriptionSummary(item.description, item.title)
                   const summary = parsedSummary.cleaned ? (
                     <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
                       {parsedSummary.cleaned}

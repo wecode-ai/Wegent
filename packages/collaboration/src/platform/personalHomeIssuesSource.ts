@@ -65,7 +65,37 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
   }
   let generation = 0
   const pendingPages = new Set<Source>()
+  const rowItemIndices = new Map<Source, Map<string, number>>()
   const listeners = new Map<() => void, boolean>()
+  const setRowIndex = (api: Source, items: readonly WorkspaceMyWorkItem[]) => {
+    const indexMap = new Map<string, number>()
+    for (let index = 0; index < items.length; index += 1) {
+      indexMap.set(items[index].id, index)
+    }
+    rowItemIndices.set(api, indexMap)
+  }
+  const appendRowItems = (
+    api: Source,
+    existing: readonly WorkspaceMyWorkItem[],
+    incoming: readonly WorkspaceMyWorkItem[]
+  ): WorkspaceMyWorkItem[] => {
+    let indexMap = rowItemIndices.get(api)
+    if (!indexMap) {
+      setRowIndex(api, existing)
+      indexMap = rowItemIndices.get(api)!
+    }
+    const next = existing.slice()
+    for (const item of incoming) {
+      const existingIndex = indexMap.get(item.id)
+      if (existingIndex !== undefined) {
+        next[existingIndex] = item
+      } else {
+        indexMap.set(item.id, next.length)
+        next.push(item)
+      }
+    }
+    return next
+  }
   const consumedCreations = new Set<string>()
   const hasActiveReaders = () => [...listeners.values()].some(active => active)
   const publish = () => {
@@ -83,6 +113,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     if (!hasActiveReaders()) return
     const epoch = ++generation
     pendingPages.clear()
+    rowItemIndices.clear()
     snapshot = {
       ...snapshot,
       rows: snapshot.rows.map(row => ({
@@ -101,7 +132,8 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
           if (!current(epoch)) return
           if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
           const page = await api.myWork.page({ ...query, limit: 30 })
-          if (current(epoch))
+          if (current(epoch)) {
+            setRowIndex(api, page.items)
             update(api, row => ({
               ...row,
               items: page.items,
@@ -109,6 +141,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
               loading: false,
               error: false,
             }))
+          }
         } catch {
           if (current(epoch))
             update(api, row => ({ ...row, nextCursor: null, loading: false, error: true }))
@@ -144,11 +177,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
             if (current(epoch))
               update(api, current => ({
                 ...current,
-                items: [
-                  ...new Map(
-                    [...current.items, ...page.items].map(item => [item.id, item])
-                  ).values(),
-                ],
+                items: appendRowItems(api, current.items, page.items),
                 nextCursor: page.nextCursor,
                 loading: false,
                 error: false,
@@ -183,7 +212,8 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         try {
           if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
           const page = await api.myWork.page({ ...query, limit: 30 })
-          if (current(epoch))
+          if (current(epoch)) {
+            setRowIndex(api, page.items)
             update(api, current => ({
               ...current,
               items: page.items,
@@ -191,6 +221,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
               loading: false,
               error: false,
             }))
+          }
         } catch {
           if (current(epoch))
             update(api, current => ({ ...current, nextCursor: null, loading: false, error: true }))
@@ -246,6 +277,7 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         if (!hasActiveReaders()) {
           generation += 1
           pendingPages.clear()
+          rowItemIndices.clear()
           detach?.()
           detach = undefined
         }

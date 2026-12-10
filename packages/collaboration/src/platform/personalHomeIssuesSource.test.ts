@@ -178,4 +178,17 @@ it('extracts PR/MR badges from Markdown named links and disambiguates colliding 
     { key: 'github.com/org/repo:PR:2', label: 'PR #2' },
   ])
   expect(leadingBareBeforeNamed.cleaned).not.toContain('https://github.com/org/repo/pull/1')
+
+  const referenceStyle = parseIssueDescriptionSummary(
+    '请核对 [参考链接][pr-ref] 的改动\n\n[pr-ref]: https://github.com/org/repo/pull/88',
+    '其他标题'
+  )
+  expect(referenceStyle.refs).toEqual([{ key: 'github.com/org/repo:PR:88', label: 'PR #88' }])
+  expect(referenceStyle.cleaned).toBe('请核对 参考链接 的改动')
+
+  const urlInsideLinkText = parseIssueDescriptionSummary(
+    '参考 [https://github.com/org/repo/pull/99](https://example.com/docs) 与 [https://github.com/org/repo/pull/77](https://github.com/org/repo/pull/42)',
+    '其他标题'
+  )
+  expect(urlInsideLinkText.refs).toEqual([{ key: 'github.com/org/repo:PR:42', label: 'PR #42' }])
 })

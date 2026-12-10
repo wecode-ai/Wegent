@@ -8,6 +8,7 @@ import { isHttpUrl } from "@wegent/chat-core/http-url";
 const parser = unified().use(remarkParse).use(remarkGfm);
 
 function readComposerMarkdownNode(node: Nodes): string {
+  if (node.type === "definition") return "";
   if (node.type === "break") return "\n";
   if (node.type === "html" && /^<br\s*\/?>$/i.test(node.value)) return "\n";
   if (node.type === "image" || node.type === "imageReference")
@@ -39,35 +40,116 @@ export function composerMarkdownText(
   return selected.replace(/\s+/g, " ").trim();
 }
 
-export interface ComposerMarkdownSummaryLink {
-  url: string;
-  label: string;
-  explicit: boolean;
-}
+export type ComposerMarkdownSummarySegment =
+  | { kind: "text"; text: string; code?: boolean }
+  | { kind: "link"; url: string; label: string; explicit: boolean };
 
-/** Parse Markdown once to extract both readable text and all HTTP link targets (including named links). */
+const INLINE_MARKDOWN_NODES = new Set([
+  "paragraph",
+  "heading",
+  "tableCell",
+  "strong",
+  "emphasis",
+  "delete",
+  "link",
+  "linkReference",
+]);
+
+/**
+ * Parse Markdown once into ordered text and link segments, resolving both inline
+ * links and reference-style definitions while separating link labels from bare URLs.
+ */
 export function extractComposerMarkdownSummary(value: string): {
   text: string;
-  links: ComposerMarkdownSummaryLink[];
+  segments: ComposerMarkdownSummarySegment[];
 } {
-  if (!value) return { text: "", links: [] };
+  if (!value) return { text: "", segments: [] };
   const tree = parser.parse(value);
-  const links: ComposerMarkdownSummaryLink[] = [];
-  if (/https?:\/\//i.test(value)) {
-    const visit = (node: RootContent | PhrasingContent) => {
-      if (node.type === "link" && isHttpUrl(node.url)) {
+  const definitions = new Map<string, string>();
+  const collectDefinitions = (node: Nodes) => {
+    if (node.type === "definition" && node.identifier && node.url) {
+      const key = node.identifier.toLowerCase();
+      if (!definitions.has(key)) definitions.set(key, node.url);
+      return;
+    }
+    if ("children" in node) {
+      for (const child of node.children) collectDefinitions(child);
+    }
+  };
+  collectDefinitions(tree);
+
+  const segments: ComposerMarkdownSummarySegment[] = [];
+  const pushText = (chunk: string, code = false) => {
+    if (!chunk) return;
+    const previous = segments[segments.length - 1];
+    if (previous && previous.kind === "text" && Boolean(previous.code) === code) {
+      previous.text += chunk;
+    } else {
+      segments.push(code ? { kind: "text", text: chunk, code: true } : { kind: "text", text: chunk });
+    }
+  };
+
+  const visit = (node: Nodes) => {
+    if (node.type === "definition") return;
+    if (node.type === "break") {
+      pushText("\n");
+      return;
+    }
+    if (node.type === "html" && /^<br\s*\/?>$/i.test(node.value)) {
+      pushText("\n");
+      return;
+    }
+    if (node.type === "image" || node.type === "imageReference") {
+      pushText(node.alt ?? "", true);
+      return;
+    }
+    if (node.type === "inlineCode" || node.type === "code") {
+      pushText(node.value, true);
+      return;
+    }
+    if (node.type === "link") {
+      const label = readComposerMarkdownNode(node);
+      if (isHttpUrl(node.url)) {
         const start = node.position?.start.offset;
         const explicit = typeof start === "number" ? value[start] === "[" : false;
-        const label = readComposerMarkdownNode(node).replace(/\s+/g, " ").trim();
-        links.push({ url: node.url, label, explicit });
-        return;
+        segments.push({ kind: "link", url: node.url, label, explicit });
+      } else {
+        pushText(label, true);
       }
-      if ("children" in node) node.children.forEach(visit);
-    };
-    tree.children.forEach(visit);
-  }
-  const text = readComposerMarkdownNode(tree).replace(/\s+/g, " ").trim();
-  return { text, links };
+      return;
+    }
+    if (node.type === "linkReference") {
+      const label = readComposerMarkdownNode(node);
+      const resolvedUrl = definitions.get(node.identifier.toLowerCase());
+      if (resolvedUrl && isHttpUrl(resolvedUrl)) {
+        segments.push({ kind: "link", url: resolvedUrl, label, explicit: true });
+      } else {
+        pushText(label, true);
+      }
+      return;
+    }
+    if ("value" in node) {
+      pushText(node.value);
+      return;
+    }
+    if (!("children" in node)) {
+      pushText(" ");
+      return;
+    }
+    const inline = INLINE_MARKDOWN_NODES.has(node.type);
+    node.children.forEach((child, index) => {
+      if (!inline && index > 0) pushText("\n");
+      visit(child);
+    });
+  };
+
+  visit(tree);
+  const text = segments
+    .map((segment) => (segment.kind === "link" ? segment.label : segment.text))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { text, segments };
 }
 
 export function findComposerMarkdownLinks(value: string) {

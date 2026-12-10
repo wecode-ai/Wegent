@@ -684,22 +684,38 @@ export function useTaskActivityController({
     discussionFilter,
     replyTarget?.root.messageId ?? '',
   ].join('|')
+  const firstUnreadMessageId = firstUnread?.card.root.messageId
+  const replyTargetMessageId = replyTarget?.root.messageId
   const activeUnreadRevealId =
     unreadReveal && unreadReveal.contextKey === anchorContextKey ? unreadReveal.id : undefined
-  const anchorActivityMessageId =
-    activeUnreadRevealId ??
-    replyTarget?.root.messageId ??
-    notificationCommentId ??
-    focusedCommentId ??
-    (discussionFilter === 'unread' ? firstUnread?.card.root.messageId : undefined)
+  const anchorActivityMessageIds = useMemo(() => {
+    const ids: string[] = []
+    for (const candidate of [
+      activeUnreadRevealId,
+      notificationCommentId,
+      focusedCommentId,
+      replyTargetMessageId,
+      discussionFilter === 'unread' ? firstUnreadMessageId : undefined,
+    ]) {
+      if (candidate && !ids.includes(candidate)) ids.push(candidate)
+    }
+    return ids
+  }, [
+    activeUnreadRevealId,
+    discussionFilter,
+    firstUnreadMessageId,
+    focusedCommentId,
+    notificationCommentId,
+    replyTargetMessageId,
+  ])
   const collapsedActivity = useMemo(
     () =>
       collapsedIssueActivity(
         discussionEntries,
         expandedActivityScope === activityScope,
-        anchorActivityMessageId
+        anchorActivityMessageIds
       ),
-    [discussionEntries, activityScope, expandedActivityScope, anchorActivityMessageId]
+    [discussionEntries, activityScope, expandedActivityScope, anchorActivityMessageIds]
   )
   const revealFirstUnread = () => {
     if (!firstUnread) return

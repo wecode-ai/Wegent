@@ -37,7 +37,7 @@ import { executionDisplayStatus, isExecutionTerminal } from "./executionStatus";
 import { IssueActivityContent } from "./IssueActivityContent";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
 import {
-  mentionsCoverTargets,
+  filterUncoveredMentions,
   splitPlainTextMentions,
   type CommentMentionTarget,
 } from "./issueCommentMentionHighlight";
@@ -335,38 +335,34 @@ export function IssueChatMessage({
     binding?.task_user_id,
     binding?.device_id,
   );
-  const resolvedMentions = useMemo<readonly CommentMentionTarget[]>(() => {
+  const extraMentions = useMemo<readonly CommentMentionTarget[] | undefined>(() => {
     const raw = message.metadata.mentions;
-    const fromMessage: CommentMentionTarget[] = Array.isArray(raw)
-      ? raw.flatMap((entry) => {
-          if (!entry || typeof entry !== "object") return [];
-          const label =
-            typeof (entry as { label?: unknown }).label === "string"
-              ? (entry as { label: string }).label.trim()
-              : "";
-          if (!label) return [];
-          const type =
-            (entry as { type?: unknown }).type === "agent" ? "agent" : "user";
-          const id =
-            typeof (entry as { id?: unknown }).id === "string" ||
-            typeof (entry as { id?: unknown }).id === "number"
-              ? String((entry as { id: string | number }).id)
-              : undefined;
-          return [{ type, id, label }];
-        })
-      : [];
-    if (!mentionTargets?.length) return fromMessage;
-    if (!fromMessage.length || mentionsCoverTargets(mentionTargets, fromMessage)) {
-      return mentionTargets;
-    }
-    return [...fromMessage, ...mentionTargets];
+    if (!Array.isArray(raw) || !raw.length) return undefined;
+    const fromMessage: CommentMentionTarget[] = raw.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const label =
+        typeof (entry as { label?: unknown }).label === "string"
+          ? (entry as { label: string }).label.trim()
+          : "";
+      if (!label) return [];
+      const type =
+        (entry as { type?: unknown }).type === "agent" ? "agent" : "user";
+      const id =
+        typeof (entry as { id?: unknown }).id === "string" ||
+        typeof (entry as { id?: unknown }).id === "number"
+          ? String((entry as { id: string | number }).id)
+          : undefined;
+      return [{ type, id, label }];
+    });
+    const uncovered = filterUncoveredMentions(mentionTargets, fromMessage);
+    return uncovered.length ? uncovered : undefined;
   }, [message.metadata.mentions, mentionTargets]);
   const plainTextMentionParts = useMemo(
     () =>
       !plain && !isAgent && text
-        ? splitPlainTextMentions(text, resolvedMentions)
+        ? splitPlainTextMentions(text, mentionTargets, extraMentions)
         : null,
-    [isAgent, plain, resolvedMentions, text],
+    [extraMentions, isAgent, mentionTargets, plain, text],
   );
   const openBackendExecution = backendExecution
     ? () => {
@@ -520,7 +516,8 @@ export function IssueChatMessage({
       <IssueActivityMarkdown
         content={text}
         isStreaming={isStreaming}
-        mentions={resolvedMentions}
+        mentions={mentionTargets}
+        extraMentions={extraMentions}
         translate={t}
         onOpenAttachment={onOpenAttachment}
       />
@@ -710,7 +707,8 @@ export function IssueChatMessage({
                 <IssueActivityMarkdown
                   content={text}
                   isStreaming={isStreaming}
-                  mentions={resolvedMentions}
+                  mentions={mentionTargets}
+        extraMentions={extraMentions}
                   translate={t}
                   onOpenAttachment={onOpenAttachment}
                 />

@@ -79,40 +79,63 @@ function collapsedRangeRow(
   }
 }
 
-const MAX_ANCHOR_WINDOW = 20
+const MAX_SINGLE_ANCHOR_WINDOW = 20
+const MAX_MULTI_ANCHOR_WINDOW = 10
 
 /** Keep both ends of a long discussion without mounting its hidden middle. */
 export function collapsedIssueActivity(
   activities: readonly IssueActivity[],
   expanded: boolean,
-  anchorMessageId?: string | null
+  anchorMessageIds?: string | readonly string[] | null
 ): IssueActivityRow[] {
   const row = (activity: IssueActivity): IssueActivityRow => ({ kind: 'activity', activity })
   if (expanded || activities.length <= 20) return activities.map(row)
   const middleStart = 2
   const middleEnd = activities.length - 10
-  if (anchorMessageId) {
-    let anchorIndex = -1
+  const requestedAnchors =
+    typeof anchorMessageIds === 'string'
+      ? anchorMessageIds
+        ? [anchorMessageIds]
+        : []
+      : (anchorMessageIds ?? []).filter(Boolean)
+  if (requestedAnchors.length > 0) {
+    const anchorSet = new Set(requestedAnchors)
+    const foundIndices: number[] = []
     for (let index = middleStart; index < middleEnd; index++) {
       const activity = activities[index]
       if (activity.kind !== 'comment') continue
       if (
-        activity.card.root.messageId === anchorMessageId ||
-        activity.card.replies.some(reply => reply.messageId === anchorMessageId)
+        anchorSet.has(activity.card.root.messageId) ||
+        activity.card.replies.some(reply => anchorSet.has(reply.messageId))
       ) {
-        anchorIndex = index
-        break
+        foundIndices.push(index)
       }
     }
-    if (anchorIndex >= 0) {
-      const windowEnd = Math.min(middleEnd, anchorIndex + MAX_ANCHOR_WINDOW)
-      const rows: IssueActivityRow[] = [...activities.slice(0, middleStart).map(row)]
-      if (anchorIndex > middleStart) {
-        rows.push(collapsedRangeRow(activities, middleStart, anchorIndex))
+    if (foundIndices.length > 0) {
+      const windowSize =
+        foundIndices.length === 1 ? MAX_SINGLE_ANCHOR_WINDOW : MAX_MULTI_ANCHOR_WINDOW
+      const intervals: Array<[number, number]> = []
+      for (const anchorIndex of foundIndices) {
+        const start = anchorIndex
+        const end = Math.min(middleEnd, anchorIndex + windowSize)
+        const previous = intervals[intervals.length - 1]
+        if (previous && start <= previous[1]) {
+          previous[1] = Math.max(previous[1], end)
+        } else {
+          intervals.push([start, end])
+        }
       }
-      rows.push(...activities.slice(anchorIndex, windowEnd).map(row))
-      if (windowEnd < middleEnd) {
-        rows.push(collapsedRangeRow(activities, windowEnd, middleEnd))
+      const rows: IssueActivityRow[] = [...activities.slice(0, middleStart).map(row)]
+      let cursor = middleStart
+      for (const [start, end] of intervals) {
+        if (start > cursor) {
+          rows.push(collapsedRangeRow(activities, cursor, start))
+        }
+        rows.push(...activities.slice(start, end).map(row))
+        cursor = end
+      }
+      if (cursor < middleEnd) {
+        rows.push(collapsedRangeRow(activities, cursor, middleEnd))
       }
       rows.push(...activities.slice(middleEnd).map(row))
       return rows

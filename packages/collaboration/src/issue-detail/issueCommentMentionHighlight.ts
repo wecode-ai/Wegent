@@ -70,18 +70,28 @@ export function mentionsCoverTargets(
   base: readonly CommentMentionTarget[],
   extra: readonly CommentMentionTarget[]
 ): boolean {
+  return filterUncoveredMentions(base, extra).length === 0
+}
+
+/** Return only message-specific mentions whose label, type, or id is not already covered by `base`. */
+export function filterUncoveredMentions(
+  base: readonly CommentMentionTarget[] | undefined,
+  extra: readonly CommentMentionTarget[]
+): CommentMentionTarget[] {
+  if (!extra.length) return []
   const compiled = compileMentions(base)
-  if (!compiled) return extra.length === 0
+  if (!compiled) return extra.slice()
+  const uncovered: CommentMentionTarget[] = []
   for (const target of extra) {
     const label = target?.label?.replace(/[\r\n]+/g, ' ').trim()
     if (!label) continue
     const existing = compiled.byLabel.get(label)
     const targetType = target.type === 'agent' ? 'agent' : 'user'
     if (!existing || existing.type !== targetType || (target.id && existing.id !== target.id)) {
-      return false
+      uncovered.push(target)
     }
   }
-  return true
+  return uncovered
 }
 
 function isValidMentionBoundary(
@@ -108,9 +118,13 @@ function isValidMentionBoundary(
   return true
 }
 
-function splitTextNode(value: string, compiled: CompiledMentions): PhrasingContent[] | null {
+function splitTextNode(
+  value: string,
+  compiledBase: CompiledMentions | null,
+  compiledExtra: CompiledMentions | null
+): PhrasingContent[] | null {
   if (!value.includes('@')) return null
-  const parts = splitPlainTextMentionsWithCompiled(value, compiled)
+  const parts = splitPlainTextMentionsWithCompiled(value, compiledBase, compiledExtra)
   if (!parts.some(part => part.mention)) return null
   return parts.map((part): PhrasingContent => {
     if (!part.mention) {
@@ -130,11 +144,18 @@ function splitTextNode(value: string, compiled: CompiledMentions): PhrasingConte
  * Remark plugin that upgrades verified `@label` text nodes into `wework-member://`
  * or `wework-agent://` link AST nodes after GFM and math plugins have already
  * parsed code, HTML, autolinks, tables, and formulas.
+ *
+ * Accepts an optional `extraMentions` overlay so per-message historical mentions
+ * match without recompiling the shared project-wide mention index.
  */
-export function createRemarkCommentMentions(mentions?: readonly CommentMentionTarget[]) {
-  const compiled = compileMentions(mentions)
+export function createRemarkCommentMentions(
+  mentions?: readonly CommentMentionTarget[],
+  extraMentions?: readonly CommentMentionTarget[]
+) {
+  const compiledBase = compileMentions(mentions)
+  const compiledExtra = compileMentions(extraMentions)
   return function remarkCommentMentions() {
-    if (!compiled) return
+    if (!compiledBase && !compiledExtra) return
     return (tree: Root) => {
       const visit = (node: Nodes) => {
         if (skipParentTypes.has(node.type) || !('children' in node) || !Array.isArray(node.children)) {
@@ -145,7 +166,7 @@ export function createRemarkCommentMentions(mentions?: readonly CommentMentionTa
         for (let index = 0; index < children.length; index += 1) {
           const child = children[index]
           if (child.type === 'text') {
-            const replacement = splitTextNode(child.value, compiled)
+            const replacement = splitTextNode(child.value, compiledBase, compiledExtra)
             if (replacement) {
               if (!nextChildren) nextChildren = children.slice(0, index)
               nextChildren.push(...replacement)
@@ -185,16 +206,21 @@ function collectBareUrlRanges(source: string): Array<{ start: number; end: numbe
   return ranges
 }
 
-function splitPlainTextMentionsWithCompiled(
+function collectCompiledMatches(
   content: string,
-  compiled: CompiledMentions
-): PlainTextMentionPart[] {
-  const skipped = collectBareUrlRanges(content)
-  const parts: PlainTextMentionPart[] = []
+  compiled: CompiledMentions,
+  skipped: readonly { start: number; end: number }[],
+  priority: number,
+  out: Array<{
+    start: number
+    end: number
+    text: string
+    target: CommentMentionTarget
+    priority: number
+  }>
+): void {
   const pattern = new RegExp(compiled.pattern.source, 'g')
-  let cursor = 0
   let skipIndex = 0
-
   for (const match of content.matchAll(pattern)) {
     const start = match.index ?? 0
     const end = start + match[0].length
@@ -209,11 +235,45 @@ function splitPlainTextMentionsWithCompiled(
     if (!isValidMentionBoundary(content, start, end, label)) continue
     const target = compiled.byLabel.get(label)
     if (!target) continue
-    if (start > cursor) {
-      parts.push({ text: content.slice(cursor, start) })
+    out.push({ start, end, text: match[0], target, priority })
+  }
+}
+
+function splitPlainTextMentionsWithCompiled(
+  content: string,
+  compiledBase: CompiledMentions | null,
+  compiledExtra: CompiledMentions | null
+): PlainTextMentionPart[] {
+  const skipped = collectBareUrlRanges(content)
+  const matches: Array<{
+    start: number
+    end: number
+    text: string
+    target: CommentMentionTarget
+    priority: number
+  }> = []
+  if (compiledExtra) {
+    collectCompiledMatches(content, compiledExtra, skipped, 0, matches)
+  }
+  if (compiledBase) {
+    collectCompiledMatches(content, compiledBase, skipped, 1, matches)
+  }
+  if (!matches.length) return [{ text: content }]
+  if (compiledBase && compiledExtra && matches.length > 1) {
+    matches.sort(
+      (left, right) =>
+        left.start - right.start || right.end - left.end || left.priority - right.priority
+    )
+  }
+  const parts: PlainTextMentionPart[] = []
+  let cursor = 0
+  for (const match of matches) {
+    if (match.start < cursor) continue
+    if (match.start > cursor) {
+      parts.push({ text: content.slice(cursor, match.start) })
     }
-    parts.push({ text: match[0], mention: target })
-    cursor = end
+    parts.push({ text: match.text, mention: match.target })
+    cursor = match.end
   }
   if (cursor < content.length) {
     parts.push({ text: content.slice(cursor) })
@@ -224,12 +284,14 @@ function splitPlainTextMentionsWithCompiled(
 /** Splits plain text into regular spans and verified `@label` mention chips, skipping bare URLs. */
 export function splitPlainTextMentions(
   content: string,
-  mentions?: readonly CommentMentionTarget[]
+  mentions?: readonly CommentMentionTarget[],
+  extraMentions?: readonly CommentMentionTarget[]
 ): PlainTextMentionPart[] {
-  if (!content || !content.includes('@') || !mentions?.length) {
+  if (!content || !content.includes('@') || (!mentions?.length && !extraMentions?.length)) {
     return content ? [{ text: content }] : []
   }
-  const compiled = compileMentions(mentions)
-  if (!compiled) return [{ text: content }]
-  return splitPlainTextMentionsWithCompiled(content, compiled)
+  const compiledBase = compileMentions(mentions)
+  const compiledExtra = compileMentions(extraMentions)
+  if (!compiledBase && !compiledExtra) return [{ text: content }]
+  return splitPlainTextMentionsWithCompiled(content, compiledBase, compiledExtra)
 }

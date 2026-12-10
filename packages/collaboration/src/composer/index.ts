@@ -20,7 +20,7 @@ export * from './ComposerPredictionContext'
 export {
   composerMarkdownText,
   extractComposerMarkdownSummary,
-  type ComposerMarkdownSummaryLink,
+  type ComposerMarkdownSummarySegment,
 } from './composerMarkdownParser'
 export { applyComposerReferenceInsertion, materializeComposerReferences } from './composerReferenceInsertion'
 export * from './ComposerProjectSelector'

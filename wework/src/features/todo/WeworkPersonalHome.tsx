@@ -163,6 +163,7 @@ export function WeworkPersonalHome({
   const [activeTab, setActiveTab] = useState('stand-in')
   const viewport = useRef<HTMLDivElement>(null)
   const sidebar = useRef<HTMLElement>(null)
+  const programmaticScrollTopRef = useRef<number | null>(null)
   const [viewportWidth, measureViewportWidth] = useElementWidth<HTMLDivElement>(isDesktop)
   const setViewportRef = useCallback(
     (element: HTMLDivElement | null) => {
@@ -242,12 +243,22 @@ export function WeworkPersonalHome({
         listPosition.current = root.scrollTop
         returnFocus.current = root.querySelector<HTMLElement>('[aria-current="true"] button')
       }
-      root.scrollTop += panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+      const previousScrollTop = root.scrollTop
+      const nextScrollTop = Math.max(
+        0,
+        previousScrollTop + panel.getBoundingClientRect().top - root.getBoundingClientRect().top
+      )
+      root.scrollTop = nextScrollTop
+      programmaticScrollTopRef.current =
+        root.scrollTop !== previousScrollTop ? root.scrollTop : null
       panel
         .querySelector<HTMLElement>('[role="tabpanel"]:not([inert])')
         ?.focus({ preventScroll: true })
     } else {
+      const previousScrollTop = root.scrollTop
       root.scrollTop = listPosition.current
+      programmaticScrollTopRef.current =
+        root.scrollTop !== previousScrollTop ? root.scrollTop : null
       const list = composerRegion.current?.closest('section')
       const target = returnFocus.current?.isConnected ? returnFocus.current : list
       target?.focus({ preventScroll: true })
@@ -366,9 +377,13 @@ export function WeworkPersonalHome({
   }
   const firstUse = !projects.length && !independent?.api
   const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
-    if (!state.hasMore || !state.canAutoLoadMore) return
-    if (!isDesktop && activeTab !== 'stand-in') return
     const el = event.currentTarget
+    if (programmaticScrollTopRef.current !== null) {
+      const expected = programmaticScrollTopRef.current
+      programmaticScrollTopRef.current = null
+      if (Math.abs(el.scrollTop - expected) <= 2) return
+    }
+    if (!state.hasMore || !state.canAutoLoadMore) return
     if (el.scrollHeight <= el.clientHeight) return
     const itemsRegion = el.querySelector<HTMLElement>('[data-testid="personal-home-items-region"]')
     const regionRect = itemsRegion?.getBoundingClientRect()

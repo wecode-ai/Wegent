@@ -13,6 +13,7 @@ export function IssueActivityMarkdown({
   content,
   isStreaming = false,
   mentions,
+  extraMentions,
   onOpenAttachment,
   translate,
   variant,
@@ -20,6 +21,7 @@ export function IssueActivityMarkdown({
   content: string
   isStreaming?: boolean
   mentions?: readonly CommentMentionTarget[]
+  extraMentions?: readonly CommentMentionTarget[]
   onOpenAttachment?(id: string, filename: string): void | Promise<void>
   translate?(key: string, fallback?: string): string
   variant?: 'document'
@@ -27,8 +29,11 @@ export function IssueActivityMarkdown({
   const inherited = useMarkdownServices()
   const resources = useIssueResources()
   const extraRemarkPlugins = useMemo(
-    () => (mentions?.length ? [createRemarkCommentMentions(mentions)] : undefined),
-    [mentions]
+    () =>
+      mentions?.length || extraMentions?.length
+        ? [createRemarkCommentMentions(mentions, extraMentions)]
+        : undefined,
+    [extraMentions, mentions]
   )
   const services = useMemo(
     () => ({

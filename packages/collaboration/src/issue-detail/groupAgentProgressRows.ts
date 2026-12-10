@@ -64,7 +64,6 @@ function isExplicitProgressMessage(message: ProjectChatMessage): boolean {
   return (
     message.type === 'agent_status' ||
     message.type === 'agent_chunk' ||
-    message.metadata.activity_type === 'manager_status_comment' ||
     message.metadata.kind === 'task_ai_subagent'
   )
 }

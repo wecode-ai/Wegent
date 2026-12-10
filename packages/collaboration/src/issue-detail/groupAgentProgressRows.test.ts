@@ -70,7 +70,7 @@ describe('groupConsecutiveAgentProgressRows', () => {
       }),
       commentRow('m3', '2026-12-09T06:19:00', {
         type: 'text',
-        metadata: { activity_type: 'manager_status_comment' },
+        metadata: { kind: 'task_ai_subagent' },
         sequenceNumber: 3,
         content: '正在汇总检查结论',
       }),
@@ -97,7 +97,7 @@ describe('groupConsecutiveAgentProgressRows', () => {
     expect(grouped[1].kind).toBe('activity')
   })
 
-  it('never collapses short plain-text agent conclusions even when followed by later comments', () => {
+  it('never collapses short plain-text conclusions or manager decision rationales', () => {
     const rows: IssueActivityRow[] = [
       commentRow('m1', '2026-12-09T06:17:00Z', {
         type: 'text',
@@ -109,16 +109,28 @@ describe('groupConsecutiveAgentProgressRows', () => {
         sequenceNumber: 2,
         content: '已补充验证结论。',
       }),
-      commentRow('m3', '2026-12-09T06:19:00Z', {
+      commentRow('m3', '2026-12-09T06:18:30Z', {
+        type: 'text',
+        metadata: { activity_type: 'manager_status_comment' },
+        sequenceNumber: 3,
+        content: '已指派给后端负责跟进。',
+      }),
+      commentRow('m4', '2026-12-09T06:18:45Z', {
+        type: 'text',
+        metadata: { activity_type: 'manager_status_comment' },
+        sequenceNumber: 4,
+        content: '等待测试验证后关闭。',
+      }),
+      commentRow('m5', '2026-12-09T06:19:00Z', {
         senderType: 'user',
         senderId: 'user-1',
         senderName: 'alice',
-        sequenceNumber: 3,
+        sequenceNumber: 5,
         content: '收到',
       }),
     ]
     const grouped = groupConsecutiveAgentProgressRows(rows)
-    expect(grouped).toHaveLength(3)
+    expect(grouped).toHaveLength(5)
     expect(grouped.every(row => row.kind === 'activity')).toBe(true)
   })
 
@@ -258,7 +270,7 @@ describe('groupConsecutiveAgentProgressRows', () => {
     expect(grouped).toHaveLength(rows.length)
   })
 
-  it('bounds mounted rows when collapsing a long discussion around an anchor message', () => {
+  it('bounds mounted rows while keeping distant reply and notification anchors both mounted', () => {
     const activities = Array.from({ length: 100 }, (_, index) => {
       const row = commentRow(`m-${index + 1}`, `2026-12-09T06:${String(index % 60).padStart(2, '0')}:00Z`, {
         sequenceNumber: index + 1,
@@ -266,15 +278,17 @@ describe('groupConsecutiveAgentProgressRows', () => {
       if (row.kind !== 'activity') throw new Error('expected activity row')
       return row.activity
     })
-    const rows = collapsedIssueActivity(activities, false, 'm-41')
-    const mountedComments = rows.filter(row => row.kind === 'activity')
-    const collapsedPlaceholders = rows.filter(row => row.kind === 'collapsed')
-    expect(mountedComments.length).toBeLessThanOrEqual(32)
-    expect(
-      mountedComments.some(
-        row => row.activity.kind === 'comment' && row.activity.card.root.messageId === 'm-41'
+    const rows = collapsedIssueActivity(activities, false, ['m-15', 'm-65'])
+    const mountedIds = rows
+      .filter(
+        (row): row is Extract<IssueActivityRow, { kind: 'activity' }> =>
+          row.kind === 'activity' && row.activity.kind === 'comment'
       )
-    ).toBe(true)
-    expect(collapsedPlaceholders).toHaveLength(2)
+      .map(row => row.activity.card.root.messageId)
+    const collapsedPlaceholders = rows.filter(row => row.kind === 'collapsed')
+    expect(mountedIds.length).toBeLessThanOrEqual(32)
+    expect(mountedIds).toContain('m-15')
+    expect(mountedIds).toContain('m-65')
+    expect(collapsedPlaceholders).toHaveLength(3)
   })
 })
