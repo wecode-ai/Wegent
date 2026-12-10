@@ -22,14 +22,42 @@ interface Row<Source> {
   queryKey: string
   scopeKey: string
   api: Source
-  items: WorkspaceMyWorkItem[]
+  pages: readonly (readonly WorkspaceMyWorkItem[])[]
+  itemCount: number
   nextCursor: string | null
   loading: boolean
   error: boolean
 }
 interface Snapshot<Source> {
   rows: Row<Source>[]
+  pages: readonly (readonly WorkspaceMyWorkItem[])[]
   revision: number
+}
+interface PageItemLocation {
+  pageIndex: number
+  itemIndex: number
+}
+
+function collectSnapshotPages<Source>(
+  rows: readonly Row<Source>[]
+): readonly (readonly WorkspaceMyWorkItem[])[] {
+  const pages: Array<readonly WorkspaceMyWorkItem[]> = []
+  for (const row of rows) {
+    for (const page of row.pages) {
+      if (page.length > 0) pages.push(page)
+    }
+  }
+  return pages
+}
+
+export function flattenPersonalHomeRowItems<Source>(
+  row: Pick<Row<Source>, 'pages'>
+): WorkspaceMyWorkItem[] {
+  const result: WorkspaceMyWorkItem[] = []
+  for (const page of row.pages) {
+    for (const item of page) result.push(item)
+  }
+  return result
 }
 
 /** Each authority owns a bounded page; one source failing never blocks another. */
@@ -48,63 +76,129 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
   ])
   const queryKey = (revision: number) => JSON.stringify([revision, scopeKey])
   let detach: (() => void) | undefined
+  const initialRows: Row<Source>[] = apis.map(
+    api =>
+      initial?.rows.find(row => row.api === api && row.scopeKey === scopeKey) ?? {
+        scopeKey,
+        queryKey: queryKey(initial?.revision ?? 0),
+        api,
+        pages: [],
+        itemCount: 0,
+        nextCursor: null,
+        loading: true,
+        error: false,
+      }
+  )
   let snapshot: Snapshot<Source> = {
-    rows: apis.map(
-      api =>
-        initial?.rows.find(row => row.api === api && row.scopeKey === scopeKey) ?? {
-          scopeKey,
-          queryKey: queryKey(initial?.revision ?? 0),
-          api,
-          items: [],
-          nextCursor: null,
-          loading: true,
-          error: false,
-        }
-    ),
+    rows: initialRows,
+    pages: collectSnapshotPages(initialRows),
     revision: initial?.revision ?? 0,
   }
   let generation = 0
   const pendingPages = new Set<Source>()
-  const rowItemIndices = new Map<Source, Map<string, number>>()
+  const rowItemIndices = new Map<Source, Map<string, PageItemLocation>>()
   const listeners = new Map<() => void, boolean>()
-  const setRowIndex = (api: Source, items: readonly WorkspaceMyWorkItem[]) => {
-    const indexMap = new Map<string, number>()
-    for (let index = 0; index < items.length; index += 1) {
-      indexMap.set(items[index].id, index)
-    }
-    rowItemIndices.set(api, indexMap)
-  }
-  const appendRowItems = (
+
+  const buildRowIndex = (
     api: Source,
-    existing: readonly WorkspaceMyWorkItem[],
-    incoming: readonly WorkspaceMyWorkItem[]
-  ): WorkspaceMyWorkItem[] => {
-    let indexMap = rowItemIndices.get(api)
-    if (!indexMap) {
-      setRowIndex(api, existing)
-      indexMap = rowItemIndices.get(api)!
-    }
-    const next = existing.slice()
-    for (const item of incoming) {
-      const existingIndex = indexMap.get(item.id)
-      if (existingIndex !== undefined) {
-        next[existingIndex] = item
-      } else {
-        indexMap.set(item.id, next.length)
-        next.push(item)
+    pages: readonly (readonly WorkspaceMyWorkItem[])[]
+  ): Map<string, PageItemLocation> => {
+    const indexMap = new Map<string, PageItemLocation>()
+    for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+      const page = pages[pageIndex]
+      for (let itemIndex = 0; itemIndex < page.length; itemIndex += 1) {
+        indexMap.set(page[itemIndex].id, { pageIndex, itemIndex })
       }
     }
-    return next
+    rowItemIndices.set(api, indexMap)
+    return indexMap
   }
+
+  const ensureRowIndex = (
+    api: Source,
+    pages: readonly (readonly WorkspaceMyWorkItem[])[]
+  ): Map<string, PageItemLocation> => rowItemIndices.get(api) ?? buildRowIndex(api, pages)
+
+  const setFirstPage = (
+    api: Source,
+    incoming: readonly WorkspaceMyWorkItem[]
+  ): { pages: readonly (readonly WorkspaceMyWorkItem[])[]; itemCount: number } => {
+    const pages = incoming.length > 0 ? [incoming] : []
+    buildRowIndex(api, pages)
+    return { pages, itemCount: incoming.length }
+  }
+
+  const appendRowPage = (
+    api: Source,
+    existingPages: readonly (readonly WorkspaceMyWorkItem[])[],
+    existingCount: number,
+    incoming: readonly WorkspaceMyWorkItem[]
+  ): {
+    pages: readonly (readonly WorkspaceMyWorkItem[])[]
+    itemCount: number
+    changed: boolean
+  } => {
+    if (incoming.length === 0) {
+      return { pages: existingPages, itemCount: existingCount, changed: false }
+    }
+    const indexMap = ensureRowIndex(api, existingPages)
+    let updatedPages: Map<number, WorkspaceMyWorkItem[]> | null = null
+    const appendedPage: WorkspaceMyWorkItem[] = []
+    const appendedIndices = new Map<string, number>()
+    for (const item of incoming) {
+      const existingLoc = indexMap.get(item.id)
+      if (existingLoc !== undefined) {
+        if (!updatedPages) updatedPages = new Map()
+        let pageCopy = updatedPages.get(existingLoc.pageIndex)
+        if (!pageCopy) {
+          pageCopy = existingPages[existingLoc.pageIndex].slice()
+          updatedPages.set(existingLoc.pageIndex, pageCopy)
+        }
+        pageCopy[existingLoc.itemIndex] = item
+      } else {
+        const duplicateInPage = appendedIndices.get(item.id)
+        if (duplicateInPage !== undefined) {
+          appendedPage[duplicateInPage] = item
+        } else {
+          appendedIndices.set(item.id, appendedPage.length)
+          appendedPage.push(item)
+        }
+      }
+    }
+    for (const [id, itemIndex] of appendedIndices) {
+      indexMap.set(id, {
+        pageIndex: existingPages.length,
+        itemIndex,
+      })
+    }
+    const nextPages: Array<readonly WorkspaceMyWorkItem[]> = existingPages.map(
+      (page, pageIndex) => updatedPages?.get(pageIndex) ?? page
+    )
+    if (appendedPage.length > 0) {
+      nextPages.push(appendedPage)
+    }
+    return {
+      pages: nextPages,
+      itemCount: existingCount + appendedPage.length,
+      changed: true,
+    }
+  }
+
   const consumedCreations = new Set<string>()
   const hasActiveReaders = () => [...listeners.values()].some(active => active)
   const publish = () => {
     for (const listener of listeners.keys()) listener()
   }
-  const update = (api: Source, change: (row: Row<Source>) => Row<Source>) => {
+  const update = (
+    api: Source,
+    change: (row: Row<Source>) => Row<Source>,
+    options?: { pagesChanged?: boolean }
+  ) => {
+    const nextRows = snapshot.rows.map(row => (row.api === api ? change(row) : row))
     snapshot = {
       ...snapshot,
-      rows: snapshot.rows.map(row => (row.api === api ? change(row) : row)),
+      rows: nextRows,
+      pages: options?.pagesChanged ? collectSnapshotPages(nextRows) : snapshot.pages,
     }
     publish()
   }
@@ -133,14 +227,19 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
           if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
           const page = await api.myWork.page({ ...query, limit: 30 })
           if (current(epoch)) {
-            setRowIndex(api, page.items)
-            update(api, row => ({
-              ...row,
-              items: page.items,
-              nextCursor: page.nextCursor,
-              loading: false,
-              error: false,
-            }))
+            const first = setFirstPage(api, page.items)
+            update(
+              api,
+              row => ({
+                ...row,
+                pages: first.pages,
+                itemCount: first.itemCount,
+                nextCursor: page.nextCursor,
+                loading: false,
+                error: false,
+              }),
+              { pagesChanged: true }
+            )
           }
         } catch {
           if (current(epoch))
@@ -170,21 +269,35 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
         .map(async row => {
           const api = row.api
           pendingPages.add(api)
-          update(api, current => ({ ...current, loading: true, error: false }))
+          update(api, currentRow => ({ ...currentRow, loading: true, error: false }))
           try {
             if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
             const page = await api.myWork.page({ ...query, cursor: row.nextCursor!, limit: 30 })
-            if (current(epoch))
-              update(api, current => ({
-                ...current,
-                items: appendRowItems(api, current.items, page.items),
-                nextCursor: page.nextCursor,
-                loading: false,
-                error: false,
-              }))
+            if (current(epoch)) {
+              update(
+                api,
+                currentRow => {
+                  const merged = appendRowPage(
+                    api,
+                    currentRow.pages,
+                    currentRow.itemCount,
+                    page.items
+                  )
+                  return {
+                    ...currentRow,
+                    pages: merged.pages,
+                    itemCount: merged.itemCount,
+                    nextCursor: page.nextCursor,
+                    loading: false,
+                    error: false,
+                  }
+                },
+                { pagesChanged: page.items.length > 0 }
+              )
+            }
           } catch {
             if (current(epoch))
-              update(api, current => ({ ...current, loading: false, error: true }))
+              update(api, currentRow => ({ ...currentRow, loading: false, error: true }))
           } finally {
             if (current(epoch)) pendingPages.delete(api)
           }
@@ -208,23 +321,33 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
       ...failedFirstPage.map(async row => {
         const api = row.api
         pendingPages.add(api)
-        update(api, current => ({ ...current, loading: true, error: false }))
+        update(api, currentRow => ({ ...currentRow, loading: true, error: false }))
         try {
           if (!api.myWork?.page) throw new Error('Paged My work is unavailable')
           const page = await api.myWork.page({ ...query, limit: 30 })
           if (current(epoch)) {
-            setRowIndex(api, page.items)
-            update(api, current => ({
-              ...current,
-              items: page.items,
-              nextCursor: page.nextCursor,
-              loading: false,
-              error: false,
-            }))
+            const first = setFirstPage(api, page.items)
+            update(
+              api,
+              currentRow => ({
+                ...currentRow,
+                pages: first.pages,
+                itemCount: first.itemCount,
+                nextCursor: page.nextCursor,
+                loading: false,
+                error: false,
+              }),
+              { pagesChanged: true }
+            )
           }
         } catch {
           if (current(epoch))
-            update(api, current => ({ ...current, nextCursor: null, loading: false, error: true }))
+            update(api, currentRow => ({
+              ...currentRow,
+              nextCursor: null,
+              loading: false,
+              error: true,
+            }))
         } finally {
           if (current(epoch)) pendingPages.delete(api)
         }
@@ -238,17 +361,31 @@ export function createPersonalHomeIssuesSource<Source extends PersonalHomeIssueS
     retry,
     loadMore,
     replaceIssue(updated: WorkspaceMyWorkItem) {
+      let anyRowChanged = false
+      const nextRows = snapshot.rows.map(row => {
+        const indexMap = ensureRowIndex(row.api, row.pages)
+        const loc = indexMap.get(updated.id)
+        if (!loc) return row
+        const targetPage = row.pages[loc.pageIndex]
+        const existingItem = targetPage?.[loc.itemIndex]
+        if (!existingItem || existingItem.cloud_project_id !== updated.cloud_project_id) {
+          return row
+        }
+        anyRowChanged = true
+        const nextPage = targetPage.slice()
+        nextPage[loc.itemIndex] = { ...existingItem, ...updated }
+        const nextPages = row.pages.slice()
+        nextPages[loc.pageIndex] = nextPage
+        return {
+          ...row,
+          pages: nextPages,
+        }
+      })
       snapshot = {
         ...snapshot,
         revision: snapshot.revision + 1,
-        rows: snapshot.rows.map(row => ({
-          ...row,
-          items: row.items.map(item =>
-            item.id === updated.id && item.cloud_project_id === updated.cloud_project_id
-              ? { ...item, ...updated }
-              : item
-          ),
-        })),
+        rows: anyRowChanged ? nextRows : snapshot.rows,
+        pages: anyRowChanged ? collectSnapshotPages(nextRows) : snapshot.pages,
       }
       publish()
     },

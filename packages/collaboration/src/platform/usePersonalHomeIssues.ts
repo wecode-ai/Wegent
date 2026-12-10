@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
+import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import {
   createPersonalHomeIssuesSource,
   type PersonalHomeIssueOrder,
@@ -16,8 +17,24 @@ function snapshotRowCount<Source extends PersonalHomeIssueSource>(
   snapshot: ReturnType<ReturnType<typeof createPersonalHomeIssuesSource<Source>>['getSnapshot']>
 ): number {
   let count = 0
-  for (const row of snapshot.rows) count += row.items.length
+  for (const row of snapshot.rows) count += row.itemCount
   return count
+}
+
+function capRowPages(
+  pages: readonly (readonly WorkspaceMyWorkItem[])[],
+  limit: number
+): { pages: readonly (readonly WorkspaceMyWorkItem[])[]; itemCount: number } {
+  const capped: WorkspaceMyWorkItem[] = []
+  for (const page of pages) {
+    for (const item of page) {
+      capped.push(item)
+      if (capped.length >= limit) {
+        return { pages: [capped], itemCount: capped.length }
+      }
+    }
+  }
+  return { pages: capped.length > 0 ? [capped] : [], itemCount: capped.length }
 }
 
 /** Each store publishes one bounded page independently; cards never fetch their own context. */
@@ -58,18 +75,23 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     if (!sourcesChanged) {
       const validRows = previous.rows
         .filter(row => !row.loading && !row.error)
-        .map(row =>
-          row.items.length > MAX_CACHED_ITEMS_PER_SOURCE
-            ? {
-                ...row,
-                items: row.items.slice(0, MAX_CACHED_ITEMS_PER_SOURCE),
-                nextCursor: null,
-              }
-            : row
-        )
+        .map(row => {
+          if (row.itemCount <= MAX_CACHED_ITEMS_PER_SOURCE) return row
+          const capped = capRowPages(row.pages, MAX_CACHED_ITEMS_PER_SOURCE)
+          return {
+            ...row,
+            pages: capped.pages,
+            itemCount: capped.itemCount,
+            nextCursor: null,
+          }
+        })
       if (validRows.length > 0) {
         nextCache.delete(owner.queryKey)
-        nextCache.set(owner.queryKey, { rows: validRows, revision: previous.revision })
+        nextCache.set(owner.queryKey, {
+          rows: validRows,
+          pages: validRows.flatMap(row => row.pages),
+          revision: previous.revision,
+        })
         let totalRows = 0
         for (const entry of nextCache.values()) totalRows += snapshotRowCount(entry)
         while (
@@ -93,9 +115,10 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
         : cached
           ? {
               rows: cached.rows.map(row => ({ ...row, loading: true, error: false })),
+              pages: cached.pages,
               revision: previous.revision,
             }
-          : { rows: [], revision: previous.revision }
+          : { rows: [], pages: [], revision: previous.revision }
     setOwner({
       sources: [...sources],
       queryKey,
@@ -125,7 +148,7 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
     owner.source.getSnapshot
   )
   const current = snapshot.rows.map(row => ({ ...row, loading: active && row.loading }))
-  const items = useMemo(() => snapshot.rows.flatMap(row => row.items), [snapshot.rows])
+  const items = useMemo(() => snapshot.pages.flat(), [snapshot.pages])
   const replaceIssue = useCallback(
     (updated: Parameters<typeof owner.source.replaceIssue>[0]) => {
       owner.source.replaceIssue(updated)
@@ -138,6 +161,7 @@ export function usePersonalHomeIssues<Source extends PersonalHomeIssueSource>(
   return {
     sourceSnapshots: current,
     revision: snapshot.revision,
+    pages: snapshot.pages,
     items,
     loading: current.some(row => row.loading),
     loadingMore: current.some(row => row.nextCursor !== null && row.loading),

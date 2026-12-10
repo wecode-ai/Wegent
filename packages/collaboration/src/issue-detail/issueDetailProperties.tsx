@@ -152,7 +152,6 @@ function IssueParticipantsPopover({
     issueKey: string
     userId: number
     userName: string
-    wasAssignee: boolean
   } | null>(null)
   const activeRemoved =
     canEdit &&
@@ -164,14 +163,12 @@ function IssueParticipantsPopover({
 
   async function handleRemove(collaborator: IssueDetailModel['collaborators'][number]) {
     const session = openSessionRef.current
-    const wasAssignee = assigneeUserId != null && collaborator.user_id === assigneeUserId
     const ok = await onRemove(collaborator)
     if (ok && openSessionRef.current === session) {
       setRemoved({
         issueKey,
         userId: collaborator.user_id,
         userName: collaborator.user_name,
-        wasAssignee,
       })
     }
   }
@@ -228,18 +225,10 @@ function IssueParticipantsPopover({
             data-testid="issue-participant-undo-banner"
             className="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg bg-muted/80 px-2.5 py-1.5 text-xs text-text-secondary"
           >
-            <span className="min-w-0 leading-snug">
-              {activeRemoved.wasAssignee
-                ? t(
-                    'todo.participant_removed_assignee_undo',
-                    '已移除 {{name}}（恢复仅还原参与资格，不恢复负责人与助手绑定）',
-                    {
-                      name: activeRemoved.userName,
-                    }
-                  )
-                : t('todo.participant_removed_undo', '已移除 {{name}}', {
-                    name: activeRemoved.userName,
-                  })}
+            <span className="min-w-0 truncate">
+              {t('todo.participant_removed_undo', '已移除 {{name}}', {
+                name: activeRemoved.userName,
+              })}
             </span>
             <ControlButton
               variant="unstyled"
@@ -249,9 +238,7 @@ function IssueParticipantsPopover({
               onClick={() => void handleUndo()}
               className="shrink-0 font-medium text-text-primary hover:underline disabled:opacity-40"
             >
-              {activeRemoved.wasAssignee
-                ? t('todo.restore_participation', '恢复参与')
-                : t('todo.undo', '撤销')}
+              {t('todo.undo', '撤销')}
             </ControlButton>
           </div>
         ) : null}

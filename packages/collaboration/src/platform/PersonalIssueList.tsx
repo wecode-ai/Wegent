@@ -1,4 +1,5 @@
 import { localizeStandardStatusName } from '../i18n'
+import { parseChangeRequestUrl, type ParsedChangeRequestUrl } from '../changeRequestUrl'
 import type { CollaborationProject } from '../types'
 import type { WorkspaceMyWorkItem, WorkspaceTaskBinding } from '../ports/SharedWorkspaceApi'
 import { extractComposerMarkdownSummary, type ComposerMarkdownSummarySegment } from '../composer'
@@ -133,61 +134,6 @@ export function collectPersonalHomeGroups({
 
 const SUMMARY_URL_TOKEN_PATTERN = /https?:\/\/[^\s<>()，。；：！？、（）【】「」『』]+/gi
 const TRAILING_URL_PUNCTUATION = /[.,;:!?'"\]，。；：！？】」』）]+$/
-const CHANGE_REQUEST_SUBPAGES = new Set(['files', 'commits', 'checks', 'diffs', 'changes'])
-
-type ParsedChangeRequestRef = {
-  key: string
-  kind: 'PR' | 'MR'
-  number: string
-  host: string
-  shortRepo: string
-  repoWithOwner: string
-}
-
-function parseChangeRequestUrl(rawUrl: string): ParsedChangeRequestRef | null {
-  let url: URL
-  try {
-    url = new URL(rawUrl)
-  } catch {
-    return null
-  }
-  const segments = url.pathname.split('/').filter(Boolean)
-  if (segments.length < 4) return null
-  const lastSegment = segments[segments.length - 1].toLowerCase()
-  const end = CHANGE_REQUEST_SUBPAGES.has(lastSegment) ? segments.length - 1 : segments.length
-  if (end < 4) return null
-  const number = segments[end - 1]
-  if (!/^\d+$/.test(number)) return null
-  const marker = segments[end - 2].toLowerCase()
-  const host = url.host.toLowerCase()
-  if (marker === 'pull') {
-    const repoSegments = segments.slice(0, end - 2)
-    if (repoSegments.length < 2) return null
-    const repoPath = `${host}/${repoSegments.join('/').toLowerCase()}`
-    return {
-      key: `${repoPath}:PR:${number}`,
-      kind: 'PR',
-      number,
-      host,
-      shortRepo: repoSegments[repoSegments.length - 1],
-      repoWithOwner: repoSegments.join('/'),
-    }
-  }
-  if (marker === 'merge_requests' && end >= 5 && segments[end - 3] === '-') {
-    const repoSegments = segments.slice(0, end - 3)
-    if (repoSegments.length < 1) return null
-    const repoPath = `${host}/${repoSegments.join('/').toLowerCase()}`
-    return {
-      key: `${repoPath}:MR:${number}`,
-      kind: 'MR',
-      number,
-      host,
-      shortRepo: repoSegments[repoSegments.length - 1],
-      repoWithOwner: repoSegments.join('/'),
-    }
-  }
-  return null
-}
 
 export type ParsedIssueSummary = {
   refs: Array<{ key: string; label: string }>
@@ -195,7 +141,7 @@ export type ParsedIssueSummary = {
 }
 
 function formatParsedChangeRequestRefs(
-  parsedRefs: readonly ParsedChangeRequestRef[]
+  parsedRefs: readonly ParsedChangeRequestUrl[]
 ): Array<{ key: string; label: string }> {
   const numberCounts = new Map<string, number>()
   const shortRepoCounts = new Map<string, number>()
@@ -245,7 +191,7 @@ function parseSegmentsChangeRequests(
 ): ParsedIssueSummary {
   if (!segments.length) return { refs: [], cleaned: '' }
   const seen = new Set<string>()
-  const parsedRefs: ParsedChangeRequestRef[] = []
+  const parsedRefs: ParsedChangeRequestUrl[] = []
   const registerParsed = (rawUrl: string): boolean => {
     const parsed = parseChangeRequestUrl(rawUrl)
     if (!parsed) return false
@@ -349,29 +295,49 @@ type CachedIssueSummaryEntry = {
   summary: ParsedIssueSummary
 }
 
+type VisibleSummaryStore = {
+  firstPage: readonly WorkspaceMyWorkItem[] | undefined
+  entries: Map<string, CachedIssueSummaryEntry>
+}
+
+const visibleSummaryStores = new WeakMap<object, VisibleSummaryStore>()
+
 function summaryItemKey(item: Pick<WorkspaceMyWorkItem, 'cloud_project_id' | 'id'>): string {
   return `${item.cloud_project_id}\0${item.id}`
 }
 
-function buildSummaryCache(
-  items: readonly WorkspaceMyWorkItem[],
-  previous?: ReadonlyMap<string, CachedIssueSummaryEntry>
-): Map<string, CachedIssueSummaryEntry> {
-  const next = new Map<string, CachedIssueSummaryEntry>()
-  for (const item of items) {
-    const key = summaryItemKey(item)
-    const cached = previous?.get(key)
-    if (cached && cached.title === item.title && cached.description === item.description) {
-      next.set(key, cached)
-    } else {
-      next.set(key, {
-        title: item.title,
-        description: item.description,
-        summary: parseIssueDescriptionSummary(item.description, item.title),
-      })
+function getCachedIssueSummary(
+  token: object,
+  firstPage: readonly WorkspaceMyWorkItem[] | undefined,
+  liveItems: readonly WorkspaceMyWorkItem[],
+  item: Pick<WorkspaceMyWorkItem, 'cloud_project_id' | 'id' | 'title' | 'description'>
+): ParsedIssueSummary {
+  let store = visibleSummaryStores.get(token)
+  if (!store) {
+    store = { firstPage, entries: new Map() }
+    visibleSummaryStores.set(token, store)
+  } else if (store.firstPage !== firstPage || store.entries.size > liveItems.length + 1) {
+    store.firstPage = firstPage
+    if (store.entries.size > 0) {
+      const liveKeys = new Set<string>()
+      for (const liveItem of liveItems) liveKeys.add(summaryItemKey(liveItem))
+      for (const key of store.entries.keys()) {
+        if (!liveKeys.has(key)) store.entries.delete(key)
+      }
     }
   }
-  return next
+  const key = summaryItemKey(item)
+  const cached = store.entries.get(key)
+  if (cached && cached.title === item.title && cached.description === item.description) {
+    return cached.summary
+  }
+  const summary = parseIssueDescriptionSummary(item.description, item.title)
+  store.entries.set(key, {
+    title: item.title,
+    description: item.description,
+    summary,
+  })
+  return summary
 }
 
 function PersonalIssueStatusIcon({ status }: { status: string }) {
@@ -483,18 +449,8 @@ export function PersonalIssueList({
       recentIssue,
       order,
     })
-  const [summaryCache, setSummaryCache] = useState<{
-    items: readonly WorkspaceMyWorkItem[]
-    map: Map<string, CachedIssueSummaryEntry>
-  }>(() => ({
-    items: state.items,
-    map: buildSummaryCache(state.items),
-  }))
-  let activeSummaryMap = summaryCache.map
-  if (summaryCache.items !== state.items) {
-    activeSummaryMap = buildSummaryCache(state.items, summaryCache.map)
-    setSummaryCache({ items: state.items, map: activeSummaryMap })
-  }
+  const [summaryCacheToken] = useState(() => ({}))
+  const firstPage = state.pages[0]
   return (
     <>
       {!hideEmpty &&
@@ -625,13 +581,12 @@ export function PersonalIssueList({
                   const assignedAt = personalHomeAssignmentAt(item, viewerIds)
                   const waiting =
                     pendingIssueHumanRequests(item).length > 0 && issueNeedsUser(item, viewerIds)
-                  const cachedSummary = activeSummaryMap.get(summaryItemKey(item))
-                  const parsedSummary =
-                    cachedSummary &&
-                    cachedSummary.title === item.title &&
-                    cachedSummary.description === item.description
-                      ? cachedSummary.summary
-                      : parseIssueDescriptionSummary(item.description, item.title)
+                  const parsedSummary = getCachedIssueSummary(
+                    summaryCacheToken,
+                    firstPage,
+                    state.items,
+                    item
+                  )
                   const summary = parsedSummary.cleaned ? (
                     <p className="line-clamp-1 whitespace-pre-wrap text-xs text-text-secondary">
                       {parsedSummary.cleaned}

@@ -95,7 +95,8 @@ export function useExperienceTasks(
       issues: [
         ...(related
           .find(row => row.api === source.api)
-          ?.items.filter(issue => issue.cloud_project_id === project.id) ?? []),
+          ?.pages.flatMap(page => page.filter(issue => issue.cloud_project_id === project.id)) ??
+          []),
         ...(relevance === 'all'
           ? (all.find(row => row.source === source && row.project.id === project.id)?.issues ?? [])
           : []),

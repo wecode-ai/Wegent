@@ -612,6 +612,47 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
             `${sidebar(`collaboration-workspace-project-${project.id}`)}[aria-current="page"]`
           )
           await wait(control, '[data-testid="collaboration-board"]')
+          // Story: removing an invited collaborator on a private project Issue revokes access
+          // immediately, and Undo in the participants popover restores their read permission.
+          const invitedCollaborator = await request(
+            `/api/v1/loop-items/${issue.id}/collaborators`,
+            'POST',
+            { user_id: participant.id },
+            cloud.authToken,
+            201
+          )
+          assert.equal(
+            (await request(`/api/v1/loop-items/${issue.id}`, 'GET', undefined, participantToken, 200))
+              .can_view_detail,
+            true,
+            'Invited collaborator must have detail access before removal'
+          )
+          await control.command('openWeworkScheme', 'body', {
+            value: `wework://boards/${project.id}/issues/${issue.id}`,
+          })
+          const detailCollaborators =
+            '[data-testid="collaboration-issue-detail"] [data-testid="cloud-todo-collaborators"]'
+          await wait(control, detailCollaborators, { visible: true })
+          await control.command('clickWhenEnabled', detailCollaborators, { timeoutMs: uiTimeoutMs })
+          const removeParticipantBtn = `[data-testid="issue-participant-remove-${invitedCollaborator.id}"]`
+          await wait(control, removeParticipantBtn)
+          await control.command('clickWhenEnabled', removeParticipantBtn, {
+            timeoutMs: uiTimeoutMs,
+          })
+          await wait(control, '[data-testid="issue-participant-undo"]', { visible: true })
+          await request(`/api/v1/loop-items/${issue.id}`, 'GET', undefined, participantToken, 404)
+          await control.command('clickWhenEnabled', '[data-testid="issue-participant-undo"]', {
+            timeoutMs: uiTimeoutMs,
+          })
+          await wait(control, '[data-testid="issue-participant-undo-banner"]', { visible: false })
+          assert.equal(
+            (await request(`/api/v1/loop-items/${issue.id}`, 'GET', undefined, participantToken, 200))
+              .can_view_detail,
+            true,
+            'Undoing participant removal must restore collaborator detail access'
+          )
+          await click(control, 'cloud-todo-detail-close')
+          await wait(control, '[data-testid="collaboration-issue-detail"]', { visible: false })
         }
       }
       await navigate(control, 'collaboration-primary-create-issue')
@@ -722,6 +763,48 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         selectedProjectIssues.items.some(item => item.title === `Project selection ${process.pid}`)
       )
       await verifyLocalProjectMigration(control, request, uiTimeoutMs)
+      // Story: narrow viewport (< lg) Personal Home auto-paginates when scrolled with detail open.
+      for (let index = 0; index < 32; index += 1) {
+        await request(
+          `/api/v1/cloud-projects/${project.id}/loop-items`,
+          'POST',
+          {
+            title: `Narrow pagination item ${index + 1} ${process.pid}`,
+            notify_assignee: false,
+          },
+          cloud.authToken,
+          201
+        )
+      }
+      await navigate(control, 'collaboration-primary-home')
+      await wait(control, '[data-testid="personal-home"]')
+      const previousWindowSize = await control.command('setMainWindowSize', 'body', {
+        value: JSON.stringify({ width: 960, height: 760 }),
+      })
+      try {
+        await click(control, 'personal-home-scope-participating')
+        await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]')
+        const projectSection = `[data-testid="personal-home-project-${project.id}"]`
+        const projectRows = `${projectSection} [data-testid^="personal-home-issue-"]`
+        await wait(control, projectSection)
+        await wait(control, '[data-testid="personal-home-load-more"]')
+        const initialRowCount = Number(await control.command('getElementCount', projectRows))
+        assert.ok(
+          initialRowCount > 0 && initialRowCount <= 30,
+          `First page should render at most 30 rows before scrolling, got ${initialRowCount}`
+        )
+        await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
+        await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
+        await control.command('scrollIntoViewAsUser', '[data-testid="personal-home-load-more"]')
+        await waitForBoardValue(
+          async () => Number(await control.command('getElementCount', projectRows)) > initialRowCount,
+          true,
+          'Narrow Personal Home must auto-load the next page on scroll while detail is open',
+          uiTimeoutMs
+        )
+      } finally {
+        await control.command('setMainWindowSize', 'body', { value: previousWindowSize })
+      }
     },
   }
 }

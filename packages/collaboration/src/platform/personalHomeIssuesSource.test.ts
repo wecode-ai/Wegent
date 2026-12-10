@@ -4,10 +4,12 @@ import { expect, it, vi } from 'vitest'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import {
   createPersonalHomeIssuesSource,
+  flattenPersonalHomeRowItems,
   type PersonalHomeIssueSource,
 } from './personalHomeIssuesSource'
 import { createPersonalIssuesApi } from './personalIssuesApi'
 import { parseIssueDescriptionSummary } from './PersonalIssueList'
+import { parseChangeRequestUrl } from '../changeRequestUrl'
 
 function issue(id: string): WorkspaceMyWorkItem {
   return {
@@ -90,12 +92,15 @@ it('paginates Issues without a project while a project source is still loading',
   try {
     await expect.poll(() => source.getSnapshot().rows[1].nextCursor).toBe('next')
     expect(source.getSnapshot().rows[0].loading).toBe(true)
+    const firstPageRef = source.getSnapshot().rows[1].pages[0]
 
     await source.loadMore()
 
     const [pending, loaded] = source.getSnapshot().rows
     expect(pending.loading).toBe(true)
-    expect(loaded.items.map(item => item.id)).toEqual(['first', 'second'])
+    expect(loaded.pages[0]).toBe(firstPageRef)
+    expect(loaded.pages).toHaveLength(2)
+    expect(flattenPersonalHomeRowItems(loaded).map(item => item.id)).toEqual(['first', 'second'])
     expect(loaded.nextCursor).toBeNull()
   } finally {
     unsubscribe()
@@ -124,17 +129,22 @@ it('preserves loaded pages and retries failed pagination with the original curso
   const unsubscribe = source.subscribe(() => {})
   try {
     await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('cursor-2')
+    const pagesBeforeLoadMore = source.getSnapshot().pages
     await source.loadMore({ retryFailed: false })
+    expect(source.getSnapshot().pages).toBe(pagesBeforeLoadMore)
     expect(source.getSnapshot().rows[0]).toMatchObject({
       error: true,
       loading: false,
       nextCursor: 'cursor-2',
     })
-    expect(source.getSnapshot().rows[0].items.map(item => item.id)).toEqual(['first'])
+    expect(flattenPersonalHomeRowItems(source.getSnapshot().rows[0]).map(item => item.id)).toEqual([
+      'first',
+    ])
 
     // Scroll auto-load must not retry a failed cursor in a loop.
     await source.loadMore({ retryFailed: false })
     expect(pageCalls).toEqual([undefined, 'cursor-2'])
+    expect(source.getSnapshot().pages).toBe(pagesBeforeLoadMore)
 
     // Explicit retry resumes from the original cursor without discarding page 1.
     failSecondPage = false
@@ -145,7 +155,11 @@ it('preserves loaded pages and retries failed pagination with the original curso
       loading: false,
       nextCursor: null,
     })
-    expect(source.getSnapshot().rows[0].items.map(item => item.id)).toEqual(['first', 'second'])
+    expect(source.getSnapshot().rows[0].pages[0]).toBe(pagesBeforeLoadMore[0])
+    expect(flattenPersonalHomeRowItems(source.getSnapshot().rows[0]).map(item => item.id)).toEqual([
+      'first',
+      'second',
+    ])
   } finally {
     unsubscribe()
   }
@@ -191,4 +205,76 @@ it('extracts PR/MR badges from Markdown named links and disambiguates colliding 
     '其他标题'
   )
   expect(urlInsideLinkText.refs).toEqual([{ key: 'github.com/org/repo:PR:42', label: 'PR #42' }])
+
+  const commitSubpageAndZero = parseIssueDescriptionSummary(
+    '检查 https://github.com/example-org/example-repo/pull/5448/commits/d5addc8763，忽略 https://github.com/example-org/example-repo/pull/0 与 https://gitlab.example/group/app/-/merge_requests/0',
+    '其他标题'
+  )
+  expect(commitSubpageAndZero.refs).toEqual([
+    { key: 'github.com/example-org/example-repo:PR:5448', label: 'PR #5448' },
+  ])
+  expect(
+    parseChangeRequestUrl('https://github.com/example-org/example-repo/pull/5448/commits/d5addc8763')
+  ).toMatchObject({
+    provider: 'github',
+    kind: 'PR',
+    number: '5448',
+    changeRequestUrl: 'https://github.com/example-org/example-repo/pull/5448',
+  })
+  expect(parseChangeRequestUrl('https://github.com/example-org/example-repo/pull/0')).toBeNull()
+  expect(
+    parseChangeRequestUrl('https://user:pass@github.com/example-org/example-repo/pull/5448')
+  ).toBeNull()
+})
+
+it('deduplicates repeated IDs within a single incoming page without throwing or poisoning index', async () => {
+  let calls = 0
+  const sourceApi: PersonalHomeIssueSource = {
+    myWork: {
+      async page(input) {
+        calls += 1
+        if (!input?.cursor) return { items: [issue('p1')], nextCursor: 'c2' }
+        if (input.cursor === 'c2') {
+          return {
+            items: [
+              { ...issue('dup'), title: 'v1' },
+              { ...issue('dup'), title: 'v2' },
+            ],
+            nextCursor: 'c3',
+          }
+        }
+        return { items: [{ ...issue('dup'), title: 'v3' }, issue('p3')], nextCursor: null }
+      },
+    },
+  }
+  const source = createPersonalHomeIssuesSource([sourceApi], {
+    scope: 'assigned',
+    includeCompleted: false,
+    order: 'attention',
+    viewerIds: [1],
+  })
+  const unsubscribe = source.subscribe(() => {})
+  try {
+    await expect.poll(() => source.getSnapshot().rows[0].nextCursor).toBe('c2')
+    await source.loadMore()
+    expect(source.getSnapshot().rows[0]).toMatchObject({ error: false, nextCursor: 'c3' })
+    expect(
+      flattenPersonalHomeRowItems(source.getSnapshot().rows[0]).map(item => [item.id, item.title])
+    ).toEqual([
+      ['p1', 'p1'],
+      ['dup', 'v2'],
+    ])
+    await source.loadMore()
+    expect(calls).toBe(3)
+    expect(source.getSnapshot().rows[0]).toMatchObject({ error: false, nextCursor: null })
+    expect(
+      flattenPersonalHomeRowItems(source.getSnapshot().rows[0]).map(item => [item.id, item.title])
+    ).toEqual([
+      ['p1', 'p1'],
+      ['dup', 'v3'],
+      ['p3', 'p3'],
+    ])
+  } finally {
+    unsubscribe()
+  }
 })
