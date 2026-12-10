@@ -102,7 +102,8 @@ export function createCloudDeviceRestartSource() {
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: Input) {
-      if (input?.devices !== next.devices)
+      if (!next.reminderScope) deviceAliasIndex = undefined
+      else if (!deviceAliasIndex || input?.devices !== next.devices)
         deviceAliasIndex = getWorkbenchDeviceAliasIndex(next.devices)
       input = next
       const revision = ++observation
