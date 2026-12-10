@@ -28,8 +28,10 @@ pub(super) async fn try_run(
                 installed_plugin_id,
                 args,
                 |request| async move {
-                    admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))?;
-                    broker::execute_local(request).await
+                    broker::execute_local_checked(request, &|| {
+                        admit().map_err(|_| AuthError("stand_in_reply_authorization_revoked"))
+                    })
+                    .await
                 },
                 |id, slug| async move { broker::list_local_accounts(id, &slug).await },
                 || async {

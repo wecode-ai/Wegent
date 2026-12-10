@@ -2,7 +2,7 @@
 //! Authenticated loopback business API shared by desktop and standalone runners.
 
 use super::{
-    automation::PendingLogins, execute, local_http::LocalAuthContext, AuthError, ExecutionRequest,
+    automation::PendingLogins, local_http::LocalAuthContext, AuthError, ExecutionRequest,
     NativeAuthGateway,
 };
 mod reconciliation;
@@ -37,7 +37,10 @@ pub(super) enum ReconciliationRequest {
 }
 
 type LocalExecutor = Arc<
-    dyn Fn(ExecutionRequest) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send>>
+    dyn for<'a> Fn(
+            ExecutionRequest,
+            &'a super::execution::Admission<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send + 'a>>
         + Send
         + Sync,
 >;
@@ -109,14 +112,22 @@ pub(crate) fn is_available() -> bool {
     endpoint().lock().ok().is_some_and(|guard| guard.is_some())
 }
 
+#[cfg(test)]
 pub(crate) async fn execute_local(request: ExecutionRequest) -> Result<String, AuthError> {
+    execute_local_checked(request, &|| Ok(())).await
+}
+
+pub(crate) async fn execute_local_checked(
+    request: ExecutionRequest,
+    admit: &super::execution::Admission<'_>,
+) -> Result<String, AuthError> {
     let executor = endpoint()
         .lock()
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
         .as_ref()
         .map(|endpoint| endpoint.execute.clone())
         .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
-    executor(request).await
+    executor(request, admit).await
 }
 
 pub(crate) async fn list_local_accounts(
@@ -236,7 +247,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let local_connected = connected.clone();
     let local_cancel = cancel.clone();
     let local_capacity = capacity.clone();
-    let local_execute: LocalExecutor = Arc::new(move |request| {
+    let local_execute: LocalExecutor = Arc::new(move |request, admit| {
         Box::pin(run_authorized_request(
             local_transport.clone(),
             local_home.clone(),
@@ -244,6 +255,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             local_cancel.clone(),
             local_capacity.clone(),
             Ok(request),
+            admit,
         ))
     });
     let accounts_transport = transport.clone();
@@ -375,6 +387,7 @@ async fn run_authorized<T: super::PluginAuthTransport>(
         state.cancel,
         state.capacity,
         request,
+        &|| Ok(()),
     )
     .await
 }
@@ -386,6 +399,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
     cancel: watch::Sender<bool>,
     capacity: Arc<Semaphore>,
     request: Result<ExecutionRequest, AuthError>,
+    admit: &super::execution::Admission<'_>,
 ) -> Result<String, AuthError> {
     if !transport.available(connected.load(Ordering::Acquire)) {
         return Err(AuthError("plugin_auth_backend_unavailable"));
@@ -399,7 +413,7 @@ async fn run_authorized_request<T: super::PluginAuthTransport>(
         return Err(AuthError("plugin_auth_execution_cancelled"));
     }
     tokio::select! {
-        result = execute(transport, &home, request) => result,
+        result = super::execution::execute_checked(transport, &home, request, admit) => result,
         _ = cancelled.changed() => Err(AuthError("plugin_auth_execution_cancelled")),
     }
 }

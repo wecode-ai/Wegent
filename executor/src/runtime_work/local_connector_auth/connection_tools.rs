@@ -15,10 +15,6 @@ pub(crate) struct PreparedPluginTool {
 }
 
 impl PreparedPluginTool {
-    pub(crate) async fn run(self, args: &[String]) -> Result<Value, AppIpcError> {
-        self.run_checked(args, &|| Ok(())).await
-    }
-
     pub(super) async fn run_checked(
         self,
         args: &[String],
