@@ -171,6 +171,46 @@ async fn missing_reused_archive_does_not_prevent_rollback() {
 }
 
 #[tokio::test]
+async fn committed_reuse_recovers_missing_archive_and_preserves_changed_stage() {
+    for missing_archive in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let current = store(temp.path(), true);
+        install(&current, "1.0.0").await;
+        let mut selected = current.manifest.load().unwrap()["plugins"]["demo@wegent"].clone();
+        install(&current, "2.0.0").await;
+        install(&current, "1.0.0").await;
+        install(&current, "2.0.0").await;
+        let mut manifest = current.manifest.load().unwrap();
+        let selection = Selection::prepare(&current, &desired("1.0.0"), &manifest)
+            .unwrap()
+            .unwrap();
+        let version = &selection.record.versions[0];
+        let reuse = version.reuse.as_ref().expect("duplicate archive");
+        selection.retire(&current).unwrap();
+        selection.record_commit(&mut manifest, &mut selected);
+        manifest["plugins"]["demo@wegent"] = selected;
+        current.manifest.save(manifest.clone()).unwrap();
+
+        let added = version.archive.join("late-edit.txt");
+        if missing_archive {
+            fs::remove_dir_all(reuse).unwrap();
+        } else {
+            fs::write(&added, "preserve runtime data").unwrap();
+        }
+
+        recover(&current, "demo@wegent", &manifest).unwrap();
+
+        assert_eq!(tree_fingerprint(reuse).unwrap(), version.fingerprint);
+        assert!(!pending(&current, "demo@wegent"));
+        if missing_archive {
+            assert!(!version.archive.exists());
+        } else {
+            assert_eq!(fs::read_to_string(added).unwrap(), "preserve runtime data");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_higher_unmanaged_cache_is_never_moved_or_claimed() {
     let temp = tempfile::tempdir().unwrap();
     let current = store(temp.path(), true);

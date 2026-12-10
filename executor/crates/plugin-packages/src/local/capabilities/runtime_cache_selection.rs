@@ -313,12 +313,35 @@ impl Selection {
             if !exists(&version.archive) {
                 continue;
             }
-            if tree_fingerprint(reuse)? != version.fingerprint {
-                return Err(CapabilitySyncError::invalid_payload(
-                    "Reused native cache changed; preserving the staged copy",
-                ));
+            let staged_matches = tree_fingerprint(&version.archive)
+                .is_ok_and(|fingerprint| fingerprint == version.fingerprint);
+            if !exists(reuse) {
+                if !staged_matches {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Missing reused native cache and changed staged copy; preserving the journal",
+                    ));
+                }
+                fs::rename(&version.archive, reuse)?;
+            } else {
+                if tree_fingerprint(reuse)? != version.fingerprint {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Reused native cache changed; preserving the staged copy",
+                    ));
+                }
+                if !staged_matches
+                    || !same_archive_permissions(&version.archive, reuse).unwrap_or(false)
+                {
+                    crate::logging::log_executor_event(
+                        "changed staged plugin cache preserved",
+                        &[
+                            ("plugin", self.record.key.clone()),
+                            ("selection", self.record.id.clone()),
+                        ],
+                    );
+                    continue;
+                }
+                remove_existing_path(&version.archive)?;
             }
-            remove_existing_path(&version.archive)?;
             sync_directory(version.archive.parent().unwrap())?;
         }
         self.remove_journal()
