@@ -45,7 +45,7 @@ from langchain_mcp_adapters.sessions import (
     StreamableHttpConnection,
 )
 from mcp.shared.exceptions import McpError
-from mcp.types import CONNECTION_CLOSED
+from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS
 
 from shared.models.execution import ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
@@ -101,16 +101,22 @@ def _tool_invocation_error(
     if isinstance(error, MCPCallError):
         return error
     connection_failed = True
+    invalid_arguments = False
     for leaf in _transport_errors(error):
         if isinstance(leaf, _UNKNOWN_TRANSPORT_RESULTS):
             return _unknown_result(tool_name, type(leaf).__name__)
-        if isinstance(leaf, McpError) and leaf.error.code in _UNKNOWN_MCP_RESULTS:
-            return _unknown_result(tool_name, type(leaf).__name__)
+        if isinstance(leaf, McpError):
+            code = leaf.error.code
+            if code in _UNKNOWN_MCP_RESULTS:
+                return _unknown_result(tool_name, type(leaf).__name__)
+            invalid_arguments |= code == INVALID_PARAMS
         if not isinstance(leaf, _CONNECTION_ERRORS):
             connection_failed = False
     if connection_failed:
         unavailable.set()
         message = f"MCP tool '{tool_name}' is unavailable due to a connection failure."
+    elif invalid_arguments:
+        message = f"The MCP server rejected the arguments for tool '{tool_name}' (code: {INVALID_PARAMS})."
     else:
         message = f"MCP tool '{tool_name}' could not complete the call."
     logger.warning(

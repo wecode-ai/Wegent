@@ -22,7 +22,13 @@ from httpx import ConnectError, ReadTimeout, RemoteProtocolError
 from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from mcp.shared.exceptions import McpError
-from mcp.types import CONNECTION_CLOSED, CallToolResult, ErrorData, TextContent
+from mcp.types import (
+    CONNECTION_CLOSED,
+    INVALID_PARAMS,
+    CallToolResult,
+    ErrorData,
+    TextContent,
+)
 
 from chat_shell.tools.mcp.call_errors import MCPCallError, handle_tool_call
 from chat_shell.tools.mcp.client import (
@@ -219,6 +225,35 @@ class TestBuildConnectionsVariableSubstitution:
 
 class TestMCPClientToolNamePrefix:
     """Tests that MCPClient uses the adapter's official server-name prefix."""
+
+    @pytest.mark.asyncio
+    async def test_protocol_invalid_params_reports_a_safe_specific_reason(self) -> None:
+        async def call() -> str:
+            raise ExceptionGroup(
+                "MCP session error",
+                [
+                    McpError(
+                        ErrorData(
+                            code=INVALID_PARAMS,
+                            message="private user input",
+                        )
+                    )
+                ],
+            )
+
+        tool = wrap_tool_with_protection(
+            StructuredTool.from_function(
+                coroutine=call, name="probe", description="Protocol probe"
+            )
+        )
+        result = await tool.ainvoke(
+            {"name": "probe", "id": "probe-call", "args": {}, "type": "tool_call"}
+        )
+        assert result.status == "error"
+        assert "rejected the arguments" in result.content
+        assert str(INVALID_PARAMS) in result.content
+        assert "private user input" not in result.content
+        assert not tool._wegent_mcp_unavailable.is_set()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
