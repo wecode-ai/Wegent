@@ -164,7 +164,7 @@ export function IssueDetailWorkSummary({
         </div>
       ) : !coordination && item.execution_state !== 'waiting_runtime' && showIdle ? (
         <>
-          {!taskSummary ? (
+          {!hasExecutionDetails && effectiveTasks.length === 0 ? (
             <div className="desktop-issue-work-idle">
               <Bot size={15} aria-hidden="true" />
               {t('todo.no_one_working', '还没有人处理')}

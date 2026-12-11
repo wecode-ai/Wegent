@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
 import type {
   CollaborationAssignment,
-  CollaborationAttachment,
   CollaborationComment,
   CollaborationIssue,
   CollaborationProject,
@@ -55,17 +54,6 @@ const issue: CollaborationIssue = {
   created_at: "2026-09-10T00:00:00Z",
   updated_at: "2026-09-10T00:00:00Z",
   completed_at: null,
-};
-
-const attachment: CollaborationAttachment = {
-  id: "attachment-1",
-  loop_item_id: issue.id,
-  display_name: "proof.txt",
-  content_type: "text/plain",
-  size_bytes: 5,
-  created_by_user_id: 1,
-  created_at: "2026-09-10T00:00:00Z",
-  markdown_url: "/attachments/attachment-1",
 };
 
 const comment: CollaborationComment = {
@@ -131,7 +119,7 @@ function createApi() {
       list: vi.fn().mockResolvedValue([]),
     },
     attachments: {
-      list: vi.fn().mockResolvedValue([attachment]),
+      list: vi.fn().mockResolvedValue([]),
     },
     comments: {
       list: vi.fn().mockResolvedValue([comment]),
@@ -566,19 +554,19 @@ describe("collaboration workspace controller", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("loads the selected issue, attachments and comments as one detail snapshot", async () => {
+  it("loads the selected issue and activity without preloading attachments", async () => {
     const { api, commands } = createController();
 
     await commands.loadSelectedIssue(issue.id);
 
     expect(api.issues.get).toHaveBeenCalledWith(issue.id);
-    expect(api.attachments.list).toHaveBeenCalledWith(issue.id);
+    expect(api.attachments.list).not.toHaveBeenCalled();
     expect(api.comments.list).toHaveBeenCalledWith(issue.id);
     expect(api.executions.list).toHaveBeenCalledWith(project.id, {
       includeTerminal: true,
+      issueId: issue.id,
     });
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
   });
 
@@ -820,12 +808,10 @@ describe("collaboration workspace controller", () => {
     const load = commands.loadSelectedIssue(issue.id);
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
 
     issueResponse.resolve(issue);
     await load;
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
   });
 
@@ -935,7 +921,6 @@ describe("collaboration workspace controller", () => {
     await load;
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([newerComment]);
     expect(state.assignments).toEqual([loadedAssignment]);
   });
@@ -964,7 +949,6 @@ describe("collaboration workspace controller", () => {
 
     expect(await load).toEqual(savedIssue);
     expect(state.selectedIssue).toEqual(savedIssue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
   });
 
@@ -1026,7 +1010,6 @@ describe("collaboration workspace controller", () => {
       project,
       issues: [issue],
       selectedIssue: issue,
-      attachments: [attachment],
       comments: [comment],
     };
     const issueResponse = deferred<CollaborationIssue>();
@@ -1037,7 +1020,6 @@ describe("collaboration workspace controller", () => {
     const load = commands.loadSelectedIssue(issue.id);
 
     expect(state.selectedIssue).toEqual(issue);
-    expect(state.attachments).toEqual([attachment]);
     expect(state.comments).toEqual([comment]);
 
     issueResponse.resolve(issue);
@@ -1589,7 +1571,6 @@ describe("collaboration workspace controller", () => {
     await load;
 
     expect(state.selectedIssue).toBeNull();
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
   });
 
@@ -1611,7 +1592,6 @@ describe("collaboration workspace controller", () => {
 
     expect(state.project).toBeNull();
     expect(state.selectedIssue).toBeNull();
-    expect(state.attachments).toEqual([]);
     expect(state.comments).toEqual([]);
   });
 
@@ -1884,9 +1864,8 @@ describe("collaboration workspace controller", () => {
       expect(await commands.loadSelectedIssue(issue.id)).toEqual(detail);
       expect(api.assignments.list).toHaveBeenCalledExactlyOnceWith(issue.id);
       expect(api.executions!.list).not.toHaveBeenCalled();
-      expect(api.attachments.list).toHaveBeenCalledTimes(invited ? 1 : 0);
+      expect(api.attachments.list).not.toHaveBeenCalled();
       expect(api.comments.list).toHaveBeenCalledTimes(invited ? 1 : 0);
-      expect(state.attachments).toEqual(invited ? [attachment] : []);
       expect(state.comments).toEqual(invited ? [comment] : []);
     },
   );

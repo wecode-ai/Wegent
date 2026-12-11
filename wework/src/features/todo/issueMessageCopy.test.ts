@@ -2,22 +2,48 @@ import { describe, expect, it } from 'vitest'
 import { issueMessageActionLayout, issueMessageMarkdownForCopy } from './issueMessageCopy'
 
 describe('issueMessageMarkdownForCopy', () => {
+  const agentReply = {
+    sender: { type: 'agent' as const, id: 'agent', name: 'Agent' },
+    status: 'completed' as const,
+    metadata: {},
+  }
+
+  it('copies the public result that the Issue displays instead of compatibility text', () => {
+    const published = '## Published result\n\n- **Complete**'
+    expect(
+      issueMessageMarkdownForCopy({
+        ...agentReply,
+        content: 'Compatibility text',
+        metadata: { public_execution_reply: published },
+      })
+    ).toBe(published)
+    expect(
+      issueMessageMarkdownForCopy({
+        ...agentReply,
+        content: 'Compatibility text',
+        metadata: { public_execution_reply: '' },
+      })
+    ).toBeNull()
+  })
+
   it('returns an agent reply without changing its Markdown', () => {
     const content = '## Review\n\n```ts\nconst ready = true\n```'
-    expect(issueMessageMarkdownForCopy({ sender: { type: 'agent' }, content })).toBe(content)
+    expect(issueMessageMarkdownForCopy({ ...agentReply, content })).toBe(content)
   })
 
   it('does not offer empty replies', () => {
-    expect(issueMessageMarkdownForCopy({ sender: { type: 'agent' }, content: ' \n ' })).toBeNull()
+    expect(issueMessageMarkdownForCopy({ ...agentReply, content: ' \n ' })).toBeNull()
   })
 
   it('returns non-empty user comments and excludes execution events', () => {
-    expect(issueMessageMarkdownForCopy({ sender: { type: 'user' }, content: 'Question' })).toBe(
-      'Question'
-    )
     expect(
-      issueMessageMarkdownForCopy({ sender: { type: 'agent' }, content: 'Event' }, true)
-    ).toBeNull()
+      issueMessageMarkdownForCopy({
+        ...agentReply,
+        sender: { ...agentReply.sender, type: 'user' },
+        content: 'Question',
+      })
+    ).toBe('Question')
+    expect(issueMessageMarkdownForCopy({ ...agentReply, content: 'Event' }, true)).toBeNull()
   })
 })
 

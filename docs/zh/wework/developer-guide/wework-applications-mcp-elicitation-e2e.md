@@ -65,9 +65,10 @@ pnpm --filter wework e2e:desktop -- --segment permission-modes
 ### 管理站点协作者
 
 1. 打开 `E2E Product Site` 行末的更多菜单和“管理协作者”。
-2. 添加 `e2e-collaborator`，等待其出现在列表并断言 upstream fixture 已保存。
-3. 移除同一协作者，等待其从列表消失并断言 upstream fixture 已清空。
-4. 截图最终状态并关闭对话框。
+2. 输入 `not-a-real-collaborator`，等待无匹配反馈，并确认未选择搜索结果时“添加”不可用。
+3. 输入 `e2e-collaborator`，选择搜索结果后添加，等待其出现在列表并断言 upstream fixture 已保存。
+4. 移除同一协作者，等待其从列表消失并断言 upstream fixture 已清空。
+5. 截图最终状态并关闭对话框。
 
 ### 站点列表“继续开发”
 

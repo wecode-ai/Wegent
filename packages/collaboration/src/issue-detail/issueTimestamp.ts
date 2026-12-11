@@ -25,7 +25,7 @@ export function issueThreadActivityTimestamp(thread: {
 
 const EXPLICIT_TIME_ZONE_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
-function parseBackendTimestamp(value: string): Date | null {
+export function parseBackendTimestamp(value: string): Date | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
 

@@ -93,10 +93,10 @@ describe('createWebSharedWorkspaceApi', () => {
     client.get.mockResolvedValue({ items: [] })
     const api = createWebSharedWorkspaceApi(client, { getBlob: jest.fn() })
 
-    await api.executions.list('project/1', { includeTerminal: true })
+    await api.executions.list('project/1', { includeTerminal: true, issueId: 'issue/1' })
 
     expect(client.get).toHaveBeenCalledWith(
-      '/v1/cloud-projects/project%2F1/executions?include_terminal=true'
+      '/v1/cloud-projects/project%2F1/executions?include_terminal=true&loop_item_id=issue%2F1'
     )
   })
 

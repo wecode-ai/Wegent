@@ -102,6 +102,9 @@ export const templateMessages = {
     agentModel: '智能体使用的模型',
     chooseModel: '请选择模型',
     selectedModelHint: '运行环境和模型可稍后配置。',
+    requiredDeviceModels: '请选择执行设备，并为每个 ACP 智能体选择模型。',
+    acpModelSelectionRequired: '请为每个 ACP 智能体选择模型。',
+    refreshModelList: '刷新模型列表',
     modelUnavailable: '所选模型已不可用，请刷新模型列表并重新选择。',
     noModels: '暂无可用模型。请在设置中添加模型，然后刷新此列表。',
     modelLoadFailed: '模型列表加载失败，请刷新后重试。',
@@ -231,6 +234,9 @@ export const templateMessages = {
     agentModel: 'Model for Agents',
     chooseModel: 'Choose a model',
     selectedModelHint: 'Execution environments and models can be configured later.',
+    requiredDeviceModels: 'Choose an execution device and a model for each ACP agent.',
+    acpModelSelectionRequired: 'Choose a model for each ACP agent.',
+    refreshModelList: 'Refresh models',
     modelUnavailable:
       'The selected model is no longer available. Refresh the model list and choose again.',
     noModels: 'No models available. Add a model in Settings, then refresh this list.',
@@ -280,6 +286,7 @@ export function templateFailureMessage(error: unknown, locale: 'zh-CN' | 'en'): 
   const code = error instanceof Error ? error.message : ''
   const m = templateMessages[locale]
   if (code === 'template_model_default_unavailable') return m.defaultModelRequired
+  if (code === 'template_model_selection_required') return m.acpModelSelectionRequired
   if (code === 'template_model_unavailable') return m.modelUnavailable
   if (code === 'template_environment_unavailable') return m.destinationEnvironmentRequired
   if (code === 'template_environment_ambiguous') return m.destinationEnvironmentAmbiguous

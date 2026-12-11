@@ -1301,8 +1301,6 @@ class LoopItemExecutionService:
             return current
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.expire_all()
         current = db.get(LoopItemExecution, execution_id)
         if current is None:
@@ -2665,8 +2663,6 @@ class LoopItemExecutionService:
             )
             if commit:
                 db.commit()
-            else:
-                db.flush()
         except Exception:
             if commit:
                 db.rollback()
@@ -3432,6 +3428,7 @@ class LoopItemExecutionService:
             else STATUS_RUNNING
         )
         was_running = row.status == STATUS_RUNNING
+        status_changed = row.status != next_status
         started_at = (
             row.started_at if not loop_datetime_value_is_unset(row.started_at) else now
         )
@@ -4249,12 +4246,13 @@ class LoopItemExecutionService:
         *,
         project_id: str,
         viewer_user_id: int,
+        loop_item_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         assigner_user_id: Optional[int] = None,
         status_filter: Optional[str] = None,
         include_terminal: bool = False,
         limit: int = 200,
-    ) -> list[dict]:
+    ) -> tuple[list[dict], dict[int, LoopItemExecution]]:
         """Return queue rows without task display data.
 
         Display fields are filled by the caller (local task rows or the live
@@ -4264,6 +4262,8 @@ class LoopItemExecutionService:
         query = db.query(LoopItemExecution).filter(
             LoopItemExecution.cloud_project_id == project_id
         )
+        if loop_item_id is not None:
+            query = query.filter(LoopItemExecution.loop_item_id == loop_item_id)
         if agent_id:
             query = query.filter(LoopItemExecution.agent_id == agent_id)
         if assigner_user_id is not None:
@@ -4272,24 +4272,31 @@ class LoopItemExecutionService:
             query = query.filter(LoopItemExecution.status == status_filter)
         elif not include_terminal:
             query = query.filter(LoopItemExecution.status.in_(ACTIVE_STATUSES))
-        rows = (
-            query.order_by(
+        executions_by_id = {
+            execution.id: execution
+            for execution in query.order_by(
                 LoopItemExecution.priority_weight.desc(),
                 LoopItemExecution.queued_at.asc(),
                 LoopItemExecution.id.asc(),
             )
             .limit(limit)
             .all()
-        )
+        }
         limits = _agent_limits(
-            db, {execution.agent_id for execution in rows if execution.agent_id}
+            db,
+            {
+                execution.agent_id
+                for execution in executions_by_id.values()
+                if execution.agent_id
+            },
+        )
+        workspace_id = (
+            workspace_id_for_project(db, project_id) if executions_by_id else None
         )
         items = [
             {
                 "id": execution.id,
-                "workspace_id": workspace_id_for_project(
-                    db, execution.cloud_project_id
-                ),
+                "workspace_id": workspace_id,
                 "loop_item_id": execution.loop_item_id,
                 "cloud_project_id": execution.cloud_project_id,
                 "task_title": None,
@@ -4355,7 +4362,7 @@ class LoopItemExecutionService:
                 "created_at": execution.created_at,
                 "updated_at": execution.updated_at,
             }
-            for execution in rows
+            for execution in executions_by_id.values()
         ]
         agent_ids = {
             str(row["agent_id"]) for row in items if row["agent_id"] is not None
@@ -4392,7 +4399,7 @@ class LoopItemExecutionService:
                 row[key] = None
             for key in ("error_message", "execution_note", "termination_reason"):
                 row[key] = ""
-        return items
+        return items, executions_by_id
 
     def active_for_item(
         self, db: Session, *, item_id: str

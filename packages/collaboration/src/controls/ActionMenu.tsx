@@ -18,7 +18,7 @@ import {
   MenuTrigger,
 } from './MenuParts'
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react'
-import { useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { useRef, useState, type ComponentType, type ReactNode, type Ref } from 'react'
 import { Tooltip } from './Tooltip'
 import { formatShortcut } from '@ui-sdk/core'
 import { useFocusRequest } from '../dom-events'
@@ -57,6 +57,7 @@ interface ActionMenuProps {
   variant?: 'horizontal' | 'vertical'
   density?: ControlDensity
   triggerClassName?: string
+  triggerRef?: Ref<HTMLButtonElement>
   placement?: 'side' | 'bottom-end' | 'top-start' | 'bottom-start' | 'top-end'
   contextMenuPosition?: MenuPosition | null
   width?: number
@@ -196,6 +197,7 @@ export function ActionMenu({
   variant = 'horizontal',
   density = 'compact',
   triggerClassName,
+  triggerRef,
   placement = 'side',
   contextMenuPosition,
   width,
@@ -219,6 +221,7 @@ export function ActionMenu({
   })
   const trigger = (
     <MenuTrigger
+      ref={triggerRef}
       data-testid={testId}
       aria-label={ariaLabel}
       disabled={disabled}

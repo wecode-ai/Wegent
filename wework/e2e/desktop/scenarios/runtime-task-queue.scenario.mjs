@@ -20,7 +20,10 @@ import { join } from 'node:path'
 import { verifyQueuedWorktreeCancellation } from '../modules/cloud-worktree-flows.mjs'
 
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
-import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  waitForCompletedRuntimeTaskThread,
+} from '../modules/runtime-task-evidence.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import {
   assertProjectRunningStatus,
@@ -244,7 +247,7 @@ export function createDesktopScenario({
           ...withdrawn,
           workspacePath: withdrawnState.workbench.currentRuntimeTask.workspacePath,
         },
-        runtimeWorkDirectory: join(executorHome, 'runtime-work'),
+        readArchived: taskId => readPersistedRuntimeWorkTask(executorHome, taskId)?.archived,
         requestsBefore,
         readModelCount: () => requests.length,
       })

@@ -124,7 +124,7 @@ describe('stand-in message notification source', () => {
     const hook = renderHook(
       (items: RuntimeTaskReminderItem[]) =>
         useStandInMessageReminders(
-          useUnlistedStandInTasks(items, store.getSnapshot()),
+          useUnlistedStandInTasks(items, store.getSnapshot(), store),
           store,
           defaultNotificationPreferences
         ),
@@ -341,13 +341,19 @@ describe('stand-in message notification source', () => {
         content: '已交给子代理',
         createdAt: new Date(1100).toISOString(),
       }
+      const updateTurn = (update: Partial<RuntimeConversationTurn>) => {
+        mock.turns = [{ ...mock.turns[0], ...update }]
+        mock.listeners.forEach(listener => listener())
+      }
+      const appendItem = (item: RuntimeConversationTurn['items'][number]) =>
+        updateTurn({ items: [...mock.turns[0].items, item] })
       act(() => {
         mock.turns = [{ id: 'turn', status, items: [acknowledgement] }]
         mock.listeners.forEach(listener => listener())
       })
       expect(hook.result.current.get(key)).toBe(0)
       act(() => {
-        mock.turns[0].items.push({
+        appendItem({
           id: 'child',
           type: 'block',
           block: {
@@ -359,31 +365,26 @@ describe('stand-in message notification source', () => {
             title: '后台子代理',
           },
         })
-        mock.listeners.forEach(listener => listener())
       })
       expect(hook.result.current.get(key)).toBe(1)
       expect(mock.send).not.toHaveBeenCalled()
       act(() => {
-        mock.turns[0].items.push({
+        appendItem({
           ...acknowledgement,
           id: 'result',
           content: '检查完成',
           createdAt: new Date(1300).toISOString(),
         })
-        mock.listeners.forEach(listener => listener())
       })
       expect(hook.result.current.get(key)).toBe(1)
       act(() => {
         const child = mock.turns[0].items[1]
-        mock.turns[0].items.push({ ...child, id: 'child-follow-up' })
-        mock.listeners.forEach(listener => listener())
+        appendItem({ ...child, id: 'child-follow-up' })
       })
       expect(hook.result.current.get(key)).toBe(2)
       expect(mock.send).not.toHaveBeenCalled()
       act(() => {
-        mock.turns[0].status = 'done'
-        mock.turns[0].completedAt = 1400
-        mock.listeners.forEach(listener => listener())
+        updateTurn({ status: 'done', completedAt: 1400 })
       })
       expect(hook.result.current.get(key)).toBe(2)
       expect(mock.send).toHaveBeenCalledExactlyOnceWith({
@@ -392,13 +393,12 @@ describe('stand-in message notification source', () => {
         address,
       })
       act(() => {
-        mock.turns[0].items.push({
+        appendItem({
           ...acknowledgement,
           id: 'late-transcript-text',
           content: '补充说明',
           createdAt: new Date(1400).toISOString(),
         })
-        mock.listeners.forEach(listener => listener())
       })
       expect(mock.send).toHaveBeenCalledTimes(1)
     }

@@ -251,12 +251,14 @@ export async function verifyProjectAgentRoutingRecovery(
     modelPolicy.model.provider,
     modelPolicy.model.model_id,
   ])
-  await control.command('select', '[data-testid="cloud-project-chat-agent-model"]', {
+  const modelSelector = '[data-testid="cloud-project-chat-agent-model"]'
+  await control.command('scrollIntoView', modelSelector)
+  await control.command('select', modelSelector, {
     value: repairedModel,
     includeOptionsOnError: true,
   })
   await waitForBoardValue(
-    () => control.command('getValue', '[data-testid="cloud-project-chat-agent-model"]'),
+    () => control.command('getValue', modelSelector),
     repairedModel,
     'The repaired environment must select its valid native model',
     options.uiTimeoutMs

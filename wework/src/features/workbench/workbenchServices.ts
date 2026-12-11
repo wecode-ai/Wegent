@@ -24,7 +24,10 @@ import type {
   createLocalLoopItemExecutionApi,
   createLocalProjectChatAgentApi,
 } from '@/api/local/localDelivery'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import {
+  createRuntimeWorkApi,
+  type createProjectRuntimeTaskSnapshotReader,
+} from '@/api/runtimeWork'
 import type { RuntimeBackgroundTerminalsApi } from '@/api/runtimeBackgroundTerminals'
 import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import { createSkillApi } from '@/api/skills'
@@ -157,7 +160,7 @@ export interface ProjectSpaceDetailServiceMap {
 }
 
 export interface AutomationApi {
-  listAutomations: () => Promise<AutomationListResponse>
+  listAutomations: (deviceId?: string) => Promise<AutomationListResponse>
   getAutomation: (automationId: string) => Promise<{ automation: Automation }>
   createAutomation: (data: AutomationMutation) => Promise<{ automation: Automation }>
   updateAutomation: (
@@ -257,6 +260,7 @@ export interface WorkbenchServices {
       ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
+  readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
   composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>

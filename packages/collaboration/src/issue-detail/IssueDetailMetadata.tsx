@@ -7,6 +7,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import { IssuePropertyRow as RailProp } from './IssuePropertyRow'
 import { persistIssueDetailFields } from './persistIssueDetailFields'
 import { cn, columnDotClasses } from './issueEditorSupport'
+import { parseBackendTimestamp } from './issueTimestamp'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 
 export function IssueStatusIcon({ status }: { status: string }) {
@@ -65,7 +66,7 @@ function IssueStatusDuration({
   status: string
   t: IssueDetailViewModel['t']
 }) {
-  const timestamp = Date.parse(since)
+  const timestamp = parseBackendTimestamp(since)?.getTime() ?? NaN
   const now = useClock(Number.isFinite(timestamp), { resolutionMs: 60000 })
   const minutes = Math.floor((now - timestamp) / 60000)
   if (!Number.isFinite(minutes) || minutes < 1) return null

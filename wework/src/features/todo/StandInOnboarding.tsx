@@ -143,7 +143,6 @@ function StandInOnboardingContent({
       version: settings?.version ?? 0,
       model: settings?.primary?.model,
     },
-    'codex',
     loadLaunchModels
   )
   const lifecycle =

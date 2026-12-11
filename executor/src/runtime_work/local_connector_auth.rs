@@ -44,8 +44,12 @@ use resolution::resolve_request;
 mod connection_tools;
 mod diagnostics;
 mod dingtalk_account_auth;
+#[cfg(test)]
+pub(crate) use connection_tools::run_connection_tool;
+pub(in crate::runtime_work) use connection_tools::run_connection_tool_with_installation;
 pub(crate) use connection_tools::{
-    connection_auth_target, run_connection_tool, run_declared_plugin_tool,
+    connection_auth_target, run_declared_plugin_tool, run_declared_plugin_tool_checked,
+    ToolAdmission,
 };
 mod github_cli;
 pub(crate) mod gitlab_cli;
@@ -288,6 +292,10 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
         return Ok(status);
     }
     local
+}
+
+pub(crate) fn is_native_git_target(payload: &Value) -> bool {
+    github_cli::is_target(payload) || gitlab_cli::is_target(payload)
 }
 
 pub async fn start(payload: Value) -> Result<Value, AppIpcError> {

@@ -10,6 +10,7 @@ use super::*;
 use crate::runtime_work::{
     codex_global_state::CodexGlobalProjectIndex,
     handler::tests::{isolated_runtime_work_handler, ScalarEnv},
+    store::runtime_work_dir,
     worktrees::{same_path, WorktreeSettingsPatch},
 };
 
@@ -58,8 +59,9 @@ fn add_branch_commit(path: &Path, branch: &str, files: &[(&str, &str)]) {
     run_git(path, &["commit", "-m", &format!("commit on {branch}")]);
 }
 
-fn write_codex_local_project(codex_home: &Path, key: &str, name: &str, roots: &[&Path]) {
-    fs::create_dir_all(codex_home).unwrap();
+fn write_local_project(key: &str, name: &str, roots: &[&Path]) {
+    let state_dir = runtime_work_dir();
+    fs::create_dir_all(&state_dir).unwrap();
     let root_entries: Vec<Value> = roots
         .iter()
         .map(|root| json!({"kind": "local", "path": root.display().to_string()}))
@@ -74,7 +76,7 @@ fn write_codex_local_project(codex_home: &Path, key: &str, name: &str, roots: &[
         "project-order": [key]
     });
     fs::write(
-        codex_home.join(".codex-global-state.json"),
+        state_dir.join("project-state.json"),
         serde_json::to_vec(&state).unwrap(),
     )
     .unwrap();
@@ -109,6 +111,7 @@ fn worktree_turn(
         fork_thread_path: None,
         resume_thread_id: None,
         initial_thread_goal: None,
+        claude_edit: None,
     }
 }
 
@@ -116,7 +119,8 @@ fn worktree_turn(
 fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
+    let runtime_home = temp.path().join("executor");
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_primary = temp.path().join("repo-primary");
     let repo_secondary = temp.path().join("repo-secondary");
     let docs_dir = temp.path().join("docs-folder");
@@ -125,13 +129,11 @@ fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     init_repo(&repo_secondary, "main", &[("secondary.txt", "main\n")]);
     init_repo(&outside_repo, "main", &[("outside.txt", "outside\n")]);
     fs::create_dir_all(&docs_dir).unwrap();
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
         "example-project",
         "Example Project",
         &[&repo_primary, &repo_secondary, &docs_dir],
     );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
 
     // Omitting repositories in git_worktree mode defaults to the primary folder only
     // (avoiding eager unused worktrees for sibling repos).
@@ -737,18 +739,13 @@ fn multi_worktree_restart_persistence_and_lifecycle_consumers() {
 fn role_workspace_summary_and_remote_intent_validation_contract() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
+    let runtime_home = temp.path().join("executor");
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_codex_local_project(
-        &codex_home,
-        "dual-proj",
-        "Dual Project",
-        &[&repo_a, &repo_b],
-    );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
+    write_local_project("dual-proj", "Dual Project", &[&repo_a, &repo_b]);
 
     let index = CodexGlobalProjectIndex::load();
     let role = json!({
@@ -848,20 +845,13 @@ fn role_workspace_summary_and_remote_intent_validation_contract() {
 fn role_delegation_operation_lists_local_roots_and_rejects_repositories_on_continuation() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
-    let codex_home = temp.path().join("codex");
     let runtime_home = temp.path().join("executor");
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_codex_local_project(
-        &codex_home,
-        "dual-proj",
-        "Dual Project",
-        &[&repo_a, &repo_b],
-    );
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
-    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
+    write_local_project("dual-proj", "Dual Project", &[&repo_a, &repo_b]);
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -975,17 +965,14 @@ fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_pr
     init_repo(&repo_b, "main", &[("README.md", "b\n")]);
     fs::create_dir_all(&docs_dir).unwrap();
 
-    let codex_home = temp.path().join("codex-home");
+    let runtime_home = temp.path().join("executor");
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let project_key = "proj-partial";
-    write_codex_local_project(
-        &codex_home,
+    write_local_project(
         project_key,
         "Partial Project",
         &[&missing_primary, &repo_b, &docs_dir],
     );
-    let executor_home = temp.path().join("executor-home");
-    let _codex = ScalarEnv::set("CODEX_HOME", codex_home.to_str().unwrap());
-    let _exec = ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
     let git_role = json!({

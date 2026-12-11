@@ -455,16 +455,7 @@ export function createHybridWorkbenchServices(
   const localServices = createLocalAppServices({
     connectionDependencyPlugins,
     listCloudInstalledPlugins: deviceId =>
-      createPluginApi(
-        createHttpClient({
-          baseUrl: options.apiBaseUrl,
-          getToken: () => options.token,
-          redirectOnUnauthorized: false,
-        }),
-        options.apiBaseUrl
-      )
-        .listInstalledPlugins(deviceId)
-        .then(response => response.items),
+      connectionDependencyPlugins.listInstalledPlugins(deviceId).then(response => response.items),
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
     resolveCloudModel: (name, type) =>
@@ -1683,7 +1674,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationRequests.set(deviceId, request)
     })
   }
-  const automationMutationDeviceId = (data: { taskRequest?: RuntimeTaskCreateRequest }) => {
+  const automationMutationDeviceId = (data: { taskRequest: { deviceId?: string } }) => {
     const deviceId = data.taskRequest?.deviceId?.trim()
     if (!deviceId) throw new Error('Automation target device is required')
     return deviceId
@@ -1697,7 +1688,12 @@ export function createHybridWorkbenchServices(
     return discovered
   }
   const automationApi: NonNullable<WorkbenchServices['automationApi']> = {
-    async listAutomations() {
+    async listAutomations(deviceId) {
+      if (deviceId) {
+        const response = await automationApiForDevice(deviceId).listAutomations()
+        rememberAutomationRoutes(deviceId, response.items)
+        return response
+      }
       const localResponse = await localServices.automationApi!.listAutomations()
       rememberAutomationRoutes(LOCAL_DEVICE_ID, localResponse.items)
       refreshCloudAutomationsInBackground()
@@ -1908,11 +1904,17 @@ export function createHybridWorkbenchServices(
         }
       },
       refresh(options) {
-        localModels.refresh({ invalidate: options?.invalidateLocal })
-        cloudModels.refresh()
+        const scope = options?.scope
+        if (scope !== 'cloud') {
+          localModels.refresh({ invalidate: scope === 'local' })
+        }
+        if (scope !== 'local') cloudModels.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
-      async listModels(): Promise<UnifiedModelListResponse> {
+      async listModels(options): Promise<UnifiedModelListResponse> {
+        if (options?.cloudOnly) {
+          return { data: await cloudModels.read(options.forceRefresh) }
+        }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
@@ -2258,8 +2260,8 @@ export function createHybridWorkbenchServices(
       async assignmentTasks(userId, deviceId, assignments) {
         return (await standInApiForDevice(deviceId)).assignmentTasks(userId, deviceId, assignments)
       },
-      async catalog(deviceId) {
-        return (await standInApiForDevice(deviceId)).catalog(deviceId)
+      async catalog(deviceId, options) {
+        return (await standInApiForDevice(deviceId)).catalog(deviceId, options)
       },
       async run(projectId, issueId, userId, projectStore, deviceId, standInId) {
         return (await standInApiForDevice(deviceId)).run(
@@ -2303,6 +2305,7 @@ export function createHybridWorkbenchServices(
         uploadLocalAttachmentToCloud(attachment, cloudServices.attachmentApi!.uploadAttachment),
     },
     userApi: cloudServices.userApi,
+    readProjectRuntimeTaskSnapshot: cloudServices.readProjectRuntimeTaskSnapshot,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
       listDevices: async requestOptions =>

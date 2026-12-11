@@ -20,9 +20,10 @@ pub use share_sync::AssistantShareCopyReceipt;
 #[path = "personal_stand_in_teams.rs"]
 mod teams;
 pub use connections::{
-    connection_memory_scope, issue_training_source, source_collection_namespace, source_namespace,
-    source_provider, source_work_title, stand_in_collection_connection, stand_in_connection,
-    training_memory_scope, training_source_granted,
+    connection_excludes_resource, connection_memory_scope, issue_training_source,
+    source_collection_namespace, source_namespace, source_provider, source_work_title,
+    stand_in_collection_connection, stand_in_connection, training_memory_scope,
+    training_source_granted,
 };
 pub use teams::{
     stand_in_team, supports_issue_role_delegation, supports_role_delegation,
@@ -47,10 +48,10 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
         .into_iter()
         .flatten()
     {
-        changed |= normalize_stand_in_identity(identity, immediate)?;
+        changed |= normalize_stand_in_identity(identity, immediate, false)?;
     }
     if value["primary"].is_object() {
-        changed |= normalize_stand_in_identity(&mut value["primary"], immediate)?;
+        changed |= normalize_stand_in_identity(&mut value["primary"], immediate, true)?;
     }
     changed |= value
         .as_object_mut()
@@ -61,10 +62,11 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
 pub(super) fn normalize_stand_in_identity(
     identity: &mut Value,
     immediate: bool,
+    primary: bool,
 ) -> Result<bool, TaskRuntimeError> {
     let mut changed = migrate_agent_binding(identity)?;
     changed |= migrate_identity_connections(identity)?;
-    changed |= migrate_connection_timing(identity, immediate);
+    changed |= migrate_handling_policies(identity, immediate, primary);
     changed |= identity
         .get_mut("workspace")
         .and_then(Value::as_object_mut)
@@ -127,7 +129,7 @@ pub(super) fn migrate_agent_binding(identity: &mut Value) -> Result<bool, TaskRu
     Ok(changed)
 }
 
-fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
+fn migrate_handling_policies(identity: &mut Value, immediate: bool, primary: bool) -> bool {
     fn set_timing(policy: &mut Value, immediate: bool) -> bool {
         let Some(fields) = policy.as_object_mut() else {
             return false;
@@ -138,6 +140,10 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         fields.insert("immediate".into(), json!(immediate));
         true
     }
+    // An existing selected chat can resume intake with per-operation confirmation.
+    let legacy_primary = primary
+        && identity["dingTalkConnectionMode"] != "confirmed"
+        && identity["delegation"].is_null();
     let mut changed = false;
     for connection in identity
         .get_mut("connections")
@@ -146,6 +152,15 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         .flatten()
     {
         changed |= set_timing(&mut connection["policy"], immediate);
+        if legacy_primary
+            && source_provider(connection) == DINGTALK_PROVIDER
+            && connection["delegated"] != true
+            && connection["policy"]["askBeforeAct"] == false
+            && is_selected_conversation(connection)
+        {
+            connection["policy"]["askBeforeAct"] = json!(true);
+            changed = true;
+        }
     }
     if identity["collaboration"].is_object() {
         if !identity["collaboration"]["policy"].is_object() {
@@ -479,6 +494,12 @@ fn validate_projects(value: &Value) -> bool {
 }
 
 /// Validate a normalized independent role and its execution and connection settings.
+fn protected_model_owner_required() -> TaskRuntimeError {
+    TaskRuntimeError::Invalid(
+        "Connect the role owner account to change its protected OpenCode model".into(),
+    )
+}
+
 pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
     let id = role["id"].as_str().unwrap_or_default();
     if id.is_empty()
@@ -502,6 +523,13 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
         ));
     }
     validate_learning_model(role)?;
+    if role.get("protectedOpenCodeModel").is_some_and(|model| {
+        !model.is_null() && crate::runner_routing::cloud_model_reference(model).is_none()
+    }) {
+        return Err(TaskRuntimeError::Invalid(
+            "Invalid cloud model for protected OpenCode tasks".into(),
+        ));
+    }
     validate_task_permissions(role)?;
     validate_connections(role)?;
     super::stand_in::validate_execution_settings(role)
@@ -509,7 +537,11 @@ pub(super) fn validate_role(role: &Value) -> Result<(), TaskRuntimeError> {
 
 fn validate_learning_model(identity: &Value) -> Result<(), TaskRuntimeError> {
     if let Some(selection) = identity.get("selfLearningModel") {
-        if selection["model"]["runtime"] != "codex" {
+        let model = &selection["model"];
+        let claude_cloud_text = model["runtime"] == "claude_code"
+            && model["source"] == "cloud"
+            && crate::runner_routing::cloud_model_reference(&model["cloud_model"]).is_some();
+        if model["runtime"] != "codex" && !claude_cloud_text {
             return Err(TaskRuntimeError::Invalid("invalid learning model".into()));
         }
         super::stand_in::validate_execution_settings(selection)?;
@@ -677,12 +709,12 @@ pub fn is_primary_dingtalk(identity: &Value, source: &Value) -> bool {
 }
 
 pub fn requires_dingtalk_delegation(identity: &Value, source: &Value) -> bool {
-    // Preserve the confirmation boundary for ordinary DingTalk connections.
+    // Keep legacy delegation out of ordinary DingTalk connections.
     is_primary_dingtalk(identity, source)
         && (source["delegated"] == true
-            || source["policy"]["askBeforeAct"] != true
             || (identity["dingTalkConnectionMode"] != "confirmed"
-                && (identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
+                && (source["policy"]["askBeforeAct"] != true
+                    || identity["delegation"]["version"].as_u64().unwrap_or(0) > 0
                     || !is_selected_conversation(source))))
 }
 
@@ -1216,6 +1248,14 @@ impl LocalTaskStore {
                 super::stand_in::validate_execution_settings(review)?;
             }
             validate_learning_model(primary)?;
+            if primary
+                .get("protectedOpenCodeModel")
+                .is_some_and(|model| !model.is_null())
+            {
+                return Err(TaskRuntimeError::Invalid(
+                    "A protected OpenCode model belongs to a specialist role".into(),
+                ));
+            }
             validate_task_permissions(primary)?;
             validate_connections(primary)?;
             super::stand_in::validate_execution_settings(primary)?;
@@ -1224,7 +1264,7 @@ impl LocalTaskStore {
         let mut ids = HashSet::new();
         for role in roles {
             validate_role(role)?;
-            if !ids.insert(role["id"].as_str().unwrap()) {
+            if !ids.insert(role["id"].as_str().unwrap().to_owned()) {
                 return Err(TaskRuntimeError::Invalid("duplicate personal role".into()));
             }
         }
@@ -1232,6 +1272,18 @@ impl LocalTaskStore {
         super::stand_in_lifecycle::preserve_stopped_import(&previous, &mut value)?;
         if value["version"] != previous["version"] {
             return Err(TaskRuntimeError::VersionConflict);
+        }
+        if !options.workspace_owner
+            && previous["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|role| {
+                    !role["protectedOpenCodeModel"].is_null()
+                        && !role["id"].as_str().is_some_and(|id| ids.contains(id))
+                })
+        {
+            return Err(protected_model_owner_required());
         }
         if let Some(routes) = previous.get("delegationRoutes") {
             value["delegationRoutes"] = routes.clone();
@@ -1261,16 +1313,28 @@ impl LocalTaskStore {
             let before = role["id"]
                 .as_str()
                 .and_then(|id| previous_roles.get(id).copied());
+            if !options.workspace_owner
+                && before
+                    .map(|role| &role["protectedOpenCodeModel"])
+                    .unwrap_or(&Value::Null)
+                    != &role["protectedOpenCodeModel"]
+            {
+                return Err(protected_model_owner_required());
+            }
             if let (None, Some(before)) = (role.get("teamRef"), before) {
                 role["teamRef"] = before["teamRef"].clone();
             }
-            if before.is_none()
-                && role["migrationSource"].is_string()
-                && role.get("taskPermissions").is_some()
-            {
-                return Err(TaskRuntimeError::Invalid(
-                    "A portable Stand-in import cannot carry task permissions".into(),
-                ));
+            if before.is_none() && role["migrationSource"].is_string() {
+                if role.get("taskPermissions").is_some() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry task permissions".into(),
+                    ));
+                }
+                if !role["protectedOpenCodeModel"].is_null() {
+                    return Err(TaskRuntimeError::Invalid(
+                        "A portable Stand-in import cannot carry a protected OpenCode model".into(),
+                    ));
+                }
             }
             let version = before
                 .and_then(|before| before["version"].as_i64())

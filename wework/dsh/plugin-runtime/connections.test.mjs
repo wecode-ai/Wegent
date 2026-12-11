@@ -418,6 +418,7 @@ test('a new DSH connection plugin shares collection, reads, declared actions and
       }),
       /Missing connection action implementation/
     )
+    const beforeRegistration = registry.revision
     await registry.register(
       {
         effect(factory) {
@@ -427,6 +428,7 @@ test('a new DSH connection plugin shares collection, reads, declared actions and
       pathToFileURL(path),
       { repositories: base }
     )
+    assert.equal(registry.revision, beforeRegistration + 1)
     assert.equal((await registry.catalog())[0].id, source.providerId)
     assert.equal((await registry.call(source.providerId, 'collect', { source })).events[0].id, '41')
     assert.equal(
@@ -471,6 +473,7 @@ test('a new DSH connection plugin shares collection, reads, declared actions and
       { status: 'completed' }
     )
     cleanup()
+    assert.equal(registry.revision, beforeRegistration + 2)
     await assert.rejects(
       registry.call(source.providerId, 'executeAction', {
         source,
@@ -515,9 +518,16 @@ test('registers providers by package, enforces dependencies on every invocation 
     let cleanup
     const calls = []
     const registry = new ConnectionRegistry({
-      inventory: async ({ localOnly, sources }) => {
-        assert.equal(localOnly, true)
-        assert.deepEqual(sources, [{ marketplaceId: 'company', pluginId: 'mail@company' }])
+      inventory: async ({ references }) => {
+        assert.deepEqual(references, [
+          {
+            providerId: '@test/mail/inbox',
+            alias: 'mail',
+            marketplaceId: 'company',
+            pluginId: 'mail@company',
+            transport: 'mcp',
+          },
+        ])
         return inventory
       },
       satisfies,
@@ -852,5 +862,97 @@ test('read pagination is an explicit capability and never silently consumes unsu
       registry.dispose()
       await rm(root, { recursive: true, force: true })
     }
+  }
+})
+
+test('scopes dependency discovery by provider and transport, isolating unavailable MCP', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'connection-transport-discovery-'))
+  try {
+    const manifest = declaration()
+    const first = manifest.wework.connections.providers[0]
+    const cliReadTools = {
+      mail: {
+        toolId: 'mail',
+        outputArgs: ['--json'],
+        operations: { read: { command: ['read'], parameters: {} } },
+      },
+    }
+    const mcpReadTools = { mail: [{ server: 'mail', tool: 'read' }] }
+    manifest.wework.connections.dependencies.mail.alternateSources = [
+      {
+        marketplaceId: 'other',
+        pluginId: 'mail@other',
+        providerId: 'unregistered',
+        alias: 'wrong',
+        transport: 'mcp',
+      },
+    ]
+    manifest.wework.connections.providers = [
+      { ...first, id: 'cli', cliReadTools },
+      { ...first, id: 'mcp', mcpReadTools },
+      { ...first, id: 'mixed', cliReadTools, mcpReadTools },
+    ]
+    const path = join(root, 'package.json')
+    await writeFile(path, JSON.stringify(manifest))
+    const requests = []
+    let mcpAvailable = false
+    const registry = new ConnectionRegistry({
+      inventory: async ({ references }) => {
+        requests.push(references)
+        if (references[0].transport === 'mcp') {
+          if (!mcpAvailable) throw new Error('MCP runtime unavailable')
+          return [installed({ marketplaceId: 'other', pluginId: 'mail@other' })]
+        }
+        return [installed()]
+      },
+      satisfies,
+      context: identity => identity,
+    })
+    const noop = async () => ({ status: 'ready' })
+    const provider = {
+      check: noop,
+      listResources: noop,
+      validate: noop,
+      initialize: noop,
+      collect: noop,
+    }
+    await registry.register({ effect() {} }, pathToFileURL(path), {
+      cli: provider,
+      mcp: provider,
+      mixed: provider,
+    })
+    const availability = async () =>
+      (await registry.catalog()).map(entry => entry.availability.status)
+    assert.deepEqual(await availability(), [
+      'ready',
+      'dependency_unavailable',
+      'dependency_unavailable',
+    ])
+    assert.deepEqual(requests[0], [
+      {
+        providerId: '@test/mail/cli',
+        alias: 'mail',
+        marketplaceId: 'company',
+        pluginId: 'mail@company',
+        transport: 'cli',
+      },
+      {
+        providerId: '@test/mail/cli',
+        alias: 'mail',
+        marketplaceId: 'other',
+        pluginId: 'mail@other',
+        transport: 'cli',
+      },
+    ])
+    assert.deepEqual(
+      requests
+        .filter(items => items[0].providerId === '@test/mail/mixed')
+        .map(items => items[0].transport),
+      ['cli', 'mcp']
+    )
+    mcpAvailable = true
+    assert.deepEqual(await availability(), ['ready', 'ready', 'dependency_incompatible'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })

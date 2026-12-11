@@ -590,7 +590,6 @@ async def test_prepare_plain_device_workspace_creates_directory_and_mapping(
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/repo/Wegent",
             "label": "Wegent",
         },
@@ -1763,13 +1762,17 @@ async def test_runtime_file_changes_revert_preserves_device_failure_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projection", ["conversationContextOnly", "interactionHistoryOnly"]
+)
 async def test_runtime_transcript_dispatches_full_content_payload(
     test_db,
     test_user,
     monkeypatch,
     runtime_transcript_sessions,
+    projection: str,
 ):
-    """Forward explicit full-content and navigation options to the device read."""
+    """Forward the requested history projection to the device read."""
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
 
@@ -1799,7 +1802,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             workspacePath="/repo/Wegent",
             afterCursor="offset:10",
             includeFullContent=True,
-            conversationContextOnly=True,
+            **{projection: True},
         ),
     )
 
@@ -1814,7 +1817,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             "taskId": "codex-1",
             "afterCursor": "offset:10",
             "includeFullContent": True,
-            "conversationContextOnly": True,
+            projection: True,
             "transcriptProtocolVersion": 2,
         },
         timeout_seconds=30,
@@ -3856,13 +3859,13 @@ async def test_open_runtime_workspace_dispatches_to_owned_device_without_task_ro
 
     assert response.accepted is True
     assert response.thread_id is None
+    assert response.runtime == "codex"
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
         timeout_seconds=60,
@@ -3955,19 +3958,20 @@ async def test_rename_runtime_workspace_dispatches_to_owned_device(
         request=RuntimeWorkspaceRenameRequest(
             deviceId="device-1",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
+            projectKey=" remote-project-id ",
             name="  Hello project  ",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.rename",
         payload={
-            "runtime": "codex",
+            "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
             "label": "Hello project",
         },
@@ -4006,18 +4010,17 @@ async def test_remove_runtime_workspace_dispatches_to_owned_device(
             deviceId="device-1",
             projectKey=" remote-project-id ",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.remove",
         payload={
-            "runtime": "codex",
             "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
@@ -6491,3 +6494,31 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
     dispatch.assert_awaited_once()
     unbind.assert_called_once()
     assert response.accepted is False
+
+
+def test_acp_create_payload_carries_instance_and_native_model():
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service as service
+
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        runtime="acp",
+        message="Resume native conversation",
+        modelId="model/shared",
+        modelType="runtime",
+        modelOptions={"providerInstanceId": "acp-other"},
+    )
+
+    payload = service._runtime_task_create_payload(
+        db=None,
+        user_id=1,
+        request=request,
+        target=SimpleNamespace(workspace_path="/workspace"),
+        execution_request=SimpleNamespace(
+            to_dict=lambda: {"model_config": {"model_id": "model/shared"}}
+        ),
+    )
+
+    assert payload["runtime"] == "acp"
+    assert payload["providerInstanceId"] == "acp-other"
+    assert payload["modelId"] == "model/shared"

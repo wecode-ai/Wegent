@@ -156,7 +156,7 @@ export function useWorkbenchRuntimeTasks({
       address: RuntimeTaskAddress,
       options: RuntimePaneTranscriptLoadOptions = {}
     ): Promise<RuntimePaneTranscript> => {
-      const { threadOnly, isolated, ...requestOptions } = options
+      const { threadOnly, isolated, refreshAfterTurnId, ...requestOptions } = options
       const read = (request: RuntimeTranscriptRequest, readOptions?: { signal?: AbortSignal }) =>
         readOptions
           ? executorClient.runtime.getRuntimeTranscript(request, readOptions)
@@ -166,6 +166,7 @@ export function useWorkbenchRuntimeTasks({
         : synchronizeRuntimeConversation(read, address, {
             ...requestOptions,
             isolated,
+            refreshAfterTurnId,
             authorityScope: lifecycleStore.notificationScope,
           })
     },

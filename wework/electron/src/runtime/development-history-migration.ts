@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import {
@@ -12,6 +12,11 @@ import {
 
 import {
   HISTORY_MARKER as MARKER,
+  LEGACY_PROJECT_OPLOG,
+  LEGACY_PROJECT_STATE,
+  PROJECT_STATE,
+  projectFields,
+  readDevelopmentProjectHistory,
   hasDevelopmentPublication,
   mergeDevelopmentHistory,
   publishDevelopmentHistory,
@@ -21,6 +26,11 @@ import {
   executorMigrationLock,
   type WorkbenchMigrationLockAdapter,
 } from './workbench-migration-lock.js'
+
+import {
+  exportDevelopmentRuntimeWork,
+  migratedRuntimeWorkDatabase,
+} from './runtime-work-storage-upgrade.js'
 
 const execute = promisify(execFile)
 const HISTORY_TABLES = new Set([
@@ -40,24 +50,6 @@ const TURN_HISTORY_TABLES = new Set([
   'thread_history_projection_state',
   'thread_realtime_items',
 ])
-const PROJECT_KEYS = new Set([
-  'electron-saved-workspace-roots',
-  'electron-workspace-root-labels',
-  'local-projects',
-  'project-writable-roots',
-  'project-appearances',
-  'project-order',
-  'active-workspace-roots',
-  'active-remote-project-id',
-  'selected-remote-host-id',
-  'pinned-project-ids',
-  'pinned-thread-ids',
-  'sidebar-project-thread-orders',
-  'thread-project-assignments',
-  'remote-projects',
-  'projectless-thread-ids',
-  'thread-workspace-root-hints',
-])
 
 interface HistoryMigrationOptions {
   sourceHome: string
@@ -67,6 +59,7 @@ interface HistoryMigrationOptions {
   acquireLock: WorkbenchMigrationLockAdapter
   assertIdle: (home: string) => Promise<void>
   projectState?: ProjectStateProjector
+  executorPath?: string
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -127,12 +120,40 @@ async function hasHistory(home: string, codexHome = join(home, 'codex')): Promis
         throw new Error('Development history directories must not be symbolic links')
     }
   }
-  const index = await readJson(join(home, 'runtime-work/index.json'))
+  const database = await migratedRuntimeWorkDatabase(home)
+  if (database) {
+    const db = new DatabaseSync(database, { readOnly: true })
+    try {
+      const saved = db.prepare('SELECT collection_metadata FROM runtime_work_import').get()
+      const metadata = saved?.collection_metadata
+      if (!(metadata instanceof Uint8Array))
+        throw new Error('Runtime work collection data is missing')
+      const index = JSON.parse(Buffer.from(metadata).toString('utf8'))
+      if (
+        db.prepare('SELECT 1 FROM runtime_work_tasks LIMIT 1').get() ||
+        Object.keys(record(index?.workspaces) ?? {}).length
+      ) {
+        return true
+      }
+    } finally {
+      db.close()
+    }
+  }
+  const index = database ? null : await readJson(join(home, 'runtime-work/index.json'))
   if (
     Object.keys(record(index?.tasks) ?? {}).length ||
     Object.keys(record(index?.workspaces) ?? {}).length
   )
     return true
+  const projectHistory = await readDevelopmentProjectHistory(home)
+  if (
+    Object.keys(projectFields(projectHistory.state ?? {})).length ||
+    projectHistory.operations.trim() ||
+    (codexHome !== join(home, 'codex') &&
+      (await exists(join(codexHome, basename(LEGACY_PROJECT_STATE)))))
+  ) {
+    return true
+  }
   const path = join(codexHome, 'state_5.sqlite')
   if (!(await exists(path))) return false
   if (!(await fs.lstat(path)).isFile())
@@ -267,13 +288,22 @@ async function copyRuntimeHistory(
   sourceHome: string,
   stage: string,
   paths: Map<string, string>,
-  projectState?: ProjectStateProjector
+  projectState?: ProjectStateProjector,
+  executorPath?: string
 ) {
-  for (const path of ['runtime-work/index.json', 'codex/.codex-global-state.json']) {
-    if (await exists(join(sourceHome, path)))
-      await assertRealPath(sourceHome, join(sourceHome, path))
-  }
-  const index = await readJson(join(sourceHome, 'runtime-work/index.json'))
+  const indexPath = join(sourceHome, 'runtime-work/index.json')
+  if (await exists(indexPath)) await assertRealPath(sourceHome, indexPath)
+  const migrated = await migratedRuntimeWorkDatabase(sourceHome)
+  if (migrated && !executorPath)
+    throw new Error('Runtime history export requires the selected executor')
+  const index =
+    migrated && executorPath
+      ? await exportDevelopmentRuntimeWork(
+          executorPath,
+          sourceHome,
+          join(stage, '.runtime-source.json')
+        )
+      : await readJson(join(sourceHome, 'runtime-work/index.json'))
   if (index) {
     const tasks = record(index.tasks)
     if (index.version !== 1 || !tasks) {
@@ -282,8 +312,13 @@ async function copyRuntimeHistory(
     for (const value of Object.values(tasks)) {
       const task = record(value)
       if (!task) throw new Error('Invalid development task record')
-      if (task.runtime !== 'codex')
-        throw new Error('Non-Codex development history requires a separate verified import')
+      if (!['codex', 'claude_code', 'acp'].includes(String(task.runtime)))
+        throw new Error('Unsupported development runtime history provider')
+      // External native sessions belong to their source device. Preserve imported transcripts.
+      if (task.runtime !== 'codex') {
+        task.continuable = false
+        delete task.thread_id
+      }
       if (task.local_execution)
         throw new Error('Development history still contains an execution; stop it before import')
       const handle = record(task.runtime_handle)
@@ -300,33 +335,23 @@ async function copyRuntimeHistory(
     }
     await writeJson(join(stage, 'runtime-work/index.json'), index)
   }
-  const sourceState = await readJson(join(sourceHome, 'codex/.codex-global-state.json'))
-  const oplog = join(sourceHome, 'runtime-work/.codex-global-state.oplog.jsonl')
-  let operations = ''
-  if (await exists(oplog)) {
-    await assertRealPath(sourceHome, oplog)
-    if (!(await fs.lstat(oplog)).isFile())
-      throw new Error('Development project operations must be a regular file')
-    operations = await fs.readFile(oplog, 'utf8')
-  }
-  if (sourceState || operations.trim())
+  const { state, operations } = await readDevelopmentProjectHistory(sourceHome)
+  if (state || operations.trim())
     await writeJson(
-      join(stage, 'codex/.codex-global-state.json'),
-      await replayProjectState(
-        Object.fromEntries(
-          Object.entries(sourceState ?? {}).filter(([key]) => PROJECT_KEYS.has(key))
-        ),
-        operations,
-        projectState
-      )
+      join(stage, PROJECT_STATE),
+      await replayProjectState(projectFields(state ?? {}), operations, projectState)
     )
 }
 
 async function sourceSignature(home: string): Promise<string> {
   const files = [
     'runtime-work/index.json',
-    'runtime-work/.codex-global-state.oplog.jsonl',
-    'codex/.codex-global-state.json',
+    'data/tasks.sqlite',
+    'data/tasks.sqlite-wal',
+    PROJECT_STATE,
+    ...((await exists(join(home, PROJECT_STATE)))
+      ? []
+      : [LEGACY_PROJECT_STATE, LEGACY_PROJECT_OPLOG]),
     'codex/state_5.sqlite',
     'codex/state_5.sqlite-wal',
     'codex/thread_history_1.sqlite',
@@ -428,14 +453,15 @@ export async function migrateDevelopmentHistory(options: HistoryMigrationOptions
     try {
       await writeJson(join(stage, MARKER), { version: 1, sourceHome, targetHome, pending: true })
       const paths = await copyCodexHistory(sourceHome, stage, targetHome)
-      await copyRuntimeHistory(sourceHome, stage, paths, options.projectState)
+      await copyRuntimeHistory(sourceHome, stage, paths, options.projectState, options.executorPath)
       if (existingTarget) {
         await mergeDevelopmentHistory(
           stage,
           targetHome,
           HISTORY_TABLES,
           TURN_HISTORY_TABLES,
-          options.projectState
+          options.projectState,
+          options.executorPath
         )
         await options.assertIdle(targetHome)
         if (targetSignature !== (await sourceSignature(targetHome)))
@@ -479,7 +505,11 @@ export async function migrateDevelopmentHistory(options: HistoryMigrationOptions
 async function assertDevelopmentIdle(home: string): Promise<void> {
   if (process.platform !== 'darwin')
     throw new Error('Legacy development import currently requires macOS')
-  const files = [join(home, 'app-ipc.sock'), join(home, 'codex/state_5.sqlite')]
+  const files = [
+    join(home, 'app-ipc.sock'),
+    join(home, 'codex/state_5.sqlite'),
+    join(home, 'data/tasks.sqlite'),
+  ]
   try {
     const { stdout } = await execute('/usr/sbin/lsof', ['-t', ...files], { timeout: 10_000 })
     if (stdout.trim())
@@ -510,5 +540,6 @@ export async function prepareDevelopmentHistory(
     acquireLock: executorMigrationLock(environment.WEWORK_EXECUTOR_PATH!),
     assertIdle: assertDevelopmentIdle,
     projectState: executorProjectStateProjector(environment.WEWORK_EXECUTOR_PATH!),
+    executorPath: environment.WEWORK_EXECUTOR_PATH,
   })
 }

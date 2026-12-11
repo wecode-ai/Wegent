@@ -38,7 +38,6 @@ const unavailableCollaborationWorkspaceControllerCommands: CollaborationWorkspac
     replaceProject: () => undefined,
     appendIssue: () => undefined,
     replaceIssue: () => undefined,
-    replaceAttachments: () => undefined,
     replaceComments: () => undefined,
     replaceAssignments: () => undefined,
     reportError: () => undefined,

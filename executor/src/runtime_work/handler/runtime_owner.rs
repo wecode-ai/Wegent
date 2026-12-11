@@ -40,6 +40,16 @@ pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> [u8; 32] {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn managed_connection_scope(&self) -> Option<Value> {
+        let connection = self.backend_connection_snapshot().ok()??;
+        let scope = crate::local::plugin_import::PluginAccountScope::new(
+            connection.backend_url,
+            connection.authenticated_user_id?,
+        )
+        .ok()?;
+        Some(json!(scope))
+    }
+
     pub(super) async fn verified_desktop_session(
         &self,
     ) -> Result<Option<ConnectionConfig>, AppIpcError> {

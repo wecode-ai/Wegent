@@ -414,8 +414,23 @@ async function verifySitesAccessConfiguration(control) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('fill', '[data-testid="site-collaborator-subject-input"]', {
+    value: 'not-a-real-collaborator',
+  })
+  await control.command('waitFor', '[data-testid="site-collaborator-search-empty"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(
+    await control.command('clickIfPresent', '[data-testid="site-collaborator-add"]'),
+    'missing',
+    'An arbitrary username could be submitted without selecting a search result'
+  )
+  await control.command('fill', '[data-testid="site-collaborator-subject-input"]', {
     value: 'e2e-collaborator',
   })
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="site-collaborator-option-e2e-collaborator"]'
+  )
   await control.command('clickWhenEnabled', '[data-testid="site-collaborator-add"]')
   await control.command('waitFor', '[data-testid="site-collaborator-remove-e2e-collaborator"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

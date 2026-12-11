@@ -234,8 +234,11 @@ export const HOST_CAPABILITIES = [
   'systemSleep.setTaskActivity',
   'tray.setState',
   'workspace.listOpeners',
+  'workspace.listFileOpeners',
+  'workspace.getDefaultFileOpenerIcon',
   'workspace.open',
   'workspace.openFile',
+  'workspace.openFileWithApplication',
   'workspace.fileGitHubUrl',
   'workspace.copyFileContents',
   'workspace.saveFileAs',
@@ -256,6 +259,11 @@ export const HOST_CAPABILITIES = [
   'window.showPopout',
   'window.showMain',
   'window.toggleMaximize',
+  'weworkSync.accountScope',
+  'weworkSync.createPersonalTask',
+  'weworkSync.respondToPersonalApproval',
+  'weworkSync.sendPersonalMessage',
+  'weworkSync.readPortableFeed',
   'weworkSync.request',
 ] as const
 

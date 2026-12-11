@@ -131,3 +131,52 @@ test('publishes a resumed native turn through transport, shared cache and pane d
     unregister()
   }
 })
+
+test('keeps one assistant message when a persisted shell result arrives before its live events', async () => {
+  let receive!: (event: LocalExecutorEvent) => void
+  const stream = createRuntimeChatStream({
+    subscribe: async handler => {
+      receive = handler
+      return () => {}
+    },
+    request: vi.fn(),
+  })
+  const unregister = registerRuntimeConversationStream(
+    stream,
+    { onMessageAction: applyRuntimeConversationAction },
+    true
+  )
+  const subtaskId = 'shell-turn'
+  const itemId = 'msg_shell-turn'
+  const first = '提示：'
+  const last = 'A response sent once'
+  const text = first + last
+  const emit = (event: string, data: Record<string, unknown>) =>
+    receive({ event, payload: { ...address, subtaskId, runtime: 'acp', data } })
+  try {
+    emit('response.created', { shell_type: 'Acp' })
+    // Executor persists the result before publishing the terminal event. An independent RPC
+    // can finish hydration before the renderer drains its buffered output text.
+    const token = beginRuntimeConversationHydration(address)
+    completeRuntimeConversationHydration(address, token, [
+      {
+        id: subtaskId,
+        status: 'done',
+        items: [{ id: itemId, type: 'assistant_text', content: text }],
+      },
+    ])
+    emit('response.output_text.delta', { item_id: itemId, delta: first, offset: 0 })
+    emit('response.output_text.delta', { item_id: itemId, delta: last, offset: first.length })
+    emit('response.completed', {
+      response: {
+        output: [{ id: itemId, role: 'assistant', content: [{ type: 'output_text', text }] }],
+      },
+    })
+    const result = getRuntimeConversationTurns(address).find(turn => turn.id === subtaskId)!
+    expect(result.items.filter(item => item.type === 'assistant_text')).toEqual([
+      expect.objectContaining({ id: itemId, content: text }),
+    ])
+  } finally {
+    unregister()
+  }
+})

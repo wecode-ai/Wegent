@@ -97,7 +97,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(stop_result);
         }
         link = self.task_link_from_payload(&payload, false).await?;
-        let archive_thread_id = runtime_session_id_from_link(&link);
+        let archive_thread_id = is_codex_runtime(&link.runtime)
+            .then(|| runtime_session_id_from_link(&link))
+            .flatten();
         log_runtime_archive_link("runtime task archive resolved link", &link, false);
         if let Some(thread_id) = archive_thread_id.as_deref() {
             if let Err(error) = self
@@ -142,7 +144,19 @@ impl RuntimeWorkRpcHandler {
         link.running = false;
         link.continuable = false;
         link.updated_at = now_ms();
-        self.upsert_local_task(link.clone());
+        let stored = if link.runtime == "acp" {
+            let stored = match self.store.try_upsert_task(link.clone()) {
+                Ok(stored) => stored,
+                Err(error) => return Ok(task_action_failure(&link, error.to_string())),
+            };
+            self.project_runtime_link_status(&stored);
+            stored
+        } else {
+            self.upsert_local_task(link.clone());
+            link
+        };
+        let link = stored;
+        self.discard_provider_sessions(&link);
         log_runtime_archive_link("runtime task archive stored link", &link, true);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         Ok(task_action_success(&link))
@@ -295,7 +309,11 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(task_action_failure(&link, error));
         }
-        if let Some(thread_id) = link.thread_id.as_deref() {
+        if let Some(thread_id) = link
+            .thread_id
+            .as_deref()
+            .filter(|_| is_codex_runtime(&link.runtime))
+        {
             if let Err(error) = self
                 .call_codex_thread_method("thread/unarchive", json!({"threadId": thread_id}))
                 .await
@@ -456,6 +474,8 @@ impl RuntimeWorkRpcHandler {
                 self.prepare_goal_model_route(&link, &thread_id, &payload)
                     .await
                     .map_err(|error| error.message)?;
+                self.invalidate_portable_codex_provenance(&link.local_task_id, None)
+                    .map_err(|error| error.message)?;
                 self.call_codex_thread_method("thread/goal/set", Value::Object(params))
                     .await
             })
@@ -487,20 +507,15 @@ impl RuntimeWorkRpcHandler {
                     .cloned()
                     .map(normalize_runtime_goal_timestamps)
                     .unwrap_or(Value::Null);
-                self.sync_runtime_task_goal_status(
-                    &link.local_task_id,
-                    string_field(&goal, "status"),
-                    Some(&goal),
-                );
-                if string_field(&goal, "status").as_deref() == Some("active") {
-                    self.ensure_active_goal_turn(
-                        &link.local_task_id,
-                        self.active_codex_turn(&link.local_task_id).as_ref(),
-                    );
+                let status = string_field(&goal, "status");
+                if status.as_deref() == Some("active") {
+                    self.activate_confirmed_runtime_task_goal(&link.local_task_id, &goal);
                     // A successful activation must survive shutdown even when
                     // no local send still owns the native continuation.
                     self.persist_goal(&link.local_task_id).await?;
                     // Route preparation loaded the session before activation; native Goal owns continuation.
+                } else {
+                    self.sync_runtime_task_goal_status(&link.local_task_id, status, Some(&goal));
                 }
                 let mut response = task_action_success(&link);
                 response["goal"] = goal;
@@ -598,18 +613,23 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn delete_archived_link(&self, mut link: RuntimeTaskLink) -> Value {
-        if let Some(existing) = self.store.read_task(&link.local_task_id, Clone::clone) {
-            if link.managed_worktree_paths.is_empty() && !existing.managed_worktree_paths.is_empty()
+        let gate = self.task_send_gate(&link.local_task_id);
+        let guard = gate.lock().await;
+        if let Some(current) = self.local_task_link(&link.local_task_id) {
+            if current.thread_id != link.thread_id
+                || current.status != link.status
+                || (link.snapshot_revision.is_some()
+                    && current.snapshot_revision != link.snapshot_revision)
             {
-                link.managed_worktree_paths = existing.managed_worktree_paths;
+                return task_action_failure(
+                    &link,
+                    "The local task changed before deletion".to_owned(),
+                );
             }
-            if link.runtime_workspace_roots.is_empty()
-                && !existing.runtime_workspace_roots.is_empty()
-            {
-                link.runtime_workspace_roots = existing.runtime_workspace_roots;
-            }
+            super::collection::preserve_archived_worktree_metadata(&mut link, current);
         }
         self.store.upsert_task(link.clone());
+        let link = self.local_task_link(&link.local_task_id).unwrap_or(link);
         let origin = &link.runtime_handle["origin"];
         if origin["type"] == "stand_in_identity" {
             if let Some(user) = origin["userId"].as_i64() {
@@ -632,6 +652,7 @@ impl RuntimeWorkRpcHandler {
         if let Err(error) = self.mark_archived_link_deleted(&link) {
             return task_action_failure(&link, error.to_string());
         }
+        drop(guard);
         let background = match self.archived_delete_tx.send(link.clone()) {
             Ok(()) => true,
             Err(error) => {
@@ -731,18 +752,26 @@ impl RuntimeWorkRpcHandler {
         link: RuntimeTaskLink,
         allow_fork_reference_retry: bool,
     ) -> ArchivedDeleteOutcome {
+        let Some(current) = self.local_task_link(&link.local_task_id) else {
+            return ArchivedDeleteOutcome::Completed;
+        };
+        if current.thread_id != link.thread_id
+            || current.status != link.status
+            || (link.snapshot_revision.is_some()
+                && current.snapshot_revision != link.snapshot_revision)
+        {
+            return ArchivedDeleteOutcome::Completed;
+        }
+        let link = current;
         let mut errors = Vec::new();
 
         let unshared_worktree_paths: Vec<String> = link
             .associated_worktree_paths()
             .into_iter()
             .filter(|path| {
-                self.store
-                    .workspace_task_summaries(path, |task| {
-                        task.local_task_id != link.local_task_id
-                            && task.references_worktree_path(path)
-                    })
-                    .is_empty()
+                !self
+                    .store
+                    .workspace_has_other_worktree_task(path, &link.local_task_id)
             })
             .collect();
         let cleanup_link = link.clone();
@@ -798,7 +827,37 @@ impl RuntimeWorkRpcHandler {
                 })
             }));
         }
-        if let Some(thread_id) = link.thread_id.as_deref().filter(|_| errors.is_empty()) {
+        if errors.is_empty() && super::super::conversation_sessions::is_identity_conversation(&link)
+        {
+            match super::super::conversation_sessions::stored_sessions(&link) {
+                Ok(segments) => {
+                    for segment in segments {
+                        let candidate =
+                            super::super::store::segment_retention::RetentionCandidate {
+                                task_id: link.local_task_id.clone(),
+                                thread_id: segment.thread_id,
+                                closed_at: segment.closed_at,
+                                retired: segment.retired_at.is_some(),
+                            };
+                        if let Err(error) = self.delete_conversation_segment(&candidate).await {
+                            if allow_fork_reference_retry
+                                && codex_thread_has_fork_history_reference(&error)
+                            {
+                                return ArchivedDeleteOutcome::Deferred;
+                            }
+                            errors.push(error);
+                            break;
+                        }
+                    }
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        if let Some(thread_id) = link
+            .thread_id
+            .as_deref()
+            .filter(|_| errors.is_empty() && is_codex_runtime(&link.runtime))
+        {
             let started_at = Instant::now();
             match self
                 .call_codex_thread_method_without_list_invalidation(
@@ -893,7 +952,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         if errors.is_empty() {
-            self.store.delete_task(&link.local_task_id);
+            self.store.finish_archived_task_deletion(&link);
             self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(

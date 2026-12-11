@@ -1,6 +1,6 @@
 import type { MarkdownOutputKind } from '../markdown/MarkdownServices'
 import { type CommentIssueActions, type IssueCommentBoardContext } from './issueCommentActions'
-import { type ReactNode } from 'react'
+import { type ReactNode, type RefCallback } from 'react'
 import { localizeStandardStatuses, type CollaborationTranslate } from '../i18n'
 import type { IssueDetailDraftValue } from './IssueDetailDraft'
 import {
@@ -84,6 +84,7 @@ export interface SharedIssueDetailExtensions {
     readAttachment(attachmentId: string): Promise<Blob>
     onInlineAttachmentIdsChange(attachmentIds: string[]): void
   }): ReactNode
+  executionApprovalTargetRef?: RefCallback<HTMLDivElement>
   renderActivity?(
     context: Omit<SharedIssueDetailExtensionContext, 'project'> & {
       project?: SharedEditorProject

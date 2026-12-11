@@ -172,6 +172,27 @@ export function createDesktopScenario({
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
   }
+  async function restorePrimaryComposerDevice(control, deviceId) {
+    const taskId = `stand-in-chat-${USER}-primary`
+    const readLogs = async () =>
+      JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+      ).logs
+    const previousLogId = (await readLogs()).at(-1)?.id ?? 0
+    await bind(control, USER, deviceId)
+    await until(
+      async () =>
+        (await readLogs())
+          .filter(
+            ({ id, args }) => id > previousLogId && args[0] === '[Wework] Composer catalog bound'
+          )
+          .map(({ args }) => JSON.parse(args[1]))
+          .findLast(binding => binding.taskId === taskId)?.deviceId,
+      boundDevice => boundDevice === deviceId,
+      `The primary assistant composer did not attach to restored device ${deviceId}`,
+      uiTimeoutMs
+    )
+  }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
     assert.equal(
@@ -411,13 +432,31 @@ export function createDesktopScenario({
     )
   }
 
-  async function observeDevice(control, device, status) {
+  async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
-    await control.command(
-      'waitFor',
-      `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`,
-      { text: status, timeoutMs: workbenchReadyTimeoutMs }
-    )
+    const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
+    try {
+      await control.command('waitFor', selector, {
+        text: status,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+    } catch (error) {
+      const [rendered, backend] = await Promise.allSettled([
+        control.command('getText', selector, { timeoutMs: uiTimeoutMs }),
+        fetchJson(`${cloud.backendUrl}/api/devices`, {
+          headers: { Authorization: `Bearer ${cloud.authToken}` },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }).then(({ items }) => items.find(item => item.device_id === device)?.status ?? 'missing'),
+      ])
+      console.warn('[stand-in-cloud-device] Device status did not converge', {
+        client,
+        device,
+        expected: status,
+        rendered: rendered.status === 'fulfilled' ? rendered.value : 'unavailable',
+        backend: backend.status === 'fulfilled' ? backend.value : 'unavailable',
+      })
+      throw error
+    }
     await control.command('navigate', 'body', { value: '/stand-in' })
   }
   async function verifyDefinitionBackupSettingsEntry(control) {
@@ -889,6 +928,8 @@ export function createDesktopScenario({
       const initialAssistant = (await readInitialAssistant()).assistant
       assert.equal(initialAssistant.definitions[0].roleId, '@primary')
       assert.equal(initialAssistant.definitions[0].team.spec.collaborationModel, 'solo')
+      // The nested DingTalk story finishes in a conversation unless rebinding remounts the overview.
+      await control.command('clickIfPresent', testId('stand-in-back-to-assistants'))
       await control.command('waitFor', testId('stand-in-overview'), { visible: true })
       const executionDevice = testId('personal-assistant-execution-device')
       async function openExecutionSettings() {
@@ -1006,7 +1047,7 @@ export function createDesktopScenario({
         await finishStandInOnboarding(control)
         await stop(control)
       }
-      await bind(control, USER, localDevice)
+      await restorePrimaryComposerDevice(control, localDevice)
       await createRole(control, 'Account-local history', localDevice)
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       const historyRole = initial.roles.find(row => row.name === 'Account-local history')
@@ -1091,7 +1132,7 @@ export function createDesktopScenario({
         ),
         'Stopping work with a cloud definition must preserve the source memory'
       )
-      await bind(control, USER, CLOUD_DEVICE_ID)
+      await restorePrimaryComposerDevice(control, CLOUD_DEVICE_ID)
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')

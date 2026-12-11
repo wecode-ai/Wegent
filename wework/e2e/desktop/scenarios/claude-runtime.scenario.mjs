@@ -11,7 +11,15 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { createSharedSkillRuntime } from '../modules/shared-skill-runtime.mjs'
+import {
+  CLOUD_DEVICE_ID,
+  CLOUD_PUBLIC_MODEL_NAME,
+  WORKBENCH_READY_TIMEOUT_MS,
+} from '../modules/shared.mjs'
+import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
 import { createConcurrentClaudeHomes } from '../modules/concurrent-claude-homes.mjs'
+import { createRemoteIssueDispatch } from '../modules/remote-issue-dispatch.mjs'
+import { createRemoteOpenCodeIssue } from './remote-opencode-issue.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   responseCompleted,
@@ -341,12 +349,10 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   return taskRow
 }
 
-export async function createDesktopScenario({
-  captureScreenshot,
-  resultDir,
-  uiTimeoutMs,
-  workspacePath,
-}) {
+export async function createDesktopScenario(
+  { captureScreenshot, resultDir, uiTimeoutMs, workspacePath },
+  { includeCodexComparison = true } = {}
+) {
   await access(CLAUDE_BINARY, constants.X_OK)
   const claudeVersion = await localHarnessCliVersion(CLAUDE_BINARY)
   const localClaudeAlias = await createClaudeCliAlias(dirname(CLAUDE_BINARY), resultDir)
@@ -355,6 +361,21 @@ export async function createDesktopScenario({
   await writeFile(join(remoteWorkspacePath, 'README.md'), '# Claude remote E2E\n', 'utf8')
 
   const requests = []
+  const claudeRemoteIssue = createRemoteIssueDispatch({
+    label: 'Claude Code',
+    runtime: 'claude_code',
+    model: CLOUD_PUBLIC_MODEL_NAME,
+    marker: 'WEWORK_CLAUDE_REMOTE_ISSUE',
+    completion: 'Claude Code completed the remote Issue verification.',
+    checkpoint: 'claude-remote-issue',
+    writeText,
+    captureScreenshot,
+  })
+  const openCodeRemoteIssue = await createRemoteOpenCodeIssue({
+    executable: localHarnessCliPath(dirname(CLAUDE_BINARY), 'opencode'),
+    captureScreenshot,
+    resultDir,
+  })
   const concurrentHomes = createConcurrentClaudeHomes({
     resultDir,
     workspacePath: remoteWorkspacePath,
@@ -368,12 +389,14 @@ export async function createDesktopScenario({
     writeToolCall,
     writeText,
   })
-  const codexSkills = createSharedSkillRuntime({
-    resultDir,
-    workspacePath: remoteWorkspacePath,
-    writeText,
-    runtime: 'codex',
-  })
+  const codexSkills = includeCodexComparison
+    ? createSharedSkillRuntime({
+        resultDir,
+        workspacePath: remoteWorkspacePath,
+        writeText,
+        runtime: 'codex',
+      })
+    : null
   let active = false
   let cloudEnvironment = null
   const cancellations = new Map(
@@ -390,6 +413,13 @@ export async function createDesktopScenario({
       },
     ])
   )
+
+  async function verifyRemoteIssues(control) {
+    if (!includeCodexComparison) {
+      await claudeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+    }
+    await openCodeRemoteIssue.verify(control, cloudEnvironment, uiTimeoutMs)
+  }
 
   async function verifyCancellation(control, prompt, runtimeTimeoutMs) {
     const state = cancellations.get(prompt)
@@ -433,19 +463,26 @@ export async function createDesktopScenario({
     claudeBinary: CLAUDE_BINARY,
     remoteWorkspacePath,
     requiresCloudEnvironment: true,
+    supportsWithoutCodex: !includeCodexComparison,
+
+    prepareCloud: claudeRemoteIssue.prepareCloud,
+    prepareRemoteEnvironment: openCodeRemoteIssue.prepareRemoteEnvironment,
+    setExecutorBinary: openCodeRemoteIssue.setExecutorBinary,
 
     setCloudEnvironment(value) {
       cloudEnvironment = value
     },
 
     async handleHttp(request, response, url) {
+      if (await openCodeRemoteIssue.handleHttp(request, response, url)) return true
       if (!active || request.method !== 'POST') return false
       if (!['/v1/responses', '/responses'].includes(url.pathname)) return false
 
       const body = await readJson(request)
       if (concurrentHomes.handleModel(body, response)) return true
       if (sharedSkills.handleModel(body, response)) return true
-      if (codexSkills.handleModel(body, response)) return true
+      if (codexSkills?.handleModel(body, response)) return true
+      if (!includeCodexComparison && claudeRemoteIssue.handleModel(body, response)) return true
       const serialized = JSON.stringify(body)
       const prompt = [
         LOCAL_CANCELLATION_PROMPT,
@@ -547,6 +584,26 @@ export async function createDesktopScenario({
       assert.ok(cloudEnvironment, 'Claude runtime E2E did not receive its cloud environment')
       const runtimeTimeoutMs = 60_000
 
+      try {
+        await control.command('ensureLocalModelCatalogReady', 'body', {
+          ...(includeCodexComparison ? {} : { value: 'claude_code' }),
+          timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+        })
+      } catch (localError) {
+        if (!includeCodexComparison) {
+          // Remote Issue dispatch has its own model and Executor. Cover it even when
+          // desktop model preparation fails, then report the local checkpoint failure.
+          try {
+            await verifyRemoteIssues(control)
+          } catch (remoteError) {
+            throw new AggregateError(
+              [localError, remoteError],
+              `Local model setup and remote Issue verification failed: ${localError}; ${remoteError}`
+            )
+          }
+        }
+        throw localError
+      }
       await createLocalProject(control, workspacePath, uiTimeoutMs)
       await configureClaude(control, localClaudeAlias, claudeVersion, uiTimeoutMs)
       await selectClaudeRuntime(control, MODEL_LABEL, uiTimeoutMs)
@@ -579,6 +636,34 @@ export async function createDesktopScenario({
       await verifyCancellation(control, LOCAL_CANCELLATION_PROMPT, runtimeTimeoutMs)
 
       await createRemoteProject(control, remoteWorkspacePath, uiTimeoutMs, captureScreenshot)
+      if (!includeCodexComparison) {
+        const catalog = await withCloudRuntimeRequest(cloudEnvironment, request =>
+          request('runtime.runner.catalog', { inventoryOnly: true }, CLOUD_DEVICE_ID)
+        )
+        const instances = catalog.provider_instances
+        const codex = instances.find(instance => instance.runtime === 'codex')
+        const claude = instances.find(instance => instance.runtime === 'claude_code')
+        assert.equal(codex?.available, false, 'The remote fixture must not advertise usable Codex')
+        assert.equal(
+          claude?.available,
+          true,
+          'The remote fixture must advertise usable Claude Code'
+        )
+        const selector = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
+        let displayedTool = ''
+        await waitFor(
+          async () => {
+            displayedTool = (await control.command('getText', selector)).trim()
+            return displayedTool !== '' && displayedTool !== 'Codex'
+          },
+          'The remote conversation must not preselect unavailable Codex',
+          uiTimeoutMs
+        )
+        console.log(
+          '[desktop-e2e] Claude-only remote inventory',
+          JSON.stringify({ codex: codex.available, claudeCode: claude.available, displayedTool })
+        )
+      }
       await selectClaudeRuntime(control, REMOTE_MODEL_LABEL, uiTimeoutMs)
       const remoteTaskRow = await sendNewClaudeTask(
         control,
@@ -644,8 +729,9 @@ export async function createDesktopScenario({
         )
       }
       await sharedSkills.verify(cloudEnvironment)
-      await codexSkills.verify(cloudEnvironment)
+      await codexSkills?.verify(cloudEnvironment)
       await concurrentHomes.verify(cloudEnvironment)
+      await verifyRemoteIssues(control)
     },
 
     async cleanup() {

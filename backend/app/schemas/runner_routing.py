@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.runtime_work import RuntimeName
+
 
 class ExecutionPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -30,7 +32,7 @@ class CloudModelReference(BaseModel):
 class ModelIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    runtime: Literal["codex", "claude_code"]
+    runtime: RuntimeName
     provider: str = Field(min_length=1, max_length=200)
     model_id: str = Field(min_length=1, max_length=255)
     source: Literal["native", "cloud"] | None = None
@@ -40,6 +42,8 @@ class ModelIdentity(BaseModel):
     def validate_source(self) -> "ModelIdentity":
         if (self.source == "cloud") != (self.cloud_model is not None):
             raise ValueError("Only cloud models must include a resource reference")
+        if self.runtime == "acp" and self.source == "cloud":
+            raise ValueError("ACP instances resolve models on the execution device")
         return self
 
 
@@ -57,6 +61,10 @@ class ModelPolicy(BaseModel):
 
 
 class RunnerModel(ModelIdentity):
+    provider_instance_id: str | None = Field(default=None, exclude=True)
+    supported_permission_modes: list[Literal["full-access"]] | None = Field(
+        default=None, exclude=True
+    )
     label: str = Field(min_length=1, max_length=255)
     # This is a device-local selector, never a creator's credential reference.
     local_model_id: str = Field(min_length=1, max_length=255)
@@ -70,7 +78,8 @@ class RunnerCatalog(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     errors: list[str] = Field(default_factory=list, max_length=10)
-    runtimes: list[Literal["codex", "claude_code"]] = Field(default_factory=list)
+    runtimes: list[RuntimeName] = Field(default_factory=list)
+    provider_instances: list[dict] = Field(default_factory=list, exclude=True)
     models: list[RunnerModel] = Field(default_factory=list, max_length=1000)
 
     @model_validator(mode="after")
@@ -80,9 +89,14 @@ class RunnerCatalog(BaseModel):
         keys = [(m.runtime, m.provider, m.model_id) for m in self.models]
         if len(keys) != len(set(keys)):
             raise ValueError("Runner model identities must be unique")
-        for runtime in {m.runtime for m in self.models}:
-            if sum(m.is_default for m in self.models if m.runtime == runtime) > 1:
-                raise ValueError("A runtime can have only one default model")
+        defaults: set[tuple[str, str | None]] = set()
+        for model in self.models:
+            if not model.is_default:
+                continue
+            key = (model.runtime, model.provider if model.runtime == "acp" else None)
+            if key in defaults:
+                raise ValueError("A provider instance can have only one default model")
+            defaults.add(key)
         return self
 
 

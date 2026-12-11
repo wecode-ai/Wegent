@@ -331,6 +331,7 @@ interface ElementMetricsSamplePoint {
 interface ElementMetricsSample {
   done: boolean
   frames: ElementMetricsSamplePoint[]
+  startedAt?: number
   stop: () => void
 }
 
@@ -796,8 +797,19 @@ export async function seedDesktopE2ERuntime(
 ): Promise<void> {
   const runtimeConfig = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
   desktopE2ELocalModelSeed = runtimeConfig.then(seedDesktopE2ELocalModelRuntime)
-  await desktopE2ELocalModelSeed
-  await seedDesktopE2ECloudConnection(await runtimeConfig, true)
+  // Each fixture has its own readiness. Let both settle before mounting the app.
+  const [localModels, cloud] = await Promise.allSettled([
+    desktopE2ELocalModelSeed,
+    runtimeConfig.then(config => seedDesktopE2ECloudConnection(config, true)),
+  ])
+  if (localModels.status === 'rejected' && cloud.status === 'rejected') {
+    throw new AggregateError(
+      [localModels.reason, cloud.reason],
+      'E2E model setup and cloud connection both failed'
+    )
+  }
+  if (localModels.status === 'rejected') throw localModels.reason
+  if (cloud.status === 'rejected') throw cloud.reason
 }
 
 export async function installWeworkAutomationBridge(
@@ -1894,7 +1906,8 @@ async function desktopControlElementValue(element: HTMLElement): Promise<string>
 async function waitForDesktopControlElement(
   command: DesktopControlCommand,
   onMatch?: (element: HTMLElement) => string | Promise<string>,
-  isEnabled = desktopControlElementEnabled
+  isEnabled = desktopControlElementEnabled,
+  matchesVisibility = desktopControlElementVisible
 ): Promise<string> {
   const timeoutMs = command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
   const startedAt = Date.now()
@@ -1914,9 +1927,7 @@ async function waitForDesktopControlElement(
       continue
     }
 
-    const matchingElements = command.visible
-      ? elements.filter(desktopControlElementVisible)
-      : elements
+    const matchingElements = command.visible ? elements.filter(matchesVisibility) : elements
     const text = matchingElements.map(element => element.textContent?.trim() ?? '').join('\n')
     const hasExpectedText = !command.text || text.includes(command.text)
     const matchedElement = matchingElements.find(element => !command.enabled || isEnabled(element))
@@ -3394,7 +3405,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         : initialElements[0]
       if (!initialElement) throw new Error(`Unable to find selector "${command.selector}"`)
       activeElementMetricsSample?.stop()
-      let startedAt: number | undefined
       let animationFrame = 0
       const sampleElements = command.target
         ? createElementFrameSampler(initialElement, command.target)
@@ -3410,7 +3420,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         if (animationFrame) window.cancelAnimationFrame(animationFrame)
       }
       const captureFrame = (time: number) => {
-        startedAt ??= time
+        sample.startedAt ??= time
         const element = initialElement
         const rect = element?.getBoundingClientRect()
         const testIds = element
@@ -3429,12 +3439,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           label: element?.dataset.weworkBrowserWebview ?? null,
           left: rect?.left ?? 0,
           testIds,
-          time: time - startedAt,
+          time: time - sample.startedAt,
           top: rect?.top ?? 0,
           visibility: element ? window.getComputedStyle(element).visibility : '',
           width: rect?.width ?? 0,
         })
-        if (time - startedAt >= durationMs) {
+        if (time - sample.startedAt >= durationMs) {
           finish()
           return
         }
@@ -3463,12 +3473,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           recentWidths: sample.frames.slice(-2).map(frame => frame.clientWidth),
         })
       }
+      if (command.action === 'getElementMetricsSample' && command.value === 'motionProgress') {
+        return JSON.stringify({
+          done: sample.done,
+          first: sample.frames[0]?.elements,
+          last: sample.frames.at(-1)?.elements,
+        })
+      }
       const stopping = command.action === 'stopElementMetricsSampling'
       const expired = sample.done
       if (stopping) sample.stop()
       return JSON.stringify({
         done: sample.done,
         frames: sample.frames,
+        startedAt: sample.startedAt,
         ...(stopping ? { expired } : {}),
       })
     }
@@ -3579,12 +3597,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await downloadPendingWeworkUpdate()
       return 'downloaded'
     case 'scrollIntoView': {
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.visible ? elements.find(desktopControlElementRendered) : elements[0]
+      const scroll = (element: HTMLElement) => {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+        element.dispatchEvent(new Event('scroll', { bubbles: true }))
+        return element.textContent?.trim() ?? ''
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          desktopControlElementRendered
+        )
+      }
+      const element = findDesktopControlElements(command.selector)[0]
       if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      element.scrollIntoView({ block: 'center', inline: 'nearest' })
-      element.dispatchEvent(new Event('scroll', { bubbles: true }))
-      return element.textContent?.trim() ?? ''
+      return scroll(element)
     }
     case 'wheel': {
       const element = findDesktopControlElements(command.selector)[0]

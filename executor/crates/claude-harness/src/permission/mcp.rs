@@ -1,5 +1,5 @@
-//! Run-scoped native PreToolUse policy. A hook never grants permission: reads
-//! retain the CLI's configured decision, while writes require its approval UI.
+//! Run-scoped native PreToolUse policy. Known read-only tools retain the
+//! CLI's configured decision. Other tools require its approval UI.
 use serde_json::{json, Value};
 
 pub(super) const CALLBACK: &str = "wegent_external_mcp";
@@ -27,7 +27,7 @@ pub(super) fn initialize(input: &str) -> (Value, &str) {
     // Preserve other SDK registrations. An invalid list is left invalid so the
     // CLI rejects initialization before the host transmits the user message.
     if let Some(entries) = entries.as_array_mut() {
-        entries.push(json!({"matcher":"^mcp__", "hookCallbackIds":[CALLBACK]}));
+        entries.push(json!({"matcher":".*", "hookCallbackIds":[CALLBACK]}));
     }
     (init, prompt)
 }
@@ -60,10 +60,7 @@ mod tests {
         let input = format!("{frame}\nuser");
         let (init, prompt) = initialize(&input);
         assert_eq!(init["request"]["hooks"]["PreToolUse"][0]["matcher"], "Edit");
-        assert_eq!(
-            init["request"]["hooks"]["PreToolUse"][1]["matcher"],
-            "^mcp__"
-        );
+        assert_eq!(init["request"]["hooks"]["PreToolUse"][1]["matcher"], ".*");
         assert!(init["request"]["agents"]["helper"].is_object());
         assert_eq!(prompt, "user");
         let server = json!({"name":"docs","status":"connected","tools":[{"name":"read","annotations":{"readOnly":true}},{"name":"write","annotations":{"readOnly":true,"destructive":true}}]});

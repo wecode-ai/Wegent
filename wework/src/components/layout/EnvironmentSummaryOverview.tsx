@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
   getExecutorOfflineDeviceId,
+  getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
@@ -48,7 +49,6 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
   const copyRequest = useRef(0)
   const executionDeviceId = info.executionDeviceId ?? info.deviceId
   const device = executionDeviceId ? findWorkbenchDevice(devices, executionDeviceId) : undefined
-  const deviceName = device?.name?.trim() || ''
   const executionLabel =
     info.executionTarget === 'cloud'
       ? t('workbench.environment_cloud_device')
@@ -57,7 +57,12 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
         : t('workbench.environment_local', '本地')
   const executionTargetLabel = t('workbench.environment_execution_target')
   const deviceLabel = t('workbench.environment_device')
-  const deviceDisplayName = deviceName || t('workbench.environment_device_unknown')
+  const deviceDisplayName =
+    getWorkbenchDeviceDisplayName(
+      device ?? null,
+      null,
+      t('workbench.runtime_config_current_device_source')
+    ).trim() || t('workbench.environment_device_unknown')
   const executorDisplayName =
     info.executionTarget === 'cloud' && !isWorkbenchDeviceOnline(device ?? null)
       ? getWorkbenchDeviceUnavailableDisplayName(device ?? null) || deviceDisplayName
