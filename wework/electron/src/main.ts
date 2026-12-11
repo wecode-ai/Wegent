@@ -2798,7 +2798,7 @@ async function configureDesktopRuntime(): Promise<void> {
     Boolean(realModelProfile)
   )
   cloudModelRuntime = new CloudModelRuntime(
-    () => readCloudConnection(rendererStorage!),
+    () => readCloudConnection(preferences!, rendererStorage!),
     async (apiBaseUrl, expectedUserId) =>
       (await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, expectedUserId)).accessToken
   )
@@ -3190,7 +3190,7 @@ async function configureDesktopRuntime(): Promise<void> {
                 )
                 return credential.accessToken
               },
-              () => readCloudConnection(rendererStorage!)
+              () => readCloudConnection(preferences!, rendererStorage!)
             )
             return mcpAppRuntime.request(payload)
           },
@@ -3206,7 +3206,7 @@ async function configureDesktopRuntime(): Promise<void> {
           weworkSyncRequest: async request => {
             const apiBaseUrl = normalizeWeworkSyncApiBaseUrl(request.apiBaseUrl)
             const expectedUserId = requireCloudCredentialOwner(
-              await readCloudConnection(rendererStorage!),
+              await readCloudConnection(preferences!, rendererStorage!),
               apiBaseUrl
             )
             const credential = await requiredCloudCredentials().refreshAccessToken(
@@ -3304,7 +3304,7 @@ async function configureDesktopRuntime(): Promise<void> {
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            void trayNativeStatus?.refresh()
+            trayNativeStatus?.requestRefresh()
           },
           traySnapshot: () => {
             const snapshot = trayManager?.snapshot()
@@ -4087,8 +4087,8 @@ async function pythonRuntimeDownloads() {
   }
   return fetchPythonRuntimeDownloads({
     connection: () => {
-      if (!rendererStorage) throw new PythonRuntimeLoginRequiredError()
-      return readCloudConnection(rendererStorage)
+      if (!rendererStorage || !preferences) throw new PythonRuntimeLoginRequiredError()
+      return readCloudConnection(preferences, rendererStorage)
     },
     accessToken: async (api, connection) => {
       if (

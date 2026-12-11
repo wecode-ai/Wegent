@@ -307,6 +307,7 @@ describe('committed localStorage commands', () => {
     const durable: Record<string, string> = {}
     mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
       if (method === 'rendererStorage.initialize') return { ...durable }
+      if (method === 'rendererStorage.readValue') return durable[params.key] ?? null
       if (params.changes.failed) throw new Error('Disk unavailable')
       Object.assign(durable, params.changes)
       return { persisted: true }
@@ -324,12 +325,16 @@ describe('committed localStorage commands', () => {
   })
 
   it('reads another window’s durable value even when this window has stale cached history', async () => {
-    mocks.invokeDesktopHost.mockResolvedValue({ archive: 'another-window' })
+    mocks.invokeDesktopHost.mockResolvedValue('another-window')
     const persistence = await loadPersistence()
     expect(await persistence.readCommittedLocalStorageValue('archive')).toBe('another-window')
-    expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.initialize', {
-      entries: {},
+    expect(mocks.invokeDesktopHost).toHaveBeenCalledWith('rendererStorage.readValue', {
+      key: 'archive',
     })
+    mocks.invokeDesktopHost.mockRejectedValueOnce(new Error('Disk unreadable'))
+    await expect(persistence.readCommittedLocalStorageValue('archive')).rejects.toThrow(
+      'Disk unreadable'
+    )
   })
 
   it('preserves the durable command result when browser-cache publication fails', async () => {
@@ -485,6 +490,7 @@ describe('committed localStorage commands', () => {
     let updateCount = 0
     mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
       if (method === 'rendererStorage.initialize') return { ...durable }
+      if (method === 'rendererStorage.readValue') return durable[params.key] ?? null
       updateCount += 1
       if (updateCount === 1) await firstWrite.promise
       if (updateCount === 2) await secondWrite.promise
@@ -566,9 +572,10 @@ describe('committed localStorage commands', () => {
     const events: string[] = []
     let updateCount = 0
     mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
-      if (method === 'rendererStorage.initialize') {
+      if (method === 'rendererStorage.initialize') return { ...durable }
+      if (method === 'rendererStorage.readValue') {
         events.push(`read:${durable.target ?? 'null'}`)
-        return { ...durable }
+        return durable[params.key] ?? null
       }
       updateCount += 1
       events.push(`update#${updateCount}:${JSON.stringify(params.changes)}`)
@@ -665,6 +672,7 @@ describe('committed localStorage commands', () => {
     let updateCalls = 0
     mocks.invokeDesktopHost.mockImplementation(async (method: string, params) => {
       if (method === 'rendererStorage.initialize') return { ...durable }
+      if (method === 'rendererStorage.readValue') return durable[params.key] ?? null
       updateCalls += 1
       if (updateCalls === 1) throw new Error('disk temporarily unavailable')
       if (updateCalls === 2) await retryGate.promise

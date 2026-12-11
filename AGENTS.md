@@ -21,7 +21,7 @@ Read only when working in the matching area:
 - Batch MySQL statements and avoid per-item round trips inside loops or repeated JSON parse/serialize in hot paths. Preserve existing UI feedback and animations when optimizing.
 - Before completing changes that affect performance-sensitive paths (startup/first paint, provider initialization, message streaming, repeated UI updates, synchronization, or request/IPC/DB/storage work scaling with data size or concurrency), delegate to the project subagent `performance-review` (`.codex/agents/performance-review.toml`) with the diff, affected flows, and available measurements. Review critical paths, `O(log n)` bounds, query/RPC fan-out, payload serialization, and resource lifetimes; verify actionable findings (citing file/line, flow, evidence, and fix), and report if the subagent cannot run.
 - Scope page/tab data loading, loading indicators, errors, and retries to the active content (`frontend/`, `packages/collaboration/`, and Wework hosts): never block an unrelated section with `Promise.all` or hide valid same-scope data during refresh.
-- Wework startup failures (corrupted data, missing credentials, failed updates) must isolate only the affected capability and keep an operable window open without wiping user data or weakening permissions.
+- Wework startup failures (corrupted data, missing credentials, failed updates) must isolate only the affected capability and keep an operable window open without wiping user data or weakening permissions. Follow the [startup availability contract](wework/AGENTS.md#startup-availability-and-fault-isolation).
 
 ## Verification and security
 

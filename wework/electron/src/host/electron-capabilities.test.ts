@@ -1223,6 +1223,7 @@ describe('registerRendererStorageCapabilities', () => {
     } as unknown as HostCapabilityRouter
     const rendererStorage = {
       initialize: vi.fn(async entries => entries),
+      readValue: vi.fn(async () => 'dark'),
       update: vi.fn(async () => undefined),
     } as unknown as RendererStorageStore
 
@@ -1234,6 +1235,10 @@ describe('registerRendererStorageCapabilities', () => {
         { principal: 'test' }
       )
     ).resolves.toEqual({ appearance: 'dark' })
+    await expect(
+      handlers.get('rendererStorage.readValue')?.({ key: 'appearance' }, { principal: 'test' })
+    ).resolves.toBe('dark')
+    expect(rendererStorage.readValue).toHaveBeenCalledWith('appearance')
     await expect(
       handlers.get('rendererStorage.update')?.(
         {

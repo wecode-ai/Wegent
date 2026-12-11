@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdir, readFile, rm } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
-import { until } from '../modules/plugin-regression-fixture.mjs'
+import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 async function startLoopbackProxy(target, hostname) {
@@ -15,12 +17,14 @@ async function startLoopbackProxy(target, hostname) {
   return proxy
 }
 
-export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
+export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserDataDirectory }) {
   let cloud
   let externalBrowser
   let backendProxy
   let frontendProxy
   let originalFrontendUrl
+  let appPid
+  let restartDesktopApp
 
   return {
     requiresCloudEnvironment: true,
@@ -28,6 +32,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
     authToken: '',
     setCloudEnvironment(environment) {
       cloud = environment
+    },
+    setRestartDesktopApp(restart) {
+      restartDesktopApp = restart
+    },
+    appProcessStarted(child) {
+      appPid = child.pid
     },
     async prepareApp({ appEnvironment }) {
       externalBrowser = await prepareExternalBrowserFixture(resultDir, uiTimeoutMs)
@@ -76,7 +86,65 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs }) {
         backendProxy.requests.some(entry => entry.path === '/api/users/me'),
         'The HTTP cloud connection did not verify its authenticated user'
       )
-      await disconnectDesktopCloud(control)
+      // Preserve the real signed-in renderer snapshot by obstructing its
+      // atomic write. The independently persisted logout must still win on
+      // the next process start.
+      const storagePath = join(electronUserDataDirectory, 'renderer-local-storage.json')
+      const preferencesPath = join(electronUserDataDirectory, 'app-preferences.json')
+      assert.ok(appPid > 0)
+      const blocked = `${storagePath}.${appPid}.tmp`
+      await control.command('flushRendererStorage', 'body')
+      await until(
+        async () => {
+          try {
+            await mkdir(blocked)
+            return true
+          } catch (error) {
+            if (error.code === 'EEXIST') return false
+            throw error
+          }
+        },
+        Boolean,
+        'Could not obstruct the renderer persistence write',
+        uiTimeoutMs
+      )
+      try {
+        await disconnectDesktopCloud(control)
+        await until(
+          async () => JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection,
+          profile => profile === null,
+          'Cloud disconnect did not commit the authoritative preferences',
+          uiTimeoutMs
+        )
+        await assert.rejects(control.command('flushRendererStorage', 'body'))
+        const stale = JSON.parse(await readFile(storagePath, 'utf8')).entries
+        assert.ok(
+          stale['wework.cloudConnection'],
+          'The renderer snapshot must retain the old account'
+        )
+        assert.equal(typeof restartDesktopApp, 'function')
+        await restartDesktopApp({
+          forceStop: true,
+          afterStop: () => rm(blocked, { recursive: true, force: true }),
+        })
+        await control.command('navigate', 'body', { value: '/settings/connections' })
+        await control.command('waitFor', testId('settings-cloud-connect-button'), {
+          visible: true,
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await until(
+          () => control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' }),
+          value => value === '',
+          'Restart restored the cached account after authoritative logout',
+          uiTimeoutMs
+        )
+        await control.command('flushRendererStorage', 'body')
+        const restored = JSON.parse(await readFile(storagePath, 'utf8')).entries
+        assert.equal(restored['wework.cloudConnection'], undefined)
+      } finally {
+        await rm(blocked, { recursive: true, force: true })
+      }
     },
 
     diagnostics() {

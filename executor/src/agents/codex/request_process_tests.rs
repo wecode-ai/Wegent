@@ -294,6 +294,74 @@ done
 }
 
 #[tokio::test]
+async fn cancelling_partial_config_frame_restarts_transport_and_unlocks_config_reads() {
+    let fixture = Fixture::with_script(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialized"'*)
+      if [ ! -e "$dir/first-process" ]; then
+        touch "$dir/first-process"
+        dd bs=1 count=64 of=/dev/null 2>/dev/null
+        printf '%s\n' '{"method":"test/frame-prefix-read"}'
+        IFS= read -r release < "$dir/hold"
+      fi
+      continue ;;
+  esac
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  printf '{"id":%s,"result":{"pid":%s}}\n' "$id" "$$"
+done
+"#,
+    );
+    assert!(std::process::Command::new("mkfifo")
+        .arg(fixture._directory.path().join("hold"))
+        .status()
+        .unwrap()
+        .success());
+    let client = &fixture.client;
+    client.ensure_started().await.unwrap();
+    let old_pid = pid(client).await;
+    let old = client.existing_process().await.unwrap();
+    let mut notifications = old.notifications.subscribe_all();
+    let mut write = Box::pin(client.request(
+        "config/batchWrite",
+        json!({"edits":[{"keyPath":"test", "value":"x".repeat(2 * 1024 * 1024)}]}),
+    ));
+    let prefix = timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            notification = notifications.recv() => Ok(notification.unwrap()),
+            result = &mut write => Err(result),
+        }
+    })
+    .await;
+    let blocked_on_write = old.stdin.try_lock().is_err();
+    // The child acknowledged receiving bytes, then stopped reading. Dropping the
+    // caller here is the same cancellation boundary as an RPC deadline.
+    drop(write);
+
+    let read = timeout(
+        Duration::from_secs(5),
+        client.request("config/read", json!({})),
+    )
+    .await;
+    let pending_cleared = old.pending.lock().await.is_empty();
+    client.restart().await;
+
+    assert_eq!(prefix.unwrap().unwrap()["method"], "test/frame-prefix-read");
+    assert!(blocked_on_write, "the frame was not completely sent");
+    let result = read
+        .expect("config read must acquire its gate after the interrupted process is stopped")
+        .unwrap();
+    assert_ne!(result["pid"], old_pid);
+    assert!(
+        pending_cleared,
+        "interrupted process retained pending requests"
+    );
+}
+
+#[tokio::test]
 async fn native_close_notification_does_not_admit_a_resume_before_teardown_finishes() {
     let fixture = Fixture::with_script(
         r#"#!/bin/sh

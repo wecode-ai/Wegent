@@ -30,6 +30,7 @@ vi.mock('@/lib/runtime-environment', () => ({
 
 vi.mock('@/desktop/appPreferences', () => ({
   getAppPreferences: (...args: unknown[]) => getAppPreferencesMock(...args),
+  getReadableAppPreferences: (...args: unknown[]) => getAppPreferencesMock(...args),
   updateAppPreferences: (...args: unknown[]) => updateAppPreferencesMock(...args),
 }))
 
@@ -367,6 +368,41 @@ describe('createCloudConnectionSession', () => {
     }
   })
 
+  it('clears the disconnected candidate before preparing a reconnect while native commit is pending', async () => {
+    const firstCommit = deferred<void>()
+    let candidate = ''
+    let preparation = 0
+    prepareDesktopCloudAuthorizationMock.mockImplementation(async () => {
+      candidate = `auth-${++preparation}`
+      return { authorizationId: candidate, publicKey: { kty: 'EC' } }
+    })
+    clearDesktopCloudCredentialsMock.mockImplementation(async (authorizationId?: string) => {
+      if (!authorizationId) candidate = ''
+    })
+    commitDesktopCloudAuthorizationMock.mockImplementation(async (authorizationId: string) => {
+      if (authorizationId === 'auth-1') await firstCommit.promise
+      else if (candidate !== authorizationId) throw new Error('Cloud authorization was cancelled')
+    })
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      const oldLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+      const cancelled = expect(oldLogin).rejects.toThrow('Cloud connection was cancelled')
+      await vi.waitFor(() => expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(1))
+      session.getSnapshot().disconnect()
+      const newLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8001')
+      await vi.waitFor(() => expect(candidate).toBe('auth-2'))
+      firstCommit.resolve()
+      await cancelled
+      await expect(newLogin).resolves.toEqual(TEST_USER)
+      expect(session.getSnapshot().backendUrl).toBe('http://127.0.0.1:8001')
+      expect(session.getSnapshot().isConnected).toBe(true)
+    } finally {
+      firstCommit.resolve()
+      unsubscribe()
+    }
+  })
+
   it('does not let a superseded login publish or overwrite preferences when a second login commits without disconnect', async () => {
     const secondUser: User = {
       ...TEST_USER,
@@ -559,6 +595,9 @@ describe('createCloudConnectionSession', () => {
         const { entries } = params as { entries: Record<string, string> }
         return hostStore.initialize(entries)
       }
+      if (method === 'rendererStorage.readValue') {
+        return hostStore.readValue((params as { key: string }).key)
+      }
       if (method === 'rendererStorage.update') {
         await hostStore.update(params as { clear: boolean; changes: Record<string, string | null> })
         return { persisted: true }
@@ -653,6 +692,56 @@ describe('createCloudConnectionSession', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it.each(['absent preference', 'unreadable invalidation marker'])(
+    'does not publish a previous legacy account at any point during desktop startup with %s',
+    async failure => {
+      const stale = {
+        backendUrl: 'http://127.0.0.1:8000',
+        apiBaseUrl: 'http://127.0.0.1:8000/api',
+        socketBaseUrl: 'http://127.0.0.1:8000',
+        socketPath: '/socket.io',
+        credentialMode: 'legacy_access_token',
+        token: 'unexpired-legacy-token',
+        tokenExpiresAt: Date.now() + 3_600_000,
+        connectedAt: new Date(Date.now() - 60_000).toISOString(),
+        user: TEST_USER,
+      }
+      isElectronRuntimeMock.mockReturnValue(true)
+      localStorage.setItem('wework.cloudConnection', JSON.stringify(stale))
+      getAppPreferencesMock.mockResolvedValue({
+        cloudConnection: failure === 'absent preference' ? null : stale,
+      })
+      const markerRead = deferred<string | null>()
+      invokeDesktopHostMock.mockReturnValue(markerRead.promise)
+      const session = createCloudConnectionSession(translate)
+      const identities: Array<User | null> = [session.getSnapshot().user]
+      const unsubscribe = session.subscribe(
+        () => identities.push(session.getSnapshot().user),
+        translate
+      )
+      try {
+        expect(session.getSnapshot().isConnected).toBe(false)
+        expect(readStoredCloudConnection()).toBeNull()
+        await vi.waitFor(() =>
+          expect(invokeDesktopHostMock).toHaveBeenCalledWith('rendererStorage.readValue', {
+            key: 'wework.cloudConnection.invalidatedAt',
+          })
+        )
+        if (failure === 'absent preference') markerRead.resolve(null)
+        else markerRead.reject(new Error('Disk unreadable'))
+        await vi.waitFor(() => expect(localStorage.getItem('wework.cloudConnection')).toBeNull())
+        expect(session.getSnapshot().status).toBe(
+          failure === 'absent preference' ? 'disconnected' : 'error'
+        )
+        expect(identities.every(user => user === null)).toBe(true)
+        expect(fetchCloudUserMock).not.toHaveBeenCalled()
+      } finally {
+        markerRead.resolve(null)
+        unsubscribe()
+      }
+    }
+  )
 
   it('still rolls back the earlier committed credentials when a concurrent newer native commit fails', async () => {
     const secondUser: User = {

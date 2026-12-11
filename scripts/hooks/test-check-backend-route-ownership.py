@@ -263,7 +263,7 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "        app.mount(effective_spec.mount_path, mcp_app)\n"
                 "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
                 "        external_mount_path = f'{normalized_prefix}{EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH}' if normalized_prefix else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
-                "        app.mount(external_mount_path, build_external())\n",
+                "        app.mount(external_mount_path, _build_external_knowledge_mcp_app(external_mount_path))\n",
             )
             _write(
                 root,
@@ -316,7 +316,7 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "backend/app/core/config.py",
                 "class Settings:\n    API_PREFIX: str = '/api'\n",
             )
-            _write(
+            server_file = _write(
                 root,
                 "backend/app/mcp_server/server.py",
                 "from dataclasses import replace\n"
@@ -351,9 +351,18 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "        if effective_spec.transport_path == '/':\n"
                 "            app.add_route(effective_spec.mount_path, adapter, methods=list(effective_spec.transport_methods))\n"
                 "        app.mount(effective_spec.mount_path, mcp_app)\n"
+                "    for custom_spec in _custom_mcp_app_specs.values():\n"
+                "        custom_mount_path = f'{normalized_prefix}{custom_spec.mount_path}' if normalized_prefix else custom_spec.mount_path\n"
+                "        app.mount(custom_mount_path, custom_spec.build_app(custom_mount_path))\n"
                 "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
                 "        external_mount_path = f'{normalized_prefix}{EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH}' if normalized_prefix else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
-                "        app.mount(external_mount_path, build_external())\n",
+                "        external_app = _build_external_knowledge_mcp_app(external_mount_path)\n"
+                "        app.mount(external_mount_path, external_app)\n",
+            )
+            _write(
+                root,
+                "backend/app/mcp_server/custom.py",
+                "register_custom_mcp_app(CustomMcpAppSpec(mount_path='/mcp/custom'))\n",
             )
             _write(
                 root,
@@ -386,6 +395,8 @@ class TestBackendRouteOwnership(unittest.TestCase):
             )
             self.assertIn("DELETE /pos-method", routes)
             self.assertNotIn("GET /pos-method", routes)
+            self.assertIn("MOUNT /api/mcp/custom", routes)
+            self.assertIn("MOUNT /mcp/custom", routes)
 
             baseline = _write(
                 root,
@@ -393,6 +404,36 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 json.dumps({"legacy_routes": routes}),
             )
             self.assertEqual(MOD.check_python_route_freeze(root, baseline), [])
+
+            # Assigning different paths must change the inventory even if the
+            # registration variables and the mounted app builders are unchanged.
+            original_server = server_file.read_text(encoding="utf-8")
+            server_file.write_text(
+                original_server.replace(
+                    "else custom_spec.mount_path\n",
+                    "else custom_spec.mount_path\n"
+                    "        custom_mount_path = custom_mount_path + '/next'\n",
+                ).replace(
+                    "else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n",
+                    "else EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
+                    "        external_mount_path = external_mount_path + '/next'\n",
+                ),
+                encoding="utf-8",
+            )
+            changed = set(MOD.extract_python_routes(root))
+            self.assertIn("MOUNT /api/mcp/custom/next", changed)
+            self.assertIn("MOUNT /mcp/custom/next", changed)
+            self.assertNotIn("MOUNT /api/mcp/custom", changed)
+            self.assertIn(
+                "GET /api/mcp/knowledge-external/next/documents/{document_id:int}/file",
+                changed,
+            )
+            self.assertNotIn(
+                "GET /api/mcp/knowledge-external/documents/{document_id:int}/file",
+                changed,
+            )
+            self.assertTrue(MOD.check_python_route_freeze(root, baseline))
+            server_file.write_text(original_server, encoding="utf-8")
 
             # Non-literal methods and dynamic prefixes must fail closed (never silently drop routes).
             _write(
@@ -567,7 +608,8 @@ class TestBackendRouteOwnership(unittest.TestCase):
             self.assertIn("GET /mcp/demo/health", routes)
             self.assertIn("GET /mcp/demo/http", routes)
             self.assertIn("POST /mcp/demo/http", routes)
-            self.assertIn("GET /mcp/demo", routes)
+            self.assertIn("GET /mcp/demo/", routes)
+            self.assertNotIn("GET /mcp/demo", routes)
 
     def test_mcp_register_app_bare_path_method_and_top_level_route_changes_are_detected(
         self,
@@ -582,7 +624,7 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "app = FastAPI()\n"
                 "register_mcp_apps(app)\n",
             )
-            _write(
+            server_file = _write(
                 root,
                 "backend/app/mcp_server/server.py",
                 "from starlette.routing import Route\n"
@@ -590,7 +632,7 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "_SPEC = McpAppSpec(mount_path='/mcp/root', transport_path='/', include_root_metadata=False)\n"
                 "MCP_APP_SPECS = (_SPEC,)\n"
                 "def _build_mcp_app(spec):\n"
-                "    return Starlette(routes=[Route('/health', health, methods=['GET'])])\n"
+                "    return Starlette(routes=[Route('/health', health, methods=['GET']), Route(spec.transport_path, transport, methods=list(spec.transport_methods))])\n"
                 "def register_mcp_apps(app, mount_prefix=''):\n"
                 "    normalized_prefix = _normalize_prefix(mount_prefix)\n"
                 "    for spec in MCP_APP_SPECS:\n"
@@ -608,6 +650,29 @@ class TestBackendRouteOwnership(unittest.TestCase):
             self.assertIn("DELETE /mcp/api-extra", routes)
             self.assertIn("GET /mcp/root/health", routes)
             self.assertFalse(any("<dynamic:" in r for r in routes), routes)
+
+            # Bare-path registration and the mounted transport's trailing slash
+            # are separate routes. A method on one must not mask the other.
+            original_server = server_file.read_text(encoding="utf-8")
+            server_file.write_text(
+                original_server.replace(
+                    "methods=['GET', 'POST', 'PUT']", "methods=['POST', 'PUT']"
+                ),
+                encoding="utf-8",
+            )
+            reduced_routes = MOD.extract_python_routes(root)
+            self.assertIn("GET /mcp/root/", reduced_routes)
+            self.assertNotIn("GET /mcp/root", reduced_routes)
+            baseline = _write(
+                root,
+                "backend/app/api/.legacy_python_routes.json",
+                json.dumps({"legacy_routes": reduced_routes}),
+            )
+            self.assertEqual(MOD.check_python_route_freeze(root, baseline), [])
+            server_file.write_text(original_server, encoding="utf-8")
+            errors = MOD.check_python_route_freeze(root, baseline)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("(GET /mcp/root)", errors[0])
 
             # Refactoring `for spec in list(MCP_APP_SPECS):` must fail closed without crashing.
             _write(
@@ -628,7 +693,7 @@ class TestBackendRouteOwnership(unittest.TestCase):
                 "        app.mount(effective_spec.mount_path, _build_mcp_app(effective_spec))\n"
                 "    if settings.EXTERNAL_KNOWLEDGE_MCP_ENABLED:\n"
                 "        external_mount_path = EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH\n"
-                "        app.mount(external_mount_path, build_external())\n",
+                "        app.mount(external_mount_path, _build_external_knowledge_mcp_app(external_mount_path))\n",
             )
             refactored_routes = set(MOD.extract_python_routes(root))
             self.assertIn(

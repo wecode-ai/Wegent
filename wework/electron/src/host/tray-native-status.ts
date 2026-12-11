@@ -52,40 +52,65 @@ export interface TrayNativeStatusDependencies {
   logError?: (message: string, error: unknown) => void
 }
 
+interface TrayStatusPreferences {
+  language: 'en' | 'zh-CN'
+  showRunningStatus: boolean
+  codexQuotaEnabled: boolean
+  wegentQuotaEnabled: boolean
+}
+
 export class TrayNativeStatusController {
   private interval: NodeJS.Timeout | null = null
   private quotaRefreshTimer: NodeJS.Timeout | null = null
-  private refreshPromise: Promise<void> | null = null
-  private refreshRequested = false
+  private runningRefreshPromise: Promise<void> | null = null
+  private runningRefreshRequested = false
+  private quotaRefreshPromise: Promise<void> | null = null
   private refreshQuotaRequested = false
   private quotaRefreshPending = false
   private lastQuotaRefreshCompletedAt = Number.NEGATIVE_INFINITY
+  private preferencesPromise: Promise<TrayStatusPreferences> | null = null
+  private lastPreferences: TrayStatusPreferences | null = null
+  private lastRunningCount: number | null = null
   private lastCodexResponse: CodexRateLimitsResponse | null = null
   private lastWegentResponse: BackendQuotaResponse | null = null
   private stopped = false
+  private generation = 0
 
   constructor(private readonly dependencies: TrayNativeStatusDependencies) {}
 
   start(): void {
     if (this.interval) return
     this.stopped = false
-    void this.refresh()
-    this.interval = setInterval(() => void this.refresh(), REFRESH_INTERVAL_MS)
+    this.requestRefresh()
+    this.interval = setInterval(() => this.requestRefresh(), REFRESH_INTERVAL_MS)
     this.interval.unref()
   }
 
   stop(): void {
     this.stopped = true
+    this.generation++
     if (this.interval) clearInterval(this.interval)
     this.interval = null
     this.clearQuotaRefreshTimer()
     this.quotaRefreshPending = false
-    this.refreshRequested = false
+    this.runningRefreshRequested = false
     this.refreshQuotaRequested = false
+    this.preferencesPromise = null
+    this.lastPreferences = null
+    this.lastRunningCount = null
+    this.lastCodexResponse = null
+    this.lastWegentResponse = null
   }
 
-  refresh(): Promise<void> {
-    return this.enqueueRefresh(true)
+  requestRefresh(): void {
+    if (this.stopped) return
+    void this.enqueueRunningRefresh()
+    void this.enqueueQuotaRefresh()
+  }
+
+  async refresh(): Promise<void> {
+    this.requestRefresh()
+    await Promise.all([this.runningRefreshPromise, this.quotaRefreshPromise])
   }
 
   handleExecutorEvent(event: string): void {
@@ -96,40 +121,64 @@ export class TrayNativeStatusController {
       event === 'response.failed' ||
       event === 'response.incomplete'
     ) {
+      void this.enqueueRunningRefresh()
       const elapsed = Date.now() - this.lastQuotaRefreshCompletedAt
-      const refreshQuotaNow = !this.refreshPromise && elapsed >= EVENT_QUOTA_REFRESH_COOLDOWN_MS
-      if (!refreshQuotaNow) {
-        if (this.refreshPromise) {
-          this.quotaRefreshPending = true
-        } else {
-          this.scheduleQuotaRefresh(EVENT_QUOTA_REFRESH_COOLDOWN_MS - elapsed)
-        }
+      if (this.quotaRefreshPromise) {
+        this.quotaRefreshPending = true
+      } else if (elapsed >= EVENT_QUOTA_REFRESH_COOLDOWN_MS) {
+        void this.enqueueQuotaRefresh()
+      } else {
+        this.scheduleQuotaRefresh(EVENT_QUOTA_REFRESH_COOLDOWN_MS - elapsed)
       }
-      // Always refresh running-task status immediately so short tasks never lose
-      // tray running feedback, while coalescing repeated quota queries.
-      void this.enqueueRefresh(refreshQuotaNow)
     }
   }
 
-  private enqueueRefresh(includeQuota: boolean): Promise<void> {
-    if (includeQuota) {
-      this.clearQuotaRefreshTimer()
-      this.quotaRefreshPending = false
+  private enqueueRunningRefresh(): Promise<void> {
+    if (this.runningRefreshPromise) {
+      this.runningRefreshRequested = true
+      return this.runningRefreshPromise
     }
-    if (this.refreshPromise) {
-      this.refreshRequested = true
-      if (includeQuota) this.refreshQuotaRequested = true
-      return this.refreshPromise
+    this.runningRefreshPromise = this.runRunningRefreshes()
+    return this.runningRefreshPromise
+  }
+
+  private async runRunningRefreshes(): Promise<void> {
+    try {
+      do {
+        this.runningRefreshRequested = false
+        await this.refreshRunningNow()
+      } while (this.runningRefreshRequested && !this.stopped)
+    } finally {
+      this.runningRefreshPromise = null
     }
-    this.refreshPromise = this.runRefreshes(includeQuota).finally(() => {
-      this.refreshPromise = null
+  }
+
+  private enqueueQuotaRefresh(): Promise<void> {
+    this.clearQuotaRefreshTimer()
+    this.quotaRefreshPending = false
+    if (this.quotaRefreshPromise) {
+      this.refreshQuotaRequested = true
+      return this.quotaRefreshPromise
+    }
+    this.quotaRefreshPromise = this.runQuotaRefreshes()
+    return this.quotaRefreshPromise
+  }
+
+  private async runQuotaRefreshes(): Promise<void> {
+    try {
+      do {
+        this.refreshQuotaRequested = false
+        await this.refreshQuotaNow()
+        this.lastQuotaRefreshCompletedAt = Date.now()
+      } while (this.refreshQuotaRequested && !this.stopped)
+    } finally {
+      this.quotaRefreshPromise = null
       if (this.quotaRefreshPending && !this.stopped) {
         this.quotaRefreshPending = false
         const elapsed = Date.now() - this.lastQuotaRefreshCompletedAt
         this.scheduleQuotaRefresh(Math.max(0, EVENT_QUOTA_REFRESH_COOLDOWN_MS - elapsed))
       }
-    })
-    return this.refreshPromise
+    }
   }
 
   private scheduleQuotaRefresh(delayMs: number): void {
@@ -138,7 +187,7 @@ export class TrayNativeStatusController {
       () => {
         this.quotaRefreshTimer = null
         if (this.stopped) return
-        void this.refresh()
+        void this.enqueueQuotaRefresh()
       },
       Math.max(0, delayMs)
     )
@@ -150,59 +199,84 @@ export class TrayNativeStatusController {
     this.quotaRefreshTimer = null
   }
 
-  private async runRefreshes(initialIncludeQuota: boolean): Promise<void> {
-    let includeQuota = initialIncludeQuota
-    do {
-      this.refreshRequested = false
-      this.refreshQuotaRequested = false
-      await this.refreshNow(includeQuota)
-      if (includeQuota) {
-        this.lastQuotaRefreshCompletedAt = Date.now()
-      }
-      includeQuota = this.refreshQuotaRequested
-    } while (this.refreshRequested && !this.stopped)
+  private readPreferences(): Promise<TrayStatusPreferences> {
+    if (this.preferencesPromise) return this.preferencesPromise
+    const generation = this.generation
+    const promise = this.dependencies.preferences
+      .read()
+      .then(preferences => {
+        // Match the executor environment injection in main.ts: an absent field
+        // falls back to enabled, while a present field must be exactly `true`.
+        const codexSubscriptionEnabled = Object.prototype.hasOwnProperty.call(
+          preferences,
+          'localCodexSubscriptionEnabled'
+        )
+          ? preferences.localCodexSubscriptionEnabled === true
+          : true
+        const snapshot: TrayStatusPreferences = {
+          language: normalizedLanguage(preferences.language),
+          showRunningStatus: preferences.trayRunningEnabled !== false,
+          codexQuotaEnabled:
+            preferences.trayUsageEnabled !== false &&
+            codexSubscriptionEnabled &&
+            this.dependencies.codexSubscriptionActiveAtStartup,
+          wegentQuotaEnabled: preferences.trayWegentUsageEnabled !== false,
+        }
+        if (this.isCurrent(generation)) this.lastPreferences = snapshot
+        return snapshot
+      })
+      .finally(() => {
+        if (this.preferencesPromise === promise) this.preferencesPromise = null
+      })
+    this.preferencesPromise = promise
+    return promise
   }
 
-  private async refreshNow(includeQuota: boolean): Promise<void> {
-    const preferences = await this.dependencies.preferences.read()
-    const language = normalizedLanguage(preferences.language)
-    const showRunningStatus = preferences.trayRunningEnabled !== false
-    // Match the executor environment injection in main.ts: an absent field
-    // falls back to enabled, while a present field must be exactly `true`.
-    const codexSubscriptionEnabled = Object.prototype.hasOwnProperty.call(
-      preferences,
-      'localCodexSubscriptionEnabled'
-    )
-      ? preferences.localCodexSubscriptionEnabled === true
-      : true
-    const codexQuotaEnabled =
-      preferences.trayUsageEnabled !== false &&
-      codexSubscriptionEnabled &&
-      this.dependencies.codexSubscriptionActiveAtStartup
-    const wegentQuotaEnabled = preferences.trayWegentUsageEnabled !== false
-    const [running, codex, wegent] = await Promise.all([
-      showRunningStatus
-        ? this.read<RuntimeRunningCountResponse>('runtime.tasks.running_count')
-        : Promise.resolve(null),
-      includeQuota
-        ? this.readCodexRateLimits(codexQuotaEnabled)
-        : Promise.resolve(codexQuotaEnabled ? this.lastCodexResponse : null),
-      includeQuota
-        ? wegentQuotaEnabled
-          ? this.read<BackendQuotaResponse>('executor.backend.quota')
-          : Promise.resolve(null)
-        : Promise.resolve(wegentQuotaEnabled ? this.lastWegentResponse : null),
-    ])
-    if (includeQuota) {
-      this.lastCodexResponse = codexQuotaEnabled ? codex : null
-      this.lastWegentResponse = wegentQuotaEnabled ? wegent : null
-    }
-    const runningCount =
+  private isCurrent(generation: number): boolean {
+    return !this.stopped && generation === this.generation
+  }
+
+  private async refreshRunningNow(): Promise<void> {
+    const generation = this.generation
+    const preferences = await this.readPreferences()
+    if (!this.isCurrent(generation)) return
+    const running = preferences.showRunningStatus
+      ? await this.read<RuntimeRunningCountResponse>('runtime.tasks.running_count')
+      : null
+    if (!this.isCurrent(generation)) return
+    this.lastRunningCount =
       typeof running?.runningCount === 'number' &&
       Number.isInteger(running.runningCount) &&
       running.runningCount > 0
         ? running.runningCount
         : 0
+    this.applyStatus()
+  }
+
+  private async refreshQuotaNow(): Promise<void> {
+    const generation = this.generation
+    const preferences = await this.readPreferences()
+    if (!this.isCurrent(generation)) return
+    const [codex, wegent] = await Promise.all([
+      this.readCodexRateLimits(preferences.codexQuotaEnabled, generation),
+      preferences.wegentQuotaEnabled
+        ? this.read<BackendQuotaResponse>('executor.backend.quota')
+        : Promise.resolve(null),
+    ])
+    if (!this.isCurrent(generation)) return
+    this.lastCodexResponse = codex
+    this.lastWegentResponse = wegent
+    this.applyStatus()
+  }
+
+  private applyStatus(): void {
+    if (!this.lastPreferences || this.lastRunningCount === null) return
+    const { language, showRunningStatus, codexQuotaEnabled, wegentQuotaEnabled } =
+      this.lastPreferences
+    // Compose from the latest running count, even when a slow quota read completes later.
+    const runningCount = showRunningStatus ? this.lastRunningCount : 0
+    const codex = codexQuotaEnabled ? this.lastCodexResponse : null
+    const wegent = wegentQuotaEnabled ? this.lastWegentResponse : null
     const codexDisplay = formatCodexUsage(codex, language)
     const wegentDisplay = formatBackendQuota(wegent, language)
     const tooltip = [
@@ -224,10 +298,13 @@ export class TrayNativeStatusController {
     })
   }
 
-  private async readCodexRateLimits(enabled: boolean): Promise<CodexRateLimitsResponse | null> {
+  private async readCodexRateLimits(
+    enabled: boolean,
+    generation: number
+  ): Promise<CodexRateLimitsResponse | null> {
     if (!enabled) return null
     const home = await this.read<CodexHomeStatus>('executor.codex_home.status')
-    if (!home || home.shouldPromptMigration === true) return null
+    if (!this.isCurrent(generation) || !home || home.shouldPromptMigration === true) return null
     return this.read<CodexRateLimitsResponse>('runtime.codex.rate_limits.read')
   }
 

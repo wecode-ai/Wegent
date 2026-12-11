@@ -269,4 +269,64 @@ describe('tray native status', () => {
       vi.useRealTimers()
     }
   })
+
+  test('reports short tasks while a quota request is still pending', async () => {
+    let runningCount = 0
+    const quotaResult = { data: { remaining: 100 }, quota_source: 'Quota' }
+    const quota = Promise.withResolvers<typeof quotaResult>()
+    const apply = vi.fn()
+    const requestExecutor = vi.fn(async (method: string) => {
+      if (method === 'runtime.tasks.running_count') return { runningCount }
+      return quota.promise
+    })
+    const controller = new TrayNativeStatusController({
+      preferences: {
+        read: vi.fn(async () => ({
+          language: 'en',
+          trayRunningEnabled: true,
+          trayUsageEnabled: false,
+          trayWegentUsageEnabled: true,
+        })),
+      } as unknown as PreferencesStore,
+      requestExecutor,
+      apply,
+      codexSubscriptionActiveAtStartup: true,
+    })
+
+    const refresh = controller.refresh()
+    try {
+      await vi.waitFor(() => expect(requestExecutor).toHaveBeenCalledWith('executor.backend.quota'))
+
+      runningCount = 1
+      controller.handleExecutorEvent('response.created')
+      await vi.waitFor(() =>
+        expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 1 }))
+      )
+
+      runningCount = 0
+      controller.handleExecutorEvent('response.completed')
+      await vi.waitFor(() =>
+        expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 0 }))
+      )
+
+      runningCount = 2
+      controller.handleExecutorEvent('response.created')
+      await vi.waitFor(() =>
+        expect(apply).toHaveBeenLastCalledWith(expect.objectContaining({ runningCount: 2 }))
+      )
+      expect(
+        requestExecutor.mock.calls.filter(([method]) => method === 'executor.backend.quota')
+      ).toHaveLength(1)
+
+      quota.resolve(quotaResult)
+      await refresh
+      expect(apply).toHaveBeenLastCalledWith(
+        expect.objectContaining({ runningCount: 2, usageTitle: 'Quota 100' })
+      )
+    } finally {
+      controller.stop()
+      quota.resolve(quotaResult)
+      await refresh
+    }
+  })
 })

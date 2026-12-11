@@ -7,7 +7,9 @@ import {
   parseLocalJson,
   readLocalJson,
 } from '../runtime/local-json.js'
+import { LocalJsonFieldCache } from '../runtime/local-json-field-cache.js'
 import { atomicReleaseWrite } from '../runtime/release-store.js'
+import { CLOUD_CONNECTION_INVALIDATED_AT_KEY } from './cloud-connection-profile.js'
 
 interface RendererStorageState {
   version: 1
@@ -80,11 +82,23 @@ export class RendererStorageStore {
   private pendingSeed: Record<string, string> | null = null
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
+  private readonly cloudMarker: LocalJsonFieldCache<
+    RendererStorageState,
+    { persisted: boolean; value: string | null }
+  >
 
   constructor(
     private readonly dataDirectory: string,
     private readonly onUpdate?: (update: RendererStorageUpdate) => void
-  ) {}
+  ) {
+    this.cloudMarker = new LocalJsonFieldCache(this.path(), validRendererStorage, state => ({
+      persisted: state !== null,
+      value:
+        state && Object.hasOwn(state.entries, CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+          ? state.entries[CLOUD_CONNECTION_INVALIDATED_AT_KEY]
+          : null,
+    }))
+  }
 
   close(): Promise<void> {
     if (this.closing) return this.closing
@@ -140,6 +154,7 @@ export class RendererStorageStore {
       // leaves either the original in place or a durable backup beside it.
       await writeFile(backup, original, { flag: 'wx', flush: true, mode: 0o600 })
       await atomicReleaseWrite(path, `${JSON.stringify({ version: 1, entries: {} })}\n`)
+      this.cloudMarker.invalidate()
       this.pendingSeed = null
       this.readFailure = null
       this.retirements = undefined
@@ -172,9 +187,25 @@ export class RendererStorageStore {
     return this.serial(async () => (await this.readFile())?.entries ?? this.pendingSeed ?? {})
   }
 
+  readValue(key: string): Promise<string | null> {
+    return this.serial(async () => {
+      if (key === CLOUD_CONNECTION_INVALIDATED_AT_KEY) {
+        const marker = await this.cloudMarker.readValue()
+        if (!marker.persisted && this.pendingSeed)
+          throw new Error('Renderer storage has not been persisted')
+        if (marker.persisted) this.pendingSeed = null
+        return marker.value
+      }
+      const state = await this.readFile()
+      if (this.readFailure) throw this.readFailure
+      if (!state && this.pendingSeed) throw new Error('Renderer storage has not been persisted')
+      return state && Object.hasOwn(state.entries, key) ? state.entries[key] : null
+    })
+  }
+
   initialize(seed: Record<string, string>): Promise<Record<string, string>> {
     return this.write(async () => {
-      const state = await this.readFile()
+      const state = await this.readFile(true)
       if (state) return state.entries
       if (this.readFailure) return seed
 
@@ -246,10 +277,12 @@ export class RendererStorageStore {
     return join(this.dataDirectory, 'renderer-local-storage-origins.json')
   }
 
-  private async readFile(): Promise<RendererStorageState | null> {
+  private async readFile(rememberCloudMarker = false): Promise<RendererStorageState | null> {
     this.readFailure = null
     try {
-      const state = await readLocalJson(this.path(), validRendererStorage)
+      const state = await (rememberCloudMarker
+        ? this.cloudMarker.readDocument()
+        : readLocalJson(this.path(), validRendererStorage))
       if (state) this.pendingSeed = null
       return state
     } catch (error) {
@@ -274,7 +307,7 @@ export class RendererStorageStore {
   }
 
   private async writeFile(state: RendererStorageState): Promise<void> {
-    await this.writeJsonFile(this.path(), state)
+    await this.cloudMarker.writeDocument(state, `${JSON.stringify(state)}\n`)
     this.pendingSeed = null
   }
 

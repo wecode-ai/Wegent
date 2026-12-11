@@ -1,13 +1,30 @@
-export async function readCloudConnection(storage: {
-  read(): Promise<Record<string, string>>
-}): Promise<unknown> {
-  const raw = (await storage.read())['wework.cloudConnection']
-  if (!raw) return null
-  try {
-    return JSON.parse(raw)
-  } catch {
+export const CLOUD_CONNECTION_INVALIDATED_AT_KEY = 'wework.cloudConnection.invalidatedAt'
+
+export function isCloudConnectionInvalidated(connectedAt: unknown, invalidatedAt: string | null) {
+  if (invalidatedAt === null) return false
+  const marker = invalidatedAt.trim() ? Number(invalidatedAt) : Number.NaN
+  const connected = typeof connectedAt === 'string' ? Date.parse(connectedAt) : Number.NaN
+  return !Number.isFinite(marker) || !Number.isFinite(connected) || connected <= marker
+}
+
+export async function readCloudConnection(
+  preferences: {
+    readCloudProfile(): Promise<{ profile: unknown; readable: boolean }>
+  },
+  storage: { readValue(key: string): Promise<string | null> }
+): Promise<unknown> {
+  const { profile, readable } = await preferences.readCloudProfile()
+  if (!readable) throw new Error('Application preferences are unreadable')
+  if (profile == null) return null
+  if (typeof profile !== 'object' || Array.isArray(profile))
     throw new Error('Stored cloud connection is invalid')
-  }
+  const invalidatedAt = await storage.readValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  return isCloudConnectionInvalidated(
+    (profile as { connectedAt?: unknown }).connectedAt,
+    invalidatedAt
+  )
+    ? null
+    : profile
 }
 
 export function requireCloudCredentialOwner(connection: unknown, apiBaseUrl: string): number {

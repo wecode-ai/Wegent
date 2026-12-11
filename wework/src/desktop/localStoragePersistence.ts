@@ -495,12 +495,10 @@ function startDrain(): void {
             }
           }
           try {
-            const entries = await invokeDesktopHost<Record<string, string>>(
-              'rendererStorage.initialize',
-              { entries: {} }
-            )
             nextOperation.resolve(
-              Object.hasOwn(entries, nextOperation.key) ? entries[nextOperation.key] : null
+              await invokeDesktopHost<string | null>('rendererStorage.readValue', {
+                key: nextOperation.key,
+              })
             )
           } catch (error) {
             nextOperation.reject(error)

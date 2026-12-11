@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 HTTP_DECORATOR_METHODS = {
     "get",
@@ -81,6 +82,14 @@ def _const_str(
         right = _const_str(node.right, constants)
         if left is not None and right is not None:
             return left + right
+    if isinstance(node, ast.IfExp):
+        condition = _const_bool(node.test)
+        if condition is None:
+            condition_str = _const_str(node.test, constants)
+            if condition_str is not None:
+                condition = bool(condition_str)
+        if condition is not None:
+            return _const_str(node.body if condition else node.orelse, constants)
     return None
 
 
@@ -102,8 +111,6 @@ def _normalize_path(*parts: str) -> str:
     joined = re.sub(r"/+", "/", joined)
     if not joined.startswith("/"):
         joined = "/" + joined
-    if len(joined) > 1 and joined.endswith("/"):
-        joined = joined.rstrip("/")
     return joined
 
 
@@ -500,10 +507,6 @@ def _extract_mcp_app_routes(
         for stmt in fn.body:
             _visit_builder(stmt, False)
 
-    _SPEC_MOUNT_PATH = object()
-    _CUSTOM_MOUNT_PATH = object()
-    _EXTERNAL_MOUNT_PATH = object()
-
     def _is_transport_root_guard(test_node: ast.AST) -> bool:
         if (
             isinstance(test_node, ast.Compare)
@@ -526,70 +529,70 @@ def _extract_mcp_app_routes(
                 return True
         return False
 
-    def _resolve_register_path_template(expr: ast.AST | None) -> object:
-        if expr is None:
-            return f"<dynamic:{server_mod}:missing-path>"
-        if _is_spec_attr(expr, "mount_path"):
-            return _SPEC_MOUNT_PATH
-        if isinstance(expr, ast.Name):
-            if expr.id == "custom_mount_path":
-                return _CUSTOM_MOUNT_PATH
-            if expr.id == "external_mount_path":
-                return _EXTERNAL_MOUNT_PATH
-        if isinstance(expr, ast.JoinedStr):
-            parts: list[object] = []
-            for value in expr.values:
-                if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    parts.append(value.value)
-                elif isinstance(value, ast.FormattedValue):
-                    inner = value.value
-                    if isinstance(inner, ast.Name) and inner.id in {
-                        "normalized_prefix",
-                        "mount_prefix",
-                    }:
-                        parts.append(("prefix",))
-                    elif _is_spec_attr(inner, "mount_path"):
-                        parts.append(("spec_mount",))
-                    else:
-                        resolved = _eval_str(inner, local_consts)
-                        if resolved is None:
-                            return (
-                                f"<dynamic:{server_mod}:L{getattr(expr, 'lineno', 0)}>"
-                            )
-                        parts.append(resolved)
-                else:
-                    return f"<dynamic:{server_mod}:L{getattr(expr, 'lineno', 0)}>"
-            return ("fstr", tuple(parts))
-        return _path_from_expr(expr, local_consts, server_mod)
+    class Registration(NamedTuple):
+        scope: str
+        kind: str
+        path: ast.AST | None
+        methods: object
+        transport_root_guarded: bool
+        assignments: tuple[tuple[str, ast.AST], ...]
+        loop_var: str | None
+        external_app: bool
 
     def _materialize_register_path(
-        template: object, prefix: str, spec_mount: str | None = None
+        registration: Registration, prefix: str, spec_mount: str | None = None
     ) -> str:
-        if template is _SPEC_MOUNT_PATH:
-            if spec_mount is None:
-                return f"<dynamic:{server_mod}:out-of-scope-spec-mount-path>"
-            return spec_mount
-        if template is _CUSTOM_MOUNT_PATH or template is _EXTERNAL_MOUNT_PATH:
-            return f"<dynamic:{server_mod}:out-of-scope-mount-path>"
-        if isinstance(template, tuple) and len(template) == 2 and template[0] == "fstr":
-            out = ""
-            for part in template[1]:
-                if part == ("prefix",):
-                    out += prefix
-                elif part == ("spec_mount",):
-                    if spec_mount is None:
-                        return f"<dynamic:{server_mod}:out-of-scope-spec-mount-path>"
-                    out += spec_mount
-                else:
-                    out += str(part)
-            return _normalize_path(out)
-        return _normalize_path(str(template))
+        # Evaluate the real assignments in the registration's scope rather than
+        # inferring paths from names such as custom_mount_path.
+        values = {**local_consts, "mount_prefix": prefix}
+        if registration.loop_var and spec_mount is not None:
+            values[f"{registration.loop_var}.mount_path"] = spec_mount
+        for name, expr in registration.assignments:
+            resolved = _const_str(expr, values)
+            mount: str | None = None
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+                if expr.func.id == "_normalize_prefix" and len(expr.args) == 1:
+                    raw = _const_str(expr.args[0], values)
+                    if raw is not None:
+                        resolved = (raw if raw.startswith("/") else f"/{raw}").rstrip(
+                            "/"
+                        )
+                if expr.func.id == "_apply_mount_prefix" and len(expr.args) == 2:
+                    spec_name, prefix_expr = expr.args
+                    mount_prefix = _const_str(prefix_expr, values)
+                    if isinstance(spec_name, ast.Name) and mount_prefix is not None:
+                        original_mount = values.get(f"{spec_name.id}.mount_path")
+                        if original_mount is not None:
+                            mount = mount_prefix + original_mount
+            values.pop(name, None)
+            values.pop(f"{name}.mount_path", None)
+            if resolved is not None:
+                values[name] = resolved
+            if mount is not None:
+                values[f"{name}.mount_path"] = mount
+        return _normalize_path(_path_from_expr(registration.path, values, server_mod))
+
+    def _mounts_external_app(
+        call: ast.Call, assignments: list[tuple[str, ast.AST]]
+    ) -> bool:
+        app_expr = (
+            call.args[1]
+            if len(call.args) >= 2
+            else next((kw.value for kw in call.keywords if kw.arg == "app"), None)
+        )
+        # Follow the mounted app's actual builder, independently of the path's name.
+        for name, value in reversed(assignments):
+            if isinstance(app_expr, ast.Name) and app_expr.id == name:
+                app_expr = value
+        return (
+            isinstance(app_expr, ast.Call)
+            and isinstance(app_expr.func, ast.Name)
+            and app_expr.func.id
+            in {"_build_external_knowledge_mcp_app", "build_external_knowledge_mcp_app"}
+        )
 
     # Extract actual top-level FastAPI registrations from register_mcp_apps().
-    # Each entry: (scope, kind, path_template, methods_template, transport_root_guarded)
-    # scope is one of: "spec", "custom", "top"
-    # kind is one of: "mount", "route"
-    register_calls: list[tuple[str, str, object, object, bool]] = []
+    register_calls: list[Registration] = []
     found_register_fn = False
     for fn in server_tree.body:
         if not (isinstance(fn, ast.FunctionDef) and fn.name == "register_mcp_apps"):
@@ -597,7 +600,11 @@ def _extract_mcp_app_routes(
         found_register_fn = True
 
         def _visit_register(
-            node: ast.AST, scope: str, transport_root_guarded: bool
+            node: ast.AST,
+            scope: str,
+            transport_root_guarded: bool,
+            assignments: list[tuple[str, ast.AST]],
+            loop_var: str | None,
         ) -> None:
             if isinstance(node, ast.For):
                 next_scope = scope
@@ -611,18 +618,49 @@ def _extract_mcp_app_routes(
                     and node.iter.func.value.id == "_custom_mcp_app_specs"
                 ):
                     next_scope = "custom"
+                body_assignments = list(assignments)
+                next_loop_var = (
+                    node.target.id
+                    if next_scope != scope and isinstance(node.target, ast.Name)
+                    else loop_var
+                )
                 for child in node.body:
-                    _visit_register(child, next_scope, transport_root_guarded)
+                    _visit_register(
+                        child,
+                        next_scope,
+                        transport_root_guarded,
+                        body_assignments,
+                        next_loop_var,
+                    )
+                else_assignments = list(assignments)
                 for child in node.orelse:
-                    _visit_register(child, scope, transport_root_guarded)
+                    _visit_register(
+                        child, scope, transport_root_guarded, else_assignments, loop_var
+                    )
                 return
             if isinstance(node, ast.If):
                 guarded = transport_root_guarded or _is_transport_root_guard(node.test)
+                body_assignments = list(assignments)
                 for child in node.body:
-                    _visit_register(child, scope, guarded)
+                    _visit_register(child, scope, guarded, body_assignments, loop_var)
+                else_assignments = list(assignments)
                 for child in node.orelse:
-                    _visit_register(child, scope, transport_root_guarded)
+                    _visit_register(
+                        child, scope, transport_root_guarded, else_assignments, loop_var
+                    )
                 return
+            if (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+            ):
+                assignments.append((node.targets[0].id, node.value))
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.value is not None
+            ):
+                assignments.append((node.target.id, node.value))
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
                 if attr in {"mount", "add_route", "add_api_route"}:
@@ -634,15 +672,17 @@ def _extract_mcp_app_routes(
                             None,
                         )
                     )
-                    path_template = _resolve_register_path_template(path_expr)
                     if attr == "mount":
                         register_calls.append(
-                            (
+                            Registration(
                                 scope,
                                 "mount",
-                                path_template,
+                                path_expr,
                                 ["MOUNT"],
                                 transport_root_guarded,
+                                tuple(assignments),
+                                loop_var,
+                                _mounts_external_app(node, assignments),
                             )
                         )
                     else:
@@ -666,19 +706,25 @@ def _extract_mcp_app_routes(
                                 server_mod,
                             )
                         register_calls.append(
-                            (
+                            Registration(
                                 scope,
                                 "route",
-                                path_template,
+                                path_expr,
                                 methods_template,
                                 transport_root_guarded,
+                                tuple(assignments),
+                                loop_var,
+                                False,
                             )
                         )
             for child in ast.iter_child_nodes(node):
-                _visit_register(child, scope, transport_root_guarded)
+                _visit_register(
+                    child, scope, transport_root_guarded, assignments, loop_var
+                )
 
+        assignments: list[tuple[str, ast.AST]] = []
         for stmt in fn.body:
-            _visit_register(stmt, "top", False)
+            _visit_register(stmt, "top", False, assignments, None)
 
     mcp_routes: set[str] = set()
     if specs_list and not builder_route_templates:
@@ -704,21 +750,15 @@ def _extract_mcp_app_routes(
             methods = mount_method_overrides.get(
                 mount_path, list(spec["transport_methods"])  # type: ignore[arg-type]
             )
-            for (
-                scope,
-                kind,
-                path_template,
-                methods_template,
-                transport_root_guarded,
-            ) in register_calls:
-                if scope != "spec":
+            for registration in register_calls:
+                if registration.scope != "spec":
                     continue
-                if transport_root_guarded and transport_path != "/":
+                if registration.transport_root_guarded and transport_path != "/":
                     continue
                 resolved_path = _materialize_register_path(
-                    path_template, prefix, mount_path
+                    registration, prefix, str(spec["mount_path"])
                 )
-                if kind == "mount":
+                if registration.kind == "mount":
                     mcp_routes.add(f"MOUNT {resolved_path}")
                     for (
                         builder_path_template,
@@ -745,58 +785,39 @@ def _extract_mcp_app_routes(
                 else:
                     route_methods = (
                         methods
-                        if methods_template is _SPEC_TRANSPORT_METHODS
-                        else list(methods_template)  # type: ignore[arg-type]
+                        if registration.methods is _SPEC_TRANSPORT_METHODS
+                        else list(registration.methods)  # type: ignore[arg-type]
                     )
                     for method in route_methods:
                         mcp_routes.add(f"{method} {resolved_path}")
 
         for custom_spec in custom_specs:
-            custom_mount = _normalize_path(prefix, str(custom_spec["mount_path"]))
-            for (
-                scope,
-                kind,
-                path_template,
-                methods_template,
-                _guarded,
-            ) in register_calls:
-                if scope != "custom":
+            for registration in register_calls:
+                if registration.scope != "custom":
                     continue
-                resolved_path = (
-                    custom_mount
-                    if path_template is _CUSTOM_MOUNT_PATH
-                    else _materialize_register_path(path_template, prefix)
+                resolved_path = _materialize_register_path(
+                    registration, prefix, str(custom_spec["mount_path"])
                 )
-                if kind == "mount":
+                if registration.kind == "mount":
                     mcp_routes.add(f"MOUNT {resolved_path}")
                 else:
-                    for method in list(methods_template):  # type: ignore[arg-type]
+                    for method in list(registration.methods):  # type: ignore[arg-type]
                         mcp_routes.add(f"{method} {resolved_path}")
 
-        ext_mount = mod_str_consts[server_mod].get("EXTERNAL_KNOWLEDGE_MCP_MOUNT_PATH")
-        for scope, kind, path_template, methods_template, _guarded in register_calls:
-            if scope != "top":
+        for registration in register_calls:
+            if registration.scope != "top":
                 continue
-            if path_template is _EXTERNAL_MOUNT_PATH:
-                if not ext_mount:
-                    continue
-                full_ext = _normalize_path(prefix, ext_mount)
-                if kind == "mount":
-                    mcp_routes.add(f"MOUNT {full_ext}")
+            resolved_path = _materialize_register_path(registration, prefix)
+            if registration.kind == "mount":
+                mcp_routes.add(f"MOUNT {resolved_path}")
+                if registration.external_app:
                     for method, local_path in ext_starlette_routes:
                         mcp_routes.add(
-                            f"{method} {_normalize_path(full_ext, local_path)}"
+                            f"{method} {_normalize_path(resolved_path, local_path)}"
                         )
-                else:
-                    for method in list(methods_template):  # type: ignore[arg-type]
-                        mcp_routes.add(f"{method} {full_ext}")
             else:
-                resolved_path = _materialize_register_path(path_template, prefix)
-                if kind == "mount":
-                    mcp_routes.add(f"MOUNT {resolved_path}")
-                else:
-                    for method in list(methods_template):  # type: ignore[arg-type]
-                        mcp_routes.add(f"{method} {resolved_path}")
+                for method in list(registration.methods):  # type: ignore[arg-type]
+                    mcp_routes.add(f"{method} {resolved_path}")
 
     return mcp_routes
 

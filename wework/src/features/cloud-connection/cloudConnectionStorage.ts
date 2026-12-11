@@ -3,9 +3,15 @@ import {
   readCommittedLocalStorageValue,
 } from '@/desktop/localStoragePersistence'
 import type { User } from '@/types/api'
+import { isElectronRuntime } from '@/lib/runtime-environment'
+import {
+  CLOUD_CONNECTION_INVALIDATED_AT_KEY,
+  isCloudConnectionInvalidated,
+} from '../../../electron/src/host/cloud-connection-profile'
 
 const CLOUD_CONNECTION_STORAGE_KEY = 'wework.cloudConnection'
 const DEFAULT_SOCKET_PATH = '/socket.io'
+let desktopCloudConnectionConfirmed = false
 
 export type CloudConnectionStatus =
   | 'disconnected'
@@ -143,6 +149,9 @@ export function getJwtExpiry(token: string): number | null {
 }
 
 export function readStoredCloudConnection(): StoredCloudConnection | null {
+  // The renderer snapshot is a cache; no desktop consumer may use it before
+  // the host preferences and invalidation marker have been verified.
+  if (isElectronRuntime() && !desktopCloudConnectionConfirmed) return null
   try {
     const value = localStorage.getItem(CLOUD_CONNECTION_STORAGE_KEY)
     if (!value) return null
@@ -195,13 +204,22 @@ export function normalizeStoredCloudConnection(value: unknown): StoredCloudConne
 
 export function saveStoredCloudConnection(connection: StoredCloudConnection): void {
   localStorage.setItem(CLOUD_CONNECTION_STORAGE_KEY, JSON.stringify(connection))
+  desktopCloudConnectionConfirmed = true
+}
+
+export function suspendStoredDesktopCloudConnection(): void {
+  desktopCloudConnectionConfirmed = false
 }
 
 export function clearStoredCloudConnection(): void {
-  localStorage.removeItem(CLOUD_CONNECTION_STORAGE_KEY)
+  suspendStoredDesktopCloudConnection()
+  try {
+    localStorage.removeItem(CLOUD_CONNECTION_STORAGE_KEY)
+  } catch (error) {
+    if (!isElectronRuntime()) throw error
+    console.warn('[CloudConnection] Failed to clear cached desktop connection', error)
+  }
 }
-
-const CLOUD_CONNECTION_INVALIDATED_AT_KEY = 'wework.cloudConnection.invalidatedAt'
 
 function readBrowserInvalidatedAtMs(): number {
   try {
@@ -269,21 +287,9 @@ export function isCloudConnectionPreferenceInvalidated(
   stored: Pick<StoredCloudConnection, 'connectedAt'>,
   committedRaw?: string | null
 ): boolean {
-  let browserRaw: string | null
-  try {
-    browserRaw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
-  } catch {
-    browserRaw = null
-  }
-  const raws = [browserRaw, committedRaw ?? null].filter((value): value is string => Boolean(value))
-  if (raws.length === 0) return false
-  let invalidatedAt = Number.NEGATIVE_INFINITY
-  for (const raw of raws) {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) return true
-    if (parsed > invalidatedAt) invalidatedAt = parsed
-  }
-  const connectedAtMs = Date.parse(stored.connectedAt)
-  // Fail closed when a stored record has an unparseable timestamp or predates invalidation.
-  return !Number.isFinite(connectedAtMs) || connectedAtMs <= invalidatedAt
+  const browserRaw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  return (
+    isCloudConnectionInvalidated(stored.connectedAt, browserRaw) ||
+    isCloudConnectionInvalidated(stored.connectedAt, committedRaw ?? null)
+  )
 }

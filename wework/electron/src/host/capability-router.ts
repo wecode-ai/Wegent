@@ -164,6 +164,7 @@ export const HOST_CAPABILITIES = [
   'rendererStorage.readRetirements',
   'rendererStorage.acknowledgeRetirement',
   'rendererStorage.initialize',
+  'rendererStorage.readValue',
   'rendererStorage.update',
   'pluginCatalog.readOpenAi',
   'pluginCatalog.writeOpenAi',
