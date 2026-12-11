@@ -159,48 +159,37 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
             refresh="R0",
             registration_id=registration_id,
         )
-        response = httpx.Response(
-            429, request=httpx.Request("POST", "https://connector.example.test/token")
-        )
-        error = httpx.HTTPStatusError(
-            "rate limited", request=response.request, response=response
-        )
-        original_post = httpx.AsyncClient.post
-
-        async def limited_post(client, *args, **kwargs):
-            raise error
-
-        httpx.AsyncClient.post = limited_post
-        try:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            replies = iter(
+                [
+                    httpx.Response(429),
+                    httpx.Response(
+                        200,
+                        json={
+                            "access_token": "A1",
+                            "refresh_token": "R1",
+                            "expires_in": 3600,
+                        },
+                    ),
+                ]
+            )
+            monkeypatch.setattr(
+                "app.services.connector_oauth.create_connector_http_client",
+                lambda **kwargs: httpx.AsyncClient(
+                    transport=httpx.MockTransport(lambda _: next(replies)), **kwargs
+                ),
+            )
             assert (
                 await ConnectorOAuthService.refresh_connection(writer, attempted)
                 is None
             )
-        finally:
-            httpx.AsyncClient.post = original_post
-        current = connector_connection_service.get(writer, slug=slug, user_id=1)
-        assert current is not None
-        assert current.refresh_token() == "R0"
-        assert current.status == "expired"
-        writer.expire_all()
-        attempted = connector_connection_service.get(writer, slug=slug, user_id=1)
-
-        async def recovered_post(client, *args, **kwargs):
-            return httpx.Response(
-                200,
-                request=httpx.Request("POST", "https://connector.example.test/token"),
-                json={
-                    "access_token": "A1",
-                    "refresh_token": "R1",
-                    "expires_in": 3600,
-                },
-            )
-
-        httpx.AsyncClient.post = recovered_post
-        try:
+            current = connector_connection_service.get(writer, slug=slug, user_id=1)
+            assert current is not None
+            assert current.refresh_token() == "R0"
+            assert current.status == "expired"
+            writer.expire_all()
+            attempted = connector_connection_service.get(writer, slug=slug, user_id=1)
             renewed = await ConnectorOAuthService.refresh_connection(writer, attempted)
-        finally:
-            httpx.AsyncClient.post = original_post
         assert renewed is not None
         assert renewed.status == "connected"
         assert renewed.access_token() == "A1"

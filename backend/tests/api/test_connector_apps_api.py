@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
@@ -941,6 +942,13 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         ),
     )
     assert connection is not None
+    reply = httpx.Response(429)
+    monkeypatch.setattr(
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: reply), **kwargs
+        ),
+    )
 
     installed_response = test_client.get(
         "/api/apps/list", headers=_admin_headers(test_token)
@@ -964,31 +972,14 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
     if not valid_registration:
         return
 
-    class Response:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {
-                "access_token": "refreshed-token",
-                "refresh_token": "next-refresh-token",
-                "expires_in": 7200,
-                "token_type": "bearer",
-            }
-
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, *_args, **_kwargs):
-            return Response()
-
-    monkeypatch.setattr(
-        "app.services.connector_oauth.create_connector_http_client",
-        lambda **_kwargs: Client(),
+    reply = httpx.Response(
+        200,
+        json={
+            "access_token": "refreshed-token",
+            "refresh_token": "next-refresh-token",
+            "expires_in": 7200,
+            "token_type": "bearer",
+        },
     )
     # The route is Rust-owned and cannot be exercised through the Python ASGI
     # client. Verify the same refresh boundary; the Rust refresh handler has

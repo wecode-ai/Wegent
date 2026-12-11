@@ -81,31 +81,53 @@ def _refresh_rejection_code(payload: object) -> str | None:
     return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
 
 
-async def _check_dynamic_token_response(
-    client: httpx.AsyncClient, response: httpx.Response
+async def _dynamic_token_response(
+    client: httpx.AsyncClient, endpoint: str, data: dict[str, str]
 ) -> httpx.Response:
-    for _ in range(3):
+    request = client.build_request(
+        "POST",
+        endpoint,
+        headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+        data=data,
+    )
+    for hop in range(4):
+        response = await client.send(request, stream=True, follow_redirects=False)
         try:
-            response.raise_for_status()
-            return response
-        except httpx.HTTPStatusError:
             redirected = response.next_request
             if (
-                response.status_code not in (307, 308)
-                or redirected is None
-                or redirected.method != "POST"
-                or redirected.url.userinfo
-                or (
-                    redirected.url.scheme,
-                    redirected.url.host,
-                    redirected.url.port,
-                )
-                != (response.url.scheme, response.url.host, response.url.port)
+                hop < 3
+                and response.status_code in (307, 308)
+                and redirected is not None
+                and redirected.method == "POST"
+                and not redirected.url.userinfo
+                and (redirected.url.scheme, redirected.url.host, redirected.url.port)
+                == (request.url.scheme, request.url.host, request.url.port)
             ):
-                raise
-        response = await client.send(redirected, follow_redirects=False)
-    response.raise_for_status()
-    return response
+                request = redirected
+                continue
+            if response.is_redirect or response.is_server_error:
+                response.raise_for_status()
+            # Avoid expanding a compressed block before the body limit can be checked.
+            if (
+                response.headers.get("content-encoding", "identity").strip().lower()
+                != "identity"
+            ):
+                raise _UncertainRefresh("Unexpected encoding on token response")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > 64 * 1024:
+                    raise _UncertainRefresh("Token response exceeded 64 KiB")
+                body.extend(chunk)
+            headers = response.headers
+            return httpx.Response(
+                response.status_code,
+                headers=headers,
+                content=bytes(body),
+                request=request,
+            )
+        finally:
+            await response.aclose()
+    raise AssertionError("Token redirect limit was not enforced")
 
 
 def _report_refresh_response_failure(
@@ -782,15 +804,17 @@ class ConnectorOAuthService:
                 timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS),
                 follow_redirects=connection.slug == "github",
             ) as client:
-                response = await client.post(
-                    token_endpoint,
-                    headers={"Accept": "application/json"},
-                    data=data,
-                )
                 if registration_id:
-                    response = await _check_dynamic_token_response(client, response)
+                    response = await _dynamic_token_response(
+                        client, token_endpoint, data
+                    )
                 else:
-                    response.raise_for_status()
+                    response = await client.post(
+                        token_endpoint,
+                        headers={"Accept": "application/json"},
+                        data=data,
+                    )
+                response.raise_for_status()
                 try:
                     payload = response.json()
                 except ValueError:
@@ -904,7 +928,7 @@ class ConnectorOAuthService:
             # refresh token the user could reuse once the upstream recovers.
             code = None
             http_status = error.response.status_code
-            if http_status < 500:
+            if 400 <= http_status < 500:
                 try:
                     failure = error.response.json()
                     if (
@@ -918,7 +942,7 @@ class ConnectorOAuthService:
                         raise _UncertainRefresh()
                     # A redirect may include an arbitrary body. Only a client
                     # error from the token endpoint can reject the grant.
-                    if 400 <= http_status < 500 and http_status != 429:
+                    if http_status != 429:
                         code = _refresh_rejection_code(failure)
                 except ValueError:
                     pass

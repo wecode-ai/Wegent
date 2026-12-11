@@ -2,7 +2,9 @@ import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -86,40 +88,30 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
 
     captured = {}
 
-    class Response:
-        def __init__(self, refresh_token: str):
-            self.rotated_token = f"next-{refresh_token}"
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {
+    def handle(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["data"] = {
+            key: values[0] for key, values in parse_qs(request.content.decode()).items()
+        }
+        return httpx.Response(
+            200,
+            json={
                 "access_token": "refreshed",
-                "refresh_token": self.rotated_token,
+                "refresh_token": f"next-{captured['data']['refresh_token']}",
                 "expires_in": 3600,
                 "token_type": "bearer",
                 "scope": "figma:mcp",
-            }
-
-    class Client:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, url: str, **kwargs):
-            captured["url"] = url
-            captured["data"] = kwargs["data"]
-            return Response(kwargs["data"]["refresh_token"])
+            },
+        )
 
     import app.services.connector_oauth as service
 
     monkeypatch.setattr(
-        service.httpx,
-        "AsyncClient",
-        lambda **_kwargs: Client(),
+        service,
+        "create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), **kwargs
+        ),
     )
     release = Mock(wraps=service.refresh_lease.release)
     monkeypatch.setattr(service.refresh_lease, "release", release)

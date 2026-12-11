@@ -94,23 +94,17 @@ def _install_token_endpoint(
     monkeypatch: pytest.MonkeyPatch,
     on_post: Callable[[dict[str, Any]], dict[str, Any]],
 ) -> None:
-    class Client:
-        async def __aenter__(self) -> "Client":
-            return self
-
-        async def __aexit__(self, *_args) -> None:
-            return None
-
-        async def post(self, url: str, **kwargs: Any) -> httpx.Response:
-            return httpx.Response(
-                200,
-                request=httpx.Request("POST", url),
-                json=on_post(kwargs["data"]),
-            )
+    def handle(request: httpx.Request) -> httpx.Response:
+        data = {
+            key: values[0] for key, values in parse_qs(request.content.decode()).items()
+        }
+        return httpx.Response(200, json=on_post(data))
 
     monkeypatch.setattr(
-        "app.services.connector_oauth.httpx.AsyncClient",
-        lambda **_kwargs: Client(),
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), **kwargs
+        ),
     )
 
 
@@ -576,7 +570,7 @@ async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
             return httpx.Response(
                 status_code,
                 headers={"Location": location},
-                json={"error": "invalid_grant"},
+                json={"error": "invalid_grant", "padding": "x" * 65536},
             )
         return httpx.Response(200, json={"access_token": "A1", "refresh_token": "R1"})
 
@@ -595,7 +589,48 @@ async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
         assert request.url.port is None
         assert request.method == "POST"
         assert parse_qs(request.content.decode())["refresh_token"] == ["R0"]
-    assert _current(test_db, test_user).refresh_token() == ("R1" if renewed else "R0")
+    current = _current(test_db, test_user)
+    assert current.refresh_token() == ("R1" if renewed else "R0")
+    assert "oauthRefreshOwner" not in current.row.json["spec"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoded", [False, True])
+async def test_oversized_token_response_stops_reading_and_preserves_lease(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, encoded: bool
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="R0")
+    closed = False
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            assert (
+                not encoded
+            ), "unexpected encoding must be rejected before decompression"
+            yield b"x" * 65536
+            yield b"x"
+            pytest.fail("oversized response was read to the end")
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Accept-Encoding"] == "identity"
+        headers = {"Content-Encoding": "gzip"} if encoded else {}
+        return httpx.Response(200, headers=headers, stream=Body())
+
+    monkeypatch.setattr(
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), **kwargs
+        ),
+    )
+    assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
+    current = _current(test_db, test_user)
+    assert closed and current.refresh_token() == "R0"
+    assert current.row.json["spec"]["oauthRefreshOwner"]
 
 
 @pytest.mark.asyncio
