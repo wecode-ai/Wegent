@@ -32,7 +32,7 @@ pub(super) fn runtime_transcript_overlay_turns(
         // Synthetic messages are ordered below by their anchor and persistent sequence.
         turns.extend(overlays.into_values());
     }
-    append_external_assistant_turns(turns, &assistant_messages)
+    append_external_assistant_turns(turns, assistant_messages)
 }
 
 fn append_external_assistant_turns(

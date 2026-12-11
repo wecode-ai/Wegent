@@ -8,7 +8,7 @@ use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use chrono::Utc;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_responses_api::auth::ResponsesUser;
 
@@ -107,8 +107,8 @@ async fn create_assistant_message(
         if status != "delivered" {
             match deliver(state, user_id, &existing.payload.0).await {
                 Ok(_) => {
-                    if let Some(device) = existing.payload.0["runtimeDeviceId"].as_str() {
-                        if mark_delivered_on(
+                    if let Some(device) = existing.payload.0["runtimeDeviceId"].as_str()
+                        && mark_delivered_on(
                             &mut &state.mysql,
                             user_id,
                             existing.sequence,
@@ -116,9 +116,8 @@ async fn create_assistant_message(
                         )
                         .await
                         .map_err(internal)?
-                        {
-                            status = "delivered".into();
-                        }
+                    {
+                        status = "delivered".into();
                     }
                 }
                 Err(error) => tracing::warn!(

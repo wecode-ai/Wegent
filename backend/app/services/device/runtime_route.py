@@ -75,6 +75,8 @@ def runtime_device_route_id(device: Kind) -> str:
     identifies a single Wework desktop; every other type keeps its logical id.
     """
 
+    if device_kind_type(device) == DeviceType.LOCAL:
+        return str(_device_spec(device).get("deviceId") or device.name or "").strip()
     return str(device_connection_route_id(device) or "").strip()
 
 
