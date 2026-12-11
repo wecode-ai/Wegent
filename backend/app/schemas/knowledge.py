@@ -1303,6 +1303,8 @@ class KnowledgeDocumentResponse(BaseModel):
         source_config = dict(self.source_config or {})
         source_config.pop(INDEX_SUBMISSION_KEY, None)
         raw_error = source_config.pop("processing_error", None)
+        # Candidate attachment/metadata are internal until publication.
+        source_config.pop("_web_refresh", None)
         self.source_config = source_config
         if self.index_status != DocumentIndexStatus.FAILED:
             self.processing_error = None
