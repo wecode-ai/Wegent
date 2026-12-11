@@ -27,11 +27,6 @@ import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHel
 
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 
-import {
-  getRuntimeTaskLifecycleKey,
-  useRuntimeTaskSidebarSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
-
 import { useTranslation } from '@/hooks/useTranslation'
 
 import { fileManagerRevealLabel } from '@/lib/file-manager'
@@ -89,7 +84,6 @@ import {
   getRuntimeTaskSplitGroup,
   getSidebarDeviceState,
   isRuntimeRemoteProject,
-  isRuntimeTaskWaiting,
   isSidebarDeviceOnline,
   shouldShowProjectDeviceStatus,
 } from './desktopSidebarHelpers'
@@ -102,19 +96,8 @@ import {
 } from './DesktopSidebarWidgets'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
+import type { RuntimeSidebarProjectStatus } from './runtimeSidebarProjectStatus'
 const EMPTY_PROJECT_ACTIONS: ActionMenuItem[] = []
-
-function countMatchingTaskKeys(counts: ReadonlyMap<string, number>, keys: ReadonlySet<string>) {
-  let total = 0
-  if (keys.size <= counts.size) {
-    for (const key of keys) total += counts.get(key) ?? 0
-  } else {
-    for (const [key, count] of counts) {
-      if (keys.has(key)) total += count
-    }
-  }
-  return total
-}
 
 export function ProjectItem({
   nowMs,
@@ -125,6 +108,7 @@ export function ProjectItem({
   onToggleProject,
   devices,
   runtimeProjectWork,
+  runtimeProjectStatus,
   currentRuntimeTask,
   splitGroupMemberships,
   unreadTaskKeys,
@@ -157,6 +141,7 @@ export function ProjectItem({
   onToggleProject: (projectId: number) => void
   devices: DeviceInfo[]
   runtimeProjectWork?: RuntimeProjectWork
+  runtimeProjectStatus: RuntimeSidebarProjectStatus
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
@@ -197,27 +182,17 @@ export function ProjectItem({
 }) {
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
-  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot()
+  const {
+    runningTaskKeys,
+    activeCount: projectActiveTaskCount,
+    waitingCount: projectWaitingTaskCount,
+    unreadCount: projectUnreadTaskCount,
+  } = runtimeProjectStatus
   const runtimeWorkspaces = runtimeProjectWork?.deviceWorkspaces
   const allRuntimeTaskItems = useMemo(
     () => getRuntimeSidebarTaskItems(runtimeWorkspaces ?? []),
     [runtimeWorkspaces]
   )
-  const taskStatusCounts = useMemo(() => {
-    const all = new Map<string, number>()
-    const notWaiting = new Map<string, number>()
-    let listedWaiting = 0
-    for (const { workspace, task } of allRuntimeTaskItems) {
-      const key = getRuntimeTaskLifecycleKey({
-        deviceId: workspace.deviceId,
-        taskId: task.taskId,
-      })
-      all.set(key, (all.get(key) ?? 0) + 1)
-      if (isRuntimeTaskWaiting(task)) listedWaiting++
-      else notWaiting.set(key, (notWaiting.get(key) ?? 0) + 1)
-    }
-    return { all, notWaiting, listedWaiting }
-  }, [allRuntimeTaskItems])
   const runtimeTaskItems = useMemo(
     () =>
       allRuntimeTaskItems.filter(
@@ -322,20 +297,6 @@ export function ProjectItem({
       formatSidebarTemplate(t('workbench.open_project_source'), {
         source: shortenSidebarHomePath(path),
       })
-  )
-  const projectActiveTaskCount = useMemo(
-    () => countMatchingTaskKeys(taskStatusCounts.all, runningTaskKeys),
-    [taskStatusCounts, runningTaskKeys]
-  )
-  const projectWaitingTaskCount = useMemo(
-    () =>
-      taskStatusCounts.listedWaiting +
-      countMatchingTaskKeys(taskStatusCounts.notWaiting, waitingTaskKeys),
-    [taskStatusCounts, waitingTaskKeys]
-  )
-  const projectUnreadTaskCount = useMemo(
-    () => countMatchingTaskKeys(taskStatusCounts.all, unreadTaskKeys),
-    [taskStatusCounts, unreadTaskKeys]
   )
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {

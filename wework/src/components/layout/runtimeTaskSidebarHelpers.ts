@@ -228,7 +228,7 @@ export function getVisibleRuntimeSidebarTaskItems(
   items: RuntimeSidebarTaskItem[],
   visibleLimit = RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
   alwaysVisibleTaskId?: string | null,
-  runningTaskKeys?: ReadonlySet<string>
+  projectRunningTaskKeys?: ReadonlySet<string>
 ) {
   const index = runtimeSidebarVisibilityIndex(items)
   const { pinnedItems, unpinnedItems } = index
@@ -240,15 +240,8 @@ export function getVisibleRuntimeSidebarTaskItems(
   if (alwaysVisibleTaskId != null) {
     for (const item of index.byTaskId.get(alwaysVisibleTaskId) ?? []) alwaysVisibleItems.add(item)
   }
-  if (runningTaskKeys?.size) {
-    const candidateKeys =
-      runningTaskKeys.size <= index.byLifecycleKey.size
-        ? runningTaskKeys
-        : index.byLifecycleKey.keys()
-    for (const key of candidateKeys) {
-      if (!runningTaskKeys.has(key)) continue
-      for (const item of index.byLifecycleKey.get(key) ?? []) alwaysVisibleItems.add(item)
-    }
+  for (const key of projectRunningTaskKeys ?? []) {
+    for (const item of index.byLifecycleKey.get(key) ?? []) alwaysVisibleItems.add(item)
   }
   // Sparse status updates touch only matching rows. For a dense queue or running
   // set, the inventory's existing order avoids sorting the full list again.

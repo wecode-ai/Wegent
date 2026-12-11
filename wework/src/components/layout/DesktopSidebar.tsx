@@ -120,6 +120,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     isArchivingPriority,
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
+    getRuntimeProjectStatus,
     imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
@@ -570,6 +571,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                             devices={devices}
                             runtimeProjectWork={runtimeProjectWork}
+                            runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                             currentRuntimeTask={currentRuntimeTask}
                             splitGroupMemberships={splitGroupMemberships}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
@@ -711,6 +713,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                               devices={devices}
                               runtimeProjectWork={runtimeProjectWork}
+                              runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                               currentRuntimeTask={currentRuntimeTask}
                               splitGroupMemberships={splitGroupMemberships}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}

@@ -63,6 +63,7 @@ import {
   RUNTIME_PROJECT_TASK_PREVIEW_LIMIT,
 } from './runtimeTaskSidebarHelpers'
 import { RuntimeWorkLoadStatus } from './RuntimeWorkLoadStatus'
+import { useRuntimeSidebarProjectStatuses } from './runtimeSidebarProjectStatus'
 
 type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
@@ -135,6 +136,9 @@ export function MobileDrawer({
   const nowMs = useSidebarRelativeTimeRefresh()
   const { t } = useTranslation('common')
   const lifecycleSnapshot = useRuntimeTaskLifecycleStoreSnapshot()
+  const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
+    open ? runtimeWork?.projects : undefined
+  )
   const workbench = useContext(WorkbenchContext)
   const [forceStartingTaskId, setForceStartingTaskId] = useState<string | null>(null)
   const [queueReordering, setQueueReordering] = useState<{
@@ -655,7 +659,7 @@ export function MobileDrawer({
                             taskItems,
                             runtimeTaskVisibleLimit,
                             currentRuntimeTask?.taskId,
-                            lifecycleSnapshot.runningTaskKeys
+                            getRuntimeProjectStatus(runtimeProjectWork).runningTaskKeys
                           )
                           const hasHiddenTasks = hasHiddenRuntimeSidebarTaskItems(
                             taskItems,

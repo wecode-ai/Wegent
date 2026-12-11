@@ -116,26 +116,28 @@ export function useDesktopSidebarCatalog({
   const runtimeTaskPinOverrides = useSyncExternalStore(subscribePins, pinSource.getSnapshot)
   const allSidebarRuntimeProjects = useMemo(
     () =>
-      sidebarRuntimeProjectSource.map(projectWork => ({
-        ...projectWork,
-        deviceWorkspaces: projectWork.deviceWorkspaces.map(workspace => ({
-          ...workspace,
-          tasks: workspace.tasks.map(task => {
-            const threadId = getRuntimeTaskThreadId(task)
-            const persistedPinned = Boolean(task.pinned)
-            const override = threadId
-              ? runtimeTaskPinOverrides.get(
-                  getRuntimeTaskPinOverrideKey(
-                    projectWork.project.stateDeviceId ?? workspace.deviceId,
-                    threadId
-                  )
-                )
-              : undefined
-            const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
-            return pinned === persistedPinned ? task : { ...task, pinned }
-          }),
-        })),
-      })),
+      runtimeTaskPinOverrides.size === 0
+        ? sidebarRuntimeProjectSource
+        : sidebarRuntimeProjectSource.map(projectWork => ({
+            ...projectWork,
+            deviceWorkspaces: projectWork.deviceWorkspaces.map(workspace => ({
+              ...workspace,
+              tasks: workspace.tasks.map(task => {
+                const threadId = getRuntimeTaskThreadId(task)
+                const persistedPinned = Boolean(task.pinned)
+                const override = threadId
+                  ? runtimeTaskPinOverrides.get(
+                      getRuntimeTaskPinOverrideKey(
+                        projectWork.project.stateDeviceId ?? workspace.deviceId,
+                        threadId
+                      )
+                    )
+                  : undefined
+                const pinned = getRuntimeTaskPinnedValue(persistedPinned, override)
+                return pinned === persistedPinned ? task : { ...task, pinned }
+              }),
+            })),
+          })),
     [runtimeTaskPinOverrides, sidebarRuntimeProjectSource]
   )
   const sidebarRuntimeProjects = useMemo(

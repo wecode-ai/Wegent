@@ -12,6 +12,7 @@ export { createRuntimeTaskLifecycleStream } from './runtimeTaskLifecycleStream'
 export {
   useRuntimeTaskLifecycle,
   useRuntimeTaskLifecycleResolver,
+  useRuntimeTaskLifecycleReadStore,
   useRuntimeTaskLifecycleSelection,
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStoreSnapshot,

@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { DesktopSidebar } from './DesktopSidebar'
+import { createRuntimeSidebarProjectStatusSource } from './runtimeSidebarProjectStatus'
 import {
   getVisibleRuntimeSidebarTaskItems,
   hasHiddenRuntimeSidebarTaskItems,
@@ -120,6 +121,121 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
+  test('updates only projects containing the changed lifecycle or unread key', () => {
+    const base = projectRuntimeWork(new Set()).projects[0]
+    const workspace = base.deviceWorkspaces[0]
+    const first = workspace.tasks[0]
+    let historyReads = 0
+    const history = Array.from({ length: 257 }, (_, index) => {
+      const taskId = 'old-' + index
+      const task = runtimeTask(taskId, false)
+      Object.defineProperty(task, 'taskId', {
+        get() {
+          historyReads++
+          return taskId
+        },
+      })
+      return task
+    })
+    const main = {
+      ...base,
+      deviceWorkspaces: [
+        { ...workspace, tasks: [first, ...history] },
+        {
+          ...workspace,
+          id: 92,
+          tasks: [{ ...first, status: 'waiting' }],
+        },
+      ],
+    }
+    const otherTasks = Array.from({ length: 300 }, (_, index) =>
+      runtimeTask('other-' + index, true, { status: 'running' })
+    )
+    const other = {
+      ...base,
+      project: { id: 8, name: 'Other' },
+      deviceWorkspaces: [{ ...workspace, tasks: otherTasks }],
+    }
+    const store = new RuntimeTaskLifecycleStore('sidebar-incremental-project-counts')
+    const address = { deviceId: workspace.deviceId, taskId: first.taskId }
+    store.batch(() => {
+      store.syncRuntimeTask(address, first)
+      for (const task of otherTasks)
+        store.syncRuntimeTask({ deviceId: workspace.deviceId, taskId: task.taskId }, task)
+    })
+    let unreadKeys = new Set<string>()
+    const unreadListeners = new Set<(keys: ReadonlySet<string>) => void>()
+    const unreadSource = {
+      getSnapshot: () => unreadKeys,
+      subscribeKeyChanges(listener: (keys: ReadonlySet<string>) => void) {
+        unreadListeners.add(listener)
+        return () => {
+          unreadListeners.delete(listener)
+        }
+      },
+    }
+    const changeUnread = (key: string, unread: boolean) => {
+      unreadKeys = new Set(unreadKeys)
+      if (unread) unreadKeys.add(key)
+      else unreadKeys.delete(key)
+      for (const listener of unreadListeners) listener(new Set([key]))
+    }
+    const source = createRuntimeSidebarProjectStatusSource([main, other], store, unreadSource)
+    let stop = source.subscribe(() => {})
+    try {
+      const initial = source.getStatus(main)
+      expect(initial).toMatchObject({ activeCount: 0, waitingCount: 1, unreadCount: 0 })
+      expect(source.getStatus(other).activeCount).toBe(300)
+      historyReads = 0
+      const otherAddress = { deviceId: workspace.deviceId, taskId: otherTasks[0].taskId }
+      store.syncRuntimeTask(otherAddress, {
+        ...otherTasks[0],
+        running: false,
+        status: 'done',
+        updatedAt: '2026-09-16T15:08:35Z',
+      })
+      expect(source.getStatus(other).activeCount).toBe(299)
+      changeUnread('local-device\0other-0', true)
+      expect(source.getStatus(other).unreadCount).toBe(1)
+      expect(source.getStatus(main)).toBe(initial)
+      expect(historyReads).toBe(0)
+
+      store.syncRuntimeTask(address, {
+        ...first,
+        running: true,
+        status: 'running',
+        updatedAt: '2026-09-16T15:08:35Z',
+      })
+      const active = source.getStatus(main)
+      expect(active.activeCount).toBe(2)
+      expect(active.runningTaskKeys).toEqual(new Set(['local-device\0first']))
+      store.userInputRequested(address)
+      expect(source.getStatus(main).waitingCount).toBe(2)
+      store.userInputResponded(address)
+      expect(source.getStatus(main).waitingCount).toBe(1)
+      changeUnread('local-device\0first', true)
+      expect(source.getStatus(main).unreadCount).toBe(2)
+      expect(source.getStatus(main).runningTaskKeys).toBe(active.runningTaskKeys)
+      expect(source.countUnreadKeys(unreadKeys).get(main)).toBe(2)
+      expect(historyReads).toBe(0)
+
+      stop()
+      changeUnread('local-device\0first', false)
+      stop = source.subscribe(() => {})
+      expect(source.getStatus(main).unreadCount).toBe(0)
+      const replacedOther = { ...other, deviceWorkspaces: [...other.deviceWorkspaces] }
+      const nextSource = createRuntimeSidebarProjectStatusSource(
+        [main, replacedOther],
+        store,
+        unreadSource
+      )
+      expect(nextSource.getStatus(main)).toEqual(source.getStatus(main))
+      expect(historyReads).toBe(0)
+    } finally {
+      stop()
+    }
+  })
+
   test('updates old running tasks without reading the history on each status change', () => {
     const workspace = projectRuntimeWork(new Set()).projects[0].deviceWorkspaces[0]
     const remoteWorkspace = { ...workspace, deviceId: 'remote-device' }
