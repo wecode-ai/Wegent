@@ -84,12 +84,7 @@ export function createInstalledPluginActivator({
   const activating = new Map()
   const disposing = new Map()
   const mountGenerations = new Map()
-  const staleEntries = new WeakSet()
-
-  function hasActiveRegistration(id) {
-    const entry = registry.entries.get(id)
-    return Boolean(entry) && !staleEntries.has(entry)
-  }
+  const pendingFailedRevokers = new Map()
 
   async function activate(packageName, controller, externalSignal, handover, releaseActivating) {
     if (typeof packageName !== 'string' || !PACKAGE_PATTERN.test(packageName)) {
@@ -163,7 +158,8 @@ export function createInstalledPluginActivator({
         throw createError('invalid_connection', 'Missing wework.connections declaration')
       }
       expectedProviderIds = definition.providers.map(provider => `${packageName}/${provider.id}`)
-      if (expectedProviderIds.every(hasActiveRegistration)) {
+      pendingFailedRevokers.get(packageName)?.()
+      if (expectedProviderIds.every(id => registry.entries.has(id))) {
         await raceWithSignal(publishHost(false, signal), signal, createError)
         return { activated: true, providerIds: expectedProviderIds }
       }
@@ -210,14 +206,16 @@ export function createInstalledPluginActivator({
           `Required host service is unavailable: ${missingService}`
         )
       }
+      pendingFailedRevokers.get(packageName)?.()
       entriesBeforeMount = new Map(expectedProviderIds.map(id => [id, registry.entries.get(id)]))
       mountGeneration = (mountGenerations.get(packageName) ?? 0) + 1
       mountGenerations.set(packageName, mountGeneration)
+      pendingFailedRevokers.delete(packageName)
       fiber = ctx.plugin(plugin)
       await raceWithSignal(fiber, signal, createError)
       fiberSettled = true
       if (signal.aborted) throw abortReason(signal, createError)
-      if (!expectedProviderIds.every(hasActiveRegistration)) {
+      if (!expectedProviderIds.every(id => registry.entries.has(id))) {
         throw createError(
           'connection_unavailable',
           'Connection plugin did not register all declared providers'
@@ -229,28 +227,47 @@ export function createInstalledPluginActivator({
       if (fiber) {
         const failedFiber = fiber
         const failedGeneration = mountGeneration
-        const markStaleRegistrations = () => {
+        const revokeFailedRegistrations = () => {
           if (mountGenerations.get(packageName) !== failedGeneration) return
           for (const id of expectedProviderIds) {
             const current = registry.entries.get(id)
-            if (current && current !== entriesBeforeMount.get(id)) {
-              staleEntries.add(current)
+            if (!current || current === entriesBeforeMount.get(id)) continue
+            if (typeof registry.revokeEntry === 'function') {
+              registry.revokeEntry(id, current)
+            } else {
+              registry.entries.delete(id)
+              current.controller?.abort?.()
             }
           }
         }
-        const disposeFiber = () => Promise.resolve(failedFiber?.dispose?.()).catch(() => undefined)
+        const disposeFiber = () =>
+          Promise.resolve()
+            .then(() => failedFiber?.dispose?.())
+            .catch(() => undefined)
         const cleanup = Promise.resolve()
           .then(disposeFiber)
           .finally(() => {
-            markStaleRegistrations()
+            revokeFailedRegistrations()
             if (disposing.get(packageName) === cleanup) disposing.delete(packageName)
           })
         disposing.set(packageName, cleanup)
         releaseActivating()
         if (!fiberSettled) {
+          pendingFailedRevokers.set(packageName, revokeFailedRegistrations)
           void Promise.resolve(failedFiber).then(
-            () => disposeFiber().finally(markStaleRegistrations),
-            () => undefined
+            () =>
+              disposeFiber().finally(() => {
+                revokeFailedRegistrations()
+                if (pendingFailedRevokers.get(packageName) === revokeFailedRegistrations) {
+                  pendingFailedRevokers.delete(packageName)
+                }
+              }),
+            () => {
+              revokeFailedRegistrations()
+              if (pendingFailedRevokers.get(packageName) === revokeFailedRegistrations) {
+                pendingFailedRevokers.delete(packageName)
+              }
+            }
           )
         }
         await waitWithTimeout(cleanup, cleanupTimeoutMs)

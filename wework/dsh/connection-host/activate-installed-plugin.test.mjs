@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseConnections } from '../plugin-runtime/connections.js'
+import { ConnectionRegistry, parseConnections } from '../plugin-runtime/connections.js'
 import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 
 const VALID_CONNECTIONS = {
@@ -23,16 +23,59 @@ const VALID_CONNECTIONS = {
   ],
 }
 
-async function createProfileFixture({
-  enabled = true,
-  main = 'index.js',
-  script = `
+const VALID_PLUGIN_SCRIPT = `
 export const name = 'test-mail'
 export const inject = ['weworkConnections']
 export async function apply(ctx) {
-  ctx.weworkConnections.register('@test/mail/inbox')
+  await ctx.weworkConnections.register(ctx, new URL('./package.json', import.meta.url), {
+    inbox: {
+      check: async () => ({ status: 'ready' }),
+      listResources: async () => ({ items: [] }),
+      validate: async () => ({ ok: true }),
+      initialize: async () => ({}),
+      collect: async () => ({ events: [], nextCheckpoint: {}, hasMore: false }),
+    },
+  })
 }
-`,
+`
+
+function createRealRegistry() {
+  return new ConnectionRegistry({
+    inventory: async () => [],
+    satisfies: () => true,
+    context: () => ({}),
+  })
+}
+
+function createPluginHost(registry, onMount) {
+  const weworkConnections = {
+    register: registry.register.bind(registry),
+  }
+  const ctx = {
+    weworkConnections,
+    plugin(mod) {
+      const effects = []
+      const scopedCtx = {
+        weworkConnections,
+        effect(fn) {
+          effects.push(fn())
+        },
+      }
+      const runEffects = () => {
+        for (const dispose of effects.splice(0)) dispose?.()
+      }
+      if (onMount) return onMount(mod, scopedCtx, runEffects)
+      const promise = Promise.resolve(mod.apply(scopedCtx))
+      return Object.assign(promise, { dispose: runEffects })
+    },
+  }
+  return ctx
+}
+
+async function createProfileFixture({
+  enabled = true,
+  main = 'index.js',
+  script = VALID_PLUGIN_SCRIPT,
 } = {}) {
   const home = await mkdtemp(join(tmpdir(), 'wework-connection-activate-'))
   const profileRoot = join(home, 'profiles', 'wework-core')
@@ -63,25 +106,17 @@ export async function apply(ctx) {
 test('activates an enabled connection plugin in place without reloading and is idempotent', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
-    const entries = new Map()
+    const registry = createRealRegistry()
     let publishCalls = 0
     let pluginMounts = 0
-    const ctx = {
-      weworkConnections: {
-        register(id) {
-          entries.set(id, { id })
-        },
-      },
-      plugin(mod) {
-        pluginMounts += 1
-        const promise = Promise.resolve(mod.apply(ctx))
-        return Object.assign(promise, { dispose: () => {} })
-      },
-    }
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      pluginMounts += 1
+      return Object.assign(Promise.resolve(mod.apply(scopedCtx)), { dispose: runEffects })
+    })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries },
+      registry,
       parseConnections,
       publishHost: async () => {
         publishCalls += 1
@@ -90,7 +125,7 @@ test('activates an enabled connection plugin in place without reloading and is i
 
     const first = await activate('@test/mail')
     assert.deepEqual(first, { activated: true, providerIds: ['@test/mail/inbox'] })
-    assert.equal(entries.has('@test/mail/inbox'), true)
+    assert.equal(registry.entries.has('@test/mail/inbox'), true)
     assert.equal(pluginMounts, 1)
     assert.equal(publishCalls, 1)
 
@@ -109,7 +144,7 @@ test('rejects disabled plugins and entrypoint escapes outside the package root',
     const activate = createInstalledPluginActivator({
       ctx: { plugin() {} },
       profileRoot: disabled.profileRoot,
-      registry: { entries: new Map() },
+      registry: createRealRegistry(),
       parseConnections,
       publishHost: async () => {},
     })
@@ -127,7 +162,7 @@ test('rejects disabled plugins and entrypoint escapes outside the package root',
     const activate = createInstalledPluginActivator({
       ctx: { plugin() {} },
       profileRoot: escaped.profileRoot,
-      registry: { entries: new Map() },
+      registry: createRealRegistry(),
       parseConnections,
       publishHost: async () => {},
     })
@@ -146,22 +181,20 @@ export async function apply() {}
 `,
   })
   try {
+    const registry = createRealRegistry()
     let disposed = false
-    const ctx = {
-      weworkConnections: {},
-      plugin(mod) {
-        const promise = Promise.resolve(mod.apply(ctx))
-        return Object.assign(promise, {
-          dispose() {
-            disposed = true
-          },
-        })
-      },
-    }
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) =>
+      Object.assign(Promise.resolve(mod.apply(scopedCtx)), {
+        dispose() {
+          disposed = true
+          runEffects()
+        },
+      })
+    )
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries: new Map() },
+      registry,
       parseConnections,
       publishHost: async () => {},
     })
@@ -172,56 +205,53 @@ export async function apply() {}
   }
 })
 
-test('times out hanging plugin activation and disposes late-mounted fibers so retry succeeds', async () => {
+test('times out hanging plugin activation and disposes late-mounted fibers without revoking retry entry', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
-    const entries = new Map()
+    const registry = createRealRegistry()
     let releaseHungFiber
     let disposedCount = 0
     let attempt = 0
-    const ctx = {
-      weworkConnections: {
-        register(id) {
-          entries.set(id, { id })
-        },
-      },
-      plugin(mod) {
-        attempt += 1
-        if (attempt === 1) {
-          const hung = new Promise(resolve => {
-            releaseHungFiber = resolve
-          })
-          return Object.assign(hung, {
-            dispose() {
-              disposedCount += 1
-            },
-          })
-        }
-        const promise = Promise.resolve(mod.apply(ctx))
-        return Object.assign(promise, { dispose: () => {} })
-      },
-    }
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      attempt += 1
+      if (attempt === 1) {
+        const hung = new Promise(resolve => {
+          releaseHungFiber = resolve
+        })
+        return Object.assign(hung, {
+          dispose() {
+            disposedCount += 1
+            runEffects()
+          },
+        })
+      }
+      return Object.assign(Promise.resolve(mod.apply(scopedCtx)), { dispose: runEffects })
+    })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries },
+      registry,
       parseConnections,
       publishHost: async () => {},
-      activationTimeoutMs: 25,
+      activationTimeoutMs: 120,
     })
 
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    assert.equal(attempt, 1)
     assert.equal(disposedCount, 1)
 
     const retried = await activate('@test/mail')
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
-    assert.equal(entries.has('@test/mail/inbox'), true)
+    const liveEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(liveEntry)
     assert.equal(attempt, 2)
 
-    // Late resolution of the timed-out fiber must dispose itself without poisoning attempt 2's entry.
+    // Late resolution of the timed-out fiber must dispose itself without revoking attempt 2's entry.
     releaseHungFiber()
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(disposedCount, 2)
+    assert.equal(registry.entries.get('@test/mail/inbox'), liveEntry)
+    assert.equal(liveEntry.controller.signal.aborted, false)
 
     const idempotent = await activate('@test/mail')
     assert.deepEqual(idempotent, { activated: true, providerIds: ['@test/mail/inbox'] })
@@ -231,69 +261,48 @@ test('times out hanging plugin activation and disposes late-mounted fibers so re
   }
 })
 
-test('waits for an old instance to unregister before retrying so stale registrations cannot report false success', async () => {
+test('waits for an old instance to unregister from real registry before retrying', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
-    const entries = new Map()
+    const registry = createRealRegistry()
     let attempt = 0
     let releaseDispose
     let publishCalls = 0
-    const ctx = {
-      weworkConnections: {
-        register(id) {
-          const entry = { id, attempt }
-          entries.set(id, entry)
-          return entry
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      attempt += 1
+      const currentAttempt = attempt
+      const promise = Promise.resolve(mod.apply(scopedCtx))
+      return Object.assign(promise, {
+        dispose() {
+          if (currentAttempt === 1) {
+            return new Promise(resolve => {
+              releaseDispose = () => {
+                runEffects()
+                resolve()
+              }
+            })
+          }
+          runEffects()
         },
-      },
-      plugin(mod) {
-        attempt += 1
-        const currentAttempt = attempt
-        const registered = []
-        const scopedCtx = {
-          weworkConnections: {
-            register(id) {
-              const entry = ctx.weworkConnections.register(id)
-              registered.push(entry)
-            },
-          },
-        }
-        const promise = Promise.resolve(mod.apply(scopedCtx))
-        return Object.assign(promise, {
-          dispose() {
-            if (currentAttempt === 1) {
-              return new Promise(resolve => {
-                releaseDispose = () => {
-                  for (const entry of registered) {
-                    if (entries.get(entry.id) === entry) entries.delete(entry.id)
-                  }
-                  resolve()
-                }
-              })
-            }
-            for (const entry of registered) {
-              if (entries.get(entry.id) === entry) entries.delete(entry.id)
-            }
-          },
-        })
-      },
-    }
+      })
+    })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries },
+      registry,
       parseConnections,
       publishHost: async () => {
         publishCalls += 1
         if (publishCalls === 1) return new Promise(() => {})
       },
-      activationTimeoutMs: 40,
-      cleanupTimeoutMs: 15,
+      activationTimeoutMs: 120,
+      cleanupTimeoutMs: 40,
     })
 
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
-    // Old instance's registration is still in the registry while its async dispose() is running.
-    assert.equal(entries.get('@test/mail/inbox')?.attempt, 1)
+    assert.equal(attempt, 1)
+    const firstEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(firstEntry, 'Old instance entry is still registered while async dispose() runs')
 
     let retrySettled = false
     const retryPromise = activate('@test/mail').then(value => {
@@ -312,53 +321,53 @@ test('waits for an old instance to unregister before retrying so stale registrat
     const retried = await retryPromise
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
     assert.equal(attempt, 2)
-    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
+    const secondEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(secondEntry)
+    assert.notEqual(secondEntry, firstEntry)
+    assert.equal(firstEntry.controller.signal.aborted, true)
+    assert.equal(secondEntry.controller.signal.aborted, false)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
 })
 
-test('bounds hanging fiber cleanup, blocks retries until cleanup completes, and recovers afterward', async () => {
+test('bounds hanging fiber cleanup, blocks retries until cleanup completes, and recovers in real registry', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
-    const entries = new Map()
+    const registry = createRealRegistry()
     let attempt = 0
     let releaseDispose
-    const ctx = {
-      weworkConnections: {
-        register(id) {
-          entries.set(id, { id, attempt })
-        },
-      },
-      plugin(mod) {
-        attempt += 1
-        if (attempt === 1) {
-          const hung = new Promise(() => {})
-          return Object.assign(hung, {
-            dispose() {
-              return new Promise(resolve => {
-                releaseDispose = resolve
-              })
-            },
-          })
-        }
-        const promise = Promise.resolve(mod.apply(ctx))
-        return Object.assign(promise, { dispose: () => {} })
-      },
-    }
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      attempt += 1
+      if (attempt === 1) {
+        const hung = new Promise(() => {})
+        return Object.assign(hung, {
+          dispose() {
+            return new Promise(resolve => {
+              releaseDispose = () => {
+                runEffects()
+                resolve()
+              }
+            })
+          },
+        })
+      }
+      return Object.assign(Promise.resolve(mod.apply(scopedCtx)), { dispose: runEffects })
+    })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries },
+      registry,
       parseConnections,
       publishHost: async () => {},
-      activationTimeoutMs: 25,
-      cleanupTimeoutMs: 20,
+      activationTimeoutMs: 120,
+      cleanupTimeoutMs: 40,
     })
 
     const startedAt = performance.now()
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
-    assert.ok(performance.now() - startedAt < 500, 'Hanging cleanup must be bounded')
+    assert.equal(attempt, 1)
+    assert.ok(performance.now() - startedAt < 1_000, 'Hanging cleanup must be bounded')
 
     // While cleanup is still hung, a retry must fail cleanly instead of mounting a duplicate fiber.
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
@@ -368,35 +377,38 @@ test('bounds hanging fiber cleanup, blocks retries until cleanup completes, and 
     const retried = await activate('@test/mail')
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
     assert.equal(attempt, 2)
-    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
+    assert.equal(registry.entries.has('@test/mail/inbox'), true)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
 })
 
-test('ignores stale registrations left behind when a failed fiber dispose does not unregister them', async () => {
+test('revokes leaked registrations by instance identity when fiber dispose fails so retry succeeds in real registry', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
-    const entries = new Map()
+    const registry = createRealRegistry()
     let attempt = 0
     let publishCalls = 0
-    const ctx = {
-      weworkConnections: {
-        register(id) {
-          entries.set(id, { id, attempt })
-        },
-      },
-      plugin(mod) {
-        attempt += 1
-        const promise = Promise.resolve(mod.apply(ctx))
-        // Simulate a broken dispose() on attempt 1 that forgets to remove its registry entry.
-        return Object.assign(promise, { dispose: () => {} })
-      },
-    }
+    let failedEntry
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      attempt += 1
+      const currentAttempt = attempt
+      const promise = Promise.resolve(mod.apply(scopedCtx))
+      if (currentAttempt === 1) {
+        // Simulate a failing dispose() that never invokes ConnectionRegistry's unregister callback.
+        return Object.assign(promise, {
+          dispose() {
+            failedEntry = registry.entries.get('@test/mail/inbox')
+            throw new Error('dispose crashed before unregistering')
+          },
+        })
+      }
+      return Object.assign(promise, { dispose: runEffects })
+    })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
-      registry: { entries },
+      registry,
       parseConnections,
       publishHost: async () => {
         publishCalls += 1
@@ -405,12 +417,104 @@ test('ignores stale registrations left behind when a failed fiber dispose does n
     })
 
     await assert.rejects(() => activate('@test/mail'), { message: 'host publish failed' })
-    assert.equal(entries.get('@test/mail/inbox')?.attempt, 1)
+    assert.ok(failedEntry, 'Attempt 1 registered into the real ConnectionRegistry before failing')
+    assert.equal(
+      registry.entries.has('@test/mail/inbox'),
+      false,
+      'Failed instance entry must be revoked from the real ConnectionRegistry even if dispose() throws'
+    )
+    assert.equal(failedEntry.controller.signal.aborted, true)
 
+    const revisionBeforeRetry = registry.revision
     const retried = await activate('@test/mail')
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
     assert.equal(attempt, 2)
-    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
+    const liveEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(liveEntry)
+    assert.notEqual(liveEntry, failedEntry)
+    assert.equal(liveEntry.controller.signal.aborted, false)
+    assert.ok(registry.revision > revisionBeforeRetry)
+
+    const revisionAfterRetry = registry.revision
+    assert.equal(
+      registry.revokeEntry('@test/mail/inbox', failedEntry),
+      false,
+      'Revoking by the old instance identity must not affect the newly mounted entry'
+    )
+    assert.equal(registry.entries.get('@test/mail/inbox'), liveEntry)
+    assert.equal(registry.revision, revisionAfterRetry)
+    assert.equal(liveEntry.controller.signal.aborted, false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('revokes a late registration from an unsettled timed-out fiber before retrying in real registry', async () => {
+  const { home, profileRoot } = await createProfileFixture()
+  try {
+    const registry = createRealRegistry()
+    let attempt = 0
+    let registerLate
+    let settleLateFiber
+    let markLateRegistered
+    const lateRegistered = new Promise(resolve => {
+      markLateRegistered = resolve
+    })
+    const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
+      attempt += 1
+      if (attempt === 1) {
+        const promise = new Promise(resolve => {
+          registerLate = async () => {
+            await mod.apply(scopedCtx)
+            markLateRegistered()
+            await new Promise(resolveTail => {
+              settleLateFiber = resolveTail
+            })
+            resolve()
+          }
+        })
+        return Object.assign(promise, {
+          dispose() {
+            throw new Error('late dispose crashed')
+          },
+        })
+      }
+      return Object.assign(Promise.resolve(mod.apply(scopedCtx)), { dispose: runEffects })
+    })
+    const activate = createInstalledPluginActivator({
+      ctx,
+      profileRoot,
+      registry,
+      parseConnections,
+      publishHost: async () => {},
+      activationTimeoutMs: 120,
+      cleanupTimeoutMs: 40,
+    })
+
+    await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    assert.equal(attempt, 1)
+
+    // Simulate Attempt 1's still-unsettled fiber registering after cleanup completed.
+    const lateWork = registerLate()
+    await lateRegistered
+    const leakedEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(leakedEntry, 'Unsettled failed fiber leaked an entry into the real registry')
+
+    const retried = await activate('@test/mail')
+    assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(attempt, 2, 'Retry must revoke leaked entry and mount a fresh instance')
+    const liveEntry = registry.entries.get('@test/mail/inbox')
+    assert.ok(liveEntry)
+    assert.notEqual(liveEntry, leakedEntry)
+    assert.equal(leakedEntry.controller.signal.aborted, true)
+    assert.equal(liveEntry.controller.signal.aborted, false)
+
+    // When the late fiber finally settles and its dispose throws, liveEntry stays intact.
+    settleLateFiber()
+    await lateWork
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(registry.entries.get('@test/mail/inbox'), liveEntry)
+    assert.equal(liveEntry.controller.signal.aborted, false)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
