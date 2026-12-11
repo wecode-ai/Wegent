@@ -14,6 +14,7 @@
 
 use chrono::NaiveDateTime;
 use serde_json::json;
+use wegent_execution_events::parser::ResponsesApiEventParser;
 
 use super::completion::terminal_result;
 use super::model;
@@ -21,6 +22,47 @@ use crate::internal_callback::completion::TaskCompletedEvent;
 
 fn normalize(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn subscription_routes_the_completed_report_and_keeps_ordinary_text_literal() {
+    let task_id = execution().task_id;
+    let cases: [(&str, bool, &[&str]); 3] = [
+        ("No incidents\n【静默】", true, &[]),
+        ("Incident found\n【@列表：900101】", false, &["900101"]),
+        ("The marker 【静默】 is mentioned here.", false, &[]),
+    ];
+    for (report, silent, mentions) in cases {
+        let value = format!("{report}\nMonitor expired.\n【静默】");
+        let payload = json!({
+            "response": {
+                "output": [{"content": [{"type": "output_text", "text": value}]}],
+                "final_report": report
+            }
+        });
+        let parsed = ResponsesApiEventParser::default()
+            .parse(task_id, 1, None, "response.completed", &payload)
+            .unwrap()
+            .unwrap();
+        let result = parsed.result.as_ref().unwrap();
+        assert_eq!(result["value"], value);
+
+        let event = TaskCompletedEvent {
+            task_id,
+            user_id: execution().user_id,
+            status: "COMPLETED",
+            subtask_id: 1,
+            result: Some(result),
+            error: None,
+        };
+        let completed = terminal_result(&event);
+        assert_eq!(completed.status, "COMPLETED");
+        assert!(!completed.silent);
+        let directives = completed.report.unwrap();
+        assert_eq!(directives.silent, silent);
+        assert_eq!(directives.mentions, mentions);
+        assert!(!directives.content.contains("Monitor expired."));
+    }
 }
 
 fn execution() -> model::Execution {
@@ -62,18 +104,17 @@ fn the_terminal_status_mapping_matches_the_source() {
     let result = terminal_result(&silent_event);
     assert_eq!(result.status, "COMPLETED_SILENT");
     assert!(result.silent);
-    assert_eq!(result.summary.as_deref(), Some("done"));
+    assert_eq!(result.summary(), Some("done"));
 
     let directives = json!({"value": "Build finished\n\n【静默】【@列表：900101】"});
     let directive_result = terminal_result(&TaskCompletedEvent {
         result: Some(&directives),
         ..silent_event
     });
-    assert_eq!(directive_result.summary.as_deref(), Some("Build finished"));
-    assert_eq!(
-        directive_result.notification_summary.as_deref(),
-        Some("Build finished\n\n【静默】【@列表：900101】")
-    );
+    assert_eq!(directive_result.summary(), Some("Build finished"));
+    let report = directive_result.report.unwrap();
+    assert!(report.silent);
+    assert_eq!(report.mentions, ["900101"]);
 
     let event = TaskCompletedEvent {
         task_id,
@@ -288,8 +329,7 @@ async fn redis_failure_does_not_drop_inbox_or_follower_delivery() {
     let result = TerminalResult {
         status: "FAILED",
         silent: false,
-        summary: None,
-        notification_summary: None,
+        report: None,
     };
     assert_eq!(
         after_status(&ctx, &event, &execution, &result)

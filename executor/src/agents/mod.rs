@@ -575,6 +575,11 @@ impl AgentEngine for AgentProcessEngine {
                                 || engine.run_with_events(request.clone(), sink, builder.clone()),
                             )
                             .await;
+                            if request.is_subscription() && !warnings.is_empty() {
+                                if let ExecutionOutcome::Completed { content } = &outcome {
+                                    builder.record_final_report(content.as_str());
+                                }
+                            }
                             coordinate_dispatch::summarize(outcome, warnings)
                         }
                         Err(message) => {

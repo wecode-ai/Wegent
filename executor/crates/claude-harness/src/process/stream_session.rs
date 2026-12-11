@@ -54,6 +54,13 @@ impl SessionRecorder {
         }
     }
 
+    pub(super) fn bound_session_id(&self) -> Option<String> {
+        match self.target.lock().unwrap().as_ref() {
+            Some(SessionTarget::Ordinary(request)) => request.bound_claude_session_id.clone(),
+            _ => None,
+        }
+    }
+
     pub(super) fn observe<'a>(&self, value: &'a Value) -> Option<&'a str> {
         if value["type"] != "system"
             || value["subtype"] != "init"

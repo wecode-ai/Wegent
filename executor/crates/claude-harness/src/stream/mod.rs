@@ -23,6 +23,7 @@ const OMITTED_IMAGE_DATA: &str = "[binary image data omitted]";
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeStreamSummary {
     pub outcome: ExecutionOutcome,
+    pub(crate) final_report: Option<String>,
     pub session_id: Option<String>,
     pub(crate) user_message_id: Option<String>,
     pub(crate) auto_memory_path: Option<String>,
@@ -291,16 +292,17 @@ pub(crate) fn extract_claude_result_error(output: &str) -> Option<String> {
 }
 
 pub fn collect_claude_stream_summary(output: &str) -> ClaudeStreamSummary {
-    collect_stream_summary(output, false)
+    collect_stream_summary(output, false, false)
 }
 
-pub(crate) fn collect_with_root_session(output: &str) -> ClaudeStreamSummary {
-    collect_stream_summary(output, true)
-}
-
-fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStreamSummary {
+pub(crate) fn collect_stream_summary(
+    output: &str,
+    require_root_session: bool,
+    is_subscription: bool,
+) -> ClaudeStreamSummary {
     let mut current_assistant_text = String::new();
     let mut final_text = String::new();
+    let mut final_report = None;
     let mut terminal_outcome = None;
     // Mid-stream `type:error` events (e.g. GLM's "Tool call preview did not
     // complete before the turn ended") are recoverable: the SDK often keeps the
@@ -328,6 +330,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
                     outcome: ExecutionOutcome::Failed {
                         message: error.failure_message(),
                     },
+                    final_report: None,
                     session_id,
                     user_message_id: None,
                     auto_memory_path: None,
@@ -365,6 +368,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
                     outcome: ExecutionOutcome::Failed {
                         message: "Claude Code reported conflicting session identities".into(),
                     },
+                    final_report: None,
                     session_id: None,
                     user_message_id: None,
                     auto_memory_path: None,
@@ -386,6 +390,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
             Err(message) => {
                 return ClaudeStreamSummary {
                     outcome: ExecutionOutcome::Failed { message },
+                    final_report: None,
                     session_id,
                     user_message_id: None,
                     auto_memory_path: None,
@@ -403,6 +408,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
                 outcome: ExecutionOutcome::WaitingForUserInput {
                     stop_reason: "tool_deferred".to_owned(),
                 },
+                final_report: None,
                 session_id,
                 user_message_id: None,
                 auto_memory_path: None,
@@ -416,6 +422,11 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
             current_assistant_text.clear();
         }
         if value.get("type").and_then(Value::as_str) == Some("result") {
+            if is_subscription && final_report.is_none() {
+                if let Some(report) = submitted_report(&value, &async_tasks) {
+                    final_report = Some(report.to_owned());
+                }
+            }
             saw_result_message = true;
             if !child && value["subtype"] == "success" {
                 user_message_id = value["user_message_uuid"].as_str().map(str::to_owned);
@@ -444,6 +455,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
                 {
                     return ClaudeStreamSummary {
                         outcome,
+                        final_report: None,
                         session_id,
                         user_message_id: None,
                         auto_memory_path: None,
@@ -502,6 +514,15 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
                     message: "Claude stdout ended before result message".to_owned(),
                 }
             } else {
+                if let Some(report) = &final_report {
+                    if !final_text.contains(report.as_str()) {
+                        final_text = if final_text.is_empty() {
+                            report.clone()
+                        } else {
+                            format!("{report}\n\n{final_text}")
+                        };
+                    }
+                }
                 ExecutionOutcome::Completed {
                     content: final_text,
                 }
@@ -509,6 +530,7 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
         });
     ClaudeStreamSummary {
         outcome,
+        final_report,
         session_id,
         user_message_id,
         auto_memory_path,
@@ -517,6 +539,28 @@ fn collect_stream_summary(output: &str, require_root_session: bool) -> ClaudeStr
         usage,
         retryable_api_error,
     }
+}
+
+pub(crate) fn submitted_report<'a>(
+    result: &'a Value,
+    tasks: &ClaudeAsyncTaskTracker,
+) -> Option<&'a str> {
+    if !is_root_result(result)
+        || result["subtype"] != "success"
+        || result["is_error"] != false
+        || tasks.has_active_task()
+    {
+        return None;
+    }
+    result["structured_output"]["final_report"]
+        .as_str()
+        .filter(|report| !report.trim().is_empty())
+}
+
+fn is_root_result(event: &Value) -> bool {
+    event["type"] == "result"
+        && event["parent_tool_use_id"].is_null()
+        && event["parentToolUseId"].is_null()
 }
 
 pub fn extract_claude_session_id(output: &str) -> Option<String> {

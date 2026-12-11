@@ -130,6 +130,13 @@ where
     if let Some(path) = debug_stdout_path.as_ref() {
         fields.push(("debug_stdout_path", path.display().to_string()));
     }
+    let captures_subscription_report = spec
+        .args()
+        .windows(2)
+        .any(|args| args[0] == "--json-schema" && args[1] == SUBSCRIPTION_REPORT_SCHEMA);
+    let expected_report_session = captures_subscription_report
+        .then(|| session.bound_session_id())
+        .flatten();
     log_executor_event("process started", &fields);
     let started = Instant::now();
     let outcome = match timeout(
@@ -140,7 +147,11 @@ where
             sink,
             builder,
             (task_id.clone(), subtask_id.clone()),
-            debug_stdout_path,
+            StreamingOutputOptions {
+                debug_stdout_path,
+                captures_subscription_report,
+                expected_report_session,
+            },
             (session, approval),
         ),
     )
@@ -180,13 +191,20 @@ pub(super) fn command_from_spec(spec: &CommandSpec, environment: &dyn ChildEnvir
     command
 }
 
+#[derive(Default)]
+pub(super) struct StreamingOutputOptions {
+    pub(super) debug_stdout_path: Option<PathBuf>,
+    pub(super) captures_subscription_report: bool,
+    pub(super) expected_report_session: Option<String>,
+}
+
 pub(super) async fn run_prepared_streaming_command<S>(
     mut command: Command,
     stdin: Option<String>,
     sink: S,
     builder: ResponsesEventBuilder,
     task_ids: (String, String),
-    debug_stdout_path: Option<PathBuf>,
+    output_options: StreamingOutputOptions,
     session: (
         stream_session::SessionRecorder,
         Option<Arc<dyn crate::permission::ToolApproval>>,
@@ -259,7 +277,7 @@ where
             sink,
             builder,
             (stdout_task_id, stdout_subtask_id),
-            debug_stdout_path,
+            output_options,
             Some(session.clone()),
             permission,
         ))
@@ -333,7 +351,7 @@ pub(super) async fn read_streaming_stdout<R, S>(
     sink: S,
     builder: ResponsesEventBuilder,
     task: (String, String),
-    debug_stdout_path: Option<PathBuf>,
+    options: StreamingOutputOptions,
     session: Option<stream_session::SessionRecorder>,
     mut permission: Option<crate::permission::PermissionSession>,
 ) -> StreamingStdoutOutcome
@@ -343,10 +361,15 @@ where
 {
     let (task_id, subtask_id) = task;
     let mut output = String::new();
-    let mut debug_stdout_file =
-        debug_stdout_path.and_then(|path| open_debug_claude_stdout_file(&path).ok());
+    let mut debug_stdout_file = options
+        .debug_stdout_path
+        .and_then(|path| open_debug_claude_stdout_file(&path).ok());
     let mut anonymous_block_count = 0usize;
-    let mut output_text_state = ClaudeOutputTextState::default();
+    let mut output_text_state = ClaudeOutputTextState {
+        subscription_text: options.captures_subscription_report.then(String::new),
+        ..Default::default()
+    };
+    let mut expected_report_session = options.expected_report_session;
     let mut tool_uses: HashMap<String, ClaudeToolUse> = HashMap::new();
     let mut lines = BufReader::new(stdout).lines();
     let mut line_number = 0usize;
@@ -405,6 +428,9 @@ where
         }
         if let Some(session) = &session {
             if let Some(id) = session.observe(&value) {
+                if output_text_state.subscription_text.is_some() {
+                    expected_report_session.get_or_insert_with(|| id.to_owned());
+                }
                 sink.claude_session_started(id);
             }
         }
@@ -440,6 +466,31 @@ where
         };
         if value.get("type").and_then(Value::as_str) == Some("user") {
             output_text_state.finish_segment();
+        }
+        if value["type"] == "result"
+            && output_text_state.subscription_text.is_some()
+            && expected_report_session.as_deref().is_none_or(|expected| {
+                value["session_id"].as_str().map(str::trim) == Some(expected)
+            })
+        {
+            if let Some(report) = crate::stream::submitted_report(&value, &async_tasks) {
+                let visible = output_text_state
+                    .subscription_text
+                    .take()
+                    .unwrap_or_default();
+                if !visible.contains(report) {
+                    output_text_state.finish_segment();
+                    emit_claude_output_text(
+                        &dispatcher,
+                        &builder,
+                        report,
+                        &mut output_text_state,
+                        &task_id,
+                        &subtask_id,
+                    );
+                    output_text_state.finish_segment();
+                }
+            }
         }
         if let Some(update) = extract_claude_subagent_update(&value) {
             let parent_tool_use_id = tool_uses

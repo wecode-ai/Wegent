@@ -102,8 +102,7 @@ pub(crate) async fn handle_task_completed<M: Mysql, R: Redis>(
             let result = completion::TerminalResult {
                 status: "FAILED",
                 silent: false,
-                summary: None,
-                notification_summary: None,
+                report: None,
             };
             (&failed_event, execution, result)
         }

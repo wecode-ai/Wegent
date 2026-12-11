@@ -63,7 +63,7 @@ impl ProtectedClaudeLaunch {
                 sink,
                 builder,
                 task,
-                None,
+                StreamingOutputOptions::default(),
                 (session, None),
             ),
         )

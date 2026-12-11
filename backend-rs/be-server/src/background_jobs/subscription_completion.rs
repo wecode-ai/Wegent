@@ -1,4 +1,5 @@
 //! Reflect terminal turn results onto the linked BackgroundExecution once.
+use super::directives::{self, Directives};
 use super::model::{self, Execution, Subscription};
 use super::state;
 use crate::internal_callback::completion::{Completion, TaskCompletedEvent};
@@ -13,8 +14,13 @@ use serde_json::json;
 pub(crate) struct TerminalResult {
     pub(crate) status: &'static str,
     pub(crate) silent: bool,
-    pub(crate) summary: Option<String>,
-    pub(crate) notification_summary: Option<String>,
+    pub(crate) report: Option<Directives>,
+}
+
+impl TerminalResult {
+    pub(crate) fn summary(&self) -> Option<&str> {
+        self.report.as_ref().map(|report| report.content.as_str())
+    }
 }
 
 pub(crate) fn terminal_result(event: &TaskCompletedEvent<'_>) -> TerminalResult {
@@ -30,11 +36,12 @@ pub(crate) fn terminal_result(event: &TaskCompletedEvent<'_>) -> TerminalResult 
             _ => "FAILED",
         }
     };
+    let report =
+        state::result_summary(event.result, event.status == "COMPLETED").map(directives::parse);
     TerminalResult {
         status,
         silent,
-        summary: super::directives::strip(state::result_summary(event.result)),
-        notification_summary: state::result_summary(event.result),
+        report,
     }
 }
 
@@ -56,7 +63,7 @@ pub(crate) async fn apply_status<T: MysqlTransaction>(
         tx,
         execution.id,
         result.status,
-        result.summary.as_deref(),
+        result.summary(),
         event.error,
     )
     .await
@@ -91,7 +98,7 @@ pub(crate) async fn after_status<M: Mysql, R: Redis>(
             ctx.mysql,
             &execution,
             event.status,
-            result.summary.as_deref(),
+            result.summary(),
             event.error,
         )
         .await
@@ -128,15 +135,22 @@ pub(crate) async fn after_status<M: Mysql, R: Redis>(
     let Some(app) = ctx.app else {
         return Ok(Some(status.into()));
     };
-    let message = if status == "FAILED" {
-        event
-            .error
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("Execution failed; no error details were provided.")
+    let fallback;
+    let report = if status == "FAILED" {
+        fallback = directives::parse(
+            event
+                .error
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or("Execution failed; no error details were provided."),
+        );
+        &fallback
+    } else if let Some(report) = &result.report {
+        report
     } else {
-        result.notification_summary.as_deref().unwrap_or("")
+        fallback = Directives::default();
+        &fallback
     };
-    if let Err(error) = super::delivery::notify(app, &execution, status, message).await {
+    if let Err(error) = super::delivery::notify(app, &execution, status, report).await {
         tracing::warn!(%error, "subscription completion notification failed")
     }
     Ok(Some(status.into()))
