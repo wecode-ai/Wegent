@@ -97,11 +97,10 @@ impl RuntimeWorkRpcHandler {
         });
         binding["taskId"] = json!(self.stand_in_task_id(config, issue));
         binding["taskTitle"] = issue["title"].clone();
-        binding["standInPending"] = json!(
-            self.store
-                .get_task_summary(binding["taskId"].as_str().unwrap())
-                .is_none()
-        );
+        binding["standInPending"] = json!(self
+            .store
+            .get_task_summary(binding["taskId"].as_str().unwrap())
+            .is_none());
         binding["standInConversationId"] =
             json!(super::stand_in::stand_in_issue_identity(config, issue));
         if !binding["executionContext"].is_object() {
@@ -362,8 +361,8 @@ fn defer_receipt(
 mod tests {
     use super::*;
     use axum::{
-        Json, Router,
         routing::{get, post},
+        Json, Router,
     };
     use std::sync::atomic::{AtomicU16, AtomicUsize};
 
@@ -610,8 +609,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assignment_receipt_retention_is_bounded_without_dropping_recent_authorization_failures()
-     {
+    async fn assignment_receipt_retention_is_bounded_without_dropping_recent_authorization_failures(
+    ) {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));

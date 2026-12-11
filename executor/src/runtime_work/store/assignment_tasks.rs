@@ -372,18 +372,14 @@ mod tests {
                 });
                 store.try_upsert_task(task).unwrap();
             }
-            assert!(
-                store
-                    .pending_assignment_state_tasks("other", 7)
-                    .unwrap()
-                    .is_empty()
-            );
-            assert!(
-                store
-                    .pending_assignment_state_tasks("backend", 8)
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(store
+                .pending_assignment_state_tasks("other", 7)
+                .unwrap()
+                .is_empty());
+            assert!(store
+                .pending_assignment_state_tasks("backend", 8)
+                .unwrap()
+                .is_empty());
             let first = store.pending_assignment_state_tasks("backend", 7).unwrap();
             assert_eq!(first.len(), STATE_BATCH);
             assert_eq!(
@@ -421,26 +417,22 @@ mod tests {
                     .assignment_state_tasks_on_previous_device("backend", 7, device)
                     .unwrap()
             };
-            assert!(
-                store
-                    .assignment_state_tasks_on_previous_device("backend", 8, "new-device")
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(store
+                .assignment_state_tasks_on_previous_device("backend", 8, "new-device")
+                .unwrap()
+                .is_empty());
             assert_eq!(next("old-device").len(), 3);
             let first_device_batch = next("new-device");
             let second_device_batch = next("new-device");
             assert_eq!(first_device_batch.len(), STATE_BATCH);
             assert_eq!(second_device_batch.len(), 3);
-            assert!(
-                first_device_batch
-                    .iter()
-                    .chain(&second_device_batch)
-                    .any(
-                        |task| task.runtime_handle["assignmentReceiptDevice"] == "old-device"
-                            && !task.running
-                    )
-            );
+            assert!(first_device_batch
+                .iter()
+                .chain(&second_device_batch)
+                .any(
+                    |task| task.runtime_handle["assignmentReceiptDevice"] == "old-device"
+                        && !task.running
+                ));
             for task in first_device_batch.into_iter().chain(second_device_batch) {
                 store
                     .try_update_task(&task.local_task_id, |task| {
