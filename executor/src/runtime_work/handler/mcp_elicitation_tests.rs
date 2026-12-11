@@ -105,8 +105,8 @@ fn forwarded_mcp_tool_approval_waits_for_user_input_without_single_approval() {
     let active = handler.active_codex_transcript_items.lock().unwrap();
     let items = &active["task-1"].items;
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["renderPayload"]["requestId"], 1);
-    assert!(items[0]["renderPayload"]["standInSingleApproval"].is_null());
+    assert_eq!(items[&0]["renderPayload"]["requestId"], 1);
+    assert!(items[&0]["renderPayload"]["standInSingleApproval"].is_null());
     drop(active);
     assert_eq!(
         handler
@@ -737,7 +737,7 @@ async fn assert_question_files_preserve_execution_identity(coordinator: bool) {
         .is_err());
     assert!(receiver.try_recv().is_err());
     assert_eq!(
-        handler.active_codex_transcript_items.lock().unwrap()["task-1"].items[0]["renderPayload"]
+        handler.active_codex_transcript_items.lock().unwrap()["task-1"].items[&0]["renderPayload"]
             ["interactionStatus"],
         "pending"
     );
@@ -837,7 +837,7 @@ async fn assert_question_files_preserve_execution_identity(coordinator: bool) {
     assert!(saved["auth_token"].is_null());
     assert!(saved["backend_url"].is_null());
     assert_eq!(
-        handler.active_codex_transcript_items.lock().unwrap()["task-1"].items[0]["renderPayload"]
+        handler.active_codex_transcript_items.lock().unwrap()["task-1"].items[&0]["renderPayload"]
             ["response"],
         response
     );

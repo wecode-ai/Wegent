@@ -53,6 +53,47 @@ describe('desktop host events', () => {
     }
   })
 
+  test('workspace discovery and pressure checks use the shared background budget', async () => {
+    const { createTestWebLocks } = await import('@/test/web-locks')
+    const { scheduleDshRequest } = await import('./backgroundRequests')
+    const locks = createTestWebLocks()
+    const held = Promise.withResolvers<void>()
+    const occupied = vi.fn()
+    const occupy = () =>
+      scheduleDshRequest(
+        'background',
+        () => {
+          occupied()
+          return held.promise
+        },
+        undefined,
+        locks
+      )
+    const active = [occupy(), occupy()]
+    await vi.waitFor(() => expect(occupied).toHaveBeenCalledTimes(2))
+    const previousLocks = navigator.locks
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ ok: true, result: 'ready' })
+    )
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const { invokeDesktopHost } = await import('./desktopHost')
+      const passive = [
+        invokeDesktopHost('workspace.listOpeners'),
+        invokeDesktopHost('maintenance.getSystemPressure'),
+      ]
+      await expect(invokeDesktopHost('renderer.startupReady')).resolves.toBe('ready')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      held.resolve()
+      await Promise.all([...passive, ...active])
+      expect(fetch.mock.calls.slice(1).map(([, init]) => init?.priority)).toEqual(['low', 'low'])
+    } finally {
+      held.resolve()
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: previousLocks })
+    }
+  })
+
   test('records pending metadata before a slow response and clears its timer on failure', async () => {
     vi.useFakeTimers()
     vi.stubEnv('VITE_WEWORK_E2E', 'true')

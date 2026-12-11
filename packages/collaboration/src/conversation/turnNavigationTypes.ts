@@ -22,6 +22,7 @@ export interface MessageTurnNavigationProps {
   translate: CollaborationTranslate
   messages: NavigationMessage[]
   turnNavigation?: RuntimeTurnNavigationItem[]
+  onRequestTurnNavigation?: () => void
   scrollRef: RefObject<HTMLDivElement | null>
   interactionRef?: RefObject<HTMLElement | null>
   contentRef: RefObject<HTMLDivElement | null>

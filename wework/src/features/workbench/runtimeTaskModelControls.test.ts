@@ -66,6 +66,17 @@ describe('runtimeTaskModelControlOverrides', () => {
     )
   })
 
+  it('shows the bound Claude execution tool without changing the cloud model used for sending', () => {
+    const controls = runtimeTaskModelControlOverrides(source(), address, selection, 'claude_code')
+
+    expect(controls.selectedModel).toEqual({
+      ...taskModel,
+      config: { harnessProviderLabel: 'Claude Code' },
+    })
+    expect(controls.activeModel).toEqual(controls.selectedModel)
+    expect(controls.getSelectedModel?.()).toBe(taskModel)
+  })
+
   it('keeps sending disabled while the conversation selection is unresolved', () => {
     const overrides = runtimeTaskModelControlOverrides(source(), address, {
       ...selection,

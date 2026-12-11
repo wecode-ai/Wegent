@@ -327,7 +327,8 @@ pub(super) fn read(path: &Path) -> StoreResult<turns::RuntimeTurnQueueState> {
     if !path.try_exists()? {
         return Ok(state);
     }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // An interrupted writer may leave a rollback journal that SQLite must recover on open.
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction()?;
     let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == 0

@@ -52,3 +52,16 @@ test('preserves reconciliation errors', async () => {
   await expect(ensureLocalModelCatalogReady()).rejects.toThrow('restart failed')
   expect(listLocalModelConfigs).not.toHaveBeenCalled()
 })
+
+test('prepares Claude profiles without waiting for the Codex catalog', async () => {
+  prepareRuntimeModel.mockResolvedValue(true)
+  listLocalModelConfigs.mockReturnValue([{ id: 'fixture', catalogEntry: {}, catalogReady: false }])
+
+  await ensureLocalModelCatalogReady('claude_code')
+
+  expect(prepareRuntimeModel).toHaveBeenCalledExactlyOnceWith({
+    deviceId: 'local-device',
+    runtime: 'claude_code',
+  })
+  expect(listLocalModelConfigs).not.toHaveBeenCalled()
+})

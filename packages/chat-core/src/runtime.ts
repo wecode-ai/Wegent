@@ -186,6 +186,8 @@ export type RuntimeTranscriptTurnItem = { position?: number | null } & (
 export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
   /** Query acceptance independently of which history bodies are loaded. */
   reconcileClientUserMessageIds?: string[];
+  /** Scope superseded turn IDs to the cached turns of a paginating viewer. */
+  reconcileSupersededTurnIds?: string[];
   limit?: number;
   beforeCursor?: string | null;
   afterCursor?: string | null;
@@ -416,9 +418,11 @@ export interface RequestUserInputPayload {
   message?: string;
   approvalKind?: string;
   approval_kind?: string;
-  /** Arguments supplied by the native MCP tool approval, bound to this request. */
+  /** Arguments supplied by the native tool approval, bound to this request. */
   toolArguments?: Record<string, unknown>;
   toolTitle?: string;
+  /** ACP tool-call kind supplied by the provider. */
+  toolKind?: string;
   /** Tool identity correlated by the host with the current native MCP call. */
   toolName?: string;
   /** Exact current native call correlated with this approval. */

@@ -1,14 +1,16 @@
 fn cached_transcript_response(
     link: &RuntimeTaskLink,
+    shell_revisions: Vec<String>,
     mut messages: Vec<Value>,
-    context_usage: Option<Value>,
     running: bool,
     limit: Option<usize>,
     before_cursor: Option<&str>,
     after_cursor: Option<&str>,
 ) -> Value {
     normalize_overload_recovery_messages(&mut messages, &link.runtime_handle);
-    remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
+    let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+    superseded.extend(shell_revisions);
+    retain_visible_transcript_turns(&mut messages, &superseded);
     let turn_navigation = transcript_turn_navigation(&messages);
     let history_unavailable = !running
         && link.runtime == "claude_code"
@@ -18,13 +20,13 @@ fn cached_transcript_response(
             .get("userMessagePresentations")
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty());
-    let mut response = transcript_response(TranscriptResponseInput {
+    let response = transcript_response(TranscriptResponseInput {
         canonical_turns: None,
         local_task_id: link.local_task_id.clone(),
         workspace_path: link.workspace_path.clone(),
         runtime: link.runtime.clone(),
         messages,
-        context_usage,
+        context_usage: None,
         running,
         pagination: if runtime_has_provider_transcript_reader(&link.runtime) {
             let (before_cursor, after_cursor) =
@@ -46,6 +48,16 @@ fn cached_transcript_response(
         turn_item_source: TranscriptTurnItemSource::CachedMessages,
         turn_navigation,
     });
+    finalize_cached_transcript(response, link, running, history_unavailable, superseded)
+}
+
+fn finalize_cached_transcript(
+    mut response: Value,
+    link: &RuntimeTaskLink,
+    running: bool,
+    history_unavailable: bool,
+    superseded: HashSet<String>,
+) -> Value {
     response["historyUnavailable"] = Value::Bool(history_unavailable);
     // Non-provider runtimes own their complete message text locally. Paging
     // limits message count, not text completeness. Native caches are not proof.
@@ -53,7 +65,7 @@ fn cached_transcript_response(
         response["fullItemContent"] = json!(true);
     }
     response["threadId"] = json!(link.thread_id);
-    response["supersededTurnIds"] = json!(superseded_transcript_turn_ids(&link.runtime_handle));
+    response["supersededTurnIds"] = json!(superseded);
     if link.runtime == "claude_code" && link.status == "interrupted" && !running {
         if let Some(turn) = response
             .get_mut("turns")
@@ -119,15 +131,15 @@ pub(super) fn remove_superseded_transcript_turns(
     messages: &mut Vec<Value>,
     runtime_handle: &Value,
 ) {
-    let superseded_turn_ids = superseded_transcript_turn_ids(runtime_handle);
-    if superseded_turn_ids.is_empty() {
-        return;
-    }
+    retain_visible_transcript_turns(messages, &superseded_transcript_turn_ids(runtime_handle));
+}
 
-    messages.retain(|message| {
-        transcript_message_turn_id(message)
-            .is_none_or(|turn_id| !superseded_turn_ids.contains(&turn_id))
-    });
+fn retain_visible_transcript_turns(messages: &mut Vec<Value>, superseded: &HashSet<String>) {
+    if !superseded.is_empty() {
+        messages.retain(|message| {
+            transcript_message_turn_id(message).is_none_or(|turn| !superseded.contains(&turn))
+        });
+    }
 }
 
 fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
@@ -187,6 +199,7 @@ struct TranscriptResponseInput {
 }
 
 enum TranscriptPagination {
+    Page(crate::runtime_work::transcript_page::TranscriptPage),
     Offset {
         limit: Option<usize>,
         before_cursor: Option<String>,
@@ -206,6 +219,20 @@ struct ResolvedTranscriptPagination {
     before_cursor: Option<String>,
     has_more_after: bool,
     after_cursor: Option<String>,
+}
+
+impl From<crate::runtime_work::transcript_page::TranscriptPage> for ResolvedTranscriptPagination {
+    fn from(page: crate::runtime_work::transcript_page::TranscriptPage) -> Self {
+        Self {
+            messages: page.messages,
+            range_start: Some(page.range_start),
+            range_end: Some(page.range_end),
+            has_more_before: page.has_more_before,
+            before_cursor: page.before_cursor,
+            has_more_after: page.has_more_after,
+            after_cursor: page.after_cursor,
+        }
+    }
 }
 
 fn transcript_pagination(
@@ -268,16 +295,9 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
                 before_cursor.as_deref(),
                 after_cursor.as_deref(),
             );
-            ResolvedTranscriptPagination {
-                messages: page.messages,
-                range_start: Some(page.range_start),
-                range_end: Some(page.range_end),
-                has_more_before: page.has_more_before,
-                before_cursor: page.before_cursor,
-                has_more_after: page.has_more_after,
-                after_cursor: page.after_cursor,
-            }
+            page.into()
         }
+        TranscriptPagination::Page(page) => page.into(),
         TranscriptPagination::Opaque {
             before_cursor,
             after_cursor,
@@ -537,7 +557,7 @@ fn transcript_canonical_turns(
 
 fn append_runtime_message_items(items: &mut Vec<Value>, message: &Value) {
     if let (Some(item_id), Some(content)) = (
-        string_field(message, "id"),
+        string_field(message, "assistantItemId").or_else(|| string_field(message, "id")),
         string_field(message, "content"),
     ) {
         let mut item = json!({

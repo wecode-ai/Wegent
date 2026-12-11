@@ -302,7 +302,7 @@ export function createStandInCloudPeerClient({
           '0',
           'Offline cancellation must not expose a legacy owner-zero binding'
         )
-        await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线')
+        await observeDevice(peerControl, CLOUD_DEVICE_ID, '离线', 'peer')
         await reloadMainWindow(peerControl)
         await peerControl
           .command('waitFor', testId('stand-in-instance-stopping'))
@@ -318,7 +318,7 @@ export function createStandInCloudPeerClient({
         await cloud.restartCloudExecutor()
         await observeDevice(control, CLOUD_DEVICE_ID, '在线')
         await control.command('waitFor', testId('stand-in-instance-stopping'))
-        await observeDevice(peerControl, CLOUD_DEVICE_ID, '在线')
+        await observeDevice(peerControl, CLOUD_DEVICE_ID, '在线', 'peer')
         await peerControl.command('waitFor', testId('stand-in-instance-stopping'))
         await stop(peerControl)
         await reloadMainWindow(control)

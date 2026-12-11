@@ -1,11 +1,12 @@
 // @vitest-environment node
 
 import { afterEach, expect, test, vi } from 'vitest'
-import type { RuntimeTranscriptResponse } from '@/types/api'
+import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/api'
 import {
   applyRuntimeConversationAction,
   clearRuntimeConversationCacheForTests,
   evictRuntimeConversation,
+  getRuntimeConversationLoadedRanges,
   getRuntimeConversationTurns,
   syncRuntimeConversationDeviceAliases,
 } from './runtimeConversationCache'
@@ -144,6 +145,57 @@ test('removes explicit superseded turns and rejects their late live events', asy
     address
   )
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({ content: 'New branch' })
+})
+
+test('matches superseded Claude turns against this window on ordinary pagination', async () => {
+  const claude = { ...address, runtime: 'claude_code' }
+  const initial = { ...response('Original reply'), runtime: 'claude_code' }
+  await synchronizeRuntimeConversation(async () => initial, claude)
+  const older = vi.fn(async () => ({
+    ...initial,
+    turns: [{ ...initial.turns[0], id: 'older' }],
+    supersededTurnIds: ['turn'],
+  }))
+
+  await synchronizeRuntimeConversation(older, claude, { beforeCursor: 'offset:10' })
+
+  expect(older).toHaveBeenCalledExactlyOnceWith(
+    { ...claude, beforeCursor: 'offset:10', reconcileSupersededTurnIds: ['turn'] },
+    { signal: expect.any(AbortSignal) }
+  )
+  expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['older'])
+  applyRuntimeConversationAction(claude, { type: 'assistant_started', subtaskId: 'turn' })
+  expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['older'])
+})
+
+test('reads the committed edit after an older transcript refresh has started', async () => {
+  const claude = { ...address, runtime: 'claude_code' }
+  const pending = deferred<RuntimeTranscriptResponse>()
+  const read = vi
+    .fn<
+      (request: RuntimeTaskAddress & { refresh?: boolean }) => Promise<RuntimeTranscriptResponse>
+    >()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({
+      ...response('Revised reply'),
+      runtime: 'claude_code',
+      turns: [{ ...response('Revised reply').turns[0], id: 'edit:revision' }],
+      supersededTurnIds: ['turn'],
+    })
+  const olderRead = synchronizeRuntimeConversation(read, claude, { refresh: true })
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+
+  const committedRead = synchronizeRuntimeConversation(read, claude, {
+    refresh: true,
+    refreshAfterTurnId: 'edit:revision',
+  })
+  pending.resolve({ ...response('Original reply'), runtime: 'claude_code' })
+  await olderRead
+  await committedRead
+
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls[1][0]).toEqual({ ...claude, refresh: true })
+  expect(getRuntimeConversationTurns(claude).map(turn => turn.id)).toEqual(['edit:revision'])
 })
 
 test('a superseded alias read cannot switch the canonical conversation back to an old thread', async () => {
@@ -381,4 +433,31 @@ test('isolated context paging neither queues behind nor supersedes a concurrent 
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({
     content: 'Current live snapshot',
   })
+})
+
+test('publishes authoritative coverage for live refreshes and preserves unloaded ranges', async () => {
+  const readPage =
+    (start: number, end: number, threadId = 'original') =>
+    async () => ({
+      ...response('History'),
+      threadId,
+      rangeStart: start,
+      rangeEnd: end,
+    })
+
+  await synchronizeRuntimeConversation(readPage(0, 2), address)
+  await synchronizeRuntimeConversation(readPage(4, 6), address, { refresh: true })
+  await synchronizeRuntimeConversation(readPage(2, 4), address, { isolated: true })
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([
+    { start: 0, end: 2 },
+    { start: 4, end: 6 },
+  ])
+
+  await synchronizeRuntimeConversation(readPage(2, 4), address, { beforeCursor: 'offset:4' })
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([{ start: 0, end: 6 }])
+
+  await synchronizeRuntimeConversation(readPage(0, 2, 'replacement'), address)
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([{ start: 0, end: 2 }])
+  evictRuntimeConversation(address)
+  expect(getRuntimeConversationLoadedRanges(address)).toEqual([])
 })

@@ -1175,8 +1175,17 @@
   color: rgb(var(--color-text-secondary));
 }
 
-.collaboration-project-create-hover-editable > span.is-clickable {
+.collaboration-project-create-editable-title {
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  background: transparent;
   cursor: text;
+  font: inherit;
+  text-align: start;
+  white-space: inherit;
+  overflow-wrap: inherit;
 }
 
 .collaboration-project-create-hover-editable > button,

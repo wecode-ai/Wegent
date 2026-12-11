@@ -1,0 +1,23 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": {
+      "expected": 1500,
+      "max": 3000
+    },
+    "mysqlRowsExamined": {
+      "expected": 450,
+      "max": 900
+    },
+    "redisCommands": {
+      "expected": 15000,
+      "max": 30000
+    },
+    "reason": "Initial estimate from the stand-in ACP and native desktop checkpoints, pending calibration against the first complete real Antigravity run."
+  },
+  "order": 199100,
+  "scenario": "./scenarios/antigravity-runtime.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "acp-conversation",
+  "codexFreeOnly": true
+}

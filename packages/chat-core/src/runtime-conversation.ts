@@ -83,6 +83,14 @@ export type WorkbenchMessage = Omit<
   memoryCitations?: CodexMemoryCitation[] | null;
 };
 
+export function isFailedClaudeEdit(message: WorkbenchMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.status === "failed" &&
+    ((message.turnId ?? message.subtaskId)?.startsWith("edit:") ?? false)
+  );
+}
+
 export type RuntimeAssistantDisplayItem =
   | {
       id: string;

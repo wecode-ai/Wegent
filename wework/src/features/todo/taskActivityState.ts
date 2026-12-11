@@ -36,6 +36,7 @@ interface ActivitySnapshot {
   loadedVersion: number | null
   error: string | null
   readError: string | null
+  notificationFocus: { requestId: string; commentId: string | null } | null
 }
 
 export function createTaskActivityState(
@@ -55,6 +56,7 @@ export function createTaskActivityState(
     loadedVersion: null,
     error: null,
     readError: null,
+    notificationFocus: null,
   }
   const observers = new Map<() => void, TaskActivityInput>()
   let input: TaskActivityInput | undefined
@@ -88,6 +90,7 @@ export function createTaskActivityState(
     ) {
       notificationKey = undefined
       notificationCallback = undefined
+      if (snapshot.notificationFocus) publish({ notificationFocus: null })
       return
     }
     const commentId = notificationCommentFocus(
@@ -100,6 +103,11 @@ export function createTaskActivityState(
     if (key === notificationKey && notification.onFocusedMessage === notificationCallback) return
     notificationKey = key
     notificationCallback = notification.onFocusedMessage
+    const previous = snapshot.notificationFocus
+    if (previous?.requestId !== notification.id || previous.commentId !== commentId) {
+      // Reveal the public Issue comment without giving the renderer a native execution address.
+      publish({ notificationFocus: { requestId: notification.id, commentId } })
+    }
     console.debug('[Wework] Notification comment location resolved', {
       requestId: notification.id,
       sourceMessageIds: JSON.stringify(notification.sourceMessageIds ?? []),

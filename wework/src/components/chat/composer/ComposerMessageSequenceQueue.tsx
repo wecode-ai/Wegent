@@ -15,6 +15,7 @@ export interface ComposerMessageSequenceQueueState {
 
 interface ComposerQueueProps {
   sequence?: ComposerMessageSequenceQueueState
+  positions: ReadonlyMap<string, number>
   admission?: LocalConversationQueueProps
   conversation: LocalConversationQueueProps
   onEditStep: (step: RuntimeMessageSequenceStep) => void
@@ -24,6 +25,7 @@ const emptySteps: RuntimeMessageSequenceStep[] = []
 
 export function ComposerMessageSequenceQueue({
   sequence,
+  positions,
   admission,
   conversation,
   onEditStep,
@@ -33,6 +35,7 @@ export function ComposerMessageSequenceQueue({
   return (
     <CombinedQueue
       sequence={sequence}
+      positions={positions}
       admission={admission}
       conversation={conversation}
       onEditStep={onEditStep}
@@ -40,7 +43,13 @@ export function ComposerMessageSequenceQueue({
   )
 }
 
-function CombinedQueue({ sequence, admission, conversation, onEditStep }: ComposerQueueProps) {
+function CombinedQueue({
+  sequence,
+  positions,
+  admission,
+  conversation,
+  onEditStep,
+}: ComposerQueueProps) {
   const { t } = useTranslation('common')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -48,7 +57,6 @@ function CombinedQueue({ sequence, admission, conversation, onEditStep }: Compos
   const steps = snapshot?.steps ?? emptySteps
   const stop = snapshot?.stopReason
   const lockedHead = snapshot?.started ? steps[0]?.id : undefined
-  const positions = useMemo(() => new Map(steps.map((step, index) => [step.id, index])), [steps])
   const admissionMessages = admission?.queuedMessages
   const admissionRows = useMemo(
     () => admissionMessages?.filter(step => !positions.has(step.id)) ?? [],

@@ -417,6 +417,10 @@
       "types": "./src/issue-detail/IssueActivityTools.tsx",
       "import": "./src/issue-detail/IssueActivityTools.tsx"
     },
+    "./issue-detail/activityDisplayBody": {
+      "types": "./src/issue-detail/activityDisplayBody.ts",
+      "import": "./src/issue-detail/activityDisplayBody.ts"
+    },
     "./issue-detail/activityApproval": {
       "types": "./src/issue-detail/activityApproval.ts",
       "import": "./src/issue-detail/activityApproval.ts"

@@ -1296,7 +1296,7 @@ export function StandInOverviewPage({
                 onOpenTask
                   ? taskId => {
                       setReview(null)
-                      void onOpenTask({ taskId, deviceId, runtime: 'codex' })
+                      void onOpenTask({ taskId, deviceId })
                     }
                   : undefined
               }
