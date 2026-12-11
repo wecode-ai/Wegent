@@ -14,12 +14,11 @@ const estimate = (start: number, end: number): Span => ({
 
 /** Unmeasured blocks share ranges; measured blocks split only their containing range. */
 export class PersonalIssueBlockLayout {
+  readonly rows: number
   private readonly spans: OrderedItemList<Span>
 
-  constructor(
-    readonly rows: number,
-    spans?: OrderedItemList<Span>
-  ) {
+  constructor(rows: number, spans?: OrderedItemList<Span>) {
+    this.rows = rows
     this.spans =
       spans ??
       new OrderedItemList(
