@@ -19,6 +19,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ToolBlocksDisplay } from '@/components/chat/blocks/ToolBlocksDisplay'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { setComposerValue } from '@/test/composer'
+import { createAssistantExecutionMentionReader } from '@/components/chat/composer/assistantExecutionMentions'
 import {
   useComposerCatalogBinding,
   type ComposerCatalogBinding,
@@ -2097,6 +2098,69 @@ describe('TemporaryChatPanel', () => {
       const reference = context.value.match(/reference:[0-9a-f]{12}:1/)?.[0]
       expect(reference).toBeDefined()
       expect(context.addresses).toEqual({ [reference!]: [source.deviceId, source.taskId] })
+    }
+  )
+
+  it.each([
+    ['owning runtime', 'cloud-native-project', false],
+    ['directory listing', undefined, false],
+    ['saved directory reference', undefined, true],
+  ] as const)(
+    'passes the selected project from a %s on an assistant turn',
+    async (_source, ownerProjectKey, savedReference) => {
+      mocks.activeModelSelection = {
+        modelName: 'assistant-model',
+        modelType: 'public',
+        options: {},
+      }
+      const deviceId = 'cloud-device'
+      const workspacePath = '/home/cloud/Shared'
+      const displayKey = `${deviceId}:${workspacePath}`
+      const catalog = createAssistantExecutionMentionReader()(
+        [{ device_id: deviceId, name: 'Cloud', device_type: 'cloud', status: 'online' }],
+        [
+          {
+            project: { key: displayKey, name: 'Shared', ownerProjectKey },
+            deviceWorkspaces: [{ deviceId, workspacePath, available: true, tasks: [] }],
+          },
+        ]
+      )
+      const [project] = catalog.projects('shared', 1)
+      const target = {
+        deviceId,
+        projectKey: project.projectKey,
+        workspacePath: project.workspacePath,
+        nativeProjectKey: savedReference ? displayKey : project.nativeProjectKey,
+      }
+      const reference = `[$Shared · Cloud](wework-project://${encodeURIComponent(JSON.stringify(target))})`
+      const message = `${reference} 创建任务`
+      render(
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          initialAddress={address}
+          instanceId="assistant-execution-reference"
+          isAssistantView
+          nativeConversation
+          autoSubmitInitialInput
+          initialInput={message}
+        />
+      )
+
+      await waitFor(() => expect(mocks.sendRuntimePaneMessage).toHaveBeenCalledOnce())
+      const [request] = mocks.sendRuntimePaneMessage.mock.lastCall!
+      expect(request.address).toMatchObject({ deviceId: address.deviceId, taskId: address.taskId })
+      expect(request.message).toBe(message)
+      const selection = request.additionalContext.selectedExecutionTargets
+      expect(selection.kind).toBe('application')
+      expect(JSON.parse(selection.value.split('\n').at(-1))).toEqual([
+        {
+          kind: 'project',
+          deviceId: target.deviceId,
+          ...(ownerProjectKey ? { projectKey: ownerProjectKey } : {}),
+          workspacePath,
+        },
+      ])
     }
   )
 
