@@ -1,3 +1,4 @@
+import { StartupLauncherViewProvider } from '@/components/layout/StartupLauncherViewProvider'
 import { defaultAppPreferences, type AppPreferencesPatch } from '@/desktop/appPreferences'
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -105,6 +106,39 @@ function renderStrip(
   )
 }
 
+function startupMenuSurface({
+  localUserId = 0,
+  ownershipKey = 'local',
+  restoring = false,
+  connected = false,
+  generation = 0,
+}: {
+  localUserId?: number
+  ownershipKey?: string
+  restoring?: boolean
+  connected?: boolean
+  generation?: number
+}) {
+  return (
+    <StartupLauncherViewProvider
+      localUserId={localUserId}
+      ownershipKey={ownershipKey}
+      restoring={restoring}
+      connected={connected}
+    >
+      <WorkspaceTabsProvider
+        key={`${ownershipKey}:${generation}`}
+        pathname="/"
+        search=""
+        storageScope={`startup-menu:${ownershipKey}`}
+        labels={labels}
+      >
+        <WorkspaceTabStrip />
+      </WorkspaceTabsProvider>
+    </StartupLauncherViewProvider>
+  )
+}
+
 describe('WorkspaceTabStrip', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -123,6 +157,73 @@ describe('WorkspaceTabStrip', () => {
     window.history.replaceState({}, '', '/')
     delete window.__WEWORK_DSH_UI__
     delete window.__WEWORK_RUNTIME_CONFIG__
+  })
+
+  test.each([
+    { item: 'pending-interactions', path: '/pending-interactions' },
+    { item: 'smart-app-recovered', path: '/app/harness-recovered' },
+  ])(
+    'preserves the startup add-menu interaction for $item across owner recovery',
+    async ({ item, path }) => {
+      const user = userEvent.setup()
+      let resolvePreviousApps!: (apps: { id: string; manifest: { displayName: string } }[]) => void
+      listHarnessApps.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            resolvePreviousApps = resolve
+          })
+      )
+      listHarnessApps.mockResolvedValue([
+        { id: 'recovered', manifest: { displayName: 'Recovered app' } },
+      ])
+      const { rerender } = render(startupMenuSurface({ restoring: true }))
+      await user.click(screen.getByTestId('workspace-tab-add'))
+      expect(screen.getByTestId('workspace-tab-add-menu')).toBeInTheDocument()
+      expect(listHarnessApps).toHaveBeenCalledOnce()
+      rerender(startupMenuSurface({ ownershipKey: 'cloud-1', connected: true }))
+      expect(screen.getByTestId('workspace-tab-add-pending-interactions')).toBeInTheDocument()
+      await screen.findByTestId('workspace-tab-add-smart-app-recovered')
+      await act(async () => {
+        resolvePreviousApps([{ id: 'stale', manifest: { displayName: 'Stale app' } }])
+      })
+      expect(screen.queryByTestId('workspace-tab-add-smart-app-stale')).not.toBeInTheDocument()
+      await user.click(screen.getByTestId(`workspace-tab-add-${item}`))
+      expect(window.location.pathname).toBe(path)
+      expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
+    }
+  )
+
+  test('consumes the recovered menu once and closes on a later account switch', async () => {
+    const user = userEvent.setup()
+    const initialCloudOwner = { ownershipKey: 'cloud-1', connected: true }
+    const { rerender } = render(startupMenuSurface({ restoring: true }))
+    await user.click(screen.getByTestId('workspace-tab-add'))
+    rerender(startupMenuSurface(initialCloudOwner))
+    expect(screen.getByTestId('workspace-tab-add-menu')).toBeInTheDocument()
+    rerender(startupMenuSurface({ ...initialCloudOwner, generation: 1 }))
+    expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('workspace-tab-add'))
+    rerender(startupMenuSurface({ ownershipKey: 'cloud-2', connected: true }))
+    expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
+  })
+
+  test('does not carry startup menus after closing or when restoration is superseded', async () => {
+    const user = userEvent.setup()
+    const closed = render(startupMenuSurface({ restoring: true }))
+    await user.click(screen.getByTestId('workspace-tab-add'))
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
+    )
+    closed.rerender(startupMenuSurface({ ownershipKey: 'cloud-1', connected: true }))
+    expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
+    closed.unmount()
+
+    const explicitLogin = render(startupMenuSurface({ restoring: true }))
+    await user.click(screen.getByTestId('workspace-tab-add'))
+    explicitLogin.rerender(startupMenuSurface({}))
+    explicitLogin.rerender(startupMenuSurface({ ownershipKey: 'cloud-1', connected: true }))
+    expect(screen.queryByTestId('workspace-tab-add-menu')).not.toBeInTheDocument()
   })
 
   test('moves roving focus with arrows and Home/End while activation remains explicit', async () => {

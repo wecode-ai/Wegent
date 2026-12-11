@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext } from 'react'
+import { createContext, useCallback, useContext, useState } from 'react'
 import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { stripAppBasePath } from '@/config/runtime'
@@ -7,14 +7,52 @@ import { getWorkbenchDeviceSnapshotLookup } from '@/lib/workbench-device'
 import type { DesktopPaneWorkspaceSnapshot } from './desktopPaneWorkspaceState'
 
 type LauncherView = { expanded: boolean }
+
+export function createWorkspaceTabMenuIntent(initialOpen = false) {
+  let open = initialOpen
+  return {
+    isOpen: () => open,
+    changeOpen(next: boolean) {
+      open = next
+    },
+  }
+}
 export type RecoveryScope = {
   localUserId: number | null
   ownershipKey: string
   phase: 'capture' | 'restore' | 'idle'
   views: Map<string, LauncherView>
+  workspaceTabMenu: ReturnType<typeof createWorkspaceTabMenuIntent>
 }
 
 export const StartupLauncherViewContext = createContext<RecoveryScope | null>(null)
+
+/** Carry only the chrome's open-menu intent; items belong to the newly mounted owner. */
+export function useStartupWorkspaceTabMenu() {
+  const scope = useContext(StartupLauncherViewContext)
+  const [open, setOpen] = useState(
+    () => scope?.phase === 'restore' && scope.workspaceTabMenu.isOpen()
+  )
+  const bind = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (!element || !scope) return
+      // The restored intent is one-shot; a later titlebar remount starts closed.
+      scope.workspaceTabMenu.changeOpen(false)
+      return () => {
+        scope.workspaceTabMenu.changeOpen(false)
+      }
+    },
+    [scope]
+  )
+  const changeOpen = useCallback(
+    (next: boolean) => {
+      if (scope?.phase === 'capture') scope.workspaceTabMenu.changeOpen(next)
+      setOpen(next)
+    },
+    [scope]
+  )
+  return { open, changeOpen, bind }
+}
 
 /** Never transfer an account's remote tasks, tabs or contents to a different owner. */
 function startupLocalLauncherKey(address: RuntimeTaskAddress | null): string | null {
