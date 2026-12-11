@@ -1,16 +1,14 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { StandInRole } from '@/api/personalStandIn'
+import type {
+  StandInEmailAccount,
+  StandInEmailAccountInput,
+  StandInExecutorApi,
+} from '@/api/standIn'
 import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
 
 export const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
-type Server = { host: string; port: number; secure: boolean }
-export type EmailAccount = {
-  id: string
-  email: string
-  username: string
-  imap: Server
-  smtp: Server
-}
+export type EmailAccount = StandInEmailAccount
 export const initialEmailForm = {
   id: undefined as string | undefined,
   email: '',
@@ -20,6 +18,8 @@ export const initialEmailForm = {
   smtp: { host: '', port: 465, secure: true },
 }
 interface EmailInput {
+  api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
+  deviceId?: string
   role: StandInRole
   local: boolean
   disabled: boolean
@@ -38,10 +38,61 @@ interface EmailState {
   removing: EmailAccount | null
   pendingNavigation: (() => void) | null
 }
-async function request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+async function requestLocal<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const host = getDshExtensionHost()
   if (!host) throw new Error('email_unavailable')
   return host.backend.scope('wework-connection-runtime').request(method, params) as Promise<T>
+}
+
+async function listDeviceAccounts(input: EmailInput): Promise<EmailAccount[]> {
+  if (input.api?.emailAccounts && input.deviceId) {
+    const result = await input.api.emailAccounts(input.deviceId)
+    return result.items ?? []
+  }
+  if (!input.local) throw new Error('email_unavailable')
+  return requestLocal<EmailAccount[]>('emailAccounts')
+}
+
+async function saveDeviceAccount(
+  input: EmailInput,
+  account: StandInEmailAccountInput
+): Promise<{ id: string }> {
+  if (input.api?.saveEmailAccount && input.deviceId) {
+    return input.api.saveEmailAccount(input.deviceId, account)
+  }
+  if (!input.local) throw new Error('email_unavailable')
+  return requestLocal<{ id: string }>('saveEmailAccount', { ...account })
+}
+
+async function removeDeviceAccount(input: EmailInput, id: string): Promise<void> {
+  if (input.api?.removeEmailAccount && input.deviceId) {
+    await input.api.removeEmailAccount(input.deviceId, id)
+    return
+  }
+  if (!input.local) throw new Error('email_unavailable')
+  await requestLocal('removeEmailAccount', { id })
+}
+
+function canManageDevice(input: EmailInput): boolean {
+  return Boolean(input.local || (input.api?.emailAccounts && input.deviceId))
+}
+
+function extractEmailError(cause: unknown): string {
+  const code =
+    typeof cause === 'object' && cause !== null && 'code' in cause && typeof cause.code === 'string'
+      ? cause.code
+      : ''
+  const message = cause instanceof Error ? cause.message : ''
+  const detail = `${code} ${message}`
+  return (
+    [
+      'email_smtp_failed',
+      'email_connection_failed',
+      'email_transport_failed',
+      'email_auth_failed',
+      'email_invalid_configuration',
+    ].find(candidate => detail.includes(candidate)) ?? 'email_unavailable'
+  )
 }
 
 /** One owner keeps the email editor, verification result and native account catalog together. */
@@ -59,8 +110,8 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     pendingNavigation: null,
   }
   const accounts = createAsyncResource(
-    'email-accounts',
-    () => request<EmailAccount[]>('emailAccounts'),
+    `email-accounts:${initial.deviceId ?? 'local'}`,
+    () => listDeviceAccounts(input),
     { refreshOnSubscribe: true }
   )
   const listeners = new Set<() => void>()
@@ -69,14 +120,14 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   let dirtyCallback: EmailInput['onDirtyChange']
   const dirty = () => state.adding && JSON.stringify(state.form) !== JSON.stringify(state.baseline)
   const read = () => {
+    const manageable = canManageDevice(input)
     const catalog = accounts.getSnapshot()
     return {
       ...state,
-      accounts: input.local ? (catalog.data ?? []) : [],
-      accountsReady: input.local && catalog.status === 'ready',
+      accounts: manageable ? (catalog.data ?? []) : [],
+      accountsReady: manageable && catalog.status === 'ready',
       dirty: dirty(),
-      error:
-        state.error ?? (input.local && catalog.status === 'error' ? 'email_unavailable' : null),
+      error: state.error ?? (manageable && catalog.status === 'error' ? 'email_unavailable' : null),
     }
   }
   let snapshot = read()
@@ -138,7 +189,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   }
   const reload = () => {
     state = { ...state, error: null }
-    if (input.local) void accounts.reload()
+    if (canManageDevice(input)) void accounts.reload()
     else publish()
   }
   return {
@@ -146,7 +197,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     subscribe(listener: () => void, next: EmailInput) {
       input = next
       listeners.add(listener)
-      if (next.local && !stopAccounts) stopAccounts = accounts.subscribe(publish)
+      if (canManageDevice(next) && !stopAccounts) stopAccounts = accounts.subscribe(publish)
       snapshot = read()
       reportDirty()
       return () => {
@@ -169,12 +220,12 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       }
     },
     async save() {
-      if (!listeners.size || state.busy || input.disabled || !input.local) return
+      if (!listeners.size || state.busy || input.disabled || !canManageDevice(input)) return
       const form = state.form
       state = { ...state, busy: true, error: null, saved: null }
       publish()
       try {
-        const account = await request<{ id: string }>('saveEmailAccount', {
+        const account = await saveDeviceAccount(input, {
           ...form,
           username: form.username.trim() || form.email.trim(),
         })
@@ -190,17 +241,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         void accounts.reload()
       } catch (cause) {
         if (!listeners.size) return
-        const message = cause instanceof Error ? cause.message : ''
         state = {
           ...state,
-          error:
-            [
-              'email_smtp_failed',
-              'email_connection_failed',
-              'email_transport_failed',
-              'email_auth_failed',
-              'email_invalid_configuration',
-            ].find(code => message.includes(code)) ?? 'email_unavailable',
+          error: extractEmailError(cause),
         }
       } finally {
         state = { ...state, busy: false }
@@ -209,11 +252,12 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     },
     async removeAccount() {
       const removing = state.removing
-      if (!listeners.size || !removing || state.busy || input.disabled || !input.local) return
+      if (!listeners.size || !removing || state.busy || input.disabled || !canManageDevice(input))
+        return
       state = { ...state, busy: true, error: null }
       publish()
       try {
-        await request('removeEmailAccount', { id: removing.id })
+        await removeDeviceAccount(input, removing.id)
         if (!listeners.size) return
         input.onChange({
           ...input.role,

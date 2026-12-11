@@ -269,7 +269,7 @@ Executor 保留唯一的后台采集调度。它通过仅监听回环地址、�
 
 Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取进程，复用同一 Provider 协议；它不是第二个任务执行器。Backend 保存账号范围的共享采集位置、租约和待交付事件，设备 Runtime 保存原会话订阅及执行接收记录，并继续使用既有执行队列和权限检查。模型通过会话工具设置等待，等待期间由代码采集，不需要模型轮询。容器重建必须保留执行器 Home、原生会话及设备数据卷；恢复后重新登记读取进程，沿用原设备和原生会话接收事件，暂停的目标保持暂停。连接读取进程不可用时保留进度并显示实际状态。本实现不改变 Executor Manager 或 Backend Task 容器归档恢复路径。
 
-依赖安装由用户授权的设备 Runtime 操作执行：DSH 使用原生目录生成只读计划，Runtime 核验具体来源和当前目录后调用既有插件安装器，再重新检查依赖状态。读取进程不获得原生写接口或桌面账号文件。只有满足当前设备依赖的 Provider 才可用；例如 Email 还依赖桌面安全存储与账号配置服务，当前远程只读宿主不提供这些服务，目录会如实显示不可用，不能将交付了插件包视为账号已就绪。
+依赖安装由用户授权的设备 Runtime 操作执行：DSH 使用原生目录生成只读计划，Runtime 核验具体来源和当前目录后调用既有插件安装器，再重新检查依赖状态。读取进程不获得原生写接口或桌面账号文件。只有满足当前设备依赖的 Provider 才可用；不能将交付了插件包视为账号已就绪。对于通用邮箱（`@wegent/dsh-connection-runtime/email`），桌面端使用 `weworkSecureStorage`，远程/云端独立 Node DSH 运行时则使用该执行设备受管数据卷下的本地 AES-256-GCM 加密存储，并通过受设备权限保护的 `runtime.connections.email.accounts` RPC 管理该设备的邮箱账号。
 
 部署时，在选定的 Rust 调度与 worker 进程的 `WEGENT_RS_JOB_ALLOWLIST` 中加入 `runtime_observation_collectors` 和 `runtime_observation_deliveries`，分别负责无模型采集和持久事件交付。复用已有的 `SCHEDULED_TASKS_ENABLED` 与 `EMBEDDED_CELERY_ENABLED` 开关及 Redis 原生任务队列；仅注册 API 或保存订阅不会启用后台任务。允许列表、调度与 worker 的部署方式见 [Rust 后台任务](../../../../backend-rs/docs/zh/background-jobs.md)。
 
@@ -295,7 +295,7 @@ Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取�
 
 ### 通用邮箱
 
-内置邮箱来源为 `@wegent/dsh-connection-runtime/email`，支持使用密码或应用授权码的 IMAP/SMTP 账号。用户在助理的「连接 → 邮箱」中填写服务器、端口和 TLS 或 STARTTLS 配置；验证收信和发信登录成功后添加连接，再保存助理设置开始接收。仅使用加密连接并校验证书。账号凭据通过 `weworkSecureStorage` 加密保存在执行设备，不进入助理配置、模型上下文或连接目录；远程设备上的账号需在对应设备配置。
+内置邮箱来源为 `@wegent/dsh-connection-runtime/email`，支持使用密码或应用授权码的 IMAP/SMTP 账号。用户在助理的「连接 → 邮箱」中填写服务器、端口和 TLS 或 STARTTLS 配置；验证收信和发信登录成功后添加连接，再保存助理设置开始接收。仅使用加密连接并校验证书。账号凭据在桌面端通过 `weworkSecureStorage`、在远程/云端执行设备上通过受管数据卷下的本地 AES-256-GCM 文件加密保存，不进入助理配置、模型上下文或连接目录；前端可通过 `runtime.connections.email.accounts` 管理当前执行设备（包括云端设备）上的邮箱账号。
 
 更新登录信息保留账号 ID 和现有角色订阅。删除账号需确认其对所有引用角色的影响；删除完成后拒绝后续收发，已经开始的发送操作先结算。移除角色连接仅解除该角色订阅，不删除共享账号。邮箱连接默认逐次确认发送；只有用户在原生界面明确授予持续回复权限后，才可按当前来源授权回复原发件人。新收件人仍需逐次确认，撤销授权或停用角色后拒绝自动发送。
 
@@ -309,7 +309,7 @@ Remote Docker 的设备 Runtime 启动随镜像交付的 Node/DSH 连接读取�
 
 邮件预览读取同一条原生审批中的工具身份、精确参数及待处理状态。内置工具顶层 `title` 固定为 `Wework: Send email`；仅在服务名、工具标题和审批类型均匹配时展示邮件确认，不从会异步整理的工具展示状态推断审批身份。
 
-邮箱协议库随选定 Harness runtime 提供。Core 插件从该运行时的 `package.json` 解析依赖，避免已复制到用户配置目录的插件错误地从配置目录查找模块。新增邮箱用户故事由共享 `stand-in-email` 桌面 checkpoint 覆盖，使用独立的真实 GreenMail IMAP/SMTP 服务和临时受信证书，只模拟模型服务；该验证不代表已验证所有外部邮箱服务商的实际兼容性。
+邮箱协议库随选定 Harness runtime 提供。Core 插件优先通过 `WEWORK_CONNECTION_RUNTIME_ROOT`（远程连接服务注入）及当前运行时的 `package.json` 解析依赖，避免远程服务切换工作目录到 `HOME` 后或已复制到用户配置目录的插件找不到模块。新增邮箱用户故事由共享 `stand-in-email` 桌面 checkpoint 覆盖，使用独立的真实 GreenMail IMAP/SMTP 服务和临时受信证书，只模拟模型服务；该验证不代表已验证所有外部邮箱服务商的实际兼容性。
 
 邮件测试服务器固定为 GreenMail 2.1.15，本地运行需使用 Java 11 或更高版本（CI 使用 Java 21）。旧版 1.6.15 以 12 小时制解析 IMAP APPEND 日期，会将中午 `12:30` 存为凌晨 `00:30`；测试继续严格校验写入与读回的收件时间，不放宽时间断言。
 

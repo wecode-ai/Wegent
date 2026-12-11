@@ -468,6 +468,17 @@ export async function apply(ctx) {
               { expectedOwnerId: body.input.expectedOwnerId }
             )
           }
+          if (body.method === 'manageEmailAccounts') {
+            if (body.providerId !== '@wegent/dsh-connection-runtime/email')
+              throw new ConnectionError(
+                'invalid_connection',
+                'Email account management is unsupported'
+              )
+            const entry = registry.entries.get(body.providerId)
+            if (typeof entry?.implementation?.manageAccounts !== 'function')
+              throw new ConnectionError('connection_unavailable', 'Connection is not active')
+            return entry.implementation.manageAccounts(body.input ?? {})
+          }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)
           if (body.method === 'collect')

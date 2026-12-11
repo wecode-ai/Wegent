@@ -1,12 +1,31 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
-// Core DSH launches from the selected immutable Harness runtime. Its dependencies
-// are owned there, while managed plugin source is copied into the user's profile.
-const runtimeRequire = createRequire(join(process.cwd(), 'package.json'))
+// Core DSH launches from the selected immutable Harness runtime, while the remote
+// connection service chdirs into its owner HOME and exports WEWORK_CONNECTION_RUNTIME_ROOT.
+export function loadRuntimeModule(
+  specifier,
+  runtimeRoot = process.env.WEWORK_CONNECTION_RUNTIME_ROOT
+) {
+  const roots = [runtimeRoot, process.cwd()].filter(Boolean)
+  let lastError
+  for (const root of roots) {
+    try {
+      return createRequire(join(root, 'package.json'))(specifier)
+    } catch (error) {
+      if (error?.code !== 'MODULE_NOT_FOUND') throw error
+      lastError = error
+    }
+  }
+  try {
+    return createRequire(import.meta.url)(specifier)
+  } catch (error) {
+    throw lastError ?? error
+  }
+}
 
 export async function imapSession(account, action, signal) {
-  const { ImapFlow } = runtimeRequire('imapflow')
+  const { ImapFlow } = loadRuntimeModule('imapflow')
   const client = new ImapFlow({
     ...account.imap,
     doSTARTTLS: account.imap.secure ? undefined : true,
@@ -34,7 +53,7 @@ export async function imapSession(account, action, signal) {
 }
 
 export async function smtpTransport(account) {
-  const nodemailer = runtimeRequire('nodemailer')
+  const nodemailer = loadRuntimeModule('nodemailer')
   return nodemailer.createTransport({
     ...account.smtp,
     requireTLS: !account.smtp.secure,
@@ -50,7 +69,7 @@ export async function smtpTransport(account) {
 }
 
 export async function parseMail(source) {
-  const { simpleParser } = runtimeRequire('mailparser')
+  const { simpleParser } = loadRuntimeModule('mailparser')
   try {
     return await simpleParser(source, { skipHtmlToText: false, skipTextToHtml: true })
   } catch {

@@ -479,6 +479,29 @@ export interface StandInTaskPermissionSnapshot {
   snapshotRevision?: string | null
 }
 
+export interface StandInEmailServerConfig {
+  host: string
+  port: number
+  secure: boolean
+}
+
+export interface StandInEmailAccount {
+  id: string
+  email: string
+  username: string
+  imap: StandInEmailServerConfig
+  smtp: StandInEmailServerConfig
+}
+
+export interface StandInEmailAccountInput {
+  id?: string
+  email: string
+  username: string
+  password: string
+  imap: StandInEmailServerConfig
+  smtp: StandInEmailServerConfig
+}
+
 export interface StandInExecutorApi {
   sharing: StandInShareApi
   deviceIdentity(deviceId: string): Promise<{ deviceId: string; backendDeviceId: string }>
@@ -570,6 +593,9 @@ export interface StandInExecutorApi {
     providerId: string,
     aliases: string[]
   ): Promise<unknown>
+  emailAccounts?(deviceId: string): Promise<{ items: StandInEmailAccount[] }>
+  saveEmailAccount?(deviceId: string, account: StandInEmailAccountInput): Promise<{ id: string }>
+  removeEmailAccount?(deviceId: string, id: string): Promise<{ removed: boolean }>
   organizeWork(
     userId: number,
     deviceId: string,
@@ -922,6 +948,12 @@ export function createStandInExecutorApi(
             deviceId
           ),
       }),
+    emailAccounts: deviceId =>
+      request('runtime.connections.email.accounts', { action: 'list' }, deviceId),
+    saveEmailAccount: (deviceId, account) =>
+      request('runtime.connections.email.accounts', { action: 'save', account }, deviceId),
+    removeEmailAccount: (deviceId, id) =>
+      request('runtime.connections.email.accounts', { action: 'remove', id }, deviceId),
     memories: async (userId, deviceId) =>
       (
         await request<{ items: StandInMemory[] }>(

@@ -87,6 +87,7 @@ test('remote profiles use only delivered code, isolate owners and preserve state
     const other = await prepareRemoteConnectionProfile({ ...options, ownerId: 8 })
     assert.notEqual(other.environment.DSH_HOME, first.environment.DSH_HOME)
     assert.equal(first.environment.WEWORK_CONNECTION_OWNER_ID, '7')
+    assert.equal(first.environment.WEWORK_CONNECTION_RUNTIME_ROOT, options.runtimeRoot)
     assert.equal(other.environment.WEWORK_CONNECTION_OWNER_ID, '8')
     assert.equal(first.environment.WEGENT_AUTH_TOKEN, undefined)
     assert.equal(first.environment.OPENAI_API_KEY, undefined)

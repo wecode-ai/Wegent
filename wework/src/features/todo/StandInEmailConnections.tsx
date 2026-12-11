@@ -1,4 +1,5 @@
 import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import type { AutomationNavigationHandle } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -37,6 +38,8 @@ import { StandInProcessingSettings } from './StandInProcessingSettings'
 export { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
 
 interface StandInEmailConnectionsProps {
+  api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
+  deviceId?: string
   role: StandInRole
   savedConnections?: readonly StandInSourceConnection[]
   local: boolean
@@ -52,6 +55,7 @@ interface StandInEmailConnectionsProps {
 export function StandInEmailConnections(props: StandInEmailConnectionsProps) {
   const scope = JSON.stringify([
     props.userId,
+    props.deviceId,
     props.role.executionDeviceId,
     props.role.id,
     props.local,
@@ -62,6 +66,8 @@ export function StandInEmailConnections(props: StandInEmailConnectionsProps) {
   return <StandInEmailConnectionsContent key={owner.revision} {...props} />
 }
 function StandInEmailConnectionsContent({
+  api,
+  deviceId,
   role,
   savedConnections = [],
   local,
@@ -73,8 +79,8 @@ function StandInEmailConnectionsContent({
 }: StandInEmailConnectionsProps) {
   const { t } = useTranslation('common')
   const input = useMemo(
-    () => ({ role, local, disabled, onChange, onDirtyChange }),
-    [role, local, disabled, onChange, onDirtyChange]
+    () => ({ api, deviceId, role, local, disabled, onChange, onDirtyChange }),
+    [api, deviceId, role, local, disabled, onChange, onDirtyChange]
   )
   const [model] = useState(() => createEmailConnectionsModel(input))
   const subscribe = useCallback(
@@ -109,7 +115,8 @@ function StandInEmailConnectionsContent({
   const accountIds = new Set(accounts.map(account => account.id))
   const missingAccount = (profile: string) => accountsReady && !accountIds.has(profile)
   const editedAccountMissing = editedInbox && missingAccount(editedInbox.profile)
-  const availableInboxes = local
+  const manageable = Boolean(local || (api?.emailAccounts && deviceId))
+  const availableInboxes = manageable
     ? accounts.filter(account => !rows.some(row => row.profile === account.id))
     : []
   const openInbox = (id: string, name: string) => {
@@ -133,11 +140,11 @@ function StandInEmailConnectionsContent({
         compact
         account={
           <>
-            {!local && <p role="status">{t('standIn.email.local_device')}</p>}
-            {local && !adding && accounts.length === 1 && (
+            {!manageable && <p role="status">{t('standIn.email.local_device')}</p>}
+            {manageable && !adding && accounts.length === 1 && (
               <p className="text-sm">{accounts[0].email}</p>
             )}
-            {local && !adding && accounts.length > 0 && (
+            {manageable && !adding && accounts.length > 0 && (
               <CollapsibleRoot className="space-y-2">
                 <CollapsibleTrigger
                   data-testid="stand-in-email-manage"
@@ -186,7 +193,7 @@ function StandInEmailConnectionsContent({
                 </CollapsiblePanel>
               </CollapsibleRoot>
             )}
-            {local && (
+            {manageable && (
               <ControlButton
                 variant="unstyled"
                 type="button"

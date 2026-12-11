@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { constants as osConstants } from 'node:os'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants as osConstants, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ConnectionRegistry } from '../plugin-runtime/connections.js'
 import { createEmailAccounts } from './email-accounts.js'
 import { createEmailProvider, EMAIL_PROVIDER } from './email-provider.js'
 import { initializeObservation } from '../plugin-runtime/connection-observations.js'
 import { createEmailSender } from './email-send.js'
-import { imapError, mailError } from './email-client.js'
+import { imapError, loadRuntimeModule, mailError } from './email-client.js'
+import { createFileSecureStorage } from './email-storage.js'
+import { apply as applyEmailRuntime, inject as emailRuntimeInject } from './index.js'
 
 test('distinguishes recoverable IMAP transport from authentication, TLS and message errors', () => {
   const networkCodes = Object.keys(osConstants.errno).filter(code =>
@@ -365,4 +369,83 @@ test('revoking continuous source authorization blocks an in-flight automatic rep
     { code: 'email_confirmation_required' }
   )
   assert.equal(deliveries.length, 0)
+})
+
+test('file secure storage encrypts credentials at rest, rejects tampering, and blocks path traversal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-email-storage-'))
+  try {
+    const store = createFileSecureStorage(root)
+    const accounts = store.scope('email-accounts')
+    assert.equal(await accounts.get('accounts'), undefined)
+    await accounts.set('accounts', JSON.stringify({ id1: { password: 'super-secret-value' } }))
+    const encryptedFile = join(root, 'email-accounts.accounts.enc.json')
+    const rawOnDisk = await readFile(encryptedFile, 'utf8')
+    assert.equal(rawOnDisk.includes('super-secret-value'), false)
+
+    const reopened = createFileSecureStorage(root).scope('email-accounts')
+    assert.equal(JSON.parse(await reopened.get('accounts')).id1.password, 'super-secret-value')
+
+    const parsed = JSON.parse(rawOnDisk)
+    parsed.data = Buffer.from('tampered').toString('base64')
+    await writeFile(encryptedFile, JSON.stringify(parsed))
+    await assert.rejects(reopened.get('accounts'), { code: 'email_storage_corrupt' })
+    assert.ok(await readFile(encryptedFile, 'utf8'))
+
+    assert.throws(() => store.scope('../escape'), { code: 'email_storage_invalid_namespace' })
+    await assert.rejects(accounts.get('..'), { code: 'email_storage_invalid_key' })
+    await accounts.delete('accounts')
+    assert.equal(await accounts.get('accounts'), undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROOT outside cwd', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-email-runtime-root-'))
+  try {
+    const modDir = join(root, 'node_modules', 'synthetic-mail-dep')
+    await mkdir(modDir, { recursive: true })
+    await writeFile(join(root, 'package.json'), '{"name":"runtime-root","private":true}\n')
+    await writeFile(
+      join(modDir, 'package.json'),
+      '{"name":"synthetic-mail-dep","version":"1.0.0","main":"index.cjs"}\n'
+    )
+    await writeFile(join(modDir, 'index.cjs'), 'module.exports = { loadedFromRuntime: true }\n')
+    const loaded = loadRuntimeModule('synthetic-mail-dep', root)
+    assert.equal(loaded.loadedFromRuntime, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('remote connection runtime activates without desktop services and exposes account management', async () => {
+  assert.deepEqual(emailRuntimeInject, ['weworkConnections'])
+  const home = await mkdtemp(join(tmpdir(), 'wework-remote-email-home-'))
+  const previousOwner = process.env.WEWORK_CONNECTION_OWNER_ID
+  const previousHome = process.env.HOME
+  process.env.WEWORK_CONNECTION_OWNER_ID = '42'
+  process.env.HOME = home
+  try {
+    let registered
+    const ctx = {
+      effect: () => {},
+      weworkConnections: {
+        register: async (_owner, _manifestUrl, providers) => {
+          registered = providers
+        },
+      },
+    }
+    await applyEmailRuntime(ctx)
+    assert.equal(typeof registered?.email?.manageAccounts, 'function')
+    assert.deepEqual(await registered.email.manageAccounts({ action: 'list' }), { items: [] })
+    await assert.rejects(registered.email.manageAccounts({ action: 'unknown' }), {
+      code: 'email_invalid_configuration',
+    })
+  } finally {
+    if (previousOwner === undefined) delete process.env.WEWORK_CONNECTION_OWNER_ID
+    else process.env.WEWORK_CONNECTION_OWNER_ID = previousOwner
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    await rm(home, { recursive: true, force: true })
+  }
 })

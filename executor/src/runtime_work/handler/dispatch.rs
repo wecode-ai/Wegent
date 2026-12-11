@@ -216,6 +216,20 @@ impl RuntimeWorkRpcHandler {
                     .await
                 }
             }),
+            "runtime.connections.email.accounts" => boxed_rpc(move || async move {
+                if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Unsupported email account action",
+                    ));
+                }
+                self.connection_call(
+                    "manageEmailAccounts",
+                    Some(crate::task_runtime::personal_stand_in::EMAIL_PROVIDER),
+                    payload,
+                )
+                .await
+            }),
             "runtime.connections.dependencies.install" => {
                 boxed_rpc(
                     move || async move { self.install_connection_dependencies(payload).await },

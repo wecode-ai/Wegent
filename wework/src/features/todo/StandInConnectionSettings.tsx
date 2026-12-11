@@ -451,6 +451,8 @@ export function StandInConnectionSettings({
                 ['unchecked', 'ready', 'auth_required'].includes(provider.availability.status) &&
                 provider.id === EMAIL_PROVIDER ? (
                   <StandInEmailConnections
+                    api={api}
+                    deviceId={deviceId}
                     ownerApi={api}
                     userId={scheduling?.userId}
                     ref={emailRef}
