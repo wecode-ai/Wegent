@@ -138,7 +138,6 @@ fn archived_fork_cleanup_target<'a>(
     let Some(ids) = index.native_tasks.get(child) else {
         return Ok(None);
     };
-    let now = current_time_ms();
     let current = (ids.len() == 1)
         .then(|| index.task_by_native_id(child))
         .flatten()
@@ -146,8 +145,6 @@ fn archived_fork_cleanup_target<'a>(
             current.status == "archived"
                 && current.thread_id.as_deref() == Some(child)
                 && current.parent == original.parent
-                && (index.has_current_tombstone(child, now)
-                    || index.has_current_tombstone(&current.local_task_id, now))
                 && (current.local_task_id != original.local_task_id
                     || original.snapshot_revision.is_none()
                     || current.snapshot_revision == original.snapshot_revision)
@@ -155,6 +152,15 @@ fn archived_fork_cleanup_target<'a>(
     current
         .map(Some)
         .ok_or_else(|| io::Error::other("Archived fork task changed before cleanup could finish"))
+}
+
+fn has_archived_fork_deletion_marker(index: &RuntimeWorkIndex, current: &RuntimeTaskLink) -> bool {
+    let now = current_time_ms();
+    index.has_current_tombstone(&current.local_task_id, now)
+        || current
+            .thread_id
+            .as_deref()
+            .is_some_and(|child| index.has_current_tombstone(child, now))
 }
 
 impl RuntimeWorkStore {
@@ -305,7 +311,11 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
-        archived_fork_cleanup_target(&index, original).map(|current| current.cloned())
+        let current = archived_fork_cleanup_target(&index, original)?;
+        if current.is_some_and(|current| !has_archived_fork_deletion_marker(&index, current)) {
+            return Err(io::Error::other("Archived fork deletion marker expired"));
+        }
+        Ok(current.cloned())
     }
 
     // A worker may have already completed native cleanup. Keep the indexed
@@ -313,7 +323,7 @@ impl RuntimeWorkStore {
     pub(in crate::runtime_work) fn finish_archived_fork_task_deletion(
         &self,
         original: &RuntimeTaskLink,
-        record_cleanup: impl FnOnce() -> io::Result<()>,
+        record_cleanup: impl FnOnce(bool) -> io::Result<()>,
     ) -> io::Result<()> {
         self.finish_archived_fork_task_deletion_with(
             original,
@@ -325,7 +335,7 @@ impl RuntimeWorkStore {
     fn finish_archived_fork_task_deletion_with(
         &self,
         original: &RuntimeTaskLink,
-        record_cleanup: impl FnOnce() -> io::Result<()>,
+        record_cleanup: impl FnOnce(bool) -> io::Result<()>,
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
@@ -349,6 +359,7 @@ impl RuntimeWorkStore {
             return self.verify_archived_fork_task_absent(original);
         };
         let id = current.local_task_id.clone();
+        let has_deletion_marker = has_archived_fork_deletion_marker(&index, current);
         let legacy = self.sqlite.is_none();
         let payload = legacy
             .then(|| serialize_index_with_task_overlay(&mut index, None, Some(&id)))
@@ -357,7 +368,7 @@ impl RuntimeWorkStore {
         index.staged_fork_task = Some(id.clone());
         drop(index);
         let _staged = StagedForkTask(self);
-        record_cleanup()?;
+        record_cleanup(has_deletion_marker)?;
         if let Some(payload) = &payload {
             self.write_staged_fork_payload(payload, sync_parent)?;
             let staged_signature = self
@@ -667,13 +678,16 @@ mod tests {
         let mut stale = archived.clone();
         stale.parent = None;
         assert!(store
-            .finish_archived_fork_task_deletion(&stale, || panic!("stale fork cannot be recorded"))
+            .finish_archived_fork_task_deletion(&stale, |_| panic!("stale fork cannot be recorded"))
             .is_err());
 
         let error = store
             .finish_archived_fork_task_deletion_with(
                 &archived,
-                || Ok(()),
+                |has_marker| {
+                    assert!(has_marker);
+                    Ok(())
+                },
                 |_| Err(io::Error::other("directory sync failed")),
             )
             .unwrap_err();
@@ -683,7 +697,7 @@ mod tests {
         assert!(persisted.deleted_archived_task_ids.contains_key("fork"));
 
         store
-            .finish_archived_fork_task_deletion(&archived, || panic!("cleanup already recorded"))
+            .finish_archived_fork_task_deletion(&archived, |_| panic!("cleanup already recorded"))
             .unwrap();
         assert!(store.confirm_fork_child_absent("fork").unwrap());
     }
@@ -723,10 +737,13 @@ mod tests {
             let mut unrelated = archived.clone();
             unrelated.parent = None;
             assert!(store
-                .finish_archived_fork_task_deletion(&unrelated, || panic!("parent must match"))
+                .finish_archived_fork_task_deletion(&unrelated, |_| panic!("parent must match"))
                 .is_err());
             store
-                .finish_archived_fork_task_deletion(&archived, || Ok(()))
+                .finish_archived_fork_task_deletion(&archived, |has_marker| {
+                    assert!(has_marker);
+                    Ok(())
+                })
                 .unwrap();
             let reopened = open();
             assert!(reopened.get_task("cloud-child").is_none());

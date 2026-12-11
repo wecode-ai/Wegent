@@ -3998,7 +3998,12 @@ describe('WorkbenchProvider runtime tasks', () => {
   test('replays a received fork even when its saved model cannot be prepared', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const request: RuntimeTaskForkRequest = {
-      source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
+      source: {
+        deviceId: 'device-1',
+        taskId: 'source',
+        threadId: 'native-source',
+        runtime: 'codex',
+      },
       target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
       lastTurnId: 'completed-turn',
       modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
@@ -4067,6 +4072,21 @@ describe('WorkbenchProvider runtime tasks', () => {
     await runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
     expect(nativeForks()).toHaveLength(1)
     expect(prepareLocalModelCatalog).toHaveBeenCalledTimes(3)
+    const replays = requestExecutor.mock.calls.filter(
+      ([method]) => method === 'runtime.tasks.replay_fork_at_turn'
+    )
+    expect(replays).toEqual(
+      Array.from({ length: 2 }, () => [
+        'runtime.tasks.replay_fork_at_turn',
+        expect.objectContaining({
+          source: expect.objectContaining({ threadId: 'native-source' }),
+          lastTurnId: request.lastTurnId,
+          forkOperationId: original.forkOperationId,
+          modelSelection: changedModel.modelSelection,
+        }),
+        'device-1',
+      ])
+    )
     expect(requestExecutor).toHaveBeenLastCalledWith(
       'runtime.tasks.fork_at_turn',
       expect.objectContaining({
@@ -4082,6 +4102,94 @@ describe('WorkbenchProvider runtime tasks', () => {
       }),
       expect.objectContaining({ accepted: true })
     )
+    await waitFor(() =>
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    )
+  })
+
+  test('releases a saved fork whose model preparation failed after an absent receipt was proved', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const request: RuntimeTaskForkRequest = {
+      source: {
+        deviceId: 'device-1',
+        taskId: 'source',
+        threadId: 'native-source',
+        runtime: 'codex',
+      },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+      modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' },
+    }
+    const changed: RuntimeTaskForkRequest = {
+      ...request,
+      modelSelection: { modelName: 'gpt-5.6', modelType: 'runtime' },
+    }
+    const prepareLocalModelCatalog = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValue(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('Saved model was removed'))
+    let loseRequest = true
+    const requestExecutor = vi.fn().mockImplementation(async (method, operation) => {
+      if (method === 'runtime.tasks.replay_fork_at_turn') {
+        return {
+          accepted: false,
+          code: 'fork_receipt_missing',
+          forkOperationId: operation.forkOperationId,
+        }
+      }
+      if (
+        method === 'runtime.tasks.fork_at_turn' &&
+        !operation.forkReceiptAckChildId &&
+        loseRequest
+      ) {
+        loseRequest = false
+        throw new Error('Fork request was lost')
+      }
+      return {
+        accepted: true,
+        source: operation.source,
+        target: { ...operation.target, taskId: 'child' },
+        runtime: 'codex',
+        forkOperationId: operation.forkOperationId,
+      }
+    })
+    const api = createRuntimeWorkApiFromIpc(requestExecutor, async () => 'device-1', {
+      prepareLocalModelCatalog,
+    })
+    const transport = await api.resolveRuntimeTaskForkTransport()
+    const consume = vi.fn(async (_operation, result) => {
+      if (!result.accepted) throw new Error(result.error)
+    })
+    const forkCalls = () =>
+      requestExecutor.mock.calls.filter(([method]) =>
+        ['runtime.tasks.fork_at_turn', 'runtime.tasks.replay_fork_at_turn'].includes(method)
+      )
+
+    await expect(
+      runRuntimeTaskFork('fork-missing-receipt', request, transport, consume)
+    ).rejects.toThrow('Fork request was lost')
+    const original = forkCalls()[0]![1]
+    await expect(
+      runRuntimeTaskFork('fork-missing-receipt', changed, transport, consume)
+    ).rejects.toThrow('Saved model was removed')
+    expect(forkCalls()).toHaveLength(2)
+    expect(requestExecutor).toHaveBeenLastCalledWith(
+      'runtime.tasks.replay_fork_at_turn',
+      expect.objectContaining({
+        forkOperationId: original.forkOperationId,
+        modelSelection: request.modelSelection,
+      }),
+      'device-1'
+    )
+
+    await runRuntimeTaskFork('fork-missing-receipt', changed, transport, consume)
+    const [method, replacement] = forkCalls()[2]!
+    expect(method).toBe('runtime.tasks.fork_at_turn')
+    expect(replacement.modelSelection).toEqual(changed.modelSelection)
+    expect(replacement.forkOperationId).not.toEqual(original.forkOperationId)
     await waitFor(() =>
       expect(
         Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))

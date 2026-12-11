@@ -311,23 +311,42 @@ impl RuntimeWorkRpcHandler {
             .task_send_gate_for_canonical_id(&format!("fork-intent:{operation_id}"))
             .lock_owned()
             .await;
+        let child_guard = self.task_send_gate(child_id).lock_owned().await;
         let path = archived_fork_receipt_path(&self.store, &operation_id.to_string());
         let child_id = child_id.to_owned();
+        let parent = link.parent.clone().expect("fork backlink has a parent");
         tokio::task::spawn_blocking(move || {
-            let _guard = receipt_guard;
+            let _guards = (receipt_guard, child_guard);
             match read_archived_fork_receipt(&path)?.map(|keyed| keyed.receipt) {
-                Some(ForkReceiptState::CleanupFinished { thread_id })
-                | Some(ForkReceiptState::Deleted { thread_id }) => {
-                    if thread_id == child_id {
-                        Ok(true)
-                    } else {
-                        Err(storage_error(
-                            "resume archived fork cleanup",
-                            "Fork receipt does not match the archived child",
-                        ))
+                Some(
+                    ForkReceiptState::CleanupFinished { thread_id }
+                    | ForkReceiptState::Deleted { thread_id },
+                ) if thread_id == child_id => Ok(true),
+                Some(
+                    ForkReceiptState::Child {
+                        thread_id,
+                        source_thread_id,
+                        turn_id,
                     }
+                    | ForkReceiptState::Committed {
+                        thread_id,
+                        source_thread_id,
+                        turn_id,
+                    },
+                ) if thread_id == child_id
+                    && archived_fork_receipt_matches_parent(
+                        &parent,
+                        source_thread_id.as_deref(),
+                        turn_id.as_deref(),
+                    ) =>
+                {
+                    Ok(false)
                 }
-                _ => Ok(false),
+                None => Ok(false),
+                _ => Err(storage_error(
+                    "resume archived fork cleanup",
+                    "Fork receipt does not match the archived child",
+                )),
             }
         })
         .await
@@ -353,8 +372,8 @@ impl RuntimeWorkRpcHandler {
         let link = link.clone();
         tokio::task::spawn_blocking(move || {
             let _guards = (_receipt_guard, _child_guard);
-            store.finish_archived_fork_task_deletion(&link, || {
-                record_archived_fork_cleanup(&store, &operation_id, &link)
+            store.finish_archived_fork_task_deletion(&link, |has_deletion_marker| {
+                record_archived_fork_cleanup(&store, &operation_id, &link, has_deletion_marker)
                     .map_err(|error| io::Error::other(error.message))
             })
         })
@@ -362,17 +381,45 @@ impl RuntimeWorkRpcHandler {
         .map_err(|error| storage_error("finish archived fork cleanup", error))?
         .map_err(|error| storage_error("finish archived fork cleanup", error))
     }
+
+    pub(in crate::runtime_work::handler) fn archived_fork_receipt_ids(
+        store: &RuntimeWorkStore,
+    ) -> io::Result<HashSet<uuid::Uuid>> {
+        let root = store.index_path().parent().unwrap_or(Path::new("."));
+        let mut operations = HashSet::new();
+        for entry in fs::read_dir(root)? {
+            let name = entry?.file_name();
+            let Some(operation) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("fork-pending-"))
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            else {
+                continue;
+            };
+            operations.insert(operation);
+        }
+        Ok(operations)
+    }
 }
 
 fn record_archived_fork_cleanup(
     store: &RuntimeWorkStore,
     operation_id: &str,
     link: &RuntimeTaskLink,
+    has_deletion_marker: bool,
 ) -> Result<(), AppIpcError> {
     let path = archived_fork_receipt_path(store, operation_id);
     let Some(mut keyed) = read_archived_fork_receipt(&path)? else {
-        // The caller already received and acknowledged the fork result.
-        return Ok(());
+        return if has_deletion_marker {
+            // The caller already received and acknowledged the fork result.
+            Ok(())
+        } else {
+            Err(storage_error(
+                "record archived fork cleanup",
+                "Expired deletion marker requires a completed fork receipt",
+            ))
+        };
     };
     let parent = link.parent.as_ref().expect("fork backlink has a parent");
     let child_id = link
@@ -389,13 +436,13 @@ fn record_archived_fork_cleanup(
             thread_id,
             source_thread_id,
             turn_id,
-        } if thread_id == child_id
-            && source_thread_id
-                .as_deref()
-                .is_some_and(|id| parent["threadId"] == id)
-            && turn_id
-                .as_deref()
-                .is_some_and(|id| parent["lastTurnId"] == id) => {}
+        } if has_deletion_marker
+            && thread_id == child_id
+            && archived_fork_receipt_matches_parent(
+                parent,
+                source_thread_id.as_deref(),
+                turn_id.as_deref(),
+            ) => {}
         ForkReceiptState::CleanupFinished { thread_id }
         | ForkReceiptState::Deleted { thread_id }
             if thread_id == child_id =>
@@ -416,6 +463,15 @@ fn record_archived_fork_cleanup(
         serde_json::to_vec(&keyed).map_err(|error| storage_error("encode fork receipt", error))?;
     crate::runtime_work::store::atomic_write_fork_receipt(&path, &bytes)
         .map_err(|error| storage_error("persist fork receipt", error))
+}
+
+fn archived_fork_receipt_matches_parent(
+    parent: &Value,
+    source_thread_id: Option<&str>,
+    turn_id: Option<&str>,
+) -> bool {
+    source_thread_id.is_some_and(|id| parent["threadId"] == id)
+        && turn_id.is_some_and(|id| parent["lastTurnId"] == id)
 }
 
 fn archived_fork_receipt_path(store: &RuntimeWorkStore, operation_id: &str) -> PathBuf {

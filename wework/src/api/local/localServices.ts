@@ -3204,6 +3204,7 @@ export function createRuntimeWorkApiFromIpc(
       return {
         forkRuntimeTask: this.forkRuntimeTask,
         replayRuntimeTaskFork: async (data: RuntimeTaskForkRequest) => {
+          let undispatched: RuntimeTaskForkResponse | undefined
           try {
             const response: RuntimeTaskForkResponse = await requestWithLocalDevice(
               'runtime.tasks.replay_fork_at_turn',
@@ -3211,11 +3212,13 @@ export function createRuntimeWorkApiFromIpc(
             )
             if (
               response.accepted ||
-              response.code !== 'fork_model_required' ||
+              (response.code !== 'fork_model_required' &&
+                response.code !== 'fork_receipt_missing') ||
               response.forkOperationId !== data.forkOperationId
             ) {
               return response
             }
+            if (response.code === 'fork_receipt_missing') undispatched = response
           } catch (error) {
             // An older cloud executor can only replay through the original
             // fork call, still with the same operation ID.
@@ -3228,7 +3231,16 @@ export function createRuntimeWorkApiFromIpc(
               throw error
             }
           }
-          return this.forkRuntimeTask(data)
+          try {
+            return await this.forkRuntimeTask(data)
+          } catch (error) {
+            // The exact absent receipt and local preparation failure together
+            // prove this saved intent has no native outcome to recover.
+            if (undispatched && error instanceof RuntimeTaskForkPreparationError) {
+              return { ...undispatched, code: 'fork_not_dispatched', error: error.message }
+            }
+            throw error
+          }
         },
         supportsTurnReceipts: true,
       }

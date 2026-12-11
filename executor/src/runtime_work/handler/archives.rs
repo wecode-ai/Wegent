@@ -8,15 +8,16 @@ use super::*;
 pub(super) enum ArchivedDeleteOutcome {
     Completed,
     Deferred,
-    ReceiptCheckPending,
+    ReceiptCheckPending { allow_native_cleanup: bool },
     FinalizationPending,
+    NotPending,
     Failed,
 }
 
 #[derive(Clone, Copy)]
 enum ArchivedDeleteRetry {
     ForkReference,
-    StartupReceipt,
+    StartupReceipt { allow_native_cleanup: bool },
     Finalization,
 }
 
@@ -27,9 +28,23 @@ impl ArchivedDeleteRetry {
         }
         attempt
     }
+
+    fn next_attempt(self, attempt: usize, outcome: ArchivedDeleteOutcome) -> Option<usize> {
+        match (self, outcome) {
+            (Self::StartupReceipt { .. }, ArchivedDeleteOutcome::Deferred)
+            | (
+                Self::StartupReceipt { .. } | Self::ForkReference,
+                ArchivedDeleteOutcome::FinalizationPending,
+            ) => Some(0),
+            (_, ArchivedDeleteOutcome::ReceiptCheckPending { .. }) => Some(attempt),
+            _ if attempt < ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT => Some(attempt),
+            _ => None,
+        }
+    }
 }
 
 type DeferredArchiveDeletion = (RuntimeTaskLink, usize, ArchivedDeleteRetry, u64);
+const ARCHIVED_RECEIPT_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 struct NamedCodexTask {
     client: CodexAppServerClient,
@@ -871,21 +886,38 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         // Snapshot before accepting new requests so queued work is not replayed twice.
-        let interrupted = self
-            .store
-            .list_task_summaries(true)
-            .into_iter()
-            .filter(|link| link.status == "archived" && self.archived_link_is_deleted(link))
-            .collect::<Vec<_>>();
+        let mut interrupted = Vec::new();
+        let mut unmarked = Vec::new();
+        for link in self.store.list_task_summaries(true) {
+            if link.status != "archived" {
+                continue;
+            }
+            if self.archived_link_is_deleted(&link) {
+                interrupted.push(link);
+            } else if let Some((operation, _)) = Self::archived_fork_backlink(&link) {
+                unmarked.push((operation, link));
+            }
+        }
         handle.spawn(async move {
+            // Finished receipts can outlive the deletion marker. Inventory their names
+            // once off the request path, avoiding one read for each acknowledged fork.
+            let mut inventory_pending = !unmarked.is_empty();
+            let inventory = handler.find_unmarked_archived_forks(unmarked);
+            tokio::pin!(inventory);
             // A parent thread can be queued before the fork that references it.
             // Defer only that conflict until incoming cleanup work has drained,
             // then retry the parent so a bulk delete can finish.
             let mut deferred = VecDeque::new();
+            let mut receipt_rechecks = VecDeque::new();
+            let mut recheck = tokio::time::interval_at(
+                tokio::time::Instant::now() + ARCHIVED_RECEIPT_RECHECK_INTERVAL,
+                ARCHIVED_RECEIPT_RECHECK_INTERVAL,
+            );
+            recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut progress_epoch = 0_u64;
             for link in interrupted {
                 let outcome = handler
-                    .resume_interrupted_archived_cleanup(&link, true, true)
+                    .resume_interrupted_archived_cleanup(&link, true, true, true)
                     .await;
                 queue_archive_delete_retry(&mut deferred, link, 0, progress_epoch, outcome);
             }
@@ -896,6 +928,14 @@ impl RuntimeWorkRpcHandler {
                         Some(link) => Some((link, 0, ArchivedDeleteRetry::ForkReference, progress_epoch)),
                         None => break,
                     },
+                    links = &mut inventory, if inventory_pending => {
+                        inventory_pending = false;
+                        deferred.extend(links.into_iter().map(|link| {
+                            (link, 0, ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup: false }, progress_epoch)
+                        }));
+                        continue;
+                    },
+                    _ = recheck.tick(), if !receipt_rechecks.is_empty() => receipt_rechecks.pop_front(),
                     _ = sleep(ARCHIVED_BACKGROUND_FORK_RETRY_DELAY), if !deferred.is_empty() => {
                         deferred.pop_front()
                     }
@@ -911,9 +951,9 @@ impl RuntimeWorkRpcHandler {
                             .delete_archived_link_background(link.clone(), allow_retry)
                             .await
                     }
-                    ArchivedDeleteRetry::StartupReceipt => {
+                    ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup } => {
                         handler
-                            .resume_interrupted_archived_cleanup(&link, true, false)
+                            .resume_interrupted_archived_cleanup(&link, allow_native_cleanup, true, false)
                             .await
                     }
                     ArchivedDeleteRetry::Finalization => {
@@ -923,19 +963,15 @@ impl RuntimeWorkRpcHandler {
                 if outcome == ArchivedDeleteOutcome::Completed {
                     // A deletion can release parents that were originally queued first.
                     progress_epoch = progress_epoch.wrapping_add(1);
-                } else if matches!(
-                    (retry, outcome),
-                    (
-                        ArchivedDeleteRetry::StartupReceipt,
-                        ArchivedDeleteOutcome::Deferred | ArchivedDeleteOutcome::FinalizationPending
-                    ) | (
-                        ArchivedDeleteRetry::ForkReference,
-                        ArchivedDeleteOutcome::FinalizationPending
-                    )
-                ) {
-                    queue_archive_delete_retry(&mut deferred, link, 0, progress_epoch, outcome);
-                } else if allow_retry {
-                    queue_archive_delete_retry(&mut deferred, link, attempt, progress_epoch, outcome);
+                } else if let Some(attempt) = retry.next_attempt(attempt, outcome) {
+                    let queue = if matches!(outcome, ArchivedDeleteOutcome::ReceiptCheckPending { .. })
+                        && attempt >= ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT
+                    {
+                        &mut receipt_rechecks
+                    } else {
+                        &mut deferred
+                    };
+                    queue_archive_delete_retry(queue, link, attempt, progress_epoch, outcome);
                 }
                 sleep(ARCHIVED_BACKGROUND_DELETE_INTERVAL).await;
             }
@@ -944,11 +980,12 @@ impl RuntimeWorkRpcHandler {
                     ArchivedDeleteRetry::ForkReference => {
                         handler.delete_archived_link_background(link, false).await;
                     }
-                    ArchivedDeleteRetry::StartupReceipt => {
+                    ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup: true } => {
                         handler
-                            .resume_interrupted_archived_cleanup(&link, false, false)
+                            .resume_interrupted_archived_cleanup(&link, true, false, false)
                             .await;
                     }
+                    ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup: false } => {}
                     ArchivedDeleteRetry::Finalization => {
                         handler.finalize_archived_cleanup(&link, false).await;
                     }
@@ -957,29 +994,84 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
+    async fn find_unmarked_archived_forks(
+        &self,
+        candidates: Vec<(uuid::Uuid, RuntimeTaskLink)>,
+    ) -> Vec<RuntimeTaskLink> {
+        let candidates = Arc::new(candidates);
+        let mut logged = false;
+        loop {
+            let pending = Arc::clone(&candidates);
+            let store = self.store.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let operations = Self::archived_fork_receipt_ids(&store)?;
+                Ok::<_, std::io::Error>(
+                    pending
+                        .iter()
+                        .filter(|(operation, _)| operations.contains(operation))
+                        .map(|(_, link)| link.clone())
+                        .collect(),
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result.map_err(|error| error.to_string()));
+            match result {
+                Ok(links) => return links,
+                Err(error) if !logged => {
+                    log_executor_event(
+                        "runtime archived fork receipt inventory failed",
+                        &[("error", error)],
+                    );
+                    logged = true;
+                }
+                Err(_) => {}
+            }
+            sleep(ARCHIVED_RECEIPT_RECHECK_INTERVAL).await;
+        }
+    }
+
     async fn resume_interrupted_archived_cleanup(
         &self,
         link: &RuntimeTaskLink,
+        allow_native_cleanup: bool,
         allow_fork_reference_retry: bool,
         report_failure: bool,
     ) -> ArchivedDeleteOutcome {
         match self.archived_fork_cleanup_recorded(link).await {
             Ok(true) => self.finalize_archived_cleanup(link, report_failure).await,
-            Ok(false) => {
-                self.delete_archived_link_background(link.clone(), allow_fork_reference_retry)
+            Ok(false) if allow_native_cleanup && self.archived_link_is_deleted(link) => {
+                self.delete_archived_link_native(link.clone(), allow_fork_reference_retry)
                     .await
             }
+            Ok(false) => ArchivedDeleteOutcome::NotPending,
             Err(error) => {
                 // Until the receipt is readable, do not run native cleanup again.
                 if report_failure {
                     self.report_archived_cleanup(link, vec![error.message]);
                 }
-                ArchivedDeleteOutcome::ReceiptCheckPending
+                ArchivedDeleteOutcome::ReceiptCheckPending {
+                    allow_native_cleanup,
+                }
             }
         }
     }
 
     pub(super) async fn delete_archived_link_background(
+        &self,
+        link: RuntimeTaskLink,
+        allow_fork_reference_retry: bool,
+    ) -> ArchivedDeleteOutcome {
+        if Self::archived_fork_backlink(&link).is_some() {
+            return self
+                .resume_interrupted_archived_cleanup(&link, true, allow_fork_reference_retry, true)
+                .await;
+        }
+        self.delete_archived_link_native(link, allow_fork_reference_retry)
+            .await
+    }
+
+    async fn delete_archived_link_native(
         &self,
         link: RuntimeTaskLink,
         allow_fork_reference_retry: bool,
@@ -1473,11 +1565,15 @@ fn queue_archive_delete_retry(
 ) {
     let retry = match outcome {
         ArchivedDeleteOutcome::Deferred => ArchivedDeleteRetry::ForkReference,
-        ArchivedDeleteOutcome::ReceiptCheckPending => ArchivedDeleteRetry::StartupReceipt,
+        ArchivedDeleteOutcome::ReceiptCheckPending {
+            allow_native_cleanup,
+        } => ArchivedDeleteRetry::StartupReceipt {
+            allow_native_cleanup,
+        },
         ArchivedDeleteOutcome::FinalizationPending => ArchivedDeleteRetry::Finalization,
         _ => return,
     };
-    deferred.push_back((link, attempt + 1, retry, epoch));
+    deferred.push_back((link, attempt.saturating_add(1), retry, epoch));
 }
 
 fn cleanup_join_error_response(link: &RuntimeTaskLink, error: tokio::task::JoinError) -> Value {
@@ -1509,6 +1605,23 @@ mod tests {
         assert_eq!(
             ArchivedDeleteRetry::Finalization.attempt(limit, 5, 6),
             limit
+        );
+    }
+
+    #[test]
+    fn startup_fork_receipt_checks_stay_queued_after_the_native_retry_budget() {
+        let retry = ArchivedDeleteRetry::StartupReceipt {
+            allow_native_cleanup: true,
+        };
+        let limit = ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT;
+        assert_eq!(
+            retry.next_attempt(
+                limit,
+                ArchivedDeleteOutcome::ReceiptCheckPending {
+                    allow_native_cleanup: true
+                }
+            ),
+            Some(limit)
         );
     }
 }
