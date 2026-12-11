@@ -8,6 +8,7 @@ import {
   observePausedPluginWrites,
 } from './plugin-write-lease.mjs'
 import { managedRoot } from './managed-plugin-root.mjs'
+import { observeReconcileRuntime } from './plugin-reconcile-runtime-observer.mjs'
 import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 
 const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
@@ -524,7 +525,17 @@ export async function verifyPluginNativeAuth({
     )
     await rm(sourceAuth)
   }
+  const remoteRuntimes = [
+    cloud.remoteExecutorRuntimeLogPath,
+    cloud.remoteDockerExecutorRuntimeLogPath,
+  ].map(observeReconcileRuntime)
   try {
+    const previousConnections = await Promise.all(
+      remoteRuntimes.map(async runtime => {
+        await runtime.refresh()
+        return new Set(runtime.connections.keys())
+      })
+    )
     await cloud.stopBackend()
     fault = proxy.rejectDeviceRegistration()
     cloud.backendEnv = { ...flags, PLUGIN_LOCAL_SYNC_ENABLED: 'true' }
@@ -548,6 +559,32 @@ export async function verifyPluginNativeAuth({
     )
     assert.equal(authorization.ready, true)
     assert.ok(authorization.expiresIn > 0)
+    // The Backend restart reconnects both remote executors. Their registration
+    // reconciliation writes use the same installation lease as Native login.
+    // Wait for the actual new account phase and guard release before exercising
+    // independent login. The deliberate contention checks below own their lease.
+    await until(
+      async () =>
+        Promise.all(
+          remoteRuntimes.map(async (runtime, index) => {
+            await runtime.refresh()
+            const registration = [...runtime.sequences.values()].findLast(
+              sequence =>
+                sequence.started.trigger === 'registration' &&
+                !previousConnections[index].has(sequence.started.connection_id)
+            )
+            if (!registration) return false
+            const released = runtime.workers.get(registration.started.worker_id)?.released
+            return (
+              registration.phases.get('account')?.finished?.success === true &&
+              released?.cancelled === false
+            )
+          })
+        ),
+      settled => settled.every(Boolean),
+      'Remote registration plugin reconciliation did not complete after Backend restart',
+      timeoutMs
+    )
     // A new key does not silently inherit credentials from a registered Device.
     // Explicit login uses the existing local login entry and Native principal.
     await grantMailLocally()
@@ -654,6 +691,7 @@ export async function verifyPluginNativeAuth({
     )
   } finally {
     try {
+      await Promise.all(remoteRuntimes.map(runtime => runtime.close()))
       if (fault) {
         await writeFile(
           join(resultDir, 'plugin-native-registration-fault.json'),

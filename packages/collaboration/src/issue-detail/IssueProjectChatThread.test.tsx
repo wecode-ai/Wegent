@@ -171,6 +171,36 @@ describe("shared Issue threads", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("preserves an opened reply thread when new replies introduce disclosure", () => {
+    const replies = Array.from({ length: 4 }, (_, index) => ({
+      ...message,
+      messageId: `reply-${index + 1}`,
+      sequenceNumber: index + 2,
+    }));
+    const render = (count: number, reveal: boolean) =>
+      act(() =>
+        root.render(
+          <IssueActivityThread
+            thread={{ root: message, replies: replies.slice(0, count) }}
+            renderMessage={(entry) => <span key={entry.messageId}>{entry.messageId}</span>}
+            replyDisclosure={{ enabled: count > 2, label: "Replies", reveal }}
+          />,
+        ),
+      );
+    render(2, false);
+    render(2, true);
+    expect(container.querySelector('[data-testid="issue-thread-show-replies-root"]')).toBeNull();
+    render(2, false);
+    render(4, false);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="issue-thread-show-replies-root"]',
+    )!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector('[data-testid="cloud-task-activity-replies-root"]')?.textContent).toContain("reply-4");
+    act(() => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("groups shuffled events under the actual root and keeps replies chronological", () => {
     const reply = {
       ...message,
