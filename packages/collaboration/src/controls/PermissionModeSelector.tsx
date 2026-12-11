@@ -20,6 +20,7 @@ export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
   value?: RuntimePermissionMode
   supportedModes?: readonly RuntimePermissionMode[]
+  supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[]
   commandApproval?: RuntimeCommandApprovalMode
   defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
@@ -39,8 +40,9 @@ export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
   supportedModes,
-  commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
-  defaultFullAccessCommandApproval = commandApproval,
+  supportedCommandApprovals = RUNTIME_COMMAND_APPROVAL_MODES,
+  commandApproval: requestedApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  defaultFullAccessCommandApproval: requestedFullAccessApproval = requestedApproval,
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
@@ -67,6 +69,14 @@ export function PermissionModeSelector({
     ai: t('workbench.command_approval_ai', 'AI 审核高危命令'),
     automatic: t('workbench.command_approval_automatic', '自动执行高危命令'),
   }
+  const commandApproval = supportedCommandApprovals.includes(requestedApproval)
+    ? requestedApproval
+    : 'manual'
+  const defaultFullAccessCommandApproval = supportedCommandApprovals.includes(
+    requestedFullAccessApproval
+  )
+    ? requestedFullAccessApproval
+    : commandApproval
   const showCommandApproval = value === 'full-access' && onCommandApprovalChange
   const label = showCommandApproval
     ? `${labels[value]} · ${approvalLabels[commandApproval]}`
@@ -132,7 +142,7 @@ export function PermissionModeSelector({
                     separator: true,
                     testId: 'command-approval-separator',
                   },
-                  ...RUNTIME_COMMAND_APPROVAL_MODES.map(mode => ({
+                  ...supportedCommandApprovals.map(mode => ({
                     label: approvalLabels[mode],
                     checked: commandApproval === mode,
                     testId: `command-approval-${mode}`,
@@ -159,6 +169,7 @@ export function PermissionModeSelector({
             onCommandApprovalChange
               ? {
                   labels: approvalLabels,
+                  modes: supportedCommandApprovals,
                   initial:
                     confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
                 }
@@ -195,6 +206,7 @@ function FullAccessConfirmDialog({
   onCancel: () => void
   commandOptions?: {
     labels: Record<RuntimeCommandApprovalMode, string>
+    modes: readonly RuntimeCommandApprovalMode[]
     initial: RuntimeCommandApprovalMode
   }
   onConfirm: (mode?: RuntimeCommandApprovalMode) => void
@@ -255,12 +267,12 @@ function FullAccessConfirmDialog({
               aria-labelledby={approvalTitleId}
               value={approval}
               onValueChange={value => {
-                const next = RUNTIME_COMMAND_APPROVAL_MODES.find(mode => mode === value)
+                const next = commandOptions.modes.find(mode => mode === value)
                 if (next) setApproval(next)
               }}
               className="divide-y divide-border overflow-hidden rounded-xl border border-border"
             >
-              {RUNTIME_COMMAND_APPROVAL_MODES.map(mode => (
+              {commandOptions.modes.map(mode => (
                 <Radio
                   key={mode}
                   value={mode}

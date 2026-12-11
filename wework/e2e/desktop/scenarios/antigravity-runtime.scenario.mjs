@@ -13,6 +13,10 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  selectRiskyCommandApproval,
+  verifyShellCommandResult,
+} from '../modules/risky-command-approval-flow.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, fetchJson } from '../modules/shared.mjs'
 import {
   initializeFixtureAssistant,
@@ -88,15 +92,6 @@ async function selectModel(control, scope, model, capture) {
     await control.command('getAttribute', trigger, { value: 'data-model-provider-id' }),
     PROVIDER
   )
-}
-
-async function enableWorkspaceTools(control) {
-  await control.command('clickWhenEnabled', testId('permission-mode-menu-button'))
-  const fullAccess = testId('permission-mode-full-access')
-  const selected =
-    (await control.command('getAttribute', fullAccess, { value: 'aria-current' })) === 'true'
-  await control.command('clickWhenEnabled', fullAccess)
-  if (!selected) await control.command('clickWhenEnabled', testId('full-access-confirm-submit'))
 }
 
 async function send(control, editor, button, prompt) {
@@ -198,7 +193,7 @@ export function createDesktopScenario({
       await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model, capture)
       await capture('antigravity-01-tool-and-model.png')
-      await enableWorkspaceTools(control)
+      await selectRiskyCommandApproval(control, 'manual')
 
       const nonce = randomBytes(5).toString('hex')
       const leaf = `antigravity-stop-${nonce}.txt`
@@ -285,7 +280,7 @@ export function createDesktopScenario({
       )
       await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
-      await enableWorkspaceTools(control)
+      await selectRiskyCommandApproval(control, 'manual')
       await submitAcpMessageSequence(control, first, second)
       await control.command('waitFor', APPROVAL, {
         text: sequenceLeaf,
@@ -309,12 +304,14 @@ export function createDesktopScenario({
       const allow = `${testId('request-user-input-card')}:has(${APPROVAL}) ${allowOption}`
       await control.command('waitFor', allow)
       assert.match(await control.command('getText', allow), /Allow once|仅允许一次/i)
-      await control.command('clickWhenEnabled', allow)
-      await control.command('waitFor', ASSISTANT, {
-        text: secondReply,
+      await verifyShellCommandResult(control, {
+        completionText: secondReply,
+        allow,
+        verifyBeforeApproval: () => assert.rejects(access(sequenceArtifact), { code: 'ENOENT' }),
+        verifyExecuted: async () =>
+          assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply),
         timeoutMs: modelResponseTimeoutMs,
       })
-      assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply)
       await verifyAcpMessageSequence(
         control,
         executorHome,
@@ -330,6 +327,20 @@ export function createDesktopScenario({
         sequenceHandle.executorSession.sessionId
       )
       await capture('antigravity-03-message-sequence.png')
+
+      await selectRiskyCommandApproval(control, 'automatic')
+      const automaticLeaf = `antigravity-automatic-${nonce}.txt`
+      const automaticReply = `ANTIGRAVITY_AUTOMATIC_${nonce}`
+      await verifyShellCommandResult(control, {
+        completionText: automaticReply,
+        send: () =>
+          sendTask(
+            `Use one terminal command: printf '%s' '${automaticReply}' > '${automaticLeaf}'. After it finishes, reply with this exact token: ${automaticReply}`
+          ),
+        verifyExecuted: async () =>
+          assert.equal(await readFile(join(workspacePath, automaticLeaf), 'utf8'), automaticReply),
+        timeoutMs: modelResponseTimeoutMs,
+      })
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
