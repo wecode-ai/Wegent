@@ -540,13 +540,20 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           })
 
           await runTimedStage('cross-device-and-legacy-prune', async () => {
-            await cloud.startRustGateway()
-            gatewayStopped = false
+            // Deactivate the cloud device and open /cloud-work BEFORE restarting the gateway so no
+            // background reconnect can observe the pre-deletion row or dismiss the retry button early.
             await cloud.executeDatabase(
               "UPDATE kinds SET is_active=0 WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s",
               deletedDeviceIdentity
             )
             cloudDeviceDeactivated = true
+            await control.command('navigate', 'body', { value: '/cloud-work' })
+            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+
+            await cloud.startRustGateway()
+            gatewayStopped = false
             assert.equal(
               await cloud.device(CLOUD_DEVICE_ID),
               null,
@@ -558,11 +565,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               'The registered offline device must remain offline during pruning'
             )
 
-            await control.command('navigate', 'body', { value: '/cloud-work' })
-            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
-              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-            })
-            await control.command('clickWhenEnabled', '[data-testid="cloud-work-devices-retry"]')
+            await control.command('clickIfPresent', '[data-testid="cloud-work-devices-retry"]')
             await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
               visible: false,
               timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
