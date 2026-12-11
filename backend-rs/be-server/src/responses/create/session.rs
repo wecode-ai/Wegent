@@ -343,60 +343,25 @@ async fn append_subtasks(
         .lineage_task_on(&mut *transaction, task_id, input.user_id)
         .await
         .map_err(internal)?;
-    let existing_max = if input.continuation.is_some() {
-        let tables = store.table_templates();
-        let subtask_route = RouteKey::Task(task_id as u64);
-        let history = transaction
-            .fetch_optional_row(
-                subtask_route,
-                &format!(
-                    "SELECT MAX(message_id) AS max_message_id, MAX(id) AS latest_id \
-                     FROM {} WHERE task_id = ?",
-                    tables.subtasks
-                ),
-                vec![StatementArg::Int(task_id)],
-            )
-            .await
-            .map_err(internal)?;
-        let latest_id = history
-            .as_ref()
-            .map(|row| row.get::<i64>("latest_id"))
-            .transpose()
-            .map_err(internal)?
-            .flatten();
+    if input.continuation.is_some() {
         let route = store
             .task_write_route_on(transaction, task_id)
             .await
             .map_err(internal)?;
         lock_continuable_task(
             transaction,
-            tables.tasks,
+            store.table_templates().tasks,
             route,
             task_id,
             input.owner_user_id,
             retained_subscription,
         )
         .await?;
-        check_continuation_history(
-            transaction,
-            tables.subtasks,
-            subtask_route,
-            task_id,
-            latest_id,
-        )
-        .await?;
-        history
-            .as_ref()
-            .map(|row| row.get::<i64>("max_message_id"))
-            .transpose()
-            .map_err(internal)?
-            .flatten()
-    } else {
-        store
-            .max_subtask_message_id(&mut *transaction, task_id)
-            .await
-            .map_err(internal)?
-    };
+    }
+    let existing_max = store
+        .max_subtask_message_id(&mut *transaction, task_id)
+        .await
+        .map_err(internal)?;
     let ids = next_message_ids(existing_max);
 
     // `create_assistant_subtask` resolves the executor reference in the same
@@ -523,35 +488,6 @@ async fn lock_continuable_task(
     active.map(|_| ()).ok_or_else(|| missing_task(task_id))
 }
 
-/// Use a current indexed read so a concurrent append cannot reuse the
-/// message numbers allocated by the earlier non-locking snapshot.
-async fn check_continuation_history(
-    sql: &mut dyn RequestSql,
-    subtasks: &str,
-    route: RouteKey,
-    task_id: i64,
-    expected_latest_id: Option<i64>,
-) -> Result<(), FastApiError> {
-    let appended = sql
-        .fetch_optional_row(
-            route,
-            &format!("SELECT id FROM {subtasks} WHERE task_id = ? AND id > ? LIMIT 1 FOR UPDATE"),
-            vec![
-                StatementArg::Int(task_id),
-                StatementArg::Int(expected_latest_id.unwrap_or(0)),
-            ],
-        )
-        .await
-        .map_err(internal)?;
-    if appended.is_some() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
-            "Conversation changed while preparing the next message. Please retry.",
-        ));
-    }
-    Ok(())
-}
-
 fn missing_task(task_id: i64) -> FastApiError {
     FastApiError::detail(
         brz_http_server::StatusCode::NOT_FOUND,
@@ -626,40 +562,6 @@ mod tests {
                 assert_eq!(
                     granted.unwrap_err().detail_message(),
                     Some("Task 42 not found")
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn continuation_rejects_a_concurrent_append() {
-        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
-
-        for expected_id in [42, 43] {
-            let fixture = MysqlRows::start_results(move |_| {
-                let row = vec![("id", Value::I64(43))];
-                let result = if expected_id < 43 {
-                    vec![row.clone()]
-                } else {
-                    vec![]
-                };
-                (row, result)
-            })
-            .await;
-            let result = check_continuation_history(
-                &mut &fixture.mysql,
-                "subtasks",
-                RouteKey::Task(42),
-                42,
-                Some(expected_id),
-            )
-            .await;
-            if expected_id == 43 {
-                assert!(result.is_ok());
-            } else {
-                assert_eq!(
-                    result.unwrap_err().detail_message(),
-                    Some("Conversation changed while preparing the next message. Please retry.")
                 );
             }
         }
