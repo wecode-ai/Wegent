@@ -72,9 +72,40 @@ class _UncertainRefresh(RuntimeError):
     """The provider may have rotated the grant before the exchange failed."""
 
 
+class _RefreshAppDisabled(RuntimeError):
+    """The grant was renewed, but the disabled app must not use it."""
+
+
 def _refresh_rejection_code(payload: object) -> str | None:
     code = payload.get("error") if isinstance(payload, dict) else None
     return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
+
+
+async def _check_dynamic_token_response(
+    client: httpx.AsyncClient, response: httpx.Response
+) -> httpx.Response:
+    for _ in range(3):
+        try:
+            response.raise_for_status()
+            return response
+        except httpx.HTTPStatusError:
+            redirected = response.next_request
+            if (
+                response.status_code not in (307, 308)
+                or redirected is None
+                or redirected.method != "POST"
+                or redirected.url.userinfo
+                or (
+                    redirected.url.scheme,
+                    redirected.url.host,
+                    redirected.url.port,
+                )
+                != (response.url.scheme, response.url.host, response.url.port)
+            ):
+                raise
+        response = await client.send(redirected, follow_redirects=False)
+    response.raise_for_status()
+    return response
 
 
 def _report_refresh_response_failure(
@@ -672,7 +703,11 @@ class ConnectorOAuthService:
                 if current is None:
                     return None
                 if connector_connection_service.response(current).status == "connected":
-                    return current
+                    current_app = ConnectorAppService.get_app_by_slug(
+                        db, connection.slug, refresh_snapshot=True
+                    )
+                    db.rollback()
+                    return current if current_app and current_app.enabled else None
                 if not current.refresh_token_encrypted:
                     return None
             return None
@@ -681,6 +716,9 @@ class ConnectorOAuthService:
                 ConnectorOAuthService._exchange_refresh(db, connection, client, app),
                 timeout=30,
             )
+        except _RefreshAppDisabled:
+            db.rollback()
+            return None
         except (asyncio.TimeoutError, _UncertainRefresh):
             db.rollback()
             logger.warning(
@@ -749,7 +787,10 @@ class ConnectorOAuthService:
                     headers={"Accept": "application/json"},
                     data=data,
                 )
-                response.raise_for_status()
+                if registration_id:
+                    response = await _check_dynamic_token_response(client, response)
+                else:
+                    response.raise_for_status()
                 try:
                     payload = response.json()
                 except ValueError:
@@ -818,6 +859,7 @@ class ConnectorOAuthService:
                 if registration_id:
                     raise _UncertainRefresh() from None
                 raise ValueError("Connector returned an invalid expiry") from None
+            app_enabled = True
             if dynamic_app is not None:
                 try:
                     # Refreshes share this lock. App edits still wait for the grant write.
@@ -831,10 +873,10 @@ class ConnectorOAuthService:
                 if (
                     registrations.epoch(current) != dynamic_client["registration_epoch"]
                     or not current.row.is_active
-                    or not current.enabled
                     or current.auth_type != "oauth2"
                 ):
                     raise _UncertainRefresh()
+                app_enabled = current.enabled
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=connection.slug,
@@ -849,6 +891,9 @@ class ConnectorOAuthService:
                 expected_access_token_encrypted=connection.access_token_encrypted,
                 oauth_registration_id=registration_id,
             )
+            # A late rotation still belongs to this grant, even while use is paused.
+            if not app_enabled:
+                raise _RefreshAppDisabled()
             if saved is not None:
                 return saved
             return connector_connection_service.get(
@@ -858,7 +903,8 @@ class ConnectorOAuthService:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
             code = None
-            if error.response.status_code < 500:
+            http_status = error.response.status_code
+            if http_status < 500:
                 try:
                     failure = error.response.json()
                     if (
@@ -870,12 +916,14 @@ class ConnectorOAuthService:
                             connection.slug, error.response, None
                         )
                         raise _UncertainRefresh()
-                    if error.response.status_code != 429:
+                    # A redirect may include an arbitrary body. Only a client
+                    # error from the token endpoint can reject the grant.
+                    if 400 <= http_status < 500 and http_status != 429:
                         code = _refresh_rejection_code(failure)
                 except ValueError:
                     pass
             _report_refresh_response_failure(connection.slug, error.response, code)
-            if registration_id and error.response.status_code >= 500:
+            if registration_id and http_status >= 500:
                 raise _UncertainRefresh() from None
             return ConnectorOAuthService._record_refresh_failure(
                 db,

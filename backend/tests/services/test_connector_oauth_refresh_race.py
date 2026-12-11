@@ -10,6 +10,7 @@ import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -164,8 +165,9 @@ async def test_dynamic_refresh_shares_one_exchange_between_sessions(
 
 
 @pytest.mark.asyncio
-async def test_lease_wait_reuses_an_access_only_reauthorization(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("disabled", [False, True])
+async def test_lease_wait_checks_app_before_reusing_reauthorization(
+    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, disabled: bool
 ) -> None:
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
@@ -183,10 +185,16 @@ async def test_lease_wait_reuses_an_access_only_reauthorization(
             expires_at=None,
             oauth_registration_id=stale.oauth_registration_id,
         )
+        if disabled:
+            app = connector_app_service.get_app_by_slug(db, SLUG)
+            connector_app_service.update_app(db, app, ConnectorAppUpdate(enabled=False))
         return "pending", None
 
     monkeypatch.setattr(connector_refresh_lease, "claim", pending)
     current = await ConnectorOAuthService.refresh_connection(test_db, stale)
+    if disabled:
+        assert current is None
+        return
     assert current is not None
     assert current.access_token() == "A1"
     assert current.refresh_token() is None
@@ -231,27 +239,33 @@ async def test_malformed_rotation_does_not_allow_old_token_replay(
 
 
 @pytest.mark.asyncio
-async def test_refresh_does_not_bind_a_client_changed_during_exchange(
+@pytest.mark.parametrize("disable_only", [False, True])
+async def test_refresh_respects_client_edits_during_exchange(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
+    disable_only: bool,
 ) -> None:
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
 
-    def clear_client(_form):
+    def edit_app(_form):
         with _competing_writer(test_db) as writer:
             app = connector_app_service.get_app_by_slug(writer, SLUG)
-            connector_app_service.update_app(
-                writer, app, ConnectorAppUpdate(clear_oauth_client=True)
+            change = (
+                ConnectorAppUpdate(enabled=False)
+                if disable_only
+                else ConnectorAppUpdate(clear_oauth_client=True)
             )
+            connector_app_service.update_app(writer, app, change)
         return {"access_token": "A1", "refresh_token": "R1"}
 
-    _install_token_endpoint(monkeypatch, clear_client)
+    _install_token_endpoint(monkeypatch, edit_app)
     assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
     current = _current(test_db, test_user)
-    assert current.access_token() == "A0"
-    assert current.row.json["spec"]["oauthRefreshOwner"]
+    assert current.access_token() == ("A1" if disable_only else "A0")
+    assert current.refresh_token() == ("R1" if disable_only else "R0")
+    assert bool(current.row.json["spec"].get("oauthRefreshOwner")) is not disable_only
 
 
 @pytest.mark.asyncio
@@ -529,6 +543,59 @@ def _rate_limit_error(
         json=payload,
     )
     return httpx.HTTPStatusError("limited", request=response.request, response=response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "location", "expected_requests", "renewed"),
+    [
+        (307, "/replacement", 2, True),
+        (308, "https://race.example.test/replacement", 2, True),
+        (302, "/replacement", 1, False),
+        (307, "https://other.example.test/replacement", 1, False),
+        (307, "https://race.example.test:9443/replacement", 1, False),
+        (307, "/token", 4, False),
+    ],
+)
+async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    location: str,
+    expected_requests: int,
+    renewed: bool,
+) -> None:
+    _create_app(test_db, test_user)
+    stale = _connect(test_db, test_user, access="A0", refresh="R0")
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/token":
+            return httpx.Response(
+                status_code,
+                headers={"Location": location},
+                json={"error": "invalid_grant"},
+            )
+        return httpx.Response(200, json={"access_token": "A1", "refresh_token": "R1"})
+
+    monkeypatch.setattr(
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handle), **kwargs
+        ),
+    )
+    refreshed = await ConnectorOAuthService.refresh_connection(test_db, stale)
+
+    assert (refreshed is not None) == renewed
+    assert len(requests) == expected_requests
+    for request in requests:
+        assert request.url.host == "race.example.test"
+        assert request.url.port is None
+        assert request.method == "POST"
+        assert parse_qs(request.content.decode())["refresh_token"] == ["R0"]
+    assert _current(test_db, test_user).refresh_token() == ("R1" if renewed else "R0")
 
 
 @pytest.mark.asyncio

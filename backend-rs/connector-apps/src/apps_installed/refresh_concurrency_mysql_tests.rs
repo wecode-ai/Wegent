@@ -51,6 +51,65 @@ async fn expire_refresh_fixture(mysql: &MysqlService) {
     ).await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn refresh_saves_a_rotation_without_serving_a_disabled_app() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let worker = mysql.clone();
+    let result = tokio::spawn(async move {
+        seed_current_grant(&worker).await;
+        expire_refresh_fixture(&worker).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let mut app = oauth_app();
+        app.id = 9001;
+        bind_registration(&worker, &app, &endpoint).await;
+        let config = refresh::OAuthConfig::from_env();
+        let provider = async {
+            let mut stream = read_refresh_request(&listener, "R0").await;
+            set_enabled(&worker, false).await;
+            respond_refresh(&mut stream, true, "A1", "R1").await;
+        };
+
+        let (outcome, ()) = tokio::join!(
+            refresh::refresh_with(&worker, &app, USER_ID, &config),
+            provider
+        );
+        assert!(matches!(outcome, Err(refresh::RefreshError::Unavailable)));
+        let saved = read_spec(&worker).await;
+        assert!(saved.get("oauthRefreshOwner").is_none());
+        assert_eq!(saved["oauthRegistrationId"], json!(9002));
+        assert!(matches!(
+            refresh::refresh_with(&worker, &app, USER_ID, &config).await,
+            Err(refresh::RefreshError::Unavailable)
+        ));
+        set_enabled(&worker, true).await;
+        drop(listener);
+        let resumed = refresh::refresh_with(&worker, &app, USER_ID, &config)
+            .await
+            .unwrap();
+        assert_eq!(resumed.disposition, refresh::RefreshDisposition::Reused);
+        assert_eq!(resumed.connection.access_token().unwrap(), "A1");
+        assert_eq!(resumed.connection.refresh_token().as_deref(), Some("R1"));
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+async fn set_enabled(mysql: &MysqlService, enabled: bool) {
+    let enabled_json = if enabled { "true" } else { "false" };
+    mysql
+        .execute(
+            "UPDATE kinds SET json = JSON_SET(json, '$.spec.enabled', CAST(? AS JSON)) WHERE id = 9001",
+            (enabled_json,),
+        )
+        .await
+        .unwrap();
+}
+
 async fn read_refresh_request(
     listener: &tokio::net::TcpListener,
     expected_token: &str,

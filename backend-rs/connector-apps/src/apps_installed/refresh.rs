@@ -251,10 +251,7 @@ where
     let _guard = lock.mutex.lock().await;
     // Re-read after waiting: another request may have refreshed or revoked the
     // grant. Never exchange a credential again just because the caller saw it expire.
-    let row = db::find_connector_connection(mysql, &app.slug, user_id)
-        .await
-        .map_err(RefreshError::Database)?
-        .ok_or(RefreshError::Unavailable)?;
+    let row = load_refresh_row(mysql, app, user_id).await?;
     let previous = ConnectorConnection::from_row(&row);
     match connection::response(Some(&previous)).status.as_str() {
         "connected" => {
@@ -339,7 +336,7 @@ where
     // If another attempt rotated or revoked this grant, its state is authoritative.
     // A failed app guard can also leave the consumed token and its lease in place.
     Ok(RefreshOutcome {
-        connection: reload(mysql, &app.slug, user_id).await?,
+        connection: reload(mysql, app, user_id).await?,
         disposition: if rows_affected > 0 {
             RefreshDisposition::Persisted
         } else {
@@ -410,7 +407,7 @@ where
         "rejected connector refresh token cleanup completed"
     );
     if rows_affected == 0 {
-        let current = reload(mysql, app.slug.as_str(), user_id).await?;
+        let current = reload(mysql, app, user_id).await?;
         return if super::connection::is_usable(Some(&current)) {
             Ok(RefreshOutcome {
                 connection: current,
@@ -494,7 +491,7 @@ async fn request_tokens(
     form: &[(&str, &str)],
 ) -> Result<TokenGrant, RefreshError> {
     let exchange = TokenExchangeLog::new(connector, endpoint, form);
-    let response = match send_token_request(endpoint, form).await {
+    let response = match send_token_request(endpoint, form, connector != GITHUB_SLUG).await {
         Ok(response) => response,
         Err(stage) => {
             exchange.failure(None, None, stage, None);
@@ -608,12 +605,36 @@ async fn read_token_response(mut response: Response) -> Result<Value, &'static s
 async fn send_token_request(
     endpoint: &str,
     form: &[(&str, &str)],
+    dynamic: bool,
 ) -> Result<Response, &'static str> {
+    use brz_http::reqwest::redirect::Policy;
+
+    let policy = if dynamic {
+        Policy::custom(|attempt| {
+            let url = attempt.url();
+            if matches!(
+                attempt.status(),
+                StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT
+            ) && attempt.previous().len() <= 3
+                && attempt
+                    .previous()
+                    .first()
+                    .is_some_and(|original| original.origin() == url.origin())
+                && url.username().is_empty()
+                && url.password().is_none()
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        })
+    } else {
+        Policy::none()
+    };
     let client = HttpClient::builder()
         .connect_timeout(REFRESH_TIMEOUT)
         .read_timeout(REFRESH_TIMEOUT)
-        // Do not forward the credential-bearing POST to a redirect target.
-        .configure(|builder| builder.redirect(brz_http::reqwest::redirect::Policy::none()))
+        .configure(|builder| builder.redirect(policy))
         .build()
         .map_err(|_| "build_client")?;
     // Breeze's slow request log includes the serialized request body.
@@ -808,7 +829,6 @@ where
              WHERE grant_row.id = ? AND grant_row.is_active = 1
              AND (? IS NULL OR (
                  app.is_active = 1 AND registration.is_active = 1
-                 AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true'
                  AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2'
                  AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER'
                  AND JSON_EXTRACT(registration.json, '$.spec.appId') = CAST(app.id AS JSON)
@@ -1025,17 +1045,31 @@ fn discovery_error(message: &str) -> String {
     }))
 }
 
-/// `db.refresh(connection.row)` after the commit.
-async fn reload<M>(mysql: &M, slug: &str, user_id: i64) -> Result<ConnectorConnection, RefreshError>
-where
-    M: Mysql,
-{
-    db::find_connector_connection(mysql, slug, user_id)
-        .await
-        .map_err(RefreshError::Database)?
-        .as_ref()
-        .map(ConnectorConnection::from_row)
+async fn load_refresh_row<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user_id: i64,
+) -> Result<KindRow, RefreshError> {
+    // An issued rotation can be saved while the app is disabled, but a caller
+    // must not receive that credential until the app is enabled again.
+    let row = if app.slug == GITHUB_SLUG {
+        db::find_connector_connection(mysql, &app.slug, user_id).await
+    } else {
+        db::find_enabled_app_connection(mysql, &app.slug, user_id, app.id).await
+    };
+    row.map_err(RefreshError::Database)?
         .ok_or(RefreshError::Unavailable)
+}
+
+/// `db.refresh(connection.row)` after the commit.
+async fn reload<M: Mysql>(
+    mysql: &M,
+    app: &ConnectorApp,
+    user_id: i64,
+) -> Result<ConnectorConnection, RefreshError> {
+    Ok(ConnectorConnection::from_row(
+        &load_refresh_row(mysql, app, user_id).await?,
+    ))
 }
 
 #[cfg(test)]

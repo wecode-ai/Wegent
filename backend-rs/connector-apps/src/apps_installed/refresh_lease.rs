@@ -73,7 +73,7 @@ pub(super) async fn wait_for_refresh<M: Mysql>(
 ) -> Result<RefreshOutcome, RefreshError> {
     for delay in [150, 300, 550] {
         tokio::time::sleep(Duration::from_millis(delay)).await;
-        let current = reload(mysql, &app.slug, user_id).await?;
+        let current = reload(mysql, app, user_id).await?;
         if connection::response(Some(&current)).status == "connected" {
             return Ok(RefreshOutcome {
                 connection: current,

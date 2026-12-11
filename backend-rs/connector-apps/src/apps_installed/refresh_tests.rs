@@ -116,6 +116,59 @@ async fn token_endpoint_transient_status_does_not_wait_for_a_stalled_body() {
 }
 
 #[tokio::test]
+async fn dynamic_token_redirect_keeps_the_post_and_uses_the_same_origin() {
+    for status in [
+        StatusCode::TEMPORARY_REDIRECT,
+        StatusCode::PERMANENT_REDIRECT,
+        StatusCode::FOUND,
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+        let allowed = status != StatusCode::FOUND;
+        let provider = async {
+            for path in if allowed {
+                &["/token", "/replacement"][..]
+            } else {
+                &["/token"][..]
+            } {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !String::from_utf8_lossy(&request).contains("refresh_token=fixture") {
+                    assert!(stream.read_buf(&mut request).await.unwrap() > 0);
+                }
+                assert!(String::from_utf8_lossy(&request).starts_with(&format!("POST {path} ")));
+                let response = if *path == "/token" {
+                    format!(
+                        "HTTP/1.1 {status}\r\nlocation: /replacement\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    )
+                } else {
+                    let body = r#"{"access_token":"updated","refresh_token":"rotated"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        };
+
+        let (outcome, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                request_tokens("documents", &endpoint, &[("refresh_token", "fixture")]),
+                provider
+            )
+        })
+        .await
+        .expect("refresh and redirect test server should complete");
+        if allowed {
+            assert_eq!(outcome.unwrap().access_token, "updated");
+        } else {
+            assert!(matches!(outcome, Err(RefreshError::Provider(_))));
+        }
+    }
+}
+
+#[tokio::test]
 async fn oversized_chunked_oauth_errors_keep_the_grant() {
     let body = format!(
         "{{\"error\":\"invalid_grant\"}}{}",
