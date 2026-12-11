@@ -11,7 +11,7 @@ import time
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy import text
+from sqlalchemy import case, text
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -120,11 +120,19 @@ def current_grant(
             app_spec["oauthClientEpoch"],
             app_spec["enabled"],
             app_spec["mcpUrl"],
+            case(
+                (registration.id.is_(None), app_spec["oauthClientEncrypted"]),
+                else_=None,
+            ),
         )
         .select_from(Kind)
-        .join(
+        .outerjoin(
             registration,
-            registration.id == Kind.json["spec"]["oauthRegistrationId"].as_integer(),
+            (registration.id == Kind.json["spec"]["oauthRegistrationId"].as_integer())
+            & (registration.kind == REGISTRATION_KIND)
+            & (registration.namespace == CONNECTOR_APP_NAMESPACE)
+            & (registration.user_id == CONNECTOR_APP_USER_ID)
+            & registration.is_active,
         )
         .join(current_app, current_app.id == app.id)
         .filter(
@@ -133,10 +141,6 @@ def current_grant(
             Kind.name == app.slug,
             Kind.user_id == user_id,
             Kind.is_active,
-            registration.kind == REGISTRATION_KIND,
-            registration.namespace == CONNECTOR_APP_NAMESPACE,
-            registration.user_id == CONNECTOR_APP_USER_ID,
-            registration.is_active,
             current_app.kind == CONNECTOR_APP_KIND,
             current_app.namespace == CONNECTOR_APP_NAMESPACE,
             current_app.user_id == CONNECTOR_APP_USER_ID,
@@ -157,16 +161,20 @@ def current_grant(
         current_epoch,
         enabled,
         resource,
+        legacy_client,
     ) = row
     connection = connector_connection_service._row_to_connection(grant)
+    if enabled not in (None, True) or resource != app.mcp_url:
+        return None
+    if registration_id is None:
+        connection.allow_legacy_access(current_epoch, legacy_client)
+        return connection if connection.legacy_access_allowed else None
     if (
         connection.oauth_registration_id != registration_id
         or type(owner) is not int
         or owner != app.id
         or not isinstance(registered_epoch, str)
         or registered_epoch != str(current_epoch or "")
-        or enabled not in (None, True)
-        or resource != app.mcp_url
     ):
         return None
     return connection

@@ -434,6 +434,11 @@ class ConnectorAppService:
             if connection is None or app.slug == "github":
                 continue
             registration_id = connection.oauth_registration_id
+            if registration_id is None and app.auth_type == "oauth2" and app.enabled:
+                connection.allow_legacy_access(
+                    ConnectorAppService._spec(app.row).get("oauthClientEpoch"),
+                    app.oauth_client_encrypted,
+                )
             if registration_id is not None and owners.get(registration_id) != (
                 app.id,
                 registrations.epoch(app),

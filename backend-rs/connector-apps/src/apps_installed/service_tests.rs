@@ -185,6 +185,8 @@ fn expired_connection_stays_visible_with_cached_tools() {
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
         oauth_registration_id: Some(42),
+        legacy_unbound: false,
+        legacy_access_allowed: false,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__list_bases".to_string(),
@@ -321,6 +323,8 @@ fn live_tools_win_over_the_connection_cache() {
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
         oauth_registration_id: Some(42),
+        legacy_unbound: false,
+        legacy_access_allowed: false,
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__cached".to_string(),

@@ -114,6 +114,8 @@ pub(crate) struct ConnectorConnection {
     /// `ConnectorConnection.refresh_token_encrypted`.
     pub refresh_token_encrypted: Option<String>,
     pub oauth_registration_id: Option<i64>,
+    pub(super) legacy_unbound: bool,
+    pub(super) legacy_access_allowed: bool,
     /// `ConnectorConnection.token_type`.
     pub token_type: String,
     /// Cached tool summaries from the last successful discovery.
@@ -141,11 +143,11 @@ pub async fn connected_access_token(
     let row = if slug == "github" {
         super::db::find_connector_connection(mysql, slug, user_id).await
     } else {
-        super::db::find_bound_app_connection(mysql, slug, user_id, None).await
+        super::db::find_app_connection(mysql, slug, user_id, None, true).await
     }
     .map_err(|_| ConnectorCredentialError::Lookup)?
     .ok_or(ConnectorCredentialError::NotConnected)?;
-    let connection = ConnectorConnection::from_row(&row);
+    let connection = ConnectorConnection::from_access_row(&row);
     if connection.status != "connected" {
         return Err(ConnectorCredentialError::NotConnected);
     }
@@ -189,6 +191,8 @@ impl ConnectorConnection {
                 .as_ref()
                 .and_then(|value| value.project::<i64>())
                 .filter(|id| *id > 0),
+            legacy_unbound: spec.oauth_registration_id.is_none(),
+            legacy_access_allowed: false,
             token_type: if spec.token_type.is_empty() {
                 "bearer".to_string()
             } else {
@@ -211,6 +215,21 @@ impl ConnectorConnection {
                 .and_then(parse_expires_at),
             last_error: parse_last_error(spec.last_error.as_ref()),
         }
+    }
+
+    /// Use only after the database has validated the current app for access.
+    pub(super) fn from_access_row(row: &KindRow) -> Self {
+        let mut grant = Self::from_row(row);
+        grant.allow_legacy_access(true);
+        grant
+    }
+
+    pub(super) fn allow_legacy_access(&mut self, app_allows_legacy: bool) {
+        self.legacy_access_allowed = app_allows_legacy
+            && self.slug != "github"
+            && self.legacy_unbound
+            && self.expires_at.is_some()
+            && !self.access_token_encrypted.is_empty();
     }
 
     /// `ConnectorConnection.access_token`: decrypt the stored credential.
@@ -311,7 +330,7 @@ pub(crate) fn has_oauth_client(connection: &ConnectorConnection) -> bool {
 }
 
 fn is_expired(connection: &ConnectorConnection) -> bool {
-    !has_oauth_client(connection)
+    !(has_oauth_client(connection) || connection.legacy_access_allowed)
         || connection
             .expires_at
             .is_some_and(|at| at <= Utc::now().naive_utc())

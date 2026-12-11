@@ -91,6 +91,16 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
     user_id: i64,
     app: Option<(i64, &str)>,
 ) -> MysqlResult<Option<KindRow>> {
+    find_app_connection(mysql, slug, user_id, app, false).await
+}
+
+pub(crate) async fn find_app_connection<M: Mysql>(
+    mysql: &M,
+    slug: &str,
+    user_id: i64,
+    app: Option<(i64, &str)>,
+    allow_legacy_access: bool,
+) -> MysqlResult<Option<KindRow>> {
     let (app_id, resource) = match app {
         Some((id, resource)) => (Some(id), Some(resource)),
         None => (None, None),
@@ -104,18 +114,17 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
              kinds.updated_at AS kinds_updated_at \
              FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
              AND kinds.name = ? AND kinds.user_id = ? AND kinds.is_active = 1 \
-             AND EXISTS (SELECT 1 FROM kinds AS registration JOIN kinds AS app ON app.id = CASE \
-                   WHEN JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
-                   THEN CAST(JSON_EXTRACT(registration.json, '$.spec.appId') AS SIGNED) END \
+             AND EXISTS (SELECT 1 FROM kinds AS app \
+                 WHERE app.name = kinds.name AND app.id = COALESCE(?, app.id) \
+                 AND BINARY COALESCE(?, JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl'))) \
+                     = BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) \
+                 AND {ACTIVE_OAUTH_APP} \
+                 AND ((? AND {LEGACY_ACCESS}) OR EXISTS (SELECT 1 FROM kinds AS registration \
                  WHERE registration.id = CASE \
                    WHEN JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId')) = 'INTEGER' \
                    THEN CAST(JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId') AS SIGNED) END \
-                 AND app.name = kinds.name \
-                 AND app.id = COALESCE(?, app.id) \
-                 AND BINARY COALESCE(?, JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl'))) \
-                     = BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) \
-                 AND {REGISTRATION_OWNER}) LIMIT 1"),
-            (slug, user_id, app_id, resource),
+                 AND {REGISTRATION_BINDING}))) LIMIT 1"),
+            (slug, user_id, app_id, resource, allow_legacy_access),
         )
         .await
 }
@@ -155,11 +164,19 @@ pub(crate) struct OAuthRegistration {
     pub client_encrypted: String,
 }
 
-const REGISTRATION_OWNER: &str = "registration.kind = 'ConnectorOAuthRegistration' \
-    AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
-    AND app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1 \
+const ACTIVE_OAUTH_APP: &str = "app.kind = 'ConnectorApp' AND app.namespace = 'system' \
+    AND app.user_id = 0 AND app.is_active = 1 \
     AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true' \
-    AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
+    AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2'";
+
+const LEGACY_ACCESS: &str = "COALESCE(JSON_TYPE(JSON_EXTRACT(kinds.json, '$.spec.oauthRegistrationId')), 'NULL') = 'NULL' \
+    AND (COALESCE(JSON_TYPE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), 'NULL') = 'NULL' \
+         OR JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')) = '') \
+    AND JSON_TYPE(JSON_EXTRACT(app.json, '$.spec.oauthClientEncrypted')) = 'STRING' \
+    AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEncrypted')) <> ''";
+
+const REGISTRATION_BINDING: &str = "registration.kind = 'ConnectorOAuthRegistration' \
+    AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
     AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
     AND JSON_EXTRACT(registration.json, '$.spec.appId') = CAST(app.id AS JSON) \
     AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = 'STRING' \
@@ -187,7 +204,7 @@ pub(crate) async fn oauth_registration_owners<M: Mysql>(
                  FROM kinds AS registration JOIN kinds AS app ON app.id = CASE \
                     WHEN JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
                     THEN CAST(JSON_EXTRACT(registration.json, '$.spec.appId') AS SIGNED) END \
-                 WHERE registration.id IN ({placeholders}) AND {REGISTRATION_OWNER}"
+                 WHERE registration.id IN ({placeholders}) AND {ACTIVE_OAUTH_APP} AND {REGISTRATION_BINDING}"
             ),
             registration_ids,
         )
@@ -205,7 +222,7 @@ pub(crate) async fn find_oauth_registration<M: Mysql>(
             format!(
             "SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) AS CHAR CHARACTER SET utf8mb4) AS client_encrypted \
              FROM kinds AS registration JOIN kinds AS app ON app.id = ? \
-             WHERE registration.id = ? AND app.name = ? AND {REGISTRATION_OWNER}"
+             WHERE registration.id = ? AND app.name = ? AND {ACTIVE_OAUTH_APP} AND {REGISTRATION_BINDING}"
             ),
             (app_id, registration_id, slug),
         )

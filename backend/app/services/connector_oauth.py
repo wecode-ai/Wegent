@@ -234,6 +234,10 @@ class ConnectorOAuthService:
         db: Session, app: ConnectorApp, connection: ConnectorConnection
     ) -> bool:
         """Whether the grant can be used or renewed with its bound client."""
+        if app.slug != "github" and connection.oauth_registration_id is None:
+            return connector_connection_service.is_usable(
+                registrations.current_grant(db, app, connection.user_id)
+            )
         if not connector_connection_service.is_usable(connection):
             return False
         if app.slug == "github":

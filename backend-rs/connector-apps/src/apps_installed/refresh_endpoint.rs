@@ -66,7 +66,7 @@ where
             NOT_OAUTH,
         ));
     }
-    let Some(row) = service::credential_row(mysql, &app, user.users_id)
+    let Some(row) = service::access_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
@@ -77,8 +77,14 @@ where
     };
 
     let mut row = row;
-    let connection = ConnectorConnection::from_row(&row);
+    let connection = ConnectorConnection::from_access_row(&row);
     if connection::response(Some(&connection)).status == "expired" {
+        if !connection::has_oauth_client(&connection) {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "Connector requires authorization",
+            ));
+        }
         let started = Instant::now();
         let refreshed = refresh::refresh(mysql, &app, user.users_id)
             .await
@@ -153,11 +159,11 @@ where
         }
     }
 
-    let current = service::credential_row(mysql, &app, user.users_id)
+    let current = service::access_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
         .as_ref()
-        .map(ConnectorConnection::from_row)
+        .map(ConnectorConnection::from_access_row)
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
     Ok(connection::response(Some(&current)))
 }

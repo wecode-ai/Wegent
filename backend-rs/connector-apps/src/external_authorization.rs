@@ -8,10 +8,7 @@ use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlError, MysqlResult};
 use serde::Serialize;
 
-use crate::apps_installed::{
-    connection::{self, ConnectorConnection},
-    db, service,
-};
+use crate::apps_installed::{connection, db, service};
 use crate::http_compat::FastApiError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -66,21 +63,8 @@ pub(crate) async fn has_current_grant<M: Mysql>(
     app: &service::ConnectorApp,
     user_id: i64,
 ) -> MysqlResult<bool> {
-    let row = db::find_connector_connection(mysql, &app.slug, user_id).await?;
-    let grant = row.as_ref().map(ConnectorConnection::from_row);
-    if !connection::is_usable(grant.as_ref()) {
-        return Ok(false);
-    }
-    if app.slug == "github" {
-        return Ok(true);
-    }
-    let Some(id) = grant.and_then(|grant| grant.oauth_registration_id) else {
-        return Ok(false);
-    };
-    Ok(db::oauth_registration_owners(mysql, vec![id])
-        .await?
-        .into_iter()
-        .any(|owner| owner.app_id == app.id))
+    let grant = service::access_connection(mysql, app, user_id).await?;
+    Ok(connection::is_usable(grant.as_ref()))
 }
 
 fn lookup_failed(error: MysqlError) -> FastApiError {

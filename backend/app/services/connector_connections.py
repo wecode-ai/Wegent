@@ -74,6 +74,7 @@ class ConnectorConnection:
     last_error: str | None
     row: Kind
     oauth_registration_id: int | None = None
+    legacy_access_allowed: bool = False
 
     @property
     def can_refresh(self) -> bool:
@@ -82,6 +83,18 @@ class ConnectorConnection:
     @property
     def has_oauth_client(self) -> bool:
         return self.slug == "github" or self.oauth_registration_id is not None
+
+    def allow_legacy_access(self, epoch: object, legacy_client: object) -> None:
+        spec = (self.row.json or {}).get("spec") or {}
+        self.legacy_access_allowed = (
+            self.row.is_active
+            and spec.get("oauthRegistrationId") is None
+            and epoch in (None, "")
+            and isinstance(legacy_client, str)
+            and bool(legacy_client)
+            and bool(self.access_token_encrypted)
+            and self.expires_at is not None
+        )
 
     @property
     def oauth_disconnect_id(self) -> str:
@@ -504,7 +517,7 @@ class ConnectorConnectionService:
             return ConnectorConnectionResponse(status="disconnected")
         status = connection.status
         if status == "connected" and (
-            not connection.has_oauth_client
+            not (connection.has_oauth_client or connection.legacy_access_allowed)
             or (
                 connection.expires_at is not None
                 and connection.expires_at

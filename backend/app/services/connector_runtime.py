@@ -882,6 +882,7 @@ class ConnectorRuntimeService:
                 )
             if (
                 connection
+                and connection.can_refresh
                 and connector_connection_service.response(connection).status
                 == "expired"
             ):
