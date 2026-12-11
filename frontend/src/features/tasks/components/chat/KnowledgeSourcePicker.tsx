@@ -683,6 +683,7 @@ export function KnowledgeSourcePicker({
       query: searchValue,
       category: showAdvancedKnowledge ? category : 'all',
       include_code: showAdvancedKnowledge,
+      include_counts: false,
       include_code_availability: showAdvancedKnowledge && !codeWikiEnabled ? true : undefined,
       level: levelSource?.key,
       space_level: !levelSources ? spaceLevel : undefined,
@@ -711,15 +712,17 @@ export function KnowledgeSourcePicker({
   )
   const catalogItems = useMemo(
     () =>
-      (catalog.page?.items ?? [])
-        .filter(row => row.id !== excludeKnowledgeBaseId && !boundIds.has(row.id))
-        .map(row => ({
-          ...toKnowledgeBase(row),
-          spaceName: row.namespace_display_name,
-          knowledgeLevel: row.knowledge_level,
-          organizationName: row.organization_name,
-        })),
-    [catalog.page, excludeKnowledgeBaseId, boundIds]
+      catalog.pages.flatMap(rows =>
+        rows
+          .filter(row => row.id !== excludeKnowledgeBaseId && !boundIds.has(row.id))
+          .map(row => ({
+            ...toKnowledgeBase(row),
+            spaceName: row.namespace_display_name,
+            knowledgeLevel: row.knowledge_level,
+            organizationName: row.organization_name,
+          }))
+      ),
+    [catalog.pages, excludeKnowledgeBaseId, boundIds]
   )
   const dingtalkTrees = useDingTalkDocTrees({ enabled: activeSource.startsWith('dingtalk') })
   const {

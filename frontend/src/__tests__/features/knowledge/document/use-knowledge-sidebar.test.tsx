@@ -5,7 +5,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { useKnowledgeSidebar } from '@/features/knowledge/document/hooks/useKnowledgeSidebar'
-import { getKnowledgeBase, updateKnowledgeBase } from '@/apis/knowledge'
+import { getKnowledgeBase, getKnowledgeCatalogPage, updateKnowledgeBase } from '@/apis/knowledge'
+import { collectNavigationKnowledge } from '@/features/knowledge/document/navigation'
 import type {
   AllGroupedKnowledgeResponse,
   KnowledgeBase,
@@ -31,14 +32,36 @@ jest.mock('@/apis/client', () => ({
 
 jest.mock('@/apis/knowledge-base', () => ({
   knowledgeBaseApi: {
-    getAllGrouped: () => mockGetAllGrouped(),
+    getAllGrouped: (...args: unknown[]) => mockGetAllGrouped(...args),
   },
 }))
 
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),
+  getKnowledgeCatalogPage: jest.fn(),
   updateKnowledgeBase: jest.fn(),
 }))
+
+beforeEach(() => {
+  jest
+    .mocked(getKnowledgeCatalogPage)
+    .mockReset()
+    .mockImplementation(async (filters, offset) => {
+      const items = collectNavigationKnowledge(dataset())
+        .filter(row => filters.candidate_ids?.includes(row.id))
+        .map(row => ({ ...row, namespace_level: row.namespace_level ?? ('group' as const) }))
+      return {
+        items,
+        total: null,
+        returned_count: items.length,
+        limit: 50,
+        offset,
+        has_more: false,
+        space_counts: {},
+        organization_count: 0,
+      }
+    })
+})
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: mockUser }),
@@ -215,6 +238,32 @@ describe('relationship navigation and scoped requests', () => {
     expect(result.current.selectedKbId).toBeNull()
     // The workspace shows an unavailable state that Retry can redo.
     expect(result.current.detailRequest).toEqual({ kbId: 9, status: 'error' })
+  })
+
+  it('shows a visited library returned by the catalog independently of navigation', async () => {
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const catalogRow = {
+      ...row(9),
+      namespace_level: 'group' as const,
+      namespace_display_name: 'Other group',
+    }
+    const catalog = jest.mocked(getKnowledgeCatalogPage)
+    catalog.mockResolvedValueOnce({
+      items: [catalogRow],
+      total: null,
+      returned_count: 1,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    await act(async () => result.current.addRecentAccess(catalogRow))
+    await waitFor(() => expect(result.current.recentItems.map(kb => kb.id)).toEqual([9]))
+    await act(async () => result.current.refreshAll())
+    await waitFor(() => expect(result.current.recentItems).toEqual([]))
   })
   it('finishes grouped loading before a catalog-only revalidation settles', async () => {
     mockGetAllGrouped.mockResolvedValue(dataset())
@@ -602,7 +651,7 @@ it('removes a confirmed inaccessible library from selection, rows, counts, and r
   const { result } = renderHook(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   await act(async () => result.current.selectKb(result.current.allKnowledgeBases[0]))
-  expect(result.current.recentItems.map(kb => kb.id)).toContain(1)
+  await waitFor(() => expect(result.current.recentItems.map(kb => kb.id)).toContain(1))
   act(() => result.current.removeInaccessibleKnowledgeBase(1))
   expect(result.current.selectedKb).toBeNull()
   expect(result.current.allKnowledgeBases.map(kb => kb.id)).not.toContain(1)

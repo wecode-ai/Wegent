@@ -1160,17 +1160,22 @@ class KnowledgeCatalogItem(BaseModel):
     organization_name: str | None = None
     kb_type: KnowledgeBaseType
     document_count: int
+    can_manage: bool | None = None
     created_at: datetime
     updated_at: datetime
 
 
+class KnowledgeCatalogId(BaseModel):
+    id: int
+
+
 class KnowledgeCatalogResponse(BaseModel):
-    total: int
+    total: int | None
     returned_count: int
     limit: int
     offset: int
     has_more: bool
-    items: list[KnowledgeCatalogItem]
+    items: list[KnowledgeCatalogItem | KnowledgeCatalogId]
     space_counts: dict[str, int]
     organization_count: int
     level_counts: dict[str, int] = Field(default_factory=dict)
@@ -1679,6 +1684,8 @@ class AllGroupedSummary(BaseModel):
     personal_count: int
     group_count: int
     organization_count: int
+    shared_count: int | None = None
+    has_code_knowledge_bases: bool | None = None
 
 
 class AllGroupedKnowledgeResponse(BaseModel):

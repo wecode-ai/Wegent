@@ -16,6 +16,10 @@ import { KnowledgeBaseIcon } from './KnowledgeBaseIcon'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/hooks/useTranslation'
+import { useUser } from '@/features/common/UserContext'
+import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
+import { toKnowledgeBase } from '../navigation'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { KnowledgeBase } from '@/types/knowledge'
 
@@ -45,6 +49,7 @@ export interface CommandPaletteProps {
   onSelectGroup: (groupId: string) => void
   /** Optional: all knowledge bases for searching */
   allKnowledgeBases?: KnowledgeBase[]
+  includeCode?: boolean
   /** Optional: all groups for searching */
   allGroups?: KnowledgeGroup[]
   /** Optional: recent searches */
@@ -56,14 +61,27 @@ export function CommandPalette({
   onOpenChange,
   onSelectKb,
   onSelectGroup,
-  allKnowledgeBases = [],
+  allKnowledgeBases,
+  includeCode = true,
   allGroups = [],
   recentSearches: _recentSearches = [],
 }: CommandPaletteProps) {
   const { t } = useTranslation('knowledge')
+  const { user } = useUser()
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const selectedResultRef = useRef<HTMLButtonElement>(null)
+  const catalog = useKnowledgeCatalog(
+    {
+      query,
+      category: 'all',
+      include_code: includeCode,
+      include_counts: false,
+      match_description: true,
+      limit: 10,
+    },
+    open && query.trim() && !allKnowledgeBases ? user?.id : undefined
+  )
 
   // Reset state when dialog opens/closes
   useEffect(() => {
@@ -81,18 +99,18 @@ export function CommandPalette({
     }
 
     const lowerQuery = query.toLowerCase()
-    const kbResults: SearchResult[] = allKnowledgeBases
-      .filter(
-        kb =>
-          kb.name.toLowerCase().includes(lowerQuery) ||
-          kb.description?.toLowerCase().includes(lowerQuery)
-      )
-      .slice(0, 10)
-      .map(kb => ({
-        type: 'kb' as const,
-        id: kb.id,
-        data: kb,
-      }))
+    const libraries = allKnowledgeBases
+      ? allKnowledgeBases.filter(
+          kb =>
+            kb.name.toLowerCase().includes(lowerQuery) ||
+            kb.description?.toLowerCase().includes(lowerQuery)
+        )
+      : (catalog.page?.items ?? []).map(toKnowledgeBase)
+    const kbResults: SearchResult[] = libraries.slice(0, 10).map(kb => ({
+      type: 'kb' as const,
+      id: kb.id,
+      data: kb,
+    }))
 
     const groupResults: SearchResult[] = allGroups
       .filter(g => g.displayName.toLowerCase().includes(lowerQuery))
@@ -104,7 +122,7 @@ export function CommandPalette({
       }))
 
     return [...kbResults, ...groupResults]
-  }, [query, allKnowledgeBases, allGroups])
+  }, [query, allKnowledgeBases, allGroups, catalog.page])
 
   // Reset selectedIndex when results change to prevent out-of-bounds
   useEffect(() => {
@@ -193,7 +211,15 @@ export function CommandPalette({
 
         {/* Results */}
         <div className="min-h-0 max-h-80 overflow-y-auto">
-          {query && results.length === 0 ? (
+          {catalog.failed && (
+            <div className="flex items-center gap-2 px-4 py-2" role="alert">
+              {t('fetch_error')}
+              <Button data-testid="knowledge-global-search-retry" onClick={catalog.retry}>
+                {t('common:actions.retry')}
+              </Button>
+            </div>
+          )}
+          {query && results.length === 0 && !catalog.failed && !catalog.pending ? (
             <div className="py-8 text-center text-sm text-text-muted">
               {t('document.sidebar.noSearchResults', '未找到相关知识库')}
             </div>

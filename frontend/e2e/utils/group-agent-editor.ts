@@ -2,7 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test, type Browser, type Locator, type Page } from '@playwright/test'
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContextOptions,
+  type Locator,
+  type Page,
+} from '@playwright/test'
 import type { Bot, Team } from '../../src/types/api'
 import type { ApiClient } from './api-client'
 import { buildStorageState, getJwtExpiryMs } from './auth-state'
@@ -100,11 +107,16 @@ async function saveCatalogSelection(
   expect(response.status(), await response.text()).toBe(status)
 }
 
-export async function openUserPage(browser: Browser, token: string): Promise<Page> {
+export async function openUserPage(
+  browser: Browser,
+  token: string,
+  device?: Pick<BrowserContextOptions, 'viewport' | 'hasTouch' | 'isMobile'>
+): Promise<Page> {
   const context = await browser.newContext({
     baseURL: APP_BASE_URL,
     storageState: buildStorageState(APP_BASE_URL, token, getJwtExpiryMs(token)),
     viewport: { width: 1280, height: 720 },
+    ...device,
   })
   // Permission tests start after onboarding, which otherwise takes keyboard focus.
   await context.addInitScript(() => {

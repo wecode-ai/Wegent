@@ -358,6 +358,7 @@ export function KnowledgeBaseMultiSelector({
     {
       query: search,
       include_code: showAdvancedKnowledge,
+      include_counts: false,
       category: showAdvancedKnowledge ? category : 'all',
       level: levelSources ? activeLevel : undefined,
       space_level: organizationOnly ? 'organization' : spaceLevel,
@@ -366,8 +367,11 @@ export function KnowledgeBaseMultiSelector({
     open && !disabled ? user?.id : undefined
   )
   const catalogOptions = useMemo(
-    () => (catalog.page?.items ?? []).map(row => toCatalogKnowledgeBaseOption(row, user?.id ?? 0)),
-    [catalog.page, user?.id]
+    () =>
+      catalog.pages.flatMap(rows =>
+        rows.map(row => toCatalogKnowledgeBaseOption(row, user?.id ?? 0))
+      ),
+    [catalog.pages, user?.id]
   )
 
   const filteredOptions = useMemo(() => {

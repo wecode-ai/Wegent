@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { expect, test } from '@playwright/test'
+import { devices, expect, test } from '@playwright/test'
 import { REGULAR_USER } from '../config/test-users'
 import { DataBuilders } from '../fixtures/data-builders'
 import { createApiClient } from '../utils/api-client'
@@ -22,33 +22,50 @@ test('revalidates default knowledge bindings when the Agent source team changes'
   const api = createApiClient(request)
   const login = await api.login(REGULAR_USER.username, REGULAR_USER.password, 1)
   expect(login.status).toBe(200)
-  const page = await openUserPage(browser, login.data!.access_token)
+  const { viewport, hasTouch, isMobile } = devices['iPhone 13']
+  const page = await openUserPage(browser, login.data!.access_token, {
+    viewport,
+    hasTouch,
+    isMobile,
+  })
   const prefix = `e2e-agent-knowledge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const agentName = `${prefix} Agent`
   const groups: string[] = []
   const libraryIds: number[] = []
   let submitted = false
 
-  const createLibrary = async (label: string) => {
-    const group = DataBuilders.group({ display_name: `${prefix} ${label}` })
-    const createdGroup = await api.createGroup(group)
-    expect(createdGroup.status, JSON.stringify(createdGroup.data)).toBe(201)
-    groups.push(group.name)
+  const addLibrary = async (group: string, name: string) => {
     const library = await api.post<{ id: number; name: string }>('/api/knowledge-bases', {
-      namespace: group.name,
-      name: `${prefix} ${label} Library`,
+      namespace: group,
+      name,
       kb_type: 'classic',
       rag_config_mode: 'disabled',
       summary_enabled: false,
     })
     expect([200, 201], JSON.stringify(library.data)).toContain(library.status)
     libraryIds.push(library.data!.id)
-    return { ...library.data!, group: group.name }
+    return { ...library.data!, group }
+  }
+
+  const createLibrary = async (label: string) => {
+    const group = DataBuilders.group({ display_name: `${prefix} ${label}` })
+    const createdGroup = await api.createGroup(group)
+    expect(createdGroup.status, JSON.stringify(createdGroup.data)).toBe(201)
+    groups.push(group.name)
+    return addLibrary(group.name, `${prefix} ${label} Library`)
   }
 
   try {
     const libraryA = await createLibrary('Team A')
     const libraryB = await createLibrary('Team B')
+    const pageSize = 50
+    for (let offset = 0; offset < pageSize; offset += 5) {
+      await Promise.all(
+        Array.from({ length: 5 }, (_, index) =>
+          addLibrary(libraryB.group, `${prefix} Extra library ${offset + index}`)
+        )
+      )
+    }
     const dialog = await openQuickCreateDialog(page)
     await dialog.getByTestId('team-display-name-input').fill(agentName)
     await dialog.getByTestId('capability-scope-team').press('Enter')
@@ -101,11 +118,40 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     expect((await switched).status()).toBe(200)
     await expect(save).toBeDisabled()
 
-    await setCapabilitiesOpen(true)
+    await expect(
+      capabilities,
+      'A binding conflict should open the capabilities section'
+    ).toHaveAttribute('aria-expanded', 'true')
     await expect(chipA).toContainText(/Unavailable in this scope|当前范围不可绑定/)
-    await picker.press('Enter')
-    await page.getByTestId('default-knowledge-base-search-input').fill(prefix)
-    await expect(option(libraryB.id)).toBeVisible()
+    await picker.click()
+    const drawer = page.getByTestId('default-knowledge-base-popover')
+    await expect(drawer.getByTestId('default-knowledge-base-close')).toBeVisible()
+    const catalogResponse = (offset: number) =>
+      page.waitForResponse(
+        response => {
+          const url = new URL(response.url())
+          return (
+            url.pathname === '/api/knowledge-bases' &&
+            url.searchParams.get('query') === prefix &&
+            url.searchParams.get('binding_group') === libraryB.group &&
+            url.searchParams.get('offset') === String(offset)
+          )
+        },
+        { timeout: 8000 }
+      )
+    const firstPage = catalogResponse(0)
+    await drawer.getByTestId('default-knowledge-base-search-input').fill(prefix)
+    expect((await (await firstPage).json()).has_more).toBe(true)
+    await expect(option(libraryB.id)).toHaveCount(0)
+    const secondPage = catalogResponse(pageSize)
+    await drawer.getByTestId('default-knowledge-base-more').click()
+    expect((await (await secondPage).json()).items).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: libraryB.id })])
+    )
+    await expect(
+      option(libraryB.id),
+      'The library from the second page should be selectable'
+    ).toBeVisible()
     await expect(option(libraryA.id)).toHaveCount(0)
     await option(libraryB.id).click()
     await expect(option(libraryB.id)).toBeChecked()
@@ -139,8 +185,12 @@ test('revalidates default knowledge bindings when the Agent source team changes'
         }
       }
     }
-    for (const id of libraryIds) {
-      expect([200, 204]).toContain((await api.delete(`/api/knowledge-bases/${id}`)).status)
+    for (let offset = 0; offset < libraryIds.length; offset += 5) {
+      await Promise.all(
+        libraryIds.slice(offset, offset + 5).map(async id => {
+          expect([200, 204]).toContain((await api.delete(`/api/knowledge-bases/${id}`)).status)
+        })
+      )
     }
     for (const group of groups) {
       expect((await api.deleteGroup(group)).status).toBe(204)

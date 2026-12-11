@@ -6,8 +6,8 @@
 
 from uuid import uuid4
 
-from sqlalchemy import func, or_
-from sqlalchemy.orm import Query, Session
+from sqlalchemy import Integer, cast, exists, func, or_
+from sqlalchemy.orm import Query, Session, aliased
 
 from app.models.kind import Kind
 from app.services.knowledge.knowledge_visibility_query import knowledge_base_json_text
@@ -37,6 +37,19 @@ def lock_public_ghost(db: Session, name: str, namespace: str) -> Kind | None:
     )
 
 
+def public_ghost_id(db: Session, ref: tuple[str, str] | None) -> int | None:
+    if ref is None:
+        return None
+    name, namespace = ref
+    row = (
+        db.query(Kind.id)
+        .filter_by(user_id=0, kind="Ghost", name=name, namespace=namespace)
+        .with_for_update()
+        .first()
+    )
+    return row.id if row else None
+
+
 def ghost_reference(bot_json: dict) -> tuple[str, str] | None:
     spec = bot_json.get("spec") if isinstance(bot_json, dict) else None
     ref = spec.get("ghostRef") if isinstance(spec, dict) else None
@@ -48,29 +61,58 @@ def ghost_reference(bot_json: dict) -> tuple[str, str] | None:
     return None
 
 
-def ghost_referencing_bots(db: Session, ghost: Kind) -> Query[Kind]:
-    name = knowledge_base_json_text(db, "$.spec.ghostRef.name")
-    namespace = knowledge_base_json_text(db, "$.spec.ghostRef.namespace")
-    default_namespace = func.coalesce(func.nullif(namespace, ""), "default")
-    if db.get_bind().dialect.name == "mysql":
-        name = name.collate("utf8mb4_unicode_ci")
-        namespace = namespace.collate("utf8mb4_unicode_ci")
-        default_namespace = default_namespace.collate("utf8mb4_unicode_ci")
-    matching_namespace = or_(
-        namespace == ghost.namespace, default_namespace == ghost.namespace
-    )
-    return db.query(Kind).filter(
-        Kind.kind == "Bot", name == ghost.name, matching_namespace
-    )
-
-
-def _has_other_references(db: Session, ghost: Kind, owner_id: int) -> bool:
+def _ghost_references(db: Session, ghost: Kind, kind: str) -> Query[Kind]:
+    # Bound the locking read to this reference even when table statistics are stale.
     return (
-        ghost_referencing_bots(db, ghost)
-        .filter(Kind.id != owner_id)
-        .with_entities(Kind.id)
-        .first()
-        is not None
+        db.query(Kind)
+        .with_hint(Kind, "FORCE INDEX (ix_kinds_ghost_reference)", dialect_name="mysql")
+        .filter(
+            Kind.kind == kind,
+            Kind.referenced_ghost_name == ghost.name,
+            Kind.referenced_ghost_namespace == ghost.namespace,
+            Kind.id != ghost.id,
+        )
+    )
+
+
+def ghost_references(db: Session, ghost: Kind) -> tuple[Query[Kind], Query[Kind]]:
+    bots = _ghost_references(db, ghost, "Bot")
+    descendants = _ghost_references(db, ghost, "Ghost")
+    if ghost.namespace.lower() != "default":
+        return bots, descendants
+
+    personal = aliased(Kind)
+    shadow = (
+        exists()
+        .where(
+            personal.kind == "Ghost",
+            personal.namespace == ghost.namespace,
+            personal.name == ghost.name,
+            personal.is_active.is_(True),
+        )
+        .correlate(Kind)
+    )
+    base_owner = knowledge_base_json_text(db, "$.spec.baseGhostRef.user_id")
+    base_owner = cast(func.coalesce(func.nullif(base_owner, ""), "0"), Integer)
+    return (
+        bots.filter(
+            or_(Kind.user_id == 0, ~shadow.where(personal.user_id == Kind.user_id))
+        ),
+        descendants.filter(
+            or_(base_owner == 0, ~shadow.where(personal.user_id == base_owner))
+        ),
+    )
+
+
+def has_ghost_references(
+    db: Session, ghost: Kind, excluding_bot_id: int | None = None
+) -> bool:
+    bots, descendants = ghost_references(db, ghost)
+    if excluding_bot_id is not None:
+        bots = bots.filter(Kind.id != excluding_bot_id)
+    return any(
+        query.with_entities(Kind.id).with_for_update(read=True).first() is not None
+        for query in (bots, descendants)
     )
 
 
@@ -79,7 +121,7 @@ def save_bot_ghost(db: Session, source: Kind, data: dict, owner_id: int | None) 
     if (
         owner_id is not None
         and ghost_owner_id(source) == owner_id
-        and not _has_other_references(db, source, owner_id)
+        and not has_ghost_references(db, source, owner_id)
     ):
         source.json = ghost_json_with_owner(data, owner_id)
         return source
@@ -116,14 +158,14 @@ def retire_bot_ghost(
 ) -> None:
     if ref is None or ref == current_ref:
         return
+    if current_ref is not None and public_ghost_id(db, current_ref) == public_ghost_id(
+        db, ref
+    ):
+        return
     ghost = lock_public_ghost(db, *ref)
     if ghost is None or ghost_owner_id(ghost) != owner_id:
         return
-    if current_ref is not None:
-        current = lock_public_ghost(db, *current_ref)
-        if current is not None and current.id == ghost.id:
-            return
-    if _has_other_references(db, ghost, owner_id):
+    if has_ghost_references(db, ghost, owner_id):
         ghost.json = ghost_json_with_owner(ghost.json, None)
     else:
         db.delete(ghost)

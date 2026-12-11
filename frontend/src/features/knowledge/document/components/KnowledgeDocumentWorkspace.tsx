@@ -12,7 +12,7 @@
 
 'use client'
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react'
 import { ArrowLeft, Menu } from 'lucide-react'
 import client from '@/apis/client'
 import { getKnowledgeBase } from '@/apis/knowledge'
@@ -111,16 +111,16 @@ function KnowledgeDocumentSession({
 
   // Knowledge sidebar hook
   const sidebar = useKnowledgeSidebar({ showAdvancedKnowledge })
-  const [catalogRevision, setCatalogRevision] = useState(0)
-  useEffect(() => {
-    setCatalogRevision(revision => revision + 1)
-  }, [sidebar.allKnowledgeBasesWithGroupInfo])
+  const catalogRevision = sidebar.listRevision
   const visibleKnowledgeBases = sidebar.visibleKnowledgeBases
-  const usesCatalog = sidebar.viewMode === 'all' && user?.id !== undefined
+  const usesCatalog =
+    (sidebar.viewMode === 'all' || sidebar.viewMode === 'group') && user?.id !== undefined
   const hasAdvancedKnowledge = useMemo(
     () =>
-      getRuntimeConfigSync().enableCodeWiki || hasAdvancedKnowledgeBases(sidebar.allKnowledgeBases),
-    [sidebar.allKnowledgeBases]
+      getRuntimeConfigSync().enableCodeWiki ||
+      sidebar.hasCodeKnowledgeBases ||
+      hasAdvancedKnowledgeBases(sidebar.allKnowledgeBases),
+    [sidebar.allKnowledgeBases, sidebar.hasCodeKnowledgeBases]
   )
   const { currentView, setCurrentView } = useKnowledgeViewMode(
     sidebar.selectedKb?.kb_type,
@@ -167,10 +167,16 @@ function KnowledgeDocumentSession({
     setCodeWikiView('wiki')
   }, [selectedKbId])
 
-  // A row action belongs to the resource that was selected when it started.
-  useEffect(() => {
+  useLayoutEffect(() => {
     rowActionRequest.current += 1
-  }, [selectedKbId, currentView])
+  }, [
+    selectedKbId,
+    currentView,
+    sidebar.viewMode,
+    sidebar.selectedGroupId,
+    sidebar.selectedSourceViewId,
+    sidebar.filterGroupId,
+  ])
   const sourceViews = useKnowledgeSourceViews()
   const namespaceRoles = useNamespaceRoleState()
   const namespaceRoleMap = namespaceRoles.roleMap
@@ -394,6 +400,7 @@ function KnowledgeDocumentSession({
 
   const canManageKbInList = useCallback(
     (kb: KbDataItem) => {
+      if (kb.can_manage != null) return kb.can_manage
       return canManageKnowledgeBase({
         currentUserId: user?.id,
         knowledgeBase: kb,
@@ -405,9 +412,9 @@ function KnowledgeDocumentSession({
   )
 
   const handleSelectKb = useCallback(
-    (kb: KbDataItem | { id: number; name: string; namespace: string }) => {
+    (kb: KbDataItem | KnowledgeBase | { id: number; name: string; namespace: string }) => {
       const groupedKb = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
-      const supplied = 'group_type' in kb ? toKnowledgeBase(kb) : undefined
+      const supplied = 'group_type' in kb ? toKnowledgeBase(kb) : 'is_active' in kb ? kb : undefined
       // A grouped match from a group the user has not joined carries no space
       // metadata; keep the catalog row's metadata for that case.
       const space = (item: typeof groupedKb) =>
@@ -661,7 +668,7 @@ function KnowledgeDocumentSession({
         knowledgeBases={visibleKnowledgeBases.all}
         knowledgeBasesWithGroupInfo={rows}
         isLoading={sidebar.isGroupsLoading && !sidebar.hasLoaded}
-        catalogAccountId={sidebar.viewMode === 'all' ? user?.id : undefined}
+        catalogAccountId={usesCatalog ? user?.id : undefined}
         catalogRevision={catalogRevision + permissionRevision}
         onSelectKb={handleSelectKb}
         onCreateKb={type => {
@@ -754,7 +761,7 @@ function KnowledgeDocumentSession({
             onSelectSourceView={handleSelectSourceView}
             sourceViews={sourceViews}
             summary={sidebar.summary}
-            allKnowledgeBases={visibleKnowledgeBases.all}
+            includeCode={showAdvancedKnowledge}
             onCollapse={() => (mobile ? setNavigationOpen(false) : updateSidebarCollapsed(true))}
           />
         </div>

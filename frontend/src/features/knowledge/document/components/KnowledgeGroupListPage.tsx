@@ -66,7 +66,9 @@ import { hasAdvancedKnowledgeBases } from '../hooks/useAdvancedKnowledgeMode'
 import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
 
 /** Union type for KB data that can be either KnowledgeBase or KnowledgeBaseWithGroupInfo */
-export type KbDataItem = KnowledgeBase | KnowledgeBaseWithGroupInfo
+export type KbDataItem = (KnowledgeBase | KnowledgeBaseWithGroupInfo) & {
+  can_manage?: boolean | null
+}
 
 export interface KnowledgeGroupListPageProps {
   mobile?: boolean
@@ -247,7 +249,8 @@ export function KnowledgeGroupListPage({
   const showCodeCategory = useMemo(
     () =>
       showAdvancedKnowledge &&
-      (getRuntimeConfigSync().enableCodeWiki ||
+      (hasAdvancedKnowledge ||
+        getRuntimeConfigSync().enableCodeWiki ||
         hasAdvancedKnowledgeBases([
           ...dataSource,
           ...personalCreatedByMe,
@@ -257,6 +260,7 @@ export function KnowledgeGroupListPage({
         ])),
     [
       dataSource,
+      hasAdvancedKnowledge,
       groupNativeKbs,
       groupSharedKbs,
       personalCreatedByMe,
@@ -286,13 +290,18 @@ export function KnowledgeGroupListPage({
       query: search,
       category: showCodeCategory ? category : 'all',
       include_code: showAdvancedKnowledge,
-      space_level: !spaceFilter
-        ? undefined
-        : spaceFilter === PERSONAL_SPACE_FILTER
-          ? 'personal'
-          : spaceFilter === COMPANY_SPACE_FILTER
-            ? 'organization'
-            : 'group',
+      include_management: true,
+      ownership: groupId === 'personal' ? 'mine' : groupId === 'shared' ? 'shared' : undefined,
+      space_level:
+        groupId === 'organization'
+          ? 'organization'
+          : !spaceFilter
+            ? undefined
+            : spaceFilter === PERSONAL_SPACE_FILTER
+              ? 'personal'
+              : spaceFilter === COMPANY_SPACE_FILTER
+                ? 'organization'
+                : 'group',
       space_namespace: spaceFilter?.startsWith('group-') ? spaceFilter.slice(6) : undefined,
       sort_by: sortBy === 'permission' ? 'created' : sortBy,
       ascending: sortOrder === 'asc',
@@ -373,15 +382,17 @@ export function KnowledgeGroupListPage({
   const filteredKbs = useMemo(
     (): KbDataItem[] =>
       catalogEnabled
-        ? (catalog.page?.items ?? []).map(row => ({
-            ...sourceById.get(row.id),
-            ...row,
-            group_id: row.namespace,
-            group_name: row.namespace_display_name ?? row.namespace,
-            group_type: row.namespace_level,
-          }))
+        ? catalog.pages.flatMap(rows =>
+            rows.map(row => ({
+              ...sourceById.get(row.id),
+              ...row,
+              group_id: row.namespace,
+              group_name: row.namespace_display_name ?? row.namespace,
+              group_type: row.namespace_level,
+            }))
+          )
         : sortKbs(candidateKbs.filter(kb => !spaceFilter || matchesSpaceFilter(kb, spaceFilter))),
-    [catalogEnabled, catalog.page, sourceById, candidateKbs, spaceFilter, sortKbs]
+    [catalogEnabled, catalog.pages, sourceById, candidateKbs, spaceFilter, sortKbs]
   )
   const hasActiveFilters = Boolean(searchQuery || category !== 'all' || spaceFilter)
   const canClearFilters = Boolean(

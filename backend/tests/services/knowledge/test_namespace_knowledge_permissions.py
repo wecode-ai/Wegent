@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import false
+from sqlalchemy import false, literal
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import CustomHTTPException
@@ -346,6 +346,24 @@ def test_catalog_level_filter_precedes_counts_and_pagination(
     assert company_only.items[0].organization_name == company_organization
     assert company_only.level_counts == expected_counts
 
+    continuation = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(limit=1, offset=1),
+        include_counts=False,
+    )
+    assert continuation.total is None
+    assert continuation.has_more
+    assert continuation.space_counts == {}
+    assert continuation.level_counts == {}
+    ids = get_knowledge_catalog_response(
+        test_db,
+        owner.id,
+        KnowledgeCatalogFilters(candidate_ids=(personal_id, -1)),
+        ids_only=True,
+    )
+    assert ids.model_dump()["items"] == [{"id": personal_id}]
+
     personal_level = levels[personal_id][0]
     personal_only = get_knowledge_catalog_response(
         test_db,
@@ -449,12 +467,15 @@ def test_catalog_providers_replace_access_binding_and_levels(
         }
 
     monkeypatch.setattr(catalog_providers, "_level_classifier", classify_company)
+    monkeypatch.setattr(
+        catalog_providers, "_level_expression", lambda db: literal("company")
+    )
     response = get_knowledge_catalog_response(
         test_db, owner.id, KnowledgeCatalogFilters(level="company", limit=1)
     )
     assert response.total == 2
     assert response.level_counts == {"company": 2}
-    assert classified_batches == [2]
+    assert classified_batches == [1]
     assert response.items[0].knowledge_level == "company"
     assert response.items[0].organization_name == "Weibo"
     # The namespace level stays available for callers that group by space.

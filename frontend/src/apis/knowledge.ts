@@ -71,11 +71,12 @@ export interface KnowledgeCatalogRow extends Pick<
    */
   knowledge_level?: KnowledgeBase extends { knowledge_level?: infer Level } ? Level : string | null
   organization_name?: string | null
+  can_manage?: boolean | null
 }
 
 export interface KnowledgeCatalogPage {
   items: KnowledgeCatalogRow[]
-  total: number
+  total: number | null
   returned_count: number
   limit: number
   offset: number
@@ -88,11 +89,18 @@ export interface KnowledgeCatalogPage {
 
 export interface KnowledgeCatalogFilters {
   query: string
+  exact_name?: string
+  match_description?: boolean
+  limit?: number
   category: 'all' | 'document' | 'code'
   include_code: boolean
   include_code_availability?: boolean
+  include_counts?: boolean
+  ids_only?: boolean
+  include_management?: boolean
   space_level?: KnowledgeCatalogSpace
   space_namespace?: string
+  ownership?: 'mine' | 'shared'
   level?: string
   binding_group?: string
   candidate_ids?: number[]
@@ -101,10 +109,20 @@ export interface KnowledgeCatalogFilters {
 }
 
 export function getKnowledgeCatalogPage(
+  filters: KnowledgeCatalogFilters & { ids_only: true },
+  offset: number,
+  signal: AbortSignal
+): Promise<Omit<KnowledgeCatalogPage, 'items'> & { items: Array<{ id: number }> }>
+export function getKnowledgeCatalogPage(
   filters: KnowledgeCatalogFilters,
   offset: number,
   signal: AbortSignal
-): Promise<KnowledgeCatalogPage> {
+): Promise<KnowledgeCatalogPage>
+export function getKnowledgeCatalogPage(
+  filters: KnowledgeCatalogFilters,
+  offset: number,
+  signal: AbortSignal
+) {
   const search = new URLSearchParams({ catalog: 'true', offset: String(offset) })
   for (const [key, value] of Object.entries(filters)) {
     if (Array.isArray(value)) {

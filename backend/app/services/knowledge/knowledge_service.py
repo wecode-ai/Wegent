@@ -846,6 +846,7 @@ class KnowledgeService:
     ) -> tuple[list[Kind], int]:
         """List external MCP results from the native catalog."""
         page = list_knowledge_catalog(db, user_id, filters)
+        assert page.total is not None
         return page.items, page.total
 
     @staticmethod

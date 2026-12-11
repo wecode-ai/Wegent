@@ -15,6 +15,7 @@ from typing import Any
 
 from sqlalchemy import case, select
 from sqlalchemy.orm import Query, Session
+from sqlalchemy.sql import ColumnElement
 
 from app.models.kind import Kind
 from app.models.namespace import Namespace
@@ -44,6 +45,7 @@ CatalogLevel = str
 LevelClassifier = Callable[
     [Session, list[tuple[int, str]]], dict[int, tuple[CatalogLevel, str | None]]
 ]
+LevelExpression = Callable[[Session], ColumnElement[str]]
 
 
 def resolve_direct_access(
@@ -105,6 +107,7 @@ def classify_namespace_levels(
 _access_resolver: CatalogAccessResolver = resolve_direct_access
 _binding_group_filter: BindingGroupFilter = filter_direct_access_binding_group
 _level_classifier: LevelClassifier = classify_namespace_levels
+_level_expression: LevelExpression | None = None
 
 
 def register_catalog_access(
@@ -116,10 +119,13 @@ def register_catalog_access(
     _binding_group_filter = binding_group_filter
 
 
-def register_catalog_level_classifier(classifier: LevelClassifier) -> None:
-    """Map authorized catalog rows onto the deployment's presentation levels."""
-    global _level_classifier
+def register_catalog_level_classifier(
+    classifier: LevelClassifier, expression: LevelExpression
+) -> None:
+    """Register the SQL level and page-only presentation classifier."""
+    global _level_classifier, _level_expression
     _level_classifier = classifier
+    _level_expression = expression
 
 
 def resolve_catalog_access(
@@ -145,7 +151,11 @@ def classify_catalog_levels(
 
 
 def uses_default_catalog_levels() -> bool:
-    return _level_classifier is classify_namespace_levels
+    return _level_expression is None
+
+
+def catalog_level_expression(db: Session):
+    return _level_expression(db) if _level_expression else catalog_namespace_level()
 
 
 def catalog_namespace_level():

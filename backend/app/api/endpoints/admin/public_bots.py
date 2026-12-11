@@ -928,12 +928,9 @@ async def update_public_bot(
                 changed_bindings = refs is not None and refs != (existing_refs or [])
                 if changed_bindings:
                     ghost_json["spec"]["defaultKnowledgeBaseRefs"] = refs
-                if changed_bindings or ghost_owner_id(existing_ghost) is not None:
-                    ghost_name = save_bot_ghost(
-                        db, existing_ghost, ghost_json, bot.id
-                    ).name
-                else:
-                    existing_ghost.json = ghost_json
+                saved_ghost = save_bot_ghost(db, existing_ghost, ghost_json, bot.id)
+                ghost_name = saved_ghost.name
+                ghost_namespace = saved_ghost.namespace
             else:
                 validate_public_knowledge_bindings(db, refs)
                 ghost = _create_public_ghost(

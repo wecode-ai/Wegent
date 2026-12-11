@@ -118,7 +118,7 @@ export default function ContextSelector({
     setLoading(true)
     setError(null)
     knowledgeBaseApi
-      .getAllGrouped()
+      .getAllGrouped({ metadataOnly: true, includeCounts: false, includeCode: true })
       .then(data => {
         if (!cancelled) setGroupedSnapshot({ userId: accountId, data })
       })

@@ -1,0 +1,21 @@
+{
+  "revision": "a6ce3f190bd2",
+  "parents": [
+    "e2f6c951a40b"
+  ],
+  "source": "20261211_a6ce3f190bd2_index_ghost_references.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN referenced_ghost_name VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)), ADD COLUMN referenced_ghost_namespace VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(COALESCE(NULLIF(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' END, ''), 'default'), 1, 101)), ADD INDEX ix_kinds_ghost_reference (kind, referenced_ghost_name, referenced_ghost_namespace)"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_kinds_ghost_reference, DROP COLUMN referenced_ghost_namespace, DROP COLUMN referenced_ghost_name"
+      ]
+    }
+  ]
+}

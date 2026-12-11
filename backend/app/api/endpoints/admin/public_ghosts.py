@@ -7,6 +7,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_db
@@ -19,6 +20,7 @@ from app.schemas.admin import (
     PublicGhostResponse,
     PublicGhostUpdate,
 )
+from app.schemas.kind import BaseGhostRef
 from app.services.knowledge.public_bindings import (
     get_public_ghost_knowledge_refs,
     validate_public_knowledge_bindings,
@@ -26,10 +28,48 @@ from app.services.knowledge.public_bindings import (
 from app.services.public_bot_ghosts import (
     ghost_json_with_owner,
     ghost_owner_id,
-    ghost_referencing_bots,
+    ghost_references,
+    has_ghost_references,
+    public_ghost_id,
 )
+from app.services.readers import KindType, kindReader
 
 router = APIRouter()
+
+
+def _validate_base_ghost(
+    db: Session, ghost_json: dict, ghost_id: int | None = None
+) -> None:
+    spec = ghost_json.get("spec", {})
+    base_ref = spec.get("baseGhostRef")
+    if base_ref is None:
+        return
+    try:
+        reference = BaseGhostRef.model_validate(base_ref)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=400, detail="Invalid base Ghost reference."
+        ) from exc
+    resolved = kindReader.get_by_name_and_namespace(
+        db, reference.user_id, KindType.GHOST, reference.namespace, reference.name
+    )
+    current = (
+        db.query(Kind.id)
+        .filter(
+            Kind.id == resolved.id,
+            Kind.is_active.is_(True),
+            Kind.name == reference.name,
+            Kind.namespace == reference.namespace,
+        )
+        .with_for_update()
+        .first()
+        if resolved
+        else None
+    )
+    if current is None or current.id == ghost_id:
+        raise HTTPException(
+            status_code=400, detail="The referenced base Ghost is unavailable."
+        )
 
 
 def _get_ghost_display_name(ghost: Kind) -> Optional[str]:
@@ -127,6 +167,7 @@ async def create_public_ghost(
     validate_public_knowledge_bindings(
         db, get_public_ghost_knowledge_refs(ghost_data.ghost_json)
     )
+    _validate_base_ghost(db, ghost_data.ghost_json)
     new_ghost = Kind(
         user_id=0,
         kind="Ghost",
@@ -164,23 +205,20 @@ async def update_public_ghost(
             detail=f"Public ghost with id {ghost_id} not found",
         )
 
-    # Check name uniqueness if being changed
-    if ghost_data.name and ghost_data.name != ghost.name:
-        namespace = ghost_data.namespace or ghost.namespace
-        existing_ghost = (
-            db.query(Kind)
-            .filter(
-                Kind.user_id == 0,
-                Kind.kind == "Ghost",
-                Kind.name == ghost_data.name,
-                Kind.namespace == namespace,
-            )
-            .first()
-        )
-        if existing_ghost:
+    target = (
+        ghost.name if ghost_data.name is None else ghost_data.name,
+        ghost.namespace if ghost_data.namespace is None else ghost_data.namespace,
+    )
+    if target != (ghost.name, ghost.namespace):
+        target_id = public_ghost_id(db, target)
+        if target_id is not None and target_id != ghost.id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Public ghost '{ghost_data.name}' already exists in namespace '{namespace}'",
+                detail=f"Public ghost '{target[0]}' already exists in namespace '{target[1]}'",
+            )
+        if target_id != ghost.id and has_ghost_references(db, ghost):
+            raise HTTPException(
+                status_code=409, detail="The public Ghost is still referenced."
             )
 
     if ghost_data.ghost_json is not None or ghost_data.is_active is True:
@@ -190,6 +228,8 @@ async def update_public_ghost(
         validate_public_knowledge_bindings(
             db, get_public_ghost_knowledge_refs(effective_json)
         )
+        if ghost_data.ghost_json is not None:
+            _validate_base_ghost(db, effective_json, ghost.id)
 
     # Update fields
     if ghost_data.name is not None:
@@ -229,17 +269,25 @@ async def delete_public_ghost(
             detail=f"Public ghost with id {ghost_id} not found",
         )
 
-    bots_using_ghost = (
-        ghost_referencing_bots(db, ghost)
-        .filter(Kind.user_id == 0)
-        .with_entities(Kind.name)
-        .all()
+    bots, descendants = ghost_references(db, ghost)
+    references = (
+        bots.with_entities(Kind.user_id, Kind.name).with_for_update(read=True).all()
     )
-    if bots_using_ghost:
-        referencing_bots = ", ".join(name for (name,) in bots_using_ghost)
+    bot_names = [ref.name for ref in references if ref.user_id == 0]
+    if bot_names:
+        names = ", ".join(bot_names)
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete ghost '{ghost.name}' because it is referenced by public bots: {names}",
+        )
+    if (
+        references
+        or descendants.with_entities(Kind.id).with_for_update(read=True).first()
+        is not None
+    ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Cannot delete ghost '{ghost.name}' because it is referenced by public bots: {referencing_bots}",
+            detail=f"Cannot delete ghost '{ghost.name}' because it is still referenced.",
         )
 
     db.delete(ghost)

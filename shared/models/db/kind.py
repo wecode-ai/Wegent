@@ -8,7 +8,17 @@ Kubernetes-style CRD models for cloud-native agent management.
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, Index, Integer, String, func
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    Computed,
+    DateTime,
+    Index,
+    Integer,
+    String,
+    func,
+)
 
 from .base import Base
 
@@ -24,6 +34,22 @@ class Kind(Base):
     name = Column(String(100), nullable=False)
     namespace = Column(String(100), nullable=False, default="default")
     json = Column(JSON, nullable=False)
+    referenced_ghost_name = Column(
+        String(101),
+        Computed(
+            "SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' "
+            "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
+        ),
+    )
+    referenced_ghost_namespace = Column(
+        String(101),
+        Computed(
+            "SUBSTR(COALESCE(NULLIF(CASE kind "
+            "WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' "
+            "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' "
+            "END, ''), 'default'), 1, 101)"
+        ),
+    )
     is_active = Column(Boolean, default=True)
     # Use the database clock (NOW() evaluated in the session time zone) so
     # kinds stay on the same basis as other tables instead of a hardcoded UTC.
@@ -43,6 +69,12 @@ class Kind(Base):
         # Composite index for group resources query:
         # SELECT * FROM kinds WHERE kind=? AND namespace=? AND is_active=1
         Index("ix_kinds_kind_ns_active", "kind", "namespace", "is_active"),
+        Index(
+            "ix_kinds_ghost_reference",
+            "kind",
+            "referenced_ghost_name",
+            "referenced_ghost_namespace",
+        ),
         # Exact resource-name lookups across users, including admin device APIs.
         Index(
             "idx_kinds_name_kind_ns_active", "name", "kind", "namespace", "is_active"

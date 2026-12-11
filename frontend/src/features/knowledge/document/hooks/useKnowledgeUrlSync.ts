@@ -92,33 +92,40 @@ export function useKnowledgeUrlSync({
       hasLoadError,
     ]
   )
-  const catalogId = parsedKbUrl ? parseKnowledgeBaseId(requestedKbId) : null
+  const catalogId = parseKnowledgeBaseId(requestedKbId)
+  const lookupName = requestedKbId === null ? parsedKbUrl?.kbName : undefined
   const retainingGroupedDetail =
     retainedKbId !== undefined &&
     !lastResolved?.fromCatalog &&
     (groupedResolution?.status === 'loading' || groupedResolution?.status === 'error')
   const resolveViaCatalog =
     catalogAccountId !== undefined &&
-    catalogId !== null &&
+    (catalogId !== null || lookupName !== undefined) &&
     !retainingGroupedDetail &&
     groupedResolution?.status !== 'resolved'
   const catalog = useKnowledgeCatalog(
     {
       query: '',
+      exact_name: lookupName,
+      limit: lookupName === undefined ? undefined : 2,
       category: 'all',
       include_code: true,
+      include_counts: false,
       space_level: parsedKbUrl?.type === 'organization' ? 'organization' : undefined,
       space_namespace: parsedKbUrl?.namespace ?? undefined,
       candidate_ids: catalogId === null ? undefined : [catalogId],
     },
     resolveViaCatalog ? catalogAccountId : undefined,
-    catalogRevision
+    catalogRevision,
+    scopeKey
   )
   const kbResolution = useMemo(() => {
     if (!resolveViaCatalog) return groupedResolution
     if (catalog.pending) return { status: 'loading' as const }
     if (catalog.failed) return { status: 'error' as const }
-    const row = catalog.page?.items.find(item => item.id === catalogId)
+    const rows = catalog.page?.items ?? []
+    if (lookupName !== undefined && rows.length > 1) return { status: 'ambiguous' as const }
+    const row = lookupName === undefined ? rows.find(item => item.id === catalogId) : rows[0]
     return row
       ? { status: 'resolved' as const, knowledgeBase: toKnowledgeBase(row) }
       : { status: 'not-found' as const }
@@ -127,6 +134,7 @@ export function useKnowledgeUrlSync({
     catalog.page,
     catalog.pending,
     catalogId,
+    lookupName,
     groupedResolution,
     resolveViaCatalog,
   ])
@@ -258,7 +266,13 @@ export function useKnowledgeUrlSync({
   // detail page to avoid the full unmount-remount cycle that causes UI flickering.
   const navigateToKbViaHistory = useCallback(
     (
-      kb: { id: number; name: string; namespace: string; group_type?: string },
+      kb: {
+        id: number
+        name: string
+        namespace: string
+        group_type?: string
+        namespace_level?: string | null
+      },
       allKbsWithGroupInfo: Array<{
         id: number
         name: string
@@ -267,7 +281,7 @@ export function useKnowledgeUrlSync({
       }>
     ) => {
       const isOrganization =
-        kb.group_type === 'organization' ||
+        (kb.namespace_level ?? kb.group_type) === 'organization' ||
         allKbsWithGroupInfo.some(k => k.id === kb.id && k.group_type === 'organization')
       const kbPath = buildKbUrl(kb.namespace, kb.name, isOrganization, undefined, {
         knowledgeBaseId: kb.id,

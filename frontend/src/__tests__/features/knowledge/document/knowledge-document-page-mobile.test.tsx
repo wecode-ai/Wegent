@@ -252,11 +252,21 @@ beforeEach(() => {
     .mockImplementation(async (filters, offset) => {
       const all = collectNavigationKnowledge(data)
         .filter(row => row.name.toLowerCase().includes(filters.query.toLowerCase()))
+        .filter(
+          row => !filters.exact_name || row.name.toLowerCase() === filters.exact_name.toLowerCase()
+        )
+        .filter(row => !filters.candidate_ids || filters.candidate_ids.includes(row.id))
         .filter(row => filters.include_code || row.kb_type !== 'code_wiki')
         .map(row => ({
           ...row,
           namespace_level: row.namespace_level ?? ('group' as const),
         }))
+        .filter(
+          row =>
+            !filters.ownership ||
+            (row.namespace_level !== 'organization' &&
+              (row.user_id === mockUser?.id) === (filters.ownership === 'mine'))
+        )
       const space_counts: Record<string, number> = {}
       for (const row of all) space_counts[row.namespace] = (space_counts[row.namespace] ?? 0) + 1
       const rows = all.filter(
@@ -307,6 +317,29 @@ it('renders the shared relationship list as readable mobile rows and keeps migra
   await userEvent.setup().click(screen.getByTestId('knowledge-mobile-navigation-toggle'))
   expect(screen.getByTestId('nav-personal-item')).toBeInTheDocument()
   expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(1)
+  expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledWith(
+    expect.objectContaining({ metadataOnly: true })
+  )
+  expect(getKnowledgeCatalogPage).toHaveBeenCalledTimes(1)
+})
+
+it('ignores a migration response after switching the list space', async () => {
+  let resolveDetails!: (value: typeof baseKb) => void
+  jest.mocked(getKnowledgeBase).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveDetails = resolve
+      })
+  )
+  render(<KnowledgeDocumentPageMobile />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByTestId('more-kb-7'))
+  await user.click(screen.getByTestId('migrate-kb-7'))
+  await user.click(screen.getByTestId('knowledge-team-filter'))
+  await user.click(screen.getByTestId('knowledge-space-option-company'))
+  await waitFor(() => expect(screen.queryByTestId('kb-row-7')).not.toBeInTheDocument())
+  await act(async () => resolveDetails(baseKb))
+  expect(screen.queryByTestId('migrate-kb-dialog')).not.toBeInTheDocument()
 })
 
 it('opens a personal deep link and returns to the list using the existing route', async () => {
@@ -401,12 +434,12 @@ it('keeps the public company link distinct from a personal library with the same
 })
 
 it('closes creation while the knowledge base list is still refreshing', async () => {
-  let finish!: (value: AllGroupedKnowledgeResponse) => void
+  let finish!: (value: Awaited<ReturnType<typeof getKnowledgeCatalogPage>>) => void
   render(<KnowledgeDocumentPageMobile />)
   await screen.findByTestId('create-kb-button')
   const created = { ...baseKb, id: 29, name: 'New library' }
   jest.mocked(createKnowledgeBase).mockResolvedValueOnce(created)
-  jest.mocked(knowledgeBaseApi.getAllGrouped).mockImplementationOnce(
+  jest.mocked(getKnowledgeCatalogPage).mockImplementationOnce(
     () =>
       new Promise(resolve => {
         finish = resolve
@@ -417,8 +450,25 @@ it('closes creation while the knowledge base list is still refreshing', async ()
   await waitFor(() => expect(screen.queryByTestId('create-kb-dialog')).not.toBeInTheDocument())
   expect(screen.queryByTestId('close-knowledge-access')).not.toBeInTheDocument()
   expect(screen.queryByTestId('kb-row-29')).not.toBeInTheDocument()
-  data.personal.created_by_me.push(row(created))
-  await act(async () => finish(data))
+  await act(async () =>
+    finish({
+      items: [
+        {
+          ...created,
+          namespace_level: 'personal',
+          namespace_display_name: null,
+          kb_type: 'notebook',
+        },
+      ],
+      total: 1,
+      returned_count: 1,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: { default: 1 },
+      organization_count: 0,
+    })
+  )
   expect(await screen.findByTestId('kb-row-29')).toBeInTheDocument()
   expect(createKnowledgeBase).toHaveBeenCalledTimes(1)
   expect(mockPush).not.toHaveBeenCalled()

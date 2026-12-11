@@ -47,7 +47,8 @@ def test_create_capability_mode_is_manual_when_inheriting_base_capabilities():
     )
 
 
-def test_resolve_default_base_ghost_ref_uses_two_point_queries(mocker):
+@pytest.mark.parametrize("is_active", [True, False])
+def test_resolve_default_base_ghost_ref_locks_the_referenced_ghost(mocker, is_active):
     query = mocker.Mock()
     query.filter.return_value = query
     query.first.side_effect = [
@@ -84,14 +85,26 @@ def test_resolve_default_base_ghost_ref_uses_two_point_queries(mocker):
         ),
     )
 
-    result = BotKindsService.resolve_default_base_ghost_ref(db)
+    lock = mocker.patch(
+        "app.services.adapters.bot_kinds.lock_public_ghost",
+        return_value=SimpleNamespace(
+            name="chat-ghost", namespace="default", is_active=is_active
+        ),
+    )
 
-    assert result == {
-        "name": "chat-ghost",
-        "namespace": "default",
-        "user_id": 0,
-    }
+    if is_active:
+        assert BotKindsService.resolve_default_base_ghost_ref(db) == {
+            "name": "chat-ghost",
+            "namespace": "default",
+            "user_id": 0,
+        }
+    else:
+        with pytest.raises(
+            HTTPException, match="Default chat agent Ghost is unavailable"
+        ):
+            BotKindsService.resolve_default_base_ghost_ref(db)
     assert query.first.call_count == 2
+    lock.assert_called_once_with(db, "chat-ghost", "default")
 
 
 def test_create_capability_mode_respects_explicit_follow_device():

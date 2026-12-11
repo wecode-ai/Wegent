@@ -7,6 +7,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import PublicBotList from '@/features/admin/components/PublicBotList'
 import { adminApis } from '@/apis/admin'
+import { getKnowledgeCatalogPage } from '@/apis/knowledge'
 
 const mockToast = jest.fn()
 
@@ -92,6 +93,7 @@ jest.mock('@/components/ui/select', () => ({
 }))
 
 jest.mock('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector', () => ({
+  ...jest.requireActual('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector'),
   KnowledgeBaseMultiSelector: ({
     value,
     onChange,
@@ -114,6 +116,9 @@ jest.mock('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector',
   ),
 }))
 
+jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
+jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
+
 jest.mock('@/apis/admin', () => ({
   adminApis: {
     getPublicBots: jest.fn(),
@@ -131,6 +136,30 @@ const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 describe('PublicBotList knowledge base binding', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+      items: [
+        {
+          id: 303,
+          name: 'Security Policies',
+          description: null,
+          user_id: 1,
+          namespace: 'company',
+          namespace_level: 'organization',
+          namespace_display_name: 'Company',
+          document_count: 0,
+          kb_type: 'classic',
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+      total: null,
+      returned_count: 1,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
 
     mockedAdminApis.getPublicBots.mockResolvedValue({
       total: 0,
@@ -234,7 +263,8 @@ describe('PublicBotList knowledge base binding', () => {
     })
   })
 
-  test('includes default knowledge base refs when creating non-Dify public bots', async () => {
+  test('requires successful binding validation before creating a public bot', async () => {
+    jest.mocked(getKnowledgeCatalogPage).mockRejectedValueOnce(new Error('Catalog unavailable'))
     render(<PublicBotList />)
 
     fireEvent.click(await screen.findByText('public_bots.create_bot'))
@@ -246,7 +276,14 @@ describe('PublicBotList knowledge base binding', () => {
       target: { value: 'Knowledge Bot' },
     })
     fireEvent.click(screen.getByTestId('knowledge-base-add'))
-    fireEvent.click(screen.getByText('common.create'))
+    const save = screen.getByRole('button', { name: 'common.create' })
+    const retry = await screen.findByRole('button', { name: 'common:actions.retry' })
+    expect(screen.getByRole('alert')).toHaveTextContent('fetch_error')
+    expect(save).toBeDisabled()
+    expect(mockedAdminApis.createPublicBot).not.toHaveBeenCalled()
+    fireEvent.click(retry)
+    await waitFor(() => expect(save).toBeEnabled())
+    fireEvent.click(save)
 
     await waitFor(() => {
       expect(mockedAdminApis.createPublicBot).toHaveBeenCalledWith(
@@ -292,6 +329,8 @@ describe('PublicBotList knowledge base binding', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('knowledge-base-selector')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'common.save' })).toBeEnabled()
     })
+    expect(getKnowledgeCatalogPage).not.toHaveBeenCalled()
   })
 })

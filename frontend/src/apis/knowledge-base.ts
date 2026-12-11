@@ -51,8 +51,22 @@ export const knowledgeBaseApi = {
    * - organization: Organization-level knowledge bases (visible to all)
    * - summary: Counts for each category
    */
-  getAllGrouped: async (): Promise<AllGroupedKnowledgeResponse> => {
-    const response = await client.get<AllGroupedKnowledgeResponse>('/knowledge-bases/all-grouped')
+  getAllGrouped: async (options?: {
+    metadataOnly: boolean
+    includeCounts: boolean
+    includeCode: boolean
+  }): Promise<AllGroupedKnowledgeResponse> => {
+    const query = options
+      ? '?' +
+        new URLSearchParams({
+          metadata_only: String(options.metadataOnly),
+          include_counts: String(options.includeCounts),
+          include_code: String(options.includeCode),
+        })
+      : ''
+    const response = await client.get<AllGroupedKnowledgeResponse>(
+      '/knowledge-bases/all-grouped' + query
+    )
     return response
   },
 

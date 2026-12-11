@@ -72,7 +72,7 @@ export interface KnowledgeSidebarProps {
   /** Registered external source views */
   sourceViews: KnowledgeSourceView[]
   /** All knowledge bases for search */
-  allKnowledgeBases?: KnowledgeBase[]
+  includeCode?: boolean
   /** Callback to collapse the sidebar */
   onCollapse?: () => void
   /** Summary counts from backend */
@@ -104,7 +104,7 @@ export function KnowledgeSidebar({
   onSelectGroups,
   onSelectSourceView,
   sourceViews,
-  allKnowledgeBases,
+  includeCode,
   onCollapse,
   summary,
 }: KnowledgeSidebarProps) {
@@ -235,7 +235,7 @@ export function KnowledgeSidebar({
         onOpenChange={setIsSearchOpen}
         onSelectKb={handleSearchSelectKb}
         onSelectGroup={handleSearchSelectGroup}
-        allKnowledgeBases={allKnowledgeBases}
+        includeCode={includeCode}
         allGroups={groups}
       />
     </div>

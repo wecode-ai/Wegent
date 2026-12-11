@@ -12,7 +12,7 @@ which provides a unified interface for both REST API and MCP tools.
 import json
 import logging
 from datetime import datetime
-from typing import Annotated, Dict, List, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from fastapi import (
     APIRouter,
@@ -95,6 +95,7 @@ from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
     KnowledgeCatalogSort,
     KnowledgeCategory,
+    get_catalog_navigation,
     get_knowledge_catalog_response,
 )
 from app.services.knowledge.deletion_cleanup import (
@@ -286,11 +287,17 @@ def list_knowledge_bases(
     ),
     catalog: bool = False,
     query: str | None = None,
+    exact_name: str | None = None,
+    match_description: bool = False,
     category: KnowledgeCategory = "all",
     include_code: bool = True,
     include_code_availability: bool = False,
+    include_counts: bool = True,
+    ids_only: bool = False,
+    include_management: bool = False,
     space_level: NamespaceLevel | None = None,
     space_namespace: str | None = None,
+    ownership: Literal["mine", "shared"] | None = None,
     level: str | None = None,
     binding_group: str | None = None,
     candidate_ids: Annotated[list[int] | None, Query(max_length=50)] = None,
@@ -322,6 +329,11 @@ def list_knowledge_bases(
         )
 
     if catalog:
+        if ids_only and (not candidate_ids or offset != 0):
+            raise HTTPException(
+                status_code=400,
+                detail="ids_only requires candidate IDs and offset zero",
+            )
         return get_knowledge_catalog_response(
             db,
             current_user.id,
@@ -329,11 +341,14 @@ def list_knowledge_bases(
                 scope=resource_scope,
                 group_name=group_name,
                 keyword=query,
+                exact_name=exact_name,
+                match_description=match_description,
                 category=category,
                 include_code=include_code,
                 include_code_availability=include_code_availability,
                 space_level=space_level,
                 space_namespace=space_namespace,
+                ownership=ownership,
                 level=level,
                 binding_group=binding_group,
                 candidate_ids=tuple(candidate_ids or ()),
@@ -342,6 +357,9 @@ def list_knowledge_bases(
                 offset=offset,
                 limit=limit,
             ),
+            include_counts=include_counts,
+            ids_only=ids_only,
+            include_management=include_management,
         )
 
     # Use Orchestrator for unified business logic (REST API and MCP tools share the same logic)
@@ -397,6 +415,9 @@ def get_personal_knowledge_bases_grouped(
 def get_all_knowledge_bases_grouped(
     current_user: User = Depends(security.get_current_user),
     db: Session = Depends(get_db),
+    metadata_only: bool = False,
+    include_counts: bool = True,
+    include_code: bool = True,
 ):
     """
     Get all knowledge bases accessible to the user, grouped by scope.
@@ -410,6 +431,13 @@ def get_all_knowledge_bases_grouped(
 
     This is the recommended endpoint for the knowledge base navigation sidebar.
     """
+    if metadata_only:
+        return get_catalog_navigation(
+            db,
+            current_user.id,
+            include_counts=include_counts,
+            include_code=include_code,
+        )
     return KnowledgeService.get_all_knowledge_bases_grouped(
         db=db,
         user_id=current_user.id,

@@ -193,6 +193,7 @@ export function useKnowledgeBindingValidation(
             space_level: organizationOnly ? 'organization' : undefined,
             binding_group: bindingGroup,
             candidate_ids: ids.slice(index, index + VALIDATION_PAGE_SIZE),
+            ids_only: true,
           },
           0,
           controller.signal

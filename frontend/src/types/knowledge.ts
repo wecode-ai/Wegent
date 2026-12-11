@@ -1024,6 +1024,8 @@ export interface AllGroupedOrganization {
 
 /** Summary counts in all-grouped response */
 export interface AllGroupedSummary {
+  shared_count?: number | null
+  has_code_knowledge_bases?: boolean | null
   total_count: number
   personal_count: number
   group_count: number
