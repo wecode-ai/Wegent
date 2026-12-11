@@ -44,6 +44,16 @@ pub(super) async fn project_device_wait(state: &AppState, receipt: &mut Value) {
 mod tests {
     #[tokio::test]
     #[ignore = "requires disposable loopback MySQL; invoked by Backend Rust CI"]
+    async fn receipt_requires_exact_active_runtime_binding() -> anyhow::Result<()> {
+        crate::migrations::mysql_tests::isolated(async |mysql| {
+            crate::migrations::mysql_tests::seed_collaboration(mysql).await?;
+            wegent_project_participation::test_support::receipt_requires_exact_active_runtime_binding(mysql).await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL; invoked by Backend Rust CI"]
     async fn public_results_require_confirmation_and_exact_assignment_source() -> anyhow::Result<()>
     {
         crate::migrations::mysql_tests::isolated(async |mysql| {

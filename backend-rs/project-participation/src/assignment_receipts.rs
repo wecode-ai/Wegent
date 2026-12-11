@@ -115,7 +115,7 @@ async fn acknowledge_assignment(
     let field = match payload.kind {
         ReceiptKind::HumanRead => "human_read_at",
         ReceiptKind::StandInReceived => {
-            require_personal_binding(mysql, item_id, assignment_id, &user, &payload).await?;
+            require_personal_binding(mysql, item_id, assignment_id, user.id, &payload).await?;
             "stand_in_received_at"
         }
         ReceiptKind::StandInState => {
@@ -146,7 +146,7 @@ async fn acknowledge_assignment(
                 }
                 require_owned_device(mysql, &user, &payload).await?;
             } else {
-                require_personal_binding(mysql, item_id, assignment_id, &user, &payload).await?;
+                require_personal_binding(mysql, item_id, assignment_id, user.id, &payload).await?;
             }
             "stand_in_received_at"
         }
@@ -466,17 +466,17 @@ async fn require_personal_binding(
     mysql: &MysqlService,
     item_id: &str,
     assignment_id: &str,
-    user: &FlexibleUser,
+    user_id: i32,
     payload: &ReceiptInput,
 ) -> Result<(), FastApiError> {
     let device_id = payload.device_id.as_deref().unwrap_or_default();
-    if wegent_device_identity::resolve_owned_device_alias(mysql, i64::from(user.id), device_id)
+    if wegent_device_identity::resolve_owned_device_alias(mysql, i64::from(user_id), device_id)
         .await
         .map_err(internal)?
         .is_none()
     {
         tracing::warn!(
-            user_id = user.id,
+            user_id,
             issue_id = item_id,
             assignment_id,
             device_id,
@@ -489,7 +489,7 @@ async fn require_personal_binding(
         ));
     }
     let identities =
-        wegent_device_identity::owned_device_identity_ids(mysql, i64::from(user.id), device_id)
+        wegent_device_identity::owned_device_identity_ids(mysql, i64::from(user_id), device_id)
             .await
             .map_err(internal)?;
     #[derive(FromMysqlRow)]
@@ -505,7 +505,7 @@ async fn require_personal_binding(
                AND resource_type='execution'
                AND (unlinked_at IS NULL OR unlinked_at IN
                     ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
-            (item_id, user.id, payload.task_id.as_deref()),
+            (item_id, user_id, payload.task_id.as_deref()),
         )
         .await
         .map_err(internal)?;
@@ -525,7 +525,7 @@ async fn require_personal_binding(
         Ok(())
     } else {
         tracing::warn!(
-            user_id = user.id,
+            user_id,
             issue_id = item_id,
             assignment_id,
             device_id,
@@ -652,6 +652,60 @@ mod tests {
 #[cfg(feature = "test-support")]
 pub mod test_support {
     use super::*;
+    pub async fn receipt_requires_exact_active_runtime_binding(
+        mysql: &MysqlService,
+    ) -> anyhow::Result<()> {
+        mysql
+            .execute(
+                "INSERT INTO kinds (id,user_id,name,kind,namespace,json,is_active)
+                 VALUES (2101,7,'receipt-device','Device','default',
+                         JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','receipt-route')),true),
+                        (2102,8,'other-device','Device','default',
+                         JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','other-route')),true)",
+                (),
+            )
+            .await?;
+        mysql.with_transaction(async |tx| {
+            wegent_project_coordination::project_store::insert(tx, "execution", json!({
+                "id":"receipt-binding","cloud_project_id":"1001","loop_item_id":"root",
+                "task_user_id":7,"device_id":"app-record-2101","task_id":"Runtime-task",
+                "metadata":{"dispatch_round_id":"round","assignment_id":"member","issue_assignment_id":"event"}
+            })).await?;
+            Ok(())
+        }).await?;
+        let input = |device: &str, task: &str| {
+            serde_json::from_value::<ReceiptInput>(json!({
+                "kind":"stand_in_received","device_id":device,"task_id":task
+            }))
+        };
+        let payload = input("receipt-route", "Runtime-task")?;
+        require_personal_binding(mysql, "root", "event", 7, &payload)
+            .await
+            .expect("the receipt accepts its exact owner, device alias, task, and event");
+        for (event, user, device, task) in [
+            ("member", 7, "receipt-route", "Runtime-task"),
+            ("event", 7, "receipt-route", "runtime-task"),
+            ("event", 8, "other-route", "Runtime-task"),
+        ] {
+            let failure =
+                require_personal_binding(mysql, "root", event, user, &input(device, task)?)
+                    .await
+                    .unwrap_err();
+            assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        }
+        mysql
+            .execute(
+                "UPDATE loop_items SET unlinked_at=NOW() WHERE id='receipt-binding'",
+                (),
+            )
+            .await?;
+        let failure = require_personal_binding(mysql, "root", "event", 7, &payload)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
     pub async fn public_results_require_confirmation_and_exact_assignment_source(
         mysql: &MysqlService,
     ) -> anyhow::Result<()> {
