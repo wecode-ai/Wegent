@@ -7,6 +7,7 @@ import {
   createDevtoolsClient,
   writeDiagnosticFile,
 } from '../../../scripts/ai-verify-devtools.mjs'
+import { readRendererCatalogActivity } from '../../../scripts/renderer-profile-diagnostics.mjs'
 import { waitForWindowState } from '../modules/native-window-state.mjs'
 import { verifyRuntimeWorkRefreshBurst } from '../modules/runtime-work-refresh-burst.mjs'
 import { verifyPendingInventoryProjection } from '../modules/idle-executor-pending-inventory.mjs'
@@ -29,7 +30,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
       VITE_WEWORK_E2E_CLOUD_TOKEN: '',
       WEWORK_E2E_SEED_LOCAL_MODELS: 'false',
     },
-    async verify(control) {
+    async verify(control, { sampleCpuPhase } = {}) {
       const empty = snapshot =>
         snapshot.workbench?.isBootstrapping === false &&
         snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
@@ -45,6 +46,16 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           ),
         Boolean,
         'Executor did not finish reconciling the initial task catalog',
+        uiTimeoutMs
+      )
+      // A first-run plugin install can legitimately restart Codex and invalidate
+      // manifest reads. Start the reload measurement on the installed profile.
+      await waitForValue(
+        async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
+        ({ marketplace, states }) =>
+          marketplace?.defaultPluginNames?.length > 0 &&
+          marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready'),
+        'Default bundled plugins did not finish their initial installation',
         uiTimeoutMs
       )
       const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
@@ -69,6 +80,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           rows = summarizeExecutorTraffic(batch.events)
           return rows
         }
+        await sampleCpuPhase?.('before-idle-reload')
         await reloadMainWindow(control, 'The empty workbench did not reconnect after reload')
         await control.command('waitFor', '[data-testid="runtime-chat-empty"]', { visible: true })
         await waitForWorkbenchDebugState(control, empty, 'Reload created unexpected task state')
@@ -106,6 +118,31 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           'The reloaded renderer did not read the reconciled task catalog',
           uiTimeoutMs
         )
+        await waitForValue(
+          async () => {
+            const { marketplace, states } = JSON.parse(
+              await control.command('getBundledPluginUpdates', 'body')
+            )
+            if (
+              !marketplace ||
+              !marketplace.defaultPluginNames.every(name => states[name]?.status === 'ready')
+            )
+              return false
+            const { result } = await client({
+              action: 'command',
+              target,
+              method: 'Runtime.evaluate',
+              params: {
+                expression: `(${readRendererCatalogActivity.toString()})()`,
+                returnByValue: true,
+              },
+            })
+            return result?.value?.pending === 0
+          },
+          Boolean,
+          'Bundled plugin startup and its composer catalog refresh did not settle',
+          uiTimeoutMs
+        )
         const observe = async name => {
           const start = Date.now()
           // Negative observation window, not a sleep used to infer UI readiness.
@@ -117,6 +154,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
             windows,
           })
         }
+        await sampleCpuPhase?.('idle-observation-start')
         await observe('foreground')
         await control.command('closeMainWindowToTray', 'body')
         await waitForWindowState(
@@ -126,6 +164,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
           uiTimeoutMs
         )
         await observe('background')
+        await sampleCpuPhase?.('idle-observation-end')
         await waitForWorkbenchDebugState(control, empty, 'Idle observation changed task membership')
         assertIdleExecutorTraffic(rows, windows)
         await verifyRuntimeWorkRefreshBurst(control, read)

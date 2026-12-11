@@ -240,13 +240,13 @@ async function verifySwitchAfterPlaceholderResize(control, { resultDir, uiTimeou
     value: 'data-conversation-layout-width',
   })
   assert.ok(Number(oldWidth) > 0, 'The history row must start in a measured column')
-  await control.command('scrollIntoViewAsUser', chunks, { text: HISTORY_TAIL, value: 'start' })
-  await control.command('waitFor', ANCHORS, { text: HISTORY_TAIL, visible: true })
-  await control.command('scrollIntoViewAsUser', chunks, { text: HISTORY_READING, value: 'start' })
-  await control.command('waitFor', ANCHORS, { text: HISTORY_READING, visible: true })
-  // The Markdown chunk can contain multiple headings. Align the exact text
-  // anchor so the reader tracks it instead of the preceding paragraph.
-  await control.command('scrollIntoViewAsUser', ANCHORS, { text: HISTORY_READING, value: 'start' })
+  for (const text of [HISTORY_TAIL, HISTORY_READING]) {
+    await control.command('scrollIntoViewAsUser', chunks, { text, value: 'start' })
+    // Materializing a chunk does not put every heading in that chunk on screen.
+    await control.command('waitFor', ANCHORS, { text, timeoutMs: STEP_TIMEOUT })
+    await control.command('scrollIntoViewAsUser', ANCHORS, { text, value: 'start' })
+    await control.command('waitFor', ANCHORS, { text, visible: true, timeoutMs: STEP_TIMEOUT })
+  }
   const retained = `${LIST} [data-markdown-window-placeholder][data-markdown-placeholder-row-width="${oldWidth}"]`
   await control.command('waitFor', retained, { text: HISTORY_TAIL, timeoutMs: STEP_TIMEOUT })
   const marker = `${MARKER}-history-reader`

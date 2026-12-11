@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { openStandInActivity } from '../modules/stand-in-profile-navigation.mjs'
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -7,8 +6,12 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { shellCommandResponse } from '../modules/shell-command-response.mjs'
-import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
-import { DEFAULT_MODEL_ID } from '../modules/shared.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+} from '../modules/runtime-task-evidence.mjs'
+import { DEFAULT_MODEL_ID, fetchJson } from '../modules/shared.mjs'
+import { updateIssueAssistantDefinitions } from '../modules/stand-in-role-device-change.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readStoryTaskEvidence } from '../modules/stand-in-private-story-evidence.mjs'
 import { assertMarkdownPreviewAndSource } from '../modules/markdown-file-preview.mjs'
@@ -54,6 +57,7 @@ import {
 } from '../modules/dots-story-fixtures.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
+const OWNER_TASK_PERMISSIONS = { permissionMode: 'workspace-write', commandApproval: 'manual' }
 const INPUT_CARD = `${ACTIVE} [data-testid="request-user-input-card"]`
 const REQUEST = (story, phase) => `DOTS_${story}_REQUEST_${phase}`
 const WORK = (story, phase) => `DOTS_${story}_WORK_${phase}`
@@ -141,14 +145,17 @@ export function createDesktopScenario(options) {
   const worktree = join(options.workspacePath, 'dots-linked-worktree')
   const root = join(worktree, 'stories')
   const tasks = new Map()
+  const acceptedDelegations = new Set()
   const receipts = new Map()
   const observedReports = new Map()
   const completions = []
   let original
+  let accountRequest
   let active = false
   let story = 'CART'
   let phase = 1
   let originalThread
+  let lastApprovalCommand = null
   const rpc = (control, method, params) =>
     requestExecutor(control, method, params, options.uiTimeoutMs)
   const has = requestContainsToolOutput
@@ -158,10 +165,12 @@ export function createDesktopScenario(options) {
     const encoded = Buffer.from(verifiedSource).toString('base64')
     const cmd = `node -e "eval(Buffer.from('${encoded}','base64').toString('utf8'))"`
     if (WRITES_REQUIRING_APPROVAL.has(id)) {
-      return shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
+      const response = shellCommandResponse(body, id, `${cmd} ${id}`, undefined, {
         sandbox_permissions: 'require_escalated',
         justification: 'Write the requested revision inside the isolated story workspace.',
       })
+      lastApprovalCommand = id
+      return response
     }
     return shellCommandResponse(body, id, cmd, undefined, { yield_time_ms: 1000 })
   }
@@ -186,9 +195,10 @@ export function createDesktopScenario(options) {
         message: `${WORK(story, phase)}: Work only inside ${root}; inspect source evidence and return actual verified outputs. Never publish or contact anyone.`,
       })
     const result = JSON.parse(readMcpToolOutput(body, id))
-    assert.equal(result.success, true, 'The production task operation must actually succeed')
+    assert.equal(result.accepted, true, 'The production task operation must accept the request')
     if (phase === 1) tasks.set(story, result.taskId)
     else assert.equal(result.taskId, tasks.get(story), 'Continue the original delegated work')
+    acceptedDelegations.add(id)
     return [assistantMessage(`${TASK_TITLES[story]}: delegated to ${result.taskId}.`)]
   }
 
@@ -294,13 +304,14 @@ export function createDesktopScenario(options) {
   async function start(control, name, revision, message) {
     story = name
     phase = revision
+    const requestId = `dots-${story}-${phase}-delegate`
     console.log(`[dots-closed-loops] start ${story} revision ${phase}`)
     await send(control, `${REQUEST(story, phase)}: ${message}`)
     await storyUntil(
-      () => tasks.get(story),
+      () => acceptedDelegations.has(requestId) && tasks.get(story),
       Boolean,
       options.modelResponseTimeoutMs,
-      'Delegate actual work'
+      `The Executor must accept ${requestId}`
     )
   }
 
@@ -322,13 +333,16 @@ export function createDesktopScenario(options) {
       'Read fresh native completion receipt'
     )
     const task = (await rpc(control, 'runtime.tasks.get', { taskId })).task
-    const parent = (await rpc(control, 'runtime.tasks.get', { taskId: STORY_PRIMARY })).task
-    const index = JSON.parse(
-      await readFile(join(options.executorHome, 'runtime-work/index.json'), 'utf8')
+    assert.deepEqual(
+      task.runtimeHandle.taskPermissions,
+      OWNER_TASK_PERMISSIONS,
+      'Each owner-created task must keep the account grant when continued'
     )
+    const parent = (await rpc(control, 'runtime.tasks.get', { taskId: STORY_PRIMARY })).task
     completions.push({
       story,
       phase,
+      lastApprovalCommand,
       taskId,
       threadId: evidence.threadId,
       lastTurnId: evidence.lastTurnId,
@@ -341,7 +355,9 @@ export function createDesktopScenario(options) {
         worktreeId: summary.worktreeId,
       })),
       executionSources: [STORY_PRIMARY, taskId].map(id => {
-        const request = index.tasks[id].runtime_handle.executionRequest
+        const request = readPersistedRuntimeWorkTask(options.executorHome, id)?.runtime_handle
+          .executionRequest
+        assert.ok(request, `Missing persisted execution request for ${id}`)
         return {
           taskId: id,
           workspaceSource: request.workspace_source ?? null,
@@ -381,12 +397,22 @@ export function createDesktopScenario(options) {
   }
 
   async function openWork(control) {
-    await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-    await openStandInActivity(control)
-    const card = `[data-testid="stand-in-activity-task-${tasks.get(story)}"]`
-    await control.command('waitFor', card, { timeoutMs: options.modelResponseTimeoutMs })
-    await control.command('click', card)
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-preview-open"]')
+    const taskId = tasks.get(story)
+    const address = await storyUntil(
+      async () =>
+        (
+          await rpc(control, 'runtime.stand_in.role_task.branches', {
+            userId: STORY_USER,
+            taskId: STORY_PRIMARY,
+          })
+        ).items.find(branch => branch.taskId === taskId)?.taskAddress,
+      address => address?.taskId === taskId && Boolean(address.deviceId),
+      options.uiTimeoutMs,
+      'The original assistant conversation must expose the delegated task'
+    )
+    await control.command('openWeworkScheme', 'body', {
+      value: `wework://tasks/${encodeURIComponent(address.deviceId)}/${encodeURIComponent(taskId)}`,
+    })
   }
 
   async function approveWrite(control, commandId) {
@@ -550,7 +576,17 @@ export function createDesktopScenario(options) {
       outcome: 'allow',
       rationale: 'The owner requested edits and tests restricted to this isolated fixture.',
     }),
-    async prepareApp() {
+    async prepareApp({ appEnvironment }) {
+      const backendUrl = appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL
+      const token = appEnvironment.WEWORK_E2E_CLOUD_TOKEN
+      assert.ok(backendUrl && token, 'Dots requires the authenticated fixture owner')
+      accountRequest = (path, body, _token, method = body ? 'POST' : 'GET') =>
+        fetchJson(`${backendUrl}/api${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+          signal: AbortSignal.timeout(options.uiTimeoutMs),
+        })
       execFileSync(
         'git',
         ['worktree', 'add', '-b', 'dots-current-workspace-fixture', worktree, 'HEAD'],
@@ -619,6 +655,21 @@ export function createDesktopScenario(options) {
         const catalog = await rpc(control, 'runtime.runner.catalog', {})
         const model = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
         assert.ok(model)
+        const owner = await accountRequest('/users/me')
+        assert.equal(owner.id, STORY_USER, 'Save the grant as the same owner that submits the work')
+        await updateIssueAssistantDefinitions(accountRequest, [
+          {
+            id: '@primary',
+            name: '默认助理',
+            prompt: '',
+            executionDeviceId: original.executionDeviceId,
+            taskPermissions: OWNER_TASK_PERMISSIONS,
+          },
+        ])
+        assert.deepEqual(await accountRequest('/v1/personal-assistant?roleId=%40primary'), {
+          roleId: '@primary',
+          taskPermissions: OWNER_TASK_PERMISSIONS,
+        })
         await control.command('seedLocalProject', 'body', {
           value: JSON.stringify({
             projectKey: 'dots-closed-loops',

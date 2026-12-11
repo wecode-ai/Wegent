@@ -9,8 +9,14 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import { verifyDirectCollectionBackoff } from './stand-in-direct-backoff.mjs'
 import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
+import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
-import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
+import { createDirectDelayedIndexInquiry } from './stand-in-direct-delayed-index.mjs'
+import {
+  GROUP_RECOVERY_RECENT,
+  GROUP_RECOVERY_SKIPPED,
+  verifyStandInGroupCatchUp,
+} from './stand-in-group-catch-up.mjs'
 import {
   openStandInActivity,
   verifyStandInProfileNavigation,
@@ -43,10 +49,16 @@ export function createDirectRecoveryVerification(options) {
   let active = false
   let coordinatorCalls = 0
   let workCalls = 0
+  let groupModelGap
   let collectionLockCalls = 0
   const resultDeliveries = []
   let round = 0
   let dispatchBatch = false
+  const delayedInquiry = createDirectDelayedIndexInquiry({
+    root,
+    executorHome: options.executorHome,
+    modelResponseTimeoutMs: options.modelResponseTimeoutMs,
+  })
   const rpc = (control, method, params) =>
     requestExecutor(control, method, params, options.uiTimeoutMs)
   const source = kind => ({
@@ -170,6 +182,31 @@ export function createDirectRecoveryVerification(options) {
           effort: body.reasoning?.effort,
         })
       }
+      if (!events) events = delayedInquiry.handleModelRequest(body)
+      if (!events) {
+        const content = latestUser?.content ?? []
+        const text =
+          typeof content === 'string' ? content : content.map(item => item.text).join('\n')
+        const sourceEvents = text.split('\n').find(line => line.startsWith('New events: '))
+        if (sourceEvents?.includes(GROUP_RECOVERY_RECENT)) {
+          assert.ok(text.includes("Treat that source's history in those ranges as incomplete"))
+          const messages = JSON.parse(sourceEvents.slice('New events: '.length))
+          assert.deepEqual(
+            messages.map(message => message.id),
+            [GROUP_RECOVERY_RECENT]
+          )
+          assert.ok(!text.includes(GROUP_RECOVERY_SKIPPED))
+          groupModelGap = messages[0].collectionGaps
+          events = [assistantMessage('Handled the recent group message with incomplete history.')]
+        }
+      }
+      if (!events) {
+        const latestText = JSON.stringify(latestUser?.content ?? '')
+        const directIndexId = latestText.match(
+          new RegExp(`${DIRECT_INDEX_MARKER}-(?:thanks|task)`)
+        )?.[0]
+        if (directIndexId) events = [assistantMessage(`Handled ${directIndexId}`)]
+      }
       if (!events && input.includes('Review this silent intake batch')) {
         coordinatorCalls++
         const read = `${MARKER}-read-${round}`
@@ -273,6 +310,13 @@ export function createDirectRecoveryVerification(options) {
       const database = new DatabaseSync(join(options.executorHome, 'data/tasks.sqlite'))
       database.exec('PRAGMA busy_timeout = 10000')
       try {
+        // Simulate a stored self-chat connection from before policy normalization.
+        const legacy = database
+          .prepare(
+            "UPDATE loop_items SET metadata=json_set(json_remove(metadata,'$.primary.dingTalkConnectionMode'),'$.primary.connections[0].policy.askBeforeAct',json('false')) WHERE id=? AND resource_type='personal_stand_in' AND json_extract(metadata,'$.primary.connections[0].kind')='direct'"
+          )
+          .run(`personal-stand-in:${USER}`)
+        assert.equal(legacy.changes, 1)
         // Establish a historical assessment failure, not a disabled identity or source.
         const changed = database
           .prepare(
@@ -321,6 +365,15 @@ export function createDirectRecoveryVerification(options) {
           )
         assert.equal(workCalls, 2, 'Each incoming source event executes exactly once')
         assertCollectionRecovered()
+        const recoveredSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: USER,
+        })
+        assert.equal(
+          recoveredSettings.primary.connections.find(item => item.id === source('direct').id)
+            ?.policy.askBeforeAct,
+          true,
+          'Recovering an existing self-chat must preserve native confirmation'
+        )
         const status = await rpc(control, 'runtime.stand_in.processing.status', { userId: USER })
         assert.equal(
           status.error.code,
@@ -457,6 +510,13 @@ export function createDirectRecoveryVerification(options) {
           timeoutMs: options.modelResponseTimeoutMs,
         })
         assert.equal(collectionLockCalls, 1, 'The recovered all-contact message executes once')
+        await verifyAllDirectDelayedIndex({
+          database,
+          rpc: (method, params) => rpc(control, method, params),
+          root,
+          userId: USER,
+          providerId: PROVIDER,
+        })
         await rpc(control, 'runtime.tasks.archive', { taskId: direct.taskId })
         await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
         await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
@@ -491,13 +551,32 @@ export function createDirectRecoveryVerification(options) {
           })
         )
         await options.captureScreenshot(control, 'stand-in-direct-recovery.png')
-        await verifyStandInGroupCatchUp({
-          database,
-          rpc: (method, params) => rpc(control, method, params),
-          root,
-          userId: USER,
-          providerId: PROVIDER,
-        })
+        try {
+          await delayedInquiry.start({
+            control,
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+          await verifyStandInGroupCatchUp({
+            database,
+            rpc: (method, params) => rpc(control, method, params),
+            root,
+            userId: USER,
+            providerId: PROVIDER,
+            readModelGap: () => groupModelGap,
+            modelTimeoutMs: options.modelResponseTimeoutMs,
+          })
+          await delayedInquiry.verify({
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+        } finally {
+          await delayedInquiry.cleanup({
+            control,
+            rpc: (method, params) => rpc(control, method, params),
+            taskId: PRIMARY,
+          })
+        }
       } finally {
         active = false
         await writeFile(join(root, 'active'), '')
@@ -509,8 +588,25 @@ export function createDirectRecoveryVerification(options) {
         })
       }
     },
+    isActive() {
+      return active
+    },
+    reviewApproval() {
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'Only this isolated direct-recovery inquiry fixture is authorized.',
+      }
+    },
     diagnostics() {
-      return { coordinatorCalls, workCalls, collectionLockCalls, round }
+      return {
+        coordinatorCalls,
+        workCalls,
+        collectionLockCalls,
+        round,
+        delayedInquiry: delayedInquiry.diagnostics(),
+      }
     },
   }
 }

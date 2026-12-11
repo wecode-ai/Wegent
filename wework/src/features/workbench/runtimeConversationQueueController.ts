@@ -14,6 +14,12 @@ import {
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
 import { isRuntimeTaskBusyError } from './runtimePaneStatus'
+import {
+  confirmRuntimeSequenceTransfer,
+  hasPendingRuntimeMessageSequence,
+  hasObservedRuntimeSequenceTransfer,
+  retainRuntimeMessageSequence,
+} from './runtimeMessageSequenceStore'
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import {
   createRuntimeQueuedUserMessage,
@@ -66,8 +72,9 @@ class RuntimeConversationQueueController {
   private dependencies: QueueDependencies | null = null
   private unsubscribeConversation: (() => void) | null = null
   private unsubscribeLifecycle: (() => void) | null = null
+  private releaseSequence: (() => void) | undefined
   private scheduled = false
-  private inFlight: ConversationOperation | null = null
+  private readonly inFlight = new Map<string, ConversationOperation>()
   private cancellationOperation: ConversationOperation | null = null
   private pauseRevision = 0
   private lastDispatchDiagnostic: string | null = null
@@ -87,7 +94,21 @@ class RuntimeConversationQueueController {
     const token = Symbol('runtime-task-queue')
     this.bindings.set(token, dependencies)
     this.useDependencies(dependencies)
-    this.unsubscribeConversation ??= subscribeRuntimeConversation(this.address, this.schedule)
+    this.unsubscribeConversation ??= subscribeRuntimeConversation(
+      this.address,
+      (_action, coalesced) => {
+        // Streaming content does not change an attached, empty queue.
+        if (
+          coalesced &&
+          this.bindings.size > 0 &&
+          this.inFlight.size === 0 &&
+          !this.pendingResume &&
+          this.messages().length === 0
+        )
+          return
+        this.schedule()
+      }
+    )
     this.log('queue-controller-attached', null)
     this.schedule()
     return () => {
@@ -98,7 +119,7 @@ class RuntimeConversationQueueController {
       const snapshot = getRuntimeConversationQueueDiagnosticSnapshotByKey(
         runtimeConversationKey(this.address)
       )
-      if (this.bindings.size === 0 && (this.inFlight || snapshot.queueLength > 0)) {
+      if (this.bindings.size === 0 && (this.inFlight.size > 0 || snapshot.queueLength > 0)) {
         this.log('queue-controller-retained', null)
       }
       this.disposeIfUnused()
@@ -156,14 +177,19 @@ class RuntimeConversationQueueController {
     }
   }
 
-  async send(message: RuntimePaneQueuedMessage): Promise<void> {
+  async send(
+    message: RuntimePaneQueuedMessage,
+    settleOnAcceptance = false,
+    silentBusyRetry = false
+  ): Promise<boolean> {
     this.clearInvalidatedRequest()
     const dependencies = this.dependencies
-    if (!dependencies || this.inFlight) {
+    const asyncAnswer = message.requestUserInputResponse?.delivery === 'async'
+    if (!dependencies || (asyncAnswer ? this.inFlight.has(message.id) : this.inFlight.size > 0)) {
       this.log('queue-send-skipped', message, {
         reason: dependencies ? 'request-in-flight' : 'no-transport',
       })
-      return
+      return false
     }
     const messages = this.messages()
     const current = messages.find(item => item.id === message.id)
@@ -171,25 +197,30 @@ class RuntimeConversationQueueController {
       this.log('queue-send-skipped', message, {
         reason: current ? 'executor-queued' : 'message-missing',
       })
-      return
+      return false
     }
     const blockingMessages = messages.filter(
       item =>
-        item.status === 'sending' && (item.id !== message.id || item.deliveryMode === 'message')
+        item.status === 'sending' &&
+        (asyncAnswer
+          ? item.id === message.id
+          : item.id !== message.id || item.deliveryMode === 'message')
     )
     if (blockingMessages.length > 0) {
       this.log('queue-send-skipped', message, {
         reason: 'message-sending',
         blockingMessageIds: blockingMessages.slice(0, 10).map(item => item.id),
       })
-      return
+      return false
     }
     // Claim synchronously before transport preparation can yield or notify other views.
     this.cancelCancellationRollback()
     const operation = beginRuntimeConversationOperation(this.address)
-    this.inFlight = operation
+    this.inFlight.set(message.id, operation)
     this.update(message.id, {
       status: 'sending',
+      error: undefined,
+      notice: undefined,
       deliveryMode: 'message',
       awaitingTurnStart: false,
     })
@@ -200,18 +231,32 @@ class RuntimeConversationQueueController {
       const result = await sendRuntimeQueuedMessage(this.address, message, dependencies, {
         isCurrent: operation.isCurrent,
         initialGoal: message.initialGoal,
+        silentBusyRetry,
         onError: error => {
           sendError = error
         },
       })
-      if (!operation.isCurrent()) return
+      if (!operation.isCurrent()) return false
       this.log('queue-send-result', message, {
         accepted: result.accepted,
         runtimeQueued: result.queued,
         queuePosition: result.queuePosition ?? null,
         busyError: isRuntimeTaskBusyError(sendError),
       })
-      if (result.queued) {
+      if (result.sequenceQueued) {
+        this.busyBlocks.delete(message.id)
+        if (hasObservedRuntimeSequenceTransfer(this.address, message.id, result.sequenceRevision)) {
+          settleRuntimeConversationAcceptedMessage(this.address, message.id)
+        } else {
+          this.update(message.id, {
+            status: 'queued',
+            runtimeQueued: true,
+            sequenceTransfer: true,
+            sequenceTransferRevision: result.sequenceRevision,
+          })
+          confirmRuntimeSequenceTransfer(this.address, result.sequenceRevision)
+        }
+      } else if (result.queued) {
         this.busyBlocks.delete(message.id)
         this.log('queue-send-writeback', message, {
           runtimeQueued: true,
@@ -227,7 +272,10 @@ class RuntimeConversationQueueController {
         })
       } else if (result.accepted) {
         this.busyBlocks.delete(message.id)
-        if (runtimeConversationMessageHasStartedTurn(this.address, message.id)) {
+        if (
+          settleOnAcceptance ||
+          runtimeConversationMessageHasStartedTurn(this.address, message.id)
+        ) {
           settleRuntimeConversationAcceptedMessage(this.address, message.id)
         } else {
           this.update(message.id, { awaitingTurnStart: true })
@@ -235,14 +283,16 @@ class RuntimeConversationQueueController {
       } else {
         this.recordFailure(message.id, sendError, before)
       }
+      return result.accepted || result.queued
     } catch {
-      if (!operation.isCurrent()) return
+      if (!operation.isCurrent()) return false
       this.busyBlocks.delete(message.id)
       this.log('queue-send-error', message)
       this.update(message.id, { status: 'failed', awaitingTurnStart: undefined, error: '发送失败' })
+      return false
     } finally {
       operation.dispose()
-      if (this.inFlight === operation) this.inFlight = null
+      if (this.inFlight.get(message.id) === operation) this.inFlight.delete(message.id)
       this.schedule()
     }
   }
@@ -259,7 +309,18 @@ class RuntimeConversationQueueController {
   }
 
   private schedule = (): void => {
+    const hasWork = this.inFlight.size > 0 || this.messages().length > 0
+    if (hasWork) this.releaseSequence ??= retainRuntimeMessageSequence(this.address)
+    else {
+      this.releaseSequence?.()
+      this.releaseSequence = undefined
+    }
     if (this.scheduled) return
+    // Detached controllers still need a pump to release their subscriptions.
+    if (this.bindings.size > 0 && !hasWork && !this.pendingResume) {
+      this.lastDispatchDiagnostic = null
+      return
+    }
     this.scheduled = true
     queueMicrotask(() => {
       this.scheduled = false
@@ -281,13 +342,25 @@ class RuntimeConversationQueueController {
     this.reconcileStartedMessages(lifecycle)
     this.resumeAfterManualTurn(lifecycle)
     if (this.disposeIfUnused()) return
-    if (this.inFlight) {
-      this.observeDispatch('request-in-flight', lifecycle)
-      return
-    }
     const messages = this.messages()
     if (getRuntimeConversationQueuePaused(this.address)) {
       this.observeDispatch('paused', lifecycle)
+      return
+    }
+    // An async answer addresses a question in the current turn and can release it.
+    const answer = messages.find(
+      message =>
+        message.requestUserInputResponse?.delivery === 'async' &&
+        message.status === 'queued' &&
+        !message.runtimeQueued &&
+        consumeRuntimeTaskLifecycleBlock(this.busyBlocks, message.id, lifecycle)
+    )
+    if (answer && lifecycle?.continuable) {
+      void this.send(answer, true)
+      return
+    }
+    if (this.inFlight.size > 0) {
+      this.observeDispatch('request-in-flight', lifecycle)
       return
     }
     if (messages.some(message => message.status === 'sending')) {
@@ -300,12 +373,20 @@ class RuntimeConversationQueueController {
       return
     }
     const canStartGoal = Boolean(next.initialGoal) && !lifecycle?.derived.isTurnActive
-    if (!lifecycle?.continuable || (lifecycle.derived.isBusy && !canStartGoal)) {
+    const appendWhileBusy =
+      lifecycle?.derived.isBusy &&
+      !next.startNewSession &&
+      !next.requestUserInputResponse &&
+      hasPendingRuntimeMessageSequence(this.address)
+    if (
+      !lifecycle?.continuable ||
+      (lifecycle.derived.isBusy && !canStartGoal && !appendWhileBusy)
+    ) {
       this.observeDispatch(lifecycle?.continuable ? 'task-busy' : 'not-continuable', lifecycle)
       return
     }
     this.observeDispatch('ready', lifecycle)
-    void this.send(next)
+    void this.send(next, false, appendWhileBusy)
   }
 
   private reconcileStartedMessages(lifecycle: RuntimeTaskLifecycleSnapshot | null): void {
@@ -319,12 +400,20 @@ class RuntimeConversationQueueController {
         settleRuntimeConversationAcceptedMessage(this.address, message.id)
       }
     }
-    const started = this.messages().filter(
+    const settled = this.messages().filter(
       message =>
-        message.runtimeQueued && runtimeConversationMessageHasStartedTurn(this.address, message.id)
+        message.runtimeQueued &&
+        ((message.sequenceTransfer &&
+          hasObservedRuntimeSequenceTransfer(
+            this.address,
+            message.id,
+            message.sequenceTransferRevision
+          )) ||
+          runtimeConversationMessageHasStartedTurn(this.address, message.id))
     )
-    if (started.length === 0) return
-    for (const message of started) {
+    if (settled.length === 0) return
+    for (const message of settled) {
+      if (message.sequenceTransfer) continue
       appendAcceptedRuntimeConversationMessage(
         this.address,
         createRuntimeQueuedUserMessage(message),
@@ -332,7 +421,7 @@ class RuntimeConversationQueueController {
         new Set(message.runtimeTurnIdsBeforeStart ?? [])
       )
     }
-    const ids = new Set(started.map(message => message.id))
+    const ids = new Set(settled.map(message => message.id))
     cacheRuntimeConversationQueuedMessages(
       this.address,
       this.messages().filter(message => !ids.has(message.id))
@@ -354,13 +443,19 @@ class RuntimeConversationQueueController {
         previous &&
         previous.id === lifecycle.turn.id &&
         previous.phase === lifecycle.turn.phase &&
-        previous.outcome === lifecycle.turn.outcome
+        previous.outcome === lifecycle.turn.outcome &&
+        pending.previousLifecycle?.sendCancelled === lifecycle.sendCancelled
       ) {
         return
       }
       pending.observedManualTurn = true
     }
-    if (lifecycle.turn.phase === 'streaming' || lifecycle.turn.outcome === null) return
+    if (
+      lifecycle.turn.phase === 'streaming' ||
+      (lifecycle.turn.outcome === null && !lifecycle.sendCancelled)
+    ) {
+      return
+    }
     pending.operation.dispose()
     this.pendingResume = null
     cacheRuntimeConversationQueuePaused(this.address, false)
@@ -397,7 +492,7 @@ class RuntimeConversationQueueController {
   }
 
   private disposeIfUnused(): boolean {
-    if (this.bindings.size > 0 || this.inFlight || this.messages().length > 0) return false
+    if (this.bindings.size > 0 || this.inFlight.size > 0 || this.messages().length > 0) return false
     this.dispose()
     return true
   }
@@ -408,12 +503,14 @@ class RuntimeConversationQueueController {
     )
     this.unsubscribeConversation?.()
     this.unsubscribeLifecycle?.()
+    this.releaseSequence?.()
+    this.releaseSequence = undefined
     this.unsubscribeConversation = null
     this.unsubscribeLifecycle = null
     this.dependencies = null
     this.bindings.clear()
-    this.inFlight?.dispose()
-    this.inFlight = null
+    for (const operation of this.inFlight.values()) operation.dispose()
+    this.inFlight.clear()
     this.cancelResumeAfterTurn()
     this.busyBlocks.clear()
     this.lastDispatchDiagnostic = null
@@ -421,10 +518,12 @@ class RuntimeConversationQueueController {
   }
 
   private clearInvalidatedRequest(): void {
-    if (!this.inFlight || this.inFlight.isCurrent()) return
-    this.inFlight.dispose()
-    this.inFlight = null
-    this.busyBlocks.clear()
+    for (const [id, operation] of this.inFlight) {
+      if (operation.isCurrent()) continue
+      operation.dispose()
+      this.inFlight.delete(id)
+      this.busyBlocks.clear()
+    }
   }
 
   private cancelCancellationRollback(): void {
@@ -440,7 +539,7 @@ class RuntimeConversationQueueController {
     const details = {
       reason,
       bindingCount: this.bindings.size,
-      inFlight: this.inFlight !== null,
+      inFlight: this.inFlight.size > 0,
       pendingResume: this.pendingResume !== null,
       lifecyclePresent: lifecycle !== null,
       executionPhase: lifecycle?.execution.phase ?? null,
@@ -468,7 +567,7 @@ class RuntimeConversationQueueController {
         owner: 'task-queue',
         messageId: message?.id ?? null,
         bindingCount: this.bindings.size,
-        inFlight: this.inFlight !== null,
+        inFlight: this.inFlight.size > 0,
         pendingResume: this.pendingResume !== null,
         lifecycleSubscribed: this.unsubscribeLifecycle !== null,
         conversationSubscribed: this.unsubscribeConversation !== null,

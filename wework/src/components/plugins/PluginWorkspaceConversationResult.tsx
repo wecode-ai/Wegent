@@ -83,7 +83,7 @@ function ConversationResultActions({
     const command = [
       '"$WEGENT_EXECUTOR_BINARY"',
       'plugin-workspace publish',
-      `--plugin-root "$WEGENT_TASK_WORKSPACE/${result.relativePath}"`,
+      `--plugin-root "$WEGENT_TASK_WORKSPACE/"'${result.relativePath.replaceAll("'", "'\\''")}'`,
       `--listing-type ${result.listingType}`,
       `--request-base64 ${encodedRequest}`,
     ].join(' ')

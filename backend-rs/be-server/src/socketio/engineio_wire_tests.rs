@@ -32,7 +32,7 @@ use super::runtime::{
 };
 use wegent_socket_adapter::redis_adapter::{ArgsTuple, adapter_emit_job, run_rpc_worker};
 
-use engineio_poll_client::{EventPacket, PollClient};
+use engineio_poll_client::{EventPacket, PollClient, open_sid, request};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// The event name every broadcast in these tests uses.
@@ -46,6 +46,38 @@ struct WireServer {
     emitters: Arc<SocketEmitters>,
     stop: tokio::sync::oneshot::Sender<()>,
     handle: tokio::task::JoinHandle<()>,
+}
+
+#[tokio::test]
+async fn polling_session_accepts_both_path_aliases() {
+    let server = WireServer::start().await;
+    let (status, open) = request(
+        &server.addr,
+        "GET",
+        "/socket.io?EIO=4&transport=polling",
+        "",
+    )
+    .await
+    .expect("handshake without the slash");
+    assert_eq!(status, 200);
+    let sid = open_sid(&open).expect("Engine.IO open packet");
+    let with_slash = format!("/socket.io/?EIO=4&transport=polling&sid={sid}");
+    let (status, _) = request(&server.addr, "POST", &with_slash, "40/chat,{}")
+        .await
+        .expect("CONNECT post with the slash");
+    assert_eq!(status, 200);
+    let without_slash = format!("/socket.io?EIO=4&transport=polling&sid={sid}");
+    let (status, ack) = request(&server.addr, "GET", &without_slash, "")
+        .await
+        .expect("CONNECT acknowledgement without the slash");
+    assert_eq!(status, 200);
+    assert!(ack.starts_with("40/chat,"), "unexpected packet: {ack}");
+    let (status, _) = request(&server.addr, "POST", &without_slash, "1")
+        .await
+        .expect("close the Engine.IO session");
+    assert_eq!(status, 200);
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stops");
 }
 
 async fn emit_terminal_sequence(
@@ -665,6 +697,14 @@ fn install_capability_callbacks(
     rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
     emitters: Arc<SocketEmitters>,
 ) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
+    install_rpc_callbacks(rpc_jobs, emitters, InFlightRegistry::shared())
+}
+
+fn install_rpc_callbacks(
+    rpc_jobs: tokio::sync::mpsc::Receiver<super::runtime::RuntimeRpcCall>,
+    emitters: Arc<SocketEmitters>,
+    registry: Arc<InFlightRegistry>,
+) -> Arc<AsyncMutex<Vec<SequencedCallback>>> {
     let published: Arc<AsyncMutex<Vec<SequencedCallback>>> = Arc::default();
     let recorder = Arc::clone(&published);
     let publish: PublishSink = Arc::new(move |callback| {
@@ -673,11 +713,7 @@ fn install_capability_callbacks(
             recorder.lock().await.push(callback);
         })
     });
-    let sequencer = CallbackSequencer::with_idle_timeout(
-        publish,
-        InFlightRegistry::shared(),
-        Duration::from_secs(1),
-    );
+    let sequencer = CallbackSequencer::with_idle_timeout(publish, registry, Duration::from_secs(1));
     tokio::spawn(run_rpc_worker(
         Arc::new(AsyncMutex::new(rpc_jobs)),
         emitters,
@@ -685,6 +721,49 @@ fn install_capability_callbacks(
         DEVICE_COMMAND_ACK_LIMITS,
     ));
     published
+}
+
+#[tokio::test]
+async fn role_verification_ack_reaches_the_source_while_a_role_start_is_pending() {
+    let server = WireServer::start().await;
+    let client = PollClient::connect(&server.addr, EXECUTOR_NAMESPACE, "{}")
+        .await
+        .expect("local executor");
+    let sid = client.socket_id();
+    let (runtime, workers) = SocketRuntime::new();
+    let registry = InFlightRegistry::shared();
+    runtime.install_in_flight(Arc::clone(&registry));
+    let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
+    let published = install_rpc_callbacks(
+        workers.rpc_jobs,
+        Arc::clone(&server.emitters),
+        Arc::clone(&registry),
+    );
+    registry.register(
+        "remote-host",
+        EXECUTOR_NAMESPACE,
+        sid,
+        6,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    );
+
+    let verification = json!({"method": "runtime.stand_in.role_task.verify", "payload": {}});
+    let ack = json!({"verified": true});
+    let mut frame = runtime_rpc_frame(sid);
+    frame["data"] = json!([verification]);
+    sink(frame);
+    tokio::join!(
+        answer_executor_call(&client, "runtime:rpc", &verification, &ack),
+        wait_published(&published, 1),
+    );
+    let callbacks = published.lock().await;
+    assert_eq!(callbacks.len(), 1);
+    assert_eq!(callbacks[0].id, 7);
+    assert_eq!(callbacks[0].ack, ack);
+    assert!(registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 6));
+    assert!(!registry.pending("remote-host", EXECUTOR_NAMESPACE, sid, 7));
+    let _ = server.stop.send(());
+    server.handle.await.expect("server stopped");
 }
 
 #[tokio::test]
@@ -800,7 +879,10 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
 
     for (host, ack) in [
         ("host-a", json!({"success": true, "source": "a"})),
-        ("host-b", json!({"success": true, "source": "b"})),
+        (
+            crate::socketio_emit::host_id(),
+            json!({"success": true, "source": "b"}),
+        ),
     ] {
         let payload = json!({"mode": "replace", "plugins": [], "host": host});
         sink(capability_sync_frame(&sid, host, 1, &payload));
@@ -816,7 +898,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     assert_eq!(callbacks[0].host_id, "host-a");
     assert_eq!(callbacks[0].id, 1);
     assert_eq!(callbacks[0].ack, json!({"success": true, "source": "a"}));
-    assert_eq!(callbacks[1].host_id, "host-b");
+    assert_eq!(callbacks[1].host_id, crate::socketio_emit::host_id());
     assert_eq!(callbacks[1].id, 1);
     assert_eq!(callbacks[1].ack, json!({"success": true, "source": "b"}));
 
@@ -824,8 +906,7 @@ async fn two_publishers_with_callback_id_one_do_not_overwrite_each_other() {
     let _ = server.handle.await;
 }
 
-/// This process's own published capability-sync frame is an echo, not a second
-/// delivery: it never reaches the local socket and publishes no callback.
+/// Registration already dispatches directly to the local socket.
 #[tokio::test]
 async fn a_capability_sync_self_echo_is_skipped() {
     let server = WireServer::start().await;
@@ -838,7 +919,14 @@ async fn a_capability_sync_self_echo_is_skipped() {
     let sink = runtime.adapter_emit_sink(Arc::clone(&server.emitters));
 
     let payload = json!({"mode": "replace", "plugins": []});
-    let own = capability_sync_frame(&sid, crate::socketio_emit::host_id(), 1, &payload);
+    let own = crate::socketio_emit::emit_message_after_local_dispatch(
+        "device:sync_capabilities",
+        &json!([payload]).to_string(),
+        EXECUTOR_NAMESPACE,
+        &sid,
+        1,
+    );
+    let own = serde_json::from_str(&own).unwrap();
     sink(own);
     assert!(
         matches!(

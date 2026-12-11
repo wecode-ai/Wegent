@@ -36,8 +36,141 @@ pub trait PlatformTurn: Send + Sync {
     ) -> BoxFuture<'_, Result<(), String>>;
 }
 
+pub struct CodexRuntimeReadiness {
+    pub binary_available: bool,
+    pub account_usage_ready: bool,
+}
+/// Native transport guard. It is never carried in a Runtime RPC payload.
+pub type SocketConnectionBinding = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub type DeviceRoleRelay =
+    dyn Fn(Value, std::time::Duration) -> BoxFuture<'static, Result<Value, String>> + Send + Sync;
+
+pub enum AppIpcRuntimeResult {
+    Json(Value),
+    Serialized(std::sync::Arc<serde_json::value::RawValue>),
+}
+
 pub trait RuntimeWorkHandler: Send + Sync {
+    fn backend_connection_changed(&self) {}
+
+    fn backend_device_registered(&self) {}
+
+    fn bind_device_role_relay(&self, _backend: String, _relay: std::sync::Weak<DeviceRoleRelay>) {}
+
+    fn handle_socket_role_result_ready(
+        &self,
+        _payload: Value,
+        _binding: SocketConnectionBinding,
+    ) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "A current device connection is required",
+        ))
+    }
+
     fn handle_runtime_rpc<'a>(&'a self, data: Value) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn runtime_event_addresses_are_public(&self, _addresses: &[Option<&str>]) -> bool {
+        true
+    }
+
+    fn create_personal_scoped_task(
+        &self,
+        _payload: Value,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped personal tasks are unavailable",
+            ))
+        })
+    }
+
+    fn codex_runtime_readiness(&self) -> BoxFuture<'_, Option<CodexRuntimeReadiness>> {
+        Box::pin(async { None })
+    }
+
+    fn respond_personal_scoped_approval(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped personal approvals are unavailable",
+        ))
+    }
+
+    fn send_personal_scoped(&self, _payload: Value) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped continuation unavailable",
+            ))
+        })
+    }
+
+    fn sync_account_scope(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped account unavailable",
+        ))
+    }
+
+    fn capture_portable_send_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn capture_native_restore_scope(&self, _payload: &Value) -> Option<String> {
+        None
+    }
+
+    fn restore_native_account_archive(
+        &self,
+        _payload: Value,
+        _generation: String,
+    ) -> BoxFuture<'_, Result<Value, AppIpcError>> {
+        Box::pin(async {
+            Err(AppIpcError::new(
+                "permission_denied",
+                "Scoped native restore is unavailable",
+            ))
+        })
+    }
+
+    fn clear_sync_account_scope(&self) {}
+
+    fn scoped_portable_feed(&self, _payload: Value) -> Result<Value, AppIpcError> {
+        Err(AppIpcError::new(
+            "permission_denied",
+            "Scoped conversation history is unavailable",
+        ))
+    }
+
+    fn handle_app_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
+
+    fn handle_socket_runtime_rpc<'a>(
+        &'a self,
+        data: Value,
+        _backend_url: String,
+        _binding: SocketConnectionBinding,
+    ) -> BoxFuture<'a, Result<Value, AppIpcError>> {
+        self.handle_runtime_rpc(data)
+    }
+
+    fn handle_app_ipc_task_list(
+        &self,
+        payload: Value,
+    ) -> BoxFuture<'_, Result<AppIpcRuntimeResult, AppIpcError>> {
+        let request = serde_json::json!({"method": "runtime.tasks.list", "payload": payload});
+        Box::pin(async move {
+            self.handle_app_runtime_rpc(request)
+                .await
+                .map(AppIpcRuntimeResult::Json)
+        })
+    }
 
     fn running_platform_task_ids(&self, _scope: &str) -> Vec<String> {
         Vec::new()
@@ -108,7 +241,11 @@ pub trait RuntimeWorkHandler: Send + Sync {
         })
     }
 
-    fn reconcile_bound_task_statuses<'a>(&'a self) -> BoxFuture<'a, ()> {
+    fn reconcile_new_task_binding<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _task_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
 

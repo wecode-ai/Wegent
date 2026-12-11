@@ -49,9 +49,11 @@ test('prebuilt desktop wire client runs without workspace dependencies', async (
         'wework/electron/src/runtime/release-preparation-progress.mjs',
         'wework/scripts/ai-verify-devtools.mjs',
         'wework/scripts/desktop-control-queue.mjs',
+        'wework/scripts/lib/codex-free-installation.mjs',
         'wework/scripts/lib/extract-runtime-archive.mjs',
         'wework/scripts/lib/windows-native-runtime.mjs',
         'packages/chat-core/package.json',
+        'packages/chat-core/src/runtime-project.ts',
         'packages/chat-core/src/runtime-user-message.js',
         'packages/chat-core/test-fixtures/conversation-search-contract.json',
       ].map(runtimePath => ({

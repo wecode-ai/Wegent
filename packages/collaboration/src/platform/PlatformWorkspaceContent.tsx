@@ -110,7 +110,7 @@ export function renderPlatformWorkspaceContent({
     <ProjectCreationAction
       className="collaboration-primary-button inline-flex items-center gap-1.5"
       messages={messages}
-      onSelect={mode => openWorkspaceProjectCreator(workspace.id, mode)}
+      onSelect={(mode, opener) => openWorkspaceProjectCreator(workspace.id, mode, opener)}
       supportsLocalImport={usesProjectImporter}
       testId="collaboration-workspace-project-create"
     />
@@ -287,7 +287,7 @@ export function renderPlatformWorkspaceContent({
                 <ProjectCreationAction
                   className="collaboration-primary-button"
                   messages={messages}
-                  onSelect={mode => openWorkspaceProjectCreator(workspace.id, mode)}
+                  onSelect={(mode, opener) => openWorkspaceProjectCreator(workspace.id, mode, opener)}
                   supportsLocalImport={usesProjectImporter}
                   testId="collaboration-workspace-starter-create-project"
                 />

@@ -1,7 +1,5 @@
 use super::RuntimeTaskLink;
-use crate::runtime_work::util::{
-    infer_workspace_kind, infer_worktree_id, normalize_workspace_path, workspace_task_path,
-};
+use crate::runtime_work::util::{normalize_workspace_path, workspace_kind_and_worktree_id};
 use serde_json::Value;
 
 impl RuntimeTaskLink {
@@ -15,10 +13,10 @@ impl RuntimeTaskLink {
     }
 
     fn has_recorded_stand_in_workspace(&self, request: &Value) -> bool {
-        let cwd = normalize_workspace_path(&self.workspace_path);
         let Some(project_key) = self.runtime_project_key.as_deref() else {
             return false;
         };
+        let cwd = normalize_workspace_path(&self.workspace_path);
         let origin = &self.runtime_handle["origin"];
         let user = origin["userId"].as_i64();
         if cwd.is_empty()
@@ -67,25 +65,32 @@ impl RuntimeTaskLink {
     }
 
     pub(crate) fn workspace_kind(&self) -> &'static str {
-        let inferred = infer_workspace_kind(&self.workspace_path);
-        if self.has_explicit_local_workspace() && inferred != "chat" {
-            "workspace"
+        self.workspace_location().0
+    }
+
+    pub(super) fn workspace_location(&self) -> (&'static str, Option<String>) {
+        self.project_workspace_location(workspace_kind_and_worktree_id(&self.workspace_path))
+    }
+
+    pub(super) fn project_workspace_location(
+        &self,
+        location: (&'static str, Option<String>),
+    ) -> (&'static str, Option<String>) {
+        if location.0 == "worktree" && self.has_explicit_local_workspace() {
+            ("workspace", None)
         } else {
-            inferred
+            location
         }
     }
 
-    pub(crate) fn worktree_id(&self) -> Option<String> {
-        (self.workspace_kind() == "worktree")
-            .then(|| infer_worktree_id(&self.workspace_path))
-            .flatten()
-    }
-
-    pub(crate) fn execution_workspace_path(&self, group_path: &str) -> String {
+    pub(crate) fn execution_workspace_path(
+        &self,
+        resolve_path: impl FnOnce(&str) -> String,
+    ) -> String {
         if self.has_explicit_local_workspace() {
             normalize_workspace_path(&self.workspace_path)
         } else {
-            workspace_task_path(&self.workspace_path, group_path)
+            resolve_path(&self.workspace_path)
         }
     }
 }

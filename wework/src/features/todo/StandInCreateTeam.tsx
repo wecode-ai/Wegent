@@ -38,6 +38,13 @@ export function StandInCreateTeam({
   )
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot)
   const teams = snapshot.data ?? []
+  const referencedTeam = teamRef?.startsWith('LA-') ? teamRef : undefined
+  const availableTeam = Boolean(referencedTeam && teams.some(team => team.id === referencedTeam))
+  const selectedTeam = referencedTeam ?? 'new'
+  const unavailableTrigger =
+    referencedTeam && !availableTeam
+      ? t(snapshot.status === 'loading' ? 'standIn.loading' : 'standIn.personal.team_unavailable')
+      : undefined
   return (
     <div className="grid gap-2">
       <span className="text-text-secondary">{t('standIn.personal.create_team_source')}</span>
@@ -48,7 +55,8 @@ export function StandInCreateTeam({
           { value: 'new', label: t('standIn.personal.create_new_team') },
           ...teams.map(team => ({ value: team.id, label: team.name })),
         ]}
-        value={teamRef || 'new'}
+        value={selectedTeam}
+        triggerContent={unavailableTrigger}
         disabled={disabled || snapshot.status === 'loading'}
         onChange={value => onSelect(teams.find(team => team.id === value))}
       />

@@ -1,6 +1,5 @@
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
@@ -8,6 +7,7 @@ import { storyUntil } from './stand-in-source-story-evidence.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   readRequestBody,
   responseCompleted,
@@ -21,12 +21,26 @@ const EVENT_RETIREMENT_TIMEOUT_MS = 15_000
 
 export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelResponseTimeoutMs }) {
   let modelCalls = 0
+  let reportedTaskId
   return {
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname)) {
         return false
       }
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body, {
+        onReadResult({ taskId, status, answer }) {
+          if (status === 'done' && answer === RESULT) reportedTaskId = taskId
+        },
+      })
+      if (resultEvents) {
+        const resultId = `event-failure-isolation-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (isReplyPredictionRequest(body) || !JSON.stringify(body.input ?? []).includes(MESSAGE)) {
         return false
       }
@@ -39,13 +53,12 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
     },
     async verify(control, cloud, { taskId }) {
       assert.ok(taskId, 'The suite must establish an existing cloud Issue conversation')
-      const index = JSON.parse(
-        await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
-      )
-      const origin = index.tasks[taskId]?.runtime_handle?.origin
+      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
+      const { task } = await rpc('runtime.tasks.get', { taskId })
+      assert.equal(task?.taskId, taskId)
+      const origin = task.runtimeHandle?.origin
       assert.equal(origin?.projectStore, 'cloud')
       const { userId, standInId: roleId, cloudProjectId, loopItemId } = origin
-      const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
       const issue = method =>
         fetch(`${cloud.backendUrl}/api/v1/loop-items/${loopItemId}`, {
           method,
@@ -153,6 +166,22 @@ export function createEventFailureIsolation({ executorHome, uiTimeoutMs, modelRe
           'The independent source must complete its real native turn'
         )
         assert.ok(modelCalls > 0, 'The independent event must reach the native model')
+        // Keep the temporary source authorized through the exact child read and result.
+        await storyUntil(
+          () =>
+            reportedTaskId === work.taskId
+              ? rpc('runtime.tasks.transcript', {
+                  taskId: `stand-in-chat-${userId}-role-${roleId}`,
+                  limit: 100,
+                })
+              : null,
+          transcript =>
+            transcript?.messages?.some(
+              message => message.role === 'assistant' && message.content?.includes(RESULT)
+            ),
+          modelResponseTimeoutMs,
+          'The role must report the independent source result before its settings are restored'
+        )
       } finally {
         database.close()
         await rpc('runtime.stand_in.personal.save', {

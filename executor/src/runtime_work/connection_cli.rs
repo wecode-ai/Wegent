@@ -1,67 +1,91 @@
 //! Host-declared CLI reads reuse exact installed plugin tools, never arbitrary executables.
-use super::connection_dependencies::installed_dependency;
-use crate::{agents::CodexAppServerClient, local::app_ipc::AppIpcError};
+use super::connection_dependencies::local_installed_dependency;
+use crate::local::app_ipc::AppIpcError;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 pub(super) async fn request(
-    client: &CodexAppServerClient,
     payload: Value,
     declaration: Value,
+    account: Option<Value>,
 ) -> Result<Value, AppIpcError> {
     if payload["operation"] != "callTool" && payload["operation"] != "describe" {
         return Err(denied());
     }
-    let installed = client
-        .request("plugin/installed", serde_json::json!({"cwds":[]}))
-        .await
-        .map_err(|_| {
-            AppIpcError::new(
-                "dependency_unavailable",
-                "Cannot read Codex dependency inventory",
-            )
-        })?;
-    let plugin = installed_dependency(&installed, &payload)?;
-    let root = dependency_root(
-        &plugin,
-        &payload["source"],
-        &crate::agents::wework_codex_home(),
-    )?;
-    let key = plugin["name"].as_str().ok_or_else(denied)?;
-    let target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
+    let (root, key, installed_id) = resolve_cli_dependency(&payload, account).await?;
+    let key = key.as_str();
+    let mut target = super::local_connector_auth::connection_auth_target(&root, key, &declaration)?;
     if payload["operation"] == "describe" {
+        target["marketplaceId"] = payload["source"]["marketplaceId"].clone();
         return Ok(target);
     }
     let mut args = read_arguments(&declaration, &payload)?;
-    let output = temporary_output(&declaration, &payload, &mut args)?;
+    let mut output = temporary_output(&declaration, &payload, &mut args)?;
     let slug = target["connectorSlug"].as_str().ok_or_else(denied)?;
-    let result = super::local_connector_auth::run_connection_tool(&root, key, slug, &args)
-        .await
-        .map_err(collection_read_error)
-        .inspect_err(|error| {
-            if error.code == "connection_cli_response_invalid" {
-                crate::logging::log_executor_event(
-                    "Connection read output rejected",
-                    &[
-                        (
-                            "provider",
-                            payload["providerId"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_owned(),
-                        ),
-                        (
-                            "operation",
-                            payload["tool"].as_str().unwrap_or_default().to_owned(),
-                        ),
-                    ],
-                );
-            }
-        })?;
+    let result = super::local_connector_auth::run_connection_tool_with_installation(
+        &root,
+        key,
+        slug,
+        &args,
+        installed_id,
+        output.as_mut(),
+    )
+    .await
+    .map_err(collection_read_error)
+    .inspect_err(|error| {
+        if error.code == "connection_cli_response_invalid" {
+            crate::logging::log_executor_event(
+                "Connection read output rejected",
+                &[
+                    (
+                        "provider",
+                        payload["providerId"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    ),
+                    (
+                        "operation",
+                        payload["tool"].as_str().unwrap_or_default().to_owned(),
+                    ),
+                ],
+            );
+        }
+    })?;
     match output {
         Some(file) => publish_output(file, &result),
         None => Ok(result),
     }
+}
+
+async fn resolve_cli_dependency(
+    payload: &Value,
+    account: Option<Value>,
+) -> Result<
+    (
+        PathBuf,
+        String,
+        Option<super::connection_managed_plugins::ManagedInstallation>,
+    ),
+    AppIpcError,
+> {
+    let managed = super::connection_managed_plugins::ManagedPlugins::load(account).await?;
+    if let Some(plugin) = managed.lookup(&payload["source"]) {
+        let plugin = plugin?;
+        plugin.match_version(&payload["expectedVersion"])?;
+        return Ok((
+            managed.resolve(&plugin)?,
+            plugin.name().to_owned(),
+            Some(managed.installation(&plugin)?),
+        ));
+    }
+    let plugin = local_installed_dependency(payload).await?;
+    let root = plugin.root;
+    let key = plugin.manifest["name"]
+        .as_str()
+        .ok_or_else(denied)?
+        .to_owned();
+    Ok((root, key, None))
 }
 
 fn temporary_output(

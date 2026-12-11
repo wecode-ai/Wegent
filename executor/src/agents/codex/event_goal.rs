@@ -2,7 +2,6 @@
 use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::OwnedMutexGuard;
 
 use super::{event_receipt, CodexAppServerClient, CodexLaunchConfig, CodexTurnRequestContext};
 
@@ -14,7 +13,7 @@ pub struct EventGoalAdmission {
     operation: String,
     input: Value,
     phase: Option<String>,
-    guard: Option<OwnedMutexGuard<()>>,
+    guard: Option<Box<dyn Send + Sync>>,
     persist: PersistEventPhase,
 }
 
@@ -44,7 +43,7 @@ impl EventGoalAdmission {
         operation: String,
         input: Value,
         phase: Option<String>,
-        guard: OwnedMutexGuard<()>,
+        guard: impl Send + Sync + 'static,
         persist: PersistEventPhase,
     ) -> Self {
         Self {
@@ -53,7 +52,7 @@ impl EventGoalAdmission {
             operation,
             input,
             phase,
-            guard: Some(guard),
+            guard: Some(Box::new(guard)),
             persist,
         }
     }
@@ -202,10 +201,20 @@ impl EventRpc for SharedRpc<'_> {
             if matches!(method, "thread/inject_items" | "thread/goal/set") {
                 // Never replay source input or activation through generic
                 // authentication/process recovery after an uncertain outcome.
-                return self
+                let started = std::time::Instant::now();
+                let result = self
                     .client
                     .request_for_launch_config_once(method, params, self.launch)
                     .await;
+                super::log_executor_event(
+                    "codex shared event goal RPC finished",
+                    &[
+                        ("method", method.to_owned()),
+                        ("elapsed_ms", started.elapsed().as_millis().to_string()),
+                        ("ok", result.is_ok().to_string()),
+                    ],
+                );
+                return result;
             }
             match self.context.as_mut() {
                 Some(context) => {

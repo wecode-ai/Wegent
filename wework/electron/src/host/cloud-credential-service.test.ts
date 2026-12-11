@@ -296,6 +296,16 @@ describe('CloudCredentialService', () => {
       pollToken: 'poll-1',
     })
     await service.commitAuthorization(prepared.authorizationId, 7)
+    await expect(
+      service.verifyCredentialOwner('https://cloud.example.com/api/', 7)
+    ).resolves.toBeUndefined()
+    await expect(
+      service.verifyCredentialOwner('https://cloud.example.com/api', 8)
+    ).rejects.toMatchObject({ code: 'cloud_auth_expired' })
+    await expect(
+      service.verifyCredentialOwner('https://another.example.com/api', 7)
+    ).rejects.toMatchObject({ code: 'credentials_unavailable' })
+    expect(request).toHaveBeenCalledTimes(1)
     const refreshed = await service.refreshAccessToken('https://cloud.example.com/api', 7)
 
     expect(publicKey).toMatchObject({ kty: 'EC', crv: 'P-256' })

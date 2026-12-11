@@ -608,7 +608,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert(describe);
   assert.equal(
     job.env.MACOS_COMPLETE_BUILD,
-    "${{ github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
+    "${{ !inputs.macos_codex_native_catalog_only && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:all')) }}",
   );
   const build = job.steps.find(
     (step) => step.uses === "./.github/actions/build-wework-macos-e2e",
@@ -617,9 +617,7 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
     build.with["include-backend"],
     "${{ env.MACOS_COMPLETE_BUILD }}",
   );
-  const rendererGate = job.steps.find(
-    (step) => step.name === "Enforce renderer and executor performance budgets",
-  );
+  const rendererGate = job.steps.find((step) => step.id === "renderer-profile");
   assert(rendererGate);
   assert.equal(
     rendererGate.if,
@@ -628,34 +626,24 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   assert.equal(rendererGate.run, "node wework/scripts/profile-renderer.mjs --check");
   assert.equal(rendererGate["continue-on-error"], undefined);
   assert(job.steps.indexOf(build) < job.steps.indexOf(rendererGate));
-  const threadTiming = job.steps.find(
-    (step) =>
-      step.name === "Capture renderer thread timing after performance failure",
+  const executorGate = job.steps.find(
+    (step) => step.name === "Enforce Executor performance budgets",
   );
-  assert(threadTiming);
-  assert.equal(rendererGate.id, "renderer-profile");
+  assert(executorGate);
   assert.equal(
-    threadTiming.if,
-    "failure() && steps.renderer-profile.outcome == 'failure'",
-  );
-  assert.equal(threadTiming["continue-on-error"], true);
-  assert.equal(
-    threadTiming.env.WEWORK_E2E_RESULT_ROOT,
-    "${{ runner.temp }}/wework-renderer-capture",
+    executorGate.if,
+    "${{ !cancelled() && steps.macos-build.outcome == 'success' && needs.changes.outputs.wework_desktop_renderer_profile == 'true' }}",
   );
   assert.equal(
-    threadTiming.run,
-    "node wework/scripts/profile-renderer.mjs --capture --thread-timing",
+    executorGate.run,
+    "node wework/scripts/profile-renderer.mjs --check --executor-only",
   );
-  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(threadTiming));
-  const uploadThreadTiming = job.steps.find(
-    (step) => step.name === "Upload renderer thread timing",
-  );
-  assert.equal(uploadThreadTiming.if, threadTiming.if);
-  assert(job.steps.indexOf(threadTiming) < job.steps.indexOf(uploadThreadTiming));
+  assert.equal(executorGate["continue-on-error"], undefined);
+  assert(job.steps.indexOf(rendererGate) < job.steps.indexOf(executorGate));
   assert.equal(
-    uploadThreadTiming.with.path,
-    "${{ runner.temp }}/wework-renderer-capture/*/renderer-performance-timing.json",
+    job.steps.filter((step) => step.run?.includes("profile-renderer.mjs")).length,
+    2,
+    "Failure evidence should come from the original performance runs",
   );
   const diagnostics = job.steps.find(
     (step) => step.name === "Upload macOS Inspector failure evidence before cleanup",
@@ -672,12 +660,11 @@ test("the macOS runner exports complete runtimes after checkpoints on complete b
   for (const name of [
     "Run Wework desktop memory E2E",
     "Run Wework desktop macOS Inspector E2E",
-    "Enforce renderer and executor performance budgets",
-  ])
-    assert(
-      job.steps.findIndex((step) => step.name === name) <
-        job.steps.indexOf(describe),
-    );
+  ]) {
+    const index = job.steps.findIndex((step) => step.name === name);
+    assert(index >= 0 && index < job.steps.indexOf(describe));
+  }
+  assert(job.steps.indexOf(executorGate) < job.steps.indexOf(describe));
   for (const [name, artifact, component] of [
     [
       "Upload verified macOS Executor runtime",
@@ -1002,6 +989,7 @@ test("platform sharding uses eight runners and preserves every provider shard", 
   }
   assert(!services.includes("milvus"));
   assert(!services.includes("etcd"));
+  assert(!services.includes("kafka"));
   const knowledgeSteps = steps.filter((step) =>
     step.run?.includes("run-knowledge-provider-e2e.sh"),
   );
@@ -1031,7 +1019,7 @@ const calls = fs.existsSync(process.env.CALL_LOG) ? fs.readFileSync(process.env.
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify({ command, args }) + '\\n')
 if (command === 'docker' && args[0] === 'inspect') {
   if (args[2] === '{{.State.Status}}') console.log(process.env.TEST_MODE === 'process-exited' && args.at(-1).startsWith('knowledge-milvus-') ? 'exited' : 'running')
-  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify({ Test: ['CMD-SHELL', 'curl'] }))
+  else if (args[2].includes('Healthcheck')) console.log(JSON.stringify(args.at(-1).startsWith('knowledge-kafka-') ? null : { Test: ['CMD-SHELL', 'curl'] }))
   else console.log(JSON.stringify({ ExitCode: process.env.TEST_MODE === 'process-exited' ? 137 : 0, Health: { Log: ['probe evidence'] } }))
 }
 if (command === 'curl') {
@@ -1080,8 +1068,12 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       const starts = calls.filter(
         (call) => call.command === "docker" && call.args[0] === "run",
       );
-      assert.equal(starts.length, 2);
-      assert(starts[0].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
+      assert.deepEqual(
+        starts.map((call) => call.args[call.args.indexOf("--name") + 1]),
+        ["knowledge-kafka-123-1", "knowledge-etcd-123-1", "knowledge-milvus-123-1"],
+      );
+      assert(starts[0].args.includes("apache/kafka:3.9.1"));
+      assert(starts[1].args.includes("gcr.io/etcd-development/etcd:v3.5.16"));
       assert(
         starts.every(
           (call) =>
@@ -1103,6 +1095,17 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
           call.command === "docker" &&
           call.args[0] === "run" &&
           call.args.includes("milvusdb/milvus:v2.5.4"),
+      );
+      assert(milvusStart >= 0, "Milvus was never started");
+      assert(
+        calls.slice(0, milvusStart).some(
+          (call) =>
+            call.command === "docker" &&
+            call.args[0] === "exec" &&
+            call.args[1] === "knowledge-kafka-123-1" &&
+            call.args.includes("--list"),
+        ),
+        "Kafka must answer the readiness probe before Milvus starts",
       );
       assert(
         calls
@@ -1138,6 +1141,7 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
       if (mode === "startup-budget") assert.equal(probes.length, 1);
       if (mode === "process-exited") assert.equal(probes.length, 0);
       for (const container of [
+        "knowledge-kafka-123-1",
         "knowledge-etcd-123-1",
         "knowledge-milvus-123-1",
       ]) {
@@ -1154,7 +1158,10 @@ if (command === 'uv' && process.env.TEST_MODE === 'test-failure' && args.at(-1).
         const healthcheck = JSON.parse(
           readFileSync(join(evidence, `${container}-healthcheck.json`), "utf8"),
         );
-        assert.deepEqual(healthcheck.Test, ["CMD-SHELL", "curl"]);
+        assert.deepEqual(
+          healthcheck,
+          container.startsWith("knowledge-kafka-") ? null : { Test: ["CMD-SHELL", "curl"] },
+        );
       }
     } finally {
       rmSync(root, { recursive: true, force: true });

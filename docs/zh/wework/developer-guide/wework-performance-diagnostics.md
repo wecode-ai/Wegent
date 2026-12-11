@@ -55,7 +55,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 闲时任务同时满足以下条件才会开始：
 
 - 工作台首屏已经可用。
-- 用户近期没有键盘、指针、触摸或滚轮操作，且 renderer 获得足够的 idle callback 时间片。
+- 用户近期没有键盘、指针、触摸或滚轮操作，且渲染器的空闲回调仍有剩余时间，可以发起异步压力探测。
 - Electron 主进程采样的系统 CPU、可用内存和系统空闲时间未达到压力阈值。
 
 同一任务 ID 的待执行请求会合并，所有闲时任务串行启动。用户重新操作时，尚未开始的任务会延后；压力探测失败时也不会执行任务。调度器只决定何时开始，不允许任务在 renderer 主线程执行同步重活：文件扫描和复制必须进入 Executor 的 blocking 线程池，目录清理使用 Electron 主进程异步 I/O，网络同步保持异步。
@@ -71,6 +71,24 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 当 `/wework/executor/v1/rpc` 和 `/wework/electron-host/v1/invoke` 同时变慢时，先查看 DevTools Network 的 Timing。如果耗时集中在请求发出前的 `Blocked`，按 RPC 请求体的 `method` 统计同一时间段的请求，再用 `x-request-id` 对齐 Core DSH 的 `RPC HTTP response` 日志。日志中的 `elapsed_ms` 从 DSH 处理请求开始计时，可用于区分浏览器排队和运行时处理。
 
 混合工作台的并发任务读取在设备路由未命中时共享一次进行中的本地设备发现。发现结束后，下一次路由未命中仍可读取实时状态。`idle-executor-requests` 桌面 E2E 检查 30 个并发读取只发出一次 `runtime.worktrees.capabilities`，并验证各任务仍返回自己的查询结果。
+
+### macOS Renderer 和 Executor CPU 门禁
+
+`node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
+
+门禁在十任务的会话和待处理事项阶段同步记录有界的渲染线程时间线。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录这次测量的线程 CPU 下界及捕获完整性，便于与同一次运行的进程峰值对照。可手动运行 `profile:renderer --capture --thread-timing` 采集完整原生堆栈。
+
+绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。本地基线使用含 2,633 条 Issue 的数据库，被测看板有 480 条 Issue。刷新检查 10 个运行任务和 2 个已完成任务的绑定状态，原实现执行 30 条语句和 52,844 条 SQLite 虚拟机指令。真实性能门禁显式将 10 个并发任务绑定到被测看板。此前完成的预热任务和单任务场景由 Executor 自动绑定到默认事项看板，也参与状态检查。门禁上限分别为 6 条语句和 10,568 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。
+
+这两种性能检查使用本地工作台和模拟模型服务。场景在空闲采样前确认 Executor 未配置云端连接，避免把模型服务当成云端 Backend，触发与本地任务无关的轮询和重连。
+
+`node wework/scripts/profile-renderer.mjs --check --executor-only` 使用已构建的桌面应用和 Executor 运行隔离的性能场景。可用 `WEWORK_E2E_APP_BIN`、`WEWORK_E2E_EXECUTOR_BIN` 和 `WEWORK_E2E_CODEX_BIN` 指定二进制，在同一台机器上对比两个 Executor 版本。
+
+场景保留 156 个有历史记录的会话，并在真实 Codex 回合运行期间发出 48 次内置插件同步请求。每次都必须返回 `deferred`，这批请求的 Executor 进程 CPU 时间必须低于 125 毫秒。随后发出 12 次任务列表请求，并验证初始响应超过 1 MiB，覆盖本地 IPC 的 gzip 路径。12 次请求的 Executor 进程 CPU 时间必须低于 195 毫秒。结果分别写入 `executor-plugin-sync-performance.json` 和 `executor-task-list-performance.json`，同时记录 CPU 时间、耗时和每批请求的本地 Issue SQLite 语句数及虚拟机指令数。两个 SQLite 指标在这两条路径上均须为零。macOS CI 用同一构建产物分别运行 `--check` 和 `--check --executor-only`，因此 Renderer 门禁继续使用原有的轻量任务列表。
+
+任务列表每次重新计算可见任务、排序和当前状态。订阅事件历史不变时，本地 IPC 可复用压缩后的 JSON 响应。并发的终态历史读取仅在设备、会话、事项授权范围与执行终态一致时共享。
+
+桌面 Renderer 的本地 Executor 事件流可将一次上游读取中已经完整到达的事件装入同一个 SSE 消息。事件按原顺序交付，仍逐条更新重连游标。当同一工具完成事件同时携带块快照和补丁时，对话会按顺序应用两者，并在同一轮发布合并后的状态。
 
 ## Runtime 任务创建诊断
 

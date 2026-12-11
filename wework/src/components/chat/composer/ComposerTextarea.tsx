@@ -4,6 +4,7 @@ import { createComposerAutocompleteState } from '@wegent/collaboration/composer'
 import type { ComposerHostBindingProps } from '@wegent/collaboration/composer/composerAutocompleteInputTypes'
 import type { ComposerInputHandle } from '@wegent/collaboration/composer'
 import { useTranslation } from '@/hooks/useTranslation'
+import { Terminal } from 'lucide-react'
 import { useContext } from 'react'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { composerAppPluginKey } from '@/features/plugins/composerPluginMetadata'
@@ -32,9 +33,12 @@ import { debugComposerEvent } from './composerDebug'
 import { DesktopToolServices } from '../DesktopToolServices'
 import { useComposerDrawing } from './useComposerDrawing'
 import type { ComposerTextareaProps } from './composerTextareaTypes'
+import { createComposerCatalogStore } from '@wegent/collaboration/composer/createComposerCatalogStore'
+import type { RuntimeComposerCommand } from '@wegent/chat-core/runtime-composer-snapshot'
 
 export type { ComposerSubmitOptions } from './composerTextareaTypes'
 export type { ComposerInputHandle as ComposerTextareaHandle } from '@wegent/collaboration/composer'
+const emptyNativeCommands = createComposerCatalogStore<RuntimeComposerCommand>()
 function DesktopComposerBindings(props: ComposerHostBindingProps) {
   useDesktopComposerBindings(props)
   return null
@@ -61,6 +65,29 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
       autocompleteState.getMentionQuery
     )
     const contributions = useDesktopComposerContributions(mentionQuery)
+    const commandsStore = catalog.nativeCommandsStore ?? emptyNativeCommands
+    const nativeCommands = useSyncExternalStore(
+      commandsStore.subscribe,
+      commandsStore.readSnapshot,
+      commandsStore.readSnapshot
+    )
+    const contributedSlashCommands = useMemo(
+      () => [
+        ...contributions.contributedSlashCommands,
+        ...nativeCommands.map(command => ({
+          id: `runtime-command-${command.name}`,
+          testId: `runtime-command-${command.name}`,
+          title: `/${command.name}`,
+          description: command.description,
+          group: t('workbench.slash_command_group_runtime', '执行工具命令'),
+          searchAliases: [command.name],
+          requiresEmptyComposer: true,
+          insertText: `/${command.name} `,
+          Icon: Terminal,
+        })),
+      ],
+      [contributions.contributedSlashCommands, nativeCommands, t]
+    )
     const editorServices = useMemo(() => getDesktopComposerEditorServices(), [])
     const { openDrawing, drawingDialog } = useComposerDrawing(props.onPasteFiles, props.disabled)
     const resolveAppLogo = useCallback(
@@ -79,7 +106,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
         <ComposerAutocompleteInput
           {...props}
           skillMenuClassName={props.skillMenuClassName ?? 'w-[var(--anchor-width)]'}
-          slashMenuClassName="w-80"
+          slashMenuClassName="w-[28rem]"
           onDraw={props.onDraw ?? openDrawing}
           ref={ref}
           translate={translate}
@@ -87,6 +114,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
           catalogEvents={catalog.catalogEvents}
           onListLocalApps={catalog.listApps ?? props.onListLocalApps}
           onListLocalSkills={catalog.listSkills ?? props.onListLocalSkills}
+          getExecutionMentionCatalog={catalog.getExecutionMentionCatalog}
           editorServices={editorServices}
           transferServices={desktopComposerTransferServices}
           compareApps={compareComposerPluginsByUsage}
@@ -113,6 +141,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
               : undefined
           }
           {...contributions}
+          contributedSlashCommands={contributedSlashCommands}
           autocompleteState={autocompleteState}
           onExecuteCommand={(command, composer) =>
             executeDshCommand(command.command, undefined, {
@@ -122,7 +151,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
               source: 'slash',
             })
           }
-          Bindings={DesktopComposerBindings}
+          Bindings={props.bindDesktopComposer === false ? undefined : DesktopComposerBindings}
           debug={debugComposerEvent}
         />
       </DesktopToolServices>

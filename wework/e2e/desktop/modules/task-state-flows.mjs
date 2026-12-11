@@ -1,7 +1,9 @@
+import { join } from 'node:path'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import {
   countTextOccurrences,
   createCheckpointTaskFixture,
+  getSingleElementMetrics,
   waitForNewTaskRow,
   waitForSnapshot,
 } from './conversation-layout.mjs'
@@ -9,10 +11,15 @@ import {
 import { inputUserMessageTexts } from './desktop-server.mjs'
 
 import { assertConversationTextOrder } from './conversation-navigation.mjs'
+import { createDevtoolsClient } from '../../../scripts/ai-verify-devtools.mjs'
 
 import { ensureTaskRowVisible } from './memory-tool-flows.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
-import { findRuntimeWorkTask, waitForForkTaskRow } from './runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  readPersistedRuntimeWorkTask,
+  waitForForkTaskRow,
+} from './runtime-task-evidence.mjs'
 import {
   expandAllReadConversations,
   verifyActiveConversationSurvivesCollapse,
@@ -54,12 +61,12 @@ import {
   RUNNING_FORK_FOLLOW_UP_PROMPT,
   WORKBENCH_READY_TIMEOUT_MS,
   assert,
-  join,
-  readFile,
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   withTimeout,
+  writeFile,
 } from './shared.mjs'
+import { waitForValue } from './wait.mjs'
 
 import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
@@ -68,6 +75,8 @@ async function verifyBackgroundCompletionRestore({
   control,
   otherTaskRowTestId,
   newChatSelector = '[data-testid="new-chat-button"]',
+  resultDir,
+  verifyModifierWheel = true,
   verifyCompletedTask,
 }) {
   const knownTaskRows = new Set(
@@ -288,6 +297,10 @@ async function verifyBackgroundCompletionRestore({
     )
   }
 
+  if (verifyModifierWheel) {
+    await verifyModifierWheelConversation({ composerSelector, control, resultDir })
+  }
+
   const completedTaskDebugSnapshot = JSON.parse(
     await control.command('getWorkbenchDebugSnapshot', 'body')
   )
@@ -348,6 +361,549 @@ async function verifyBackgroundCompletionRestore({
   await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
+  await verifySidebarShortcutNumbering({
+    composerSelector,
+    control,
+    newChatSelector,
+    resultDir,
+    taskRowTestId,
+    verifyModifierWheel,
+  })
+}
+
+async function expandVisibleProjectTaskLists(control) {
+  const expandSelector =
+    '[data-testid^="project-runtime-tasks-expand-"]:not([inert] *, [aria-hidden="true"] *)'
+  for (let step = 0; step < 6; step++) {
+    if (Number(await control.command('getElementCount', expandSelector)) === 0) return
+    await control.command('click', expandSelector)
+  }
+}
+
+async function getVisibleShortcutTaskTestIds(control, viewport) {
+  const ordered = JSON.parse(await control.command('getTestIdOrder', viewport))
+  const candidates = ordered.filter(
+    testId =>
+      testId.startsWith('runtime-local-task-open-') ||
+      testId.startsWith('local-harness-session-row-')
+  )
+  const visible = []
+  for (const testId of candidates) {
+    const count = Number(
+      await control.command(
+        'getElementCount',
+        `[data-testid="${testId}"][data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)`
+      )
+    )
+    if (count > 0) visible.push(testId)
+  }
+  return visible
+}
+
+async function ensureMinimumVisibleShortcutTasks({
+  composerSelector,
+  control,
+  minimumCount,
+  newChatSelector,
+}) {
+  const visibleTaskSelector = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const createdTaskIds = []
+  for (let attempt = 0; attempt < minimumCount + 4; attempt++) {
+    await expandVisibleProjectTaskLists(control)
+    if (Number(await control.command('getElementCount', visibleTaskSelector)) >= minimumCount) {
+      return createdTaskIds
+    }
+    const createdRowTestId = await createCheckpointTaskFixture(
+      control,
+      composerSelector,
+      newChatSelector
+    )
+    const createdTaskId = createdRowTestId.replace('runtime-local-task-row-', '')
+    createdTaskIds.push(createdTaskId)
+    await waitForSnapshot(
+      control,
+      snapshot => !snapshot.testIds.includes(`runtime-local-task-running-${createdTaskId}`),
+      `Shortcut boundary fixture task ${createdTaskId} did not settle`
+    )
+  }
+  await expandVisibleProjectTaskLists(control)
+  const finalCount = Number(await control.command('getElementCount', visibleTaskSelector))
+  assert.ok(
+    finalCount >= minimumCount,
+    `Expected at least ${minimumCount} visible shortcut tasks, found ${finalCount}`
+  )
+  return createdTaskIds
+}
+
+async function assertNumberedBoundary({
+  control,
+  firstRowSelector,
+  ninthRowSelector,
+  numberedTaskSelector,
+  tenthRowSelector,
+}) {
+  assert.equal(
+    Number(await control.command('getElementCount', numberedTaskSelector)),
+    9,
+    'Holding the modifier should number only the first nine visible tasks'
+  )
+  const firstBadgeContent = await control.command('getComputedStyleValue', firstRowSelector, {
+    target: '::after',
+    value: 'content',
+  })
+  assert.match(
+    firstBadgeContent,
+    /counter\(/,
+    'Holding the modifier should display the task position on the trailing slot'
+  )
+  const modifierHint = process.platform === 'darwin' ? '⌘' : 'Ctrl+'
+  assert.ok(
+    firstBadgeContent.includes(modifierHint),
+    `The badge should show the modifier hint ${modifierHint}, got: ${firstBadgeContent}`
+  )
+  assert.match(
+    await control.command('getComputedStyleValue', ninthRowSelector, {
+      target: '::after',
+      value: 'content',
+    }),
+    /counter\(/,
+    'Holding the modifier should display a badge on the ninth task'
+  )
+  assert.equal(
+    await control.command('getComputedStyleValue', tenthRowSelector, {
+      target: '::after',
+      value: 'content',
+    }),
+    'none',
+    'Holding the modifier should not display a badge on the tenth task'
+  )
+}
+
+async function verifyModifierWheelScroll({
+  control,
+  resultDir,
+  scrollerSelector,
+  composerSelector,
+  modifierKey,
+  beforeScrollTop,
+  beforeDevicePixelRatio,
+}) {
+  const client = await createDevtoolsClient(resultDir, DEFAULT_STEP_TIMEOUT_MS)
+  const origin = await control.command('getLocationOrigin', 'body')
+  const target = (await client({ action: 'targets' })).find(
+    entry =>
+      entry.type === 'window' &&
+      entry.url.startsWith(origin + '/wework/app/') &&
+      !entry.url.includes('startup-splash')
+  )?.id
+  assert.ok(target, 'The modifier-wheel regression must run against the real renderer')
+  const renderer = (method, params) => client({ action: 'command', target, method, params })
+  const rendererJson = async expression =>
+    (await renderer('Runtime.evaluate', { returnByValue: true, expression })).result.value
+  const modifierMask = modifierKey === 'Meta' ? 4 : 2
+  const geometry = await rendererJson(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+      if (!scroller) return null
+      const rect = scroller.getBoundingClientRect()
+      return {
+        x: Math.floor(rect.left + rect.width / 2),
+        y: Math.floor(rect.top + rect.height / 2),
+        scrollTop: scroller.scrollTop,
+        devicePixelRatio: window.devicePixelRatio,
+        hit: scroller.contains(document.elementFromPoint(
+          Math.floor(rect.left + rect.width / 2),
+          Math.floor(rect.top + rect.height / 2)
+        )),
+      }
+    })()`)
+  assert.ok(
+    geometry?.hit,
+    `The conversation was not hit-testable for native wheel input: ${JSON.stringify(geometry)}`
+  )
+  assert.equal(
+    geometry.scrollTop,
+    beforeScrollTop,
+    'The conversation moved after the pre-wheel geometry read'
+  )
+
+  await control.command('nativeKeyDownOnly', composerSelector, { key: modifierKey })
+  try {
+    const keyPreparedScrollTop = await rendererJson(`(() => {
+      const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+      return scroller ? scroller.scrollTop : null
+    })()`)
+    assert.equal(
+      typeof keyPreparedScrollTop,
+      'number',
+      'The conversation scroll position was unavailable after key preparation'
+    )
+    await rendererJson(`(() => {
+        window.__weworkModifierWheelEvent = null
+        window.addEventListener(
+          'wheel',
+          event => {
+            window.__weworkModifierWheelEvent = {
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+            }
+          },
+          { once: true, passive: true }
+        )
+      })()`)
+    await renderer('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: geometry.x,
+      y: geometry.y,
+      deltaX: 0,
+      deltaY: 240,
+      modifiers: modifierMask,
+    })
+    const after = await waitForValue(
+      async () =>
+        rendererJson(`(() => {
+          const scroller = document.querySelector(${JSON.stringify(scrollerSelector)})
+          return scroller && {
+            scrollTop: scroller.scrollTop,
+            devicePixelRatio: window.devicePixelRatio,
+          }
+        })()`),
+      value => value?.scrollTop > keyPreparedScrollTop + 20,
+      'A modifier-assisted native wheel event did not scroll the conversation',
+      DEFAULT_STEP_TIMEOUT_MS
+    )
+    assert.equal(
+      after.devicePixelRatio,
+      beforeDevicePixelRatio,
+      'Modifier-assisted wheel input changed the page zoom factor'
+    )
+    const observedWheelEvent = await rendererJson('window.__weworkModifierWheelEvent')
+    assert.ok(
+      observedWheelEvent,
+      'The conversation did not observe the modifier-assisted wheel event'
+    )
+    assert.equal(
+      observedWheelEvent.metaKey,
+      modifierKey === 'Meta',
+      'The dispatched wheel event did not carry the Meta modifier'
+    )
+    assert.equal(
+      observedWheelEvent.ctrlKey,
+      modifierKey === 'Control',
+      'The dispatched wheel event did not carry the Control modifier'
+    )
+    const evidence = {
+      before: geometry,
+      after: { ...after, keyPreparedScrollTop },
+      modifierKey,
+      observedWheelEvent,
+    }
+    await writeFile(
+      join(resultDir, 'modifier-wheel-scroll.json'),
+      `${JSON.stringify(evidence, null, 2)}
+`,
+      'utf-8'
+    )
+    return evidence
+  } finally {
+    await client({ action: 'detach', target })
+    await control.command('nativeKeyUp', composerSelector, { key: modifierKey })
+  }
+}
+
+function taskRowSelectorForButton(buttonTestId) {
+  return `[data-sidebar-task-row]:has(> [data-testid="${buttonTestId}"])`
+}
+
+async function verifyModifierWheelConversation({ composerSelector, control, resultDir }) {
+  const conversationScrollerSelector = '[data-testid="desktop-workbench-content"]'
+  const conversationScroller = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The modifier-wheel conversation scroll container'
+  )
+  assert.ok(
+    conversationScroller.scrollHeight > conversationScroller.clientHeight + 100,
+    `The conversation had insufficient scroll room for modifier-wheel input (${conversationScroller.scrollHeight}px/${conversationScroller.clientHeight}px)`
+  )
+  await control.command('scrollToRatioAsUser', conversationScrollerSelector, {
+    value: '0.5',
+  })
+  const conversationMiddle = await getSingleElementMetrics(
+    control,
+    conversationScrollerSelector,
+    'The conversation after moving away from the boundary'
+  )
+  assert.ok(
+    conversationMiddle.scrollTop > 100 &&
+      conversationMiddle.scrollHeight -
+        conversationMiddle.clientHeight -
+        conversationMiddle.scrollTop >
+        100,
+    `The conversation did not reach a middle scroll position before modifier-wheel input (${conversationMiddle.scrollTop}px)`
+  )
+
+  await verifyModifierWheelScroll({
+    control,
+    resultDir,
+    scrollerSelector: conversationScrollerSelector,
+    composerSelector,
+    modifierKey: process.platform === 'darwin' ? 'Meta' : 'Control',
+    beforeScrollTop: conversationMiddle.scrollTop,
+    beforeDevicePixelRatio: conversationMiddle.devicePixelRatio,
+  })
+}
+
+async function verifySidebarShortcutNumbering({
+  composerSelector,
+  control,
+  newChatSelector,
+  resultDir,
+  taskRowTestId,
+  verifyModifierWheel = true,
+}) {
+  const firstTask = '[data-sidebar-shortcut-task]:not([inert] *, [aria-hidden="true"] *)'
+  const numberedTaskSelector =
+    '[data-sidebar-shortcut-task][data-sidebar-shortcut-numbered]:not([inert] *, [aria-hidden="true"] *)'
+  const sidebar = '[data-testid="desktop-sidebar"]'
+  const viewport = '[data-testid="sidebar-worklists-scroll"]:not([inert] *, [aria-hidden="true"] *)'
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const timeout = { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+
+  const createdTaskIds = await ensureMinimumVisibleShortcutTasks({
+    composerSelector,
+    control,
+    minimumCount: 10,
+    newChatSelector,
+  })
+  await control.command('click', '[data-testid="new-chat-button"]')
+  await control.command('waitFor', composerSelector, timeout)
+  await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
+    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+  })
+
+  const visibleTaskIds = await getVisibleShortcutTaskTestIds(control, viewport)
+  assert.ok(
+    visibleTaskIds.length >= 10,
+    `Expected at least 10 visible shortcut tasks, found ${visibleTaskIds.length}`
+  )
+  const buttonId = await control.command('getAttribute', firstTask, { value: 'data-testid' })
+  assert.ok(buttonId.startsWith('runtime-local-task-open-'), 'Expected a numbered conversation')
+  assert.equal(buttonId, visibleTaskIds[0], 'Expected first shortcut task to match DOM order')
+  const ninthButtonId = visibleTaskIds[8]
+  const ninthSelector = `[data-testid="${ninthButtonId}"]`
+  const tenthSelector = `[data-testid="${visibleTaskIds[9]}"]`
+  const firstTitleSelector = `[data-testid="runtime-local-task-title-${buttonId.replace(
+    'runtime-local-task-open-',
+    ''
+  )}"]`
+  const readFirstTitleMetrics = async () => {
+    const metrics = JSON.parse(await control.command('getElementMetrics', firstTitleSelector))
+    assert.ok(metrics[0], 'Expected to find the first task title element')
+    return metrics[0]
+  }
+  const titleMetricsBefore = await readFirstTitleMetrics()
+
+  await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+  const holdWatchDeadline = Date.now() + 150
+  while (Date.now() < holdWatchDeadline) {
+    assert.equal(
+      Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
+      0,
+      'A quick modifier tap must not reveal task numbers during the hold'
+    )
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  await control.command('nativeKeyUp', composerSelector, { key: primary })
+  const releaseWatchDeadline = Date.now() + 600
+  while (Date.now() < releaseWatchDeadline) {
+    assert.equal(
+      Number(await control.command('getElementCount', `${viewport}[data-show-task-numbers]`)),
+      0,
+      'A quick modifier tap must not reveal task numbers after the release'
+    )
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+
+  for (const dismiss of ['release', 'blur']) {
+    let released = false
+    try {
+      if (dismiss === 'release') {
+        const elapsedMs = Number(
+          await control.command('measureTaskShortcutReveal', composerSelector, {
+            key: primary,
+            target: viewport,
+            ...timeout,
+          })
+        )
+        assert.ok(
+          elapsedMs >= 400,
+          `Task numbers appeared ${elapsedMs} ms after the native keydown, before the 400 ms hold delay`
+        )
+      } else {
+        await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+      }
+      await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+      await assertNumberedBoundary({
+        control,
+        firstRowSelector: taskRowSelectorForButton(buttonId),
+        ninthRowSelector: taskRowSelectorForButton(ninthButtonId),
+        numberedTaskSelector,
+        tenthRowSelector: taskRowSelectorForButton(visibleTaskIds[9]),
+      })
+      if (dismiss === 'release') {
+        const shown = await readFirstTitleMetrics()
+        assert.equal(
+          shown.left,
+          titleMetricsBefore.left,
+          'Showing shortcut numbers must not shift the task title'
+        )
+        assert.equal(
+          shown.width,
+          titleMetricsBefore.width,
+          'Showing shortcut numbers must not change the task title width'
+        )
+      }
+      if (dismiss === 'blur') await control.command('blurMainWindow', 'body')
+      else {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+        released = true
+      }
+      await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+      if (dismiss === 'release') {
+        const hidden = await readFirstTitleMetrics()
+        assert.equal(
+          hidden.left,
+          titleMetricsBefore.left,
+          'Hiding shortcut numbers must not move the task title'
+        )
+        assert.equal(
+          hidden.width,
+          titleMetricsBefore.width,
+          'Hiding shortcut numbers must not change the task title width'
+        )
+      }
+      assert.equal(
+        Number(await control.command('getElementCount', numberedTaskSelector)),
+        0,
+        'Dismissing the modifier should clear numbered task markers'
+      )
+    } finally {
+      if (!released) {
+        await control.command('nativeKeyUp', composerSelector, { key: primary })
+      }
+    }
+  }
+
+  const topNineTaskIds = visibleTaskIds
+    .slice(0, 9)
+    .filter(id => id.startsWith('runtime-local-task-open-'))
+    .map(id => id.replace('runtime-local-task-open-', ''))
+  const shiftTaskId = createdTaskIds.find(id => topNineTaskIds.includes(id)) ?? topNineTaskIds[0]
+  assert.ok(shiftTaskId, 'Expected a top-nine runtime task to exercise live list changes')
+  const shiftRowSelector = `[data-testid="runtime-local-task-row-${shiftTaskId}"]`
+  const shiftArchiveSelector = `[data-testid="runtime-local-task-archive-${shiftTaskId}"]`
+  const shiftToastSelector = `[data-testid="runtime-local-task-archive-toast-${shiftTaskId}"]`
+  const shiftUndoSelector = `[data-testid="runtime-local-task-archive-undo-${shiftTaskId}"]`
+
+  await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+  try {
+    await control.command('waitFor', `${viewport}[data-show-task-numbers]`, timeout)
+    await control.command('scrollIntoView', shiftRowSelector)
+    await control.command('hover', shiftRowSelector)
+    await control.command('clickWhenEnabled', shiftArchiveSelector, timeout)
+    await control.command('waitFor', shiftToastSelector, timeout)
+    await control.command('waitFor', `${tenthSelector}[data-sidebar-shortcut-numbered]`, timeout)
+    assert.match(
+      await control.command('getComputedStyleValue', taskRowSelectorForButton(visibleTaskIds[9]), {
+        target: '::after',
+        value: 'content',
+      }),
+      /counter\(/,
+      'Removing a task while holding the modifier should promote the tenth task into slot nine'
+    )
+    assert.equal(
+      Number(await control.command('getElementCount', numberedTaskSelector)),
+      9,
+      'Live list updates while holding the modifier should preserve the nine-task limit'
+    )
+    await control.command('clickWhenEnabled', shiftUndoSelector, timeout)
+    await control.command(
+      'waitFor',
+      `${tenthSelector}:not([data-sidebar-shortcut-numbered])`,
+      timeout
+    )
+    assert.equal(
+      await control.command('getComputedStyleValue', taskRowSelectorForButton(visibleTaskIds[9]), {
+        target: '::after',
+        value: 'content',
+      }),
+      'none',
+      'Restoring the task while holding the modifier should remove the badge from the tenth task'
+    )
+    assert.equal(
+      Number(await control.command('getElementCount', numberedTaskSelector)),
+      9,
+      'Restoring a task while holding the modifier should keep nine numbered tasks'
+    )
+  } finally {
+    await control.command('nativeKeyUp', composerSelector, { key: primary })
+  }
+  await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+
+  let sidebarCollapsed = false
+  try {
+    await control.command('toggleSidebar', '')
+    sidebarCollapsed = true
+    await control.command('waitFor', `${sidebar}[aria-hidden="true"]`, timeout)
+    await control.command('nativeKeyDownOnly', composerSelector, { key: primary })
+    try {
+      await control.command(
+        'waitFor',
+        `${sidebar} [data-testid="sidebar-worklists-scroll"][data-show-task-numbers]`,
+        timeout
+      )
+      assert.equal(
+        Number(
+          await control.command('getElementCount', `${sidebar} [data-sidebar-shortcut-numbered]`)
+        ),
+        0,
+        'Collapsed sidebar tasks should not be numbered while hidden'
+      )
+      await control.command('toggleSidebar', '')
+      sidebarCollapsed = false
+      await control.command('waitFor', `${sidebar}:not([aria-hidden="true"])`, timeout)
+      await control.command('waitFor', `${viewport} [data-sidebar-shortcut-numbered]`, timeout)
+      await assertNumberedBoundary({
+        control,
+        firstRowSelector: taskRowSelectorForButton(buttonId),
+        ninthRowSelector: taskRowSelectorForButton(ninthButtonId),
+        numberedTaskSelector,
+        tenthRowSelector: taskRowSelectorForButton(visibleTaskIds[9]),
+      })
+    } finally {
+      await control.command('nativeKeyUp', composerSelector, { key: primary })
+    }
+    await control.command('waitFor', `${viewport}:not([data-show-task-numbers])`, timeout)
+    await control.command('finishAnimations', 'body')
+  } finally {
+    if (sidebarCollapsed) {
+      await control.command('toggleSidebar', '')
+      await control.command('waitFor', `${sidebar}:not([aria-hidden="true"])`, timeout)
+      await control.command('finishAnimations', 'body')
+    }
+  }
+
+  await control.command('nativePress', composerSelector, { key: `${primary}+1` })
+  await control.command('waitFor', `[aria-current="page"] > [data-testid="${buttonId}"]`, timeout)
+  await control.command('waitFor', composerSelector, timeout)
+  await control.command('nativePress', composerSelector, { key: `${primary}+9` })
+  await control.command(
+    'waitFor',
+    `[aria-current="page"] > [data-testid="${ninthButtonId}"]`,
+    timeout
+  )
+  await control.command('click', newChatSelector)
+  await control.command('waitFor', composerSelector, timeout)
 }
 
 async function waitForTaskRowByText(control, expectedText) {
@@ -429,16 +985,14 @@ async function verifyRunningFollowUpFork({
     )
 
     const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-    const runtimeIndex = JSON.parse(
-      await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-    )
+    const forkTask = readPersistedRuntimeWorkTask(executorHome, forkTaskId)
     assert.equal(
-      runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+      forkTask?.parent?.taskId,
       sourceTaskId,
       'Forking during a follow-up did not persist the source task relationship'
     )
     assert.ok(
-      runtimeIndex.tasks[forkTaskId]?.parent?.lastTurnId,
+      forkTask?.parent?.lastTurnId,
       'Forking during a follow-up did not persist the selected first turn'
     )
     await control.command('waitFor', '[data-testid="message-assistant"]', {
@@ -463,13 +1017,12 @@ async function verifyRunningFollowUpFork({
     text: RUNNING_FORK_COMPLETION_TEXT,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
-  const settledRuntimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const settledTask = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
+  assert.ok(settledTask, 'The completed follow-up must remain in the task store')
   assert.equal(
-    Object.hasOwn(settledRuntimeIndex.tasks[sourceTaskId] ?? {}, 'turn_status'),
+    Object.hasOwn(settledTask, 'turn_status'),
     false,
-    'The completed source follow-up leaked process-local turn status into the runtime index'
+    'The completed source follow-up leaked process-local turn status into the task store'
   )
 }
 
@@ -478,6 +1031,7 @@ async function verifyCompletedTurnFork({
   composerSelector,
   control,
   executorHome,
+  readTask = taskId => readPersistedRuntimeWorkTask(executorHome, taskId),
   sourceTaskRowTestId,
   workspacePath,
 }) {
@@ -505,21 +1059,19 @@ async function verifyCompletedTurnFork({
     'Forking reused the source task instead of creating an independent task'
   )
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
-  const runtimeIndex = JSON.parse(
-    await readFile(join(executorHome, 'runtime-work', 'index.json'), 'utf8')
-  )
+  const [sourceTask, forkTask] = await Promise.all([readTask(sourceTaskId), readTask(forkTaskId)])
   assert.equal(
-    runtimeIndex.tasks[sourceTaskId]?.workspace_path,
+    sourceTask?.workspacePath ?? sourceTask?.workspace_path,
     workspacePath,
     'The source task did not use the selected project workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.workspace_path,
+    forkTask?.workspacePath ?? forkTask?.workspace_path,
     workspacePath,
     'The forked task did not inherit the source workspace'
   )
   assert.equal(
-    runtimeIndex.tasks[forkTaskId]?.parent?.taskId,
+    forkTask?.parent?.taskId,
     sourceTaskId,
     'The backend did not persist the fork parent relationship'
   )

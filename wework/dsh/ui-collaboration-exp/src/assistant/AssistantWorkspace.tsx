@@ -12,6 +12,7 @@ import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useTranslation } from '@/hooks/useTranslation'
 import { navigateTo } from '@/lib/navigation'
+import { resolveWorkbenchDeviceId } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import { useExperienceSources } from '../data/useExperienceSources'
 import { useExperienceTasks } from '../data/useExperienceTasks'
@@ -36,7 +37,10 @@ interface AssistantWorkspaceProps {
   devices: DeviceInfo[]
   onSelectDevice(deviceId: string): Promise<void>
   onOpenWelcome?(): void
+  stoppedRoleIds?: readonly string[]
   headerActions?: ReactNode
+  rightWorkspaceAction?: ReactNode
+  stoppedContent?: ReactNode
   onClose(): void
 }
 
@@ -50,7 +54,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
     props.binding.userId,
     props.binding.deviceId,
     props.localDeviceId,
-    { active: props.active }
+    { active: props.active && !props.stoppedContent }
   )
   const content = (
     <ExperienceThemeProvider>
@@ -71,6 +75,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
             userId={props.binding.userId}
             deviceId={props.binding.deviceId}
             active={props.active}
+            managedRecovery={Boolean(props.stoppedContent)}
             bypass={Boolean(
               props.onOpenWelcome ||
               props.conversation ||
@@ -84,7 +89,7 @@ export default function AssistantWorkspace(props: AssistantWorkspaceProps) {
               localDeviceId: props.localDeviceId,
               devices: props.devices,
               executionDeviceId: props.binding.deviceId,
-              onSelectDevice: props.onSelectDevice,
+              onSelectDevice: props.stoppedContent ? undefined : props.onSelectDevice,
               services,
               onSave: onboarding.save,
               onReload: onboarding.reload,
@@ -110,15 +115,24 @@ function AssistantWorkspaceContent({
   active,
   binding,
   conversation,
+  onSelectDevice,
   onOpenWelcome,
+  stoppedRoleIds,
   services: assistantServices,
   headerActions,
+  rightWorkspaceAction,
+  stoppedContent,
 }: AssistantWorkspaceProps) {
   const { state, services } = useWorkbench()
   const tabs = useOptionalWorkspaceTabs()
   const cloud = useOptionalCloudConnection()
   const { t, i18n } = useTranslation('collaborationExp')
   const { t: common } = useTranslation('common')
+  const stoppedConversation =
+    stoppedContent &&
+    conversation &&
+    resolveWorkbenchDeviceId(state.devices, conversation.deviceId) ===
+      resolveWorkbenchDeviceId(state.devices, binding.deviceId)
   const locale = i18n.language.startsWith('zh') ? 'zh-CN' : 'en'
   const sources = useExperienceSources(services, state.user, cloud.isConnected, locale)
   const viewer = Number(state.user?.id ?? binding.userId)
@@ -129,7 +143,13 @@ function AssistantWorkspaceContent({
     { relevance: 'all' }
   ).flatMap(row => row.conversations.items)
   const [panel, setPanel] = useState<AssistantHomePanel>(null)
-  const assistantSource = useAssistantSourceState(active, true, binding, assistantServices)
+  const assistantSource = useAssistantSourceState(
+    active,
+    !stoppedContent,
+    binding,
+    assistantServices,
+    Boolean(stoppedContent)
+  )
   const taskSearch = tabs?.tabs
     .find(tab => tab.id === COLLABORATION_EXP_TAB_ID)
     ?.contentRoute.split('?')[1]
@@ -178,15 +198,19 @@ function AssistantWorkspaceContent({
           )}
           <AssistantHomeToolbar panel={panel} onPanelChange={setPanel} />
           {headerActions}
+          {!conversation && rightWorkspaceAction}
         </>
       ),
       content: (
         <AssistantHome
           active={active}
+          stoppedRoleIds={stoppedRoleIds}
           panel={panel}
+          composerOverride={stoppedConversation ? null : stoppedContent}
           onPanelChange={setPanel}
           projects={tasks.projects}
           conversations={conversations}
+          onSelectDevice={onSelectDevice}
           onOpenIssue={(project, issueId) => openIssue(project.id, project.store, issueId)}
           onOpenConversation={({ issueSource, key, address }) => {
             if (issueSource) {
@@ -212,7 +236,15 @@ function AssistantWorkspaceContent({
       minWidth: 320,
       defaultWidth: 560,
       onBack: () => navigateTo('/stand-in'),
-      content: <AssistantConversationPane active={active} address={conversation} />,
+      actions: rightWorkspaceAction,
+      content: (
+        <AssistantConversationPane
+          active={active}
+          address={conversation}
+          stoppedRoleIds={stoppedRoleIds}
+          stoppedContent={stoppedConversation ? stoppedContent : undefined}
+        />
+      ),
     })
   return (
     <AssistantSourceContext.Provider value={assistantSource}>

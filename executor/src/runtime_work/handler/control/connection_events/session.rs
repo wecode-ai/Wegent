@@ -167,7 +167,7 @@ mod tests {
             let original=binding(&link).unwrap();
             let record=json!({"task_id":"caller","subscription_key":"wait","status":"armed","session":original,"source":{"name":"Review"},"waiting_goal":null});
             handler.save_event_subscription("wait",&record).unwrap();
-            assert!(crate::runtime_work::conversation_sessions::bind_thread(&mut link,"replacement-thread",now_ms()));
+            assert!(crate::runtime_work::conversation_sessions::bind_thread(&mut link, "replacement-thread", now_ms(), None));
             handler.store.upsert_task(link);
             handler.collect_conversation_subscription("wait",record).await.unwrap();
             let saved=event_store::transact(&handler.event_subscription_path(),|state|Ok(state["operations"]["wait"].clone())).unwrap();

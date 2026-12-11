@@ -3,16 +3,70 @@
 @import './content-themes.css';
 @import './wework-theme.css';
 @import './dsh-voice-input.css';
+@import '../components/common/SteppedDotSpinner.css';
 
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@property --right-panel-w {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --right-panel-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.right-panel-var-transition {
+  transition:
+    --right-panel-w 360ms cubic-bezier(0.2, 0.72, 0.25, 1),
+    --right-panel-p 360ms cubic-bezier(0.2, 0.72, 0.25, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .right-panel-var-transition {
+    transition: none;
+  }
+}
 
 @layer base {
   /* A transparent native auto outline can mask a focused field's border.
      Disable that outline for pointer input; component/error outlines still win. */
   :where(html[data-input-modality='pointer']) :where(input, textarea, select):focus-visible {
     outline-style: none;
+  }
+
+  /* Interactive desktop controls should not highlight as selectable prose on click or drag. */
+  button,
+  select,
+  summary,
+  [role='tab'],
+  [role='tablist'],
+  [role='menu'],
+  [role='menubar'],
+  [role='menuitem'],
+  [role='menuitemcheckbox'],
+  [role='menuitemradio'],
+  [role='listbox'],
+  [role='option'],
+  [role='toolbar'],
+  [role='switch'],
+  [role='checkbox'],
+  [role='radio'],
+  [role='separator'],
+  .collaboration-platform-sidebar {
+    user-select: none;
+  }
+
+  /* Keep editable fields selectable even when nested inside non-selectable chrome. */
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable='false']) {
+    user-select: text;
   }
 }
 
@@ -83,9 +137,7 @@ body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
 
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
-  [data-testid='desktop-workbench-surface']:not([aria-hidden='true']):has(
-    [data-collaboration-issue-create-dialog]
-  )
+  [data-collaboration-workbench][data-collaboration-issue-create-open]:not([aria-hidden='true'])
   :is([data-testid='desktop-sidebar'], [data-testid='collaboration-platform-sidebar'])
   svg {
   filter: blur(2px);
@@ -485,28 +537,6 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   height: 54px;
 }
 
-.sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-  opacity: 0.45;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .sidebar-connection-event-status[data-state='waiting'] circle:first-of-type {
-    animation: sidebar-event-listening 3.6s ease-in-out infinite;
-  }
-}
-
-@keyframes sidebar-event-listening {
-  0%,
-  50%,
-  100% {
-    opacity: 0.45;
-  }
-
-  25% {
-    opacity: 0.85;
-  }
-}
-
 @keyframes runtime-task-title-sheen {
   0% {
     opacity: 0;
@@ -546,6 +576,21 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   position: absolute;
   width: 54%;
   z-index: 1;
+}
+
+.runtime-task-row:is(
+  :hover,
+  :focus-visible,
+  :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+) {
+  & .runtime-task-row-metadata {
+    visibility: hidden;
+  }
+
+  & [data-sidebar-title-actions] {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .sidebar-task-title-viewport {
@@ -2238,4 +2283,44 @@ button.plugin-market-card-menu:active {
 .plugin-market-card-install-status svg {
   width: 17px;
   height: 17px;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers] {
+  counter-reset: sidebar-task;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  ) {
+  counter-increment: sidebar-task;
+}
+
+/* The shortcut badge overlays the trailing metadata slot instead of inserting
+   inline before the title, so holding the modifier never shifts row content. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not(
+    [inert] *,
+    [aria-hidden='true'] *
+  )::after {
+  content: var(--sidebar-shortcut-modifier, '⌘') counter(sidebar-task) / '';
+  @apply absolute right-2 top-1/2 -translate-y-1/2 rounded bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary;
+}
+
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:not([inert] *, [aria-hidden='true'] *)
+  .runtime-task-row-metadata {
+  visibility: hidden;
+}
+
+/* Hovered or focused rows keep their hover actions and close button clear of
+   the badge; the counter stays on the row so sibling numbering does not move. */
+.sidebar-worklists-viewport[data-show-task-numbers]
+  [data-sidebar-task-row][data-sidebar-shortcut-numbered-row]:is(
+    :hover,
+    :focus-visible,
+    :has(:focus-visible, [data-sidebar-title-actions]:focus-within)
+  )::after {
+  visibility: hidden;
 }

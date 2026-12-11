@@ -22,14 +22,27 @@ export interface PendingTodoBinding {
   description: string
 }
 export interface PendingAutoJoinResolution {
+  projectSpace: RuntimeProjectSpaceRef | null
   target: RuntimeTaskAddress | null
   description: string
+  binding?: PendingTodoBinding | null
+  error?: Error
+  catalogError?: string
+  reportedCatalogFailures?: WeakSet<object>
+  observerTaskKey?: string
+  primaryBindingCancelled?: boolean
+  parallelTracking: Map<
+    string,
+    { bind: (binding: PendingTodoBinding) => void; onError: (error: unknown) => void }
+  >
 }
 export interface CloudSubmissionContext {
   additionalContext: RuntimeAdditionalContext | undefined
   cloudProjectId: string | undefined
   origin: RuntimeTaskCreateRequest['origin']
   onRuntimeTaskCreated: (address: RuntimeTaskAddress) => void
+  onRuntimeTaskCreationAbandoned?: (address: RuntimeTaskAddress) => void
+  onParallelTaskReady?: (address: RuntimeTaskAddress, onError: (error: unknown) => void) => void
 }
 export interface UseWorkbenchCloudProjectContextOptions {
   active: boolean

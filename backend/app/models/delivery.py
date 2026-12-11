@@ -38,9 +38,9 @@ def _numeric_id() -> str:
     return str(secrets.randbelow(9_000_000_000_000_000_000) + 1)
 
 
-def project_parent_relationships():
+def project_parent_relationships(project_id: int | None = None):
     """Project containment remains in the relationship table used by v1."""
-    return (
+    parents = (
         select(
             ResourceMember.resource_id.label("project_id"),
             cast(func.min(ResourceMember.entity_id), Integer).label("workspace_id"),
@@ -53,6 +53,9 @@ def project_parent_relationships():
         .group_by(ResourceMember.resource_id)
         .having(func.count(func.distinct(ResourceMember.entity_id)) == 1)
     )
+    if project_id is not None:
+        parents = parents.where(ResourceMember.resource_id == project_id)
+    return parents
 
 
 class LoopNode(Base):
@@ -172,6 +175,16 @@ class LoopNode(Base):
     __table_args__ = (
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
+        Index(
+            "idx_loop_items_parent_type_created",
+            "parent_id",
+            "resource_type",
+            "created_at",
+            "sort_order",
+        ),
+        Index(
+            "idx_loop_items_user_type_item", "user_id", "resource_type", "loop_item_id"
+        ),
         Index("idx_loop_items_project_path", "cloud_project_id", "path"),
         Index("idx_loop_items_assignee_agent_id", "assignee_agent_id"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
@@ -198,6 +211,16 @@ class StandInIssueInbox(LoopNode):
 
 class StandInIssueEvent(LoopNode):
     __mapper_args__ = {"polymorphic_identity": "stand_in_issue_event"}
+
+
+class StandInCommentStream(LoopNode):
+    """Commit-ordered comment stream shared by the project or exact Issue."""
+
+    __mapper_args__ = {"polymorphic_identity": "stand_in_comment_stream"}
+
+
+class StandInCommentEvent(LoopNode):
+    __mapper_args__ = {"polymorphic_identity": "stand_in_comment_event"}
 
 
 class CloudProject(LoopNode):

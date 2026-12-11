@@ -49,6 +49,7 @@ export interface ChatChunkPayload {
   itemId?: string;
   content: string;
   contentMode?: "delta" | "snapshot";
+  discardedItemIds?: string[];
   offset?: number;
   result?: ChatResultPayload;
   deviceId?: string;
@@ -280,10 +281,16 @@ export interface ChatStreamHandlers {
   onChatError?: (payload: ChatErrorPayload) => void;
   onChatRecovered?: (payload: ChatRecoveredPayload) => void;
   onBlockCreated?: (payload: ChatBlockCreatedPayload) => void;
-  onBlockUpdated?: (payload: ChatBlockUpdatedPayload) => void;
+  onBlockUpdated?: (payload: ChatBlockUpdatedPayload, snapshot?: ChatBlock) => void;
+  acceptsToolSnapshotUpdates?: boolean;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
   onRuntimeWorkChanged?: (payload: RuntimeWorkChangedPayload) => void;
+  onRuntimeMessageSequenceChanged?: (payload: {
+    taskId?: string;
+    deviceId?: string;
+    deliveredAttempt?: string;
+  }) => void;
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeGoalCleared?: (payload: RuntimeGoalEventPayload) => void;
   onRuntimeSupervisorUpdated?: (payload: RuntimeSupervisorEventPayload) => void;

@@ -10,9 +10,11 @@ impl CodexAppServerClient {
         requested: Option<CodexAuthMode>,
     ) -> Result<tokio::sync::MutexGuard<'_, CodexAppServerSharedState>, String> {
         let changed = Arc::clone(&self.state.lock().await.thread_activity_changed);
-        with_rpc_timeout(
+        let shutdown_requested = self.state.shutdown_flag();
+        with_rpc_timeout_or_shutdown(
             "authentication mode admission",
             codex_rpc_timeout_seconds(),
+            &shutdown_requested,
             async {
                 let mut waiting = false;
                 loop {
@@ -27,6 +29,7 @@ impl CodexAppServerClient {
                     {
                         stop_codex_app_server_process(&mut state, None).await;
                     }
+                    state.ensure_process_start_allowed()?;
                     if !requested.is_some_and(|mode| mode != state.auth_mode) {
                         return Ok(state);
                     }
@@ -103,13 +106,14 @@ impl CodexAppServerClient {
             request_id,
             handle,
             response_rx,
+            None,
         )
         .await?;
         Ok((result, generation))
     }
 }
 
-fn request_is_read_only(method: &str) -> bool {
+pub(super) fn request_is_read_only(method: &str) -> bool {
     matches!(
         method,
         "account/read"
@@ -123,6 +127,7 @@ fn request_is_read_only(method: &str) -> bool {
             | "thread/goal/get"
             | "config/read"
             | "model/list"
+            | "plugin/installed"
     )
 }
 
@@ -209,7 +214,7 @@ mod tests {
 
     async fn router_client_with_child(mut child: CodexAppServerChild) -> CodexAppServerClient {
         let mut client = CodexAppServerClient::new("auth-mode-concurrency");
-        client.state = Arc::new(Mutex::new(CodexAppServerSharedState::default()));
+        client.state = SharedCodexState::new(CodexAppServerSharedState::default());
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
         let mut state = client.state.lock().await;
@@ -219,6 +224,7 @@ mod tests {
         let notifications = CodexNotificationHub::for_runtime(
             Arc::clone(&state.runtime_notifications),
             Arc::clone(&state.thread_activity_changed),
+            Arc::clone(&state.executor_shutdown_requested),
         );
         state.process = Some(CodexAppServerProcess {
             child,
@@ -332,12 +338,12 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn auth_admission_preserves_a_read_response_before_switching() {
+    async fn auth_admission_preserves_a_plugin_inventory_response_before_switching() {
         let _environment = LaunchEnvironment::new();
         let _activation = crate::services::capability_activation::activate().await;
         let client = echo_router_client().await;
         let (request_id, handle, response_rx) = client
-            .prepare_request_with_process(true, None, "account/rateLimits/read", &Value::Null)
+            .prepare_request_with_process(true, None, "plugin/installed", &Value::Null)
             .await
             .unwrap();
         let admission = client.state_for_auth_mode(Some(CodexAuthMode::LocalSubscription));
@@ -345,7 +351,7 @@ mod tests {
         assert!(futures_util::poll!(&mut admission).is_pending());
 
         handle
-            .write_message(json!({"id":request_id,"result":{"rateLimits":{}}}))
+            .write_message(json!({"id":request_id,"result":{"marketplaces":[]}}))
             .await
             .unwrap();
         let state = timeout(Duration::from_secs(5), admission)
@@ -353,7 +359,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(response_rx.await.unwrap(), Ok(json!({"rateLimits": {}})));
+        assert_eq!(response_rx.await.unwrap(), Ok(json!({"marketplaces": []})));
         assert_eq!(state.auth_mode, CodexAuthMode::LocalSubscription);
         assert!(state.process.is_none());
     }

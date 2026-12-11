@@ -54,6 +54,8 @@ import {
 export interface SendMessageOptions {
   interactiveFormAnswer?: InteractiveFormAnswerPayload
   artifactContext?: ArtifactNodeContext
+  /** Resubmit the original guidance text independently of the current draft. */
+  guidanceFollowUp?: boolean
   /** URL actions finalize their query parameters after dispatch. */
   urlAutoSend?: { onFailure: () => void }
   /** Previous tasks referenced as background context for this message. */
@@ -62,6 +64,10 @@ export interface SendMessageOptions {
     name: string
     task_updated_at?: string
   }>
+}
+
+export interface SendWithModelOptions {
+  preserveDraft?: boolean
 }
 
 function isVirtualKnowledgeBasePath(path: string): boolean {
@@ -192,7 +198,8 @@ export interface ChatStreamHandlers {
   handleSendMessageWithModel: (
     overrideMessage: string,
     modelOverride: Model,
-    existingContexts?: SubtaskContextBrief[]
+    existingContexts?: SubtaskContextBrief[],
+    options?: SendWithModelOptions
   ) => Promise<void>
   handleRetry: (message: {
     content: string
@@ -425,7 +432,7 @@ export function useChatStreamHandlers({
 
   // Helper: handle send errors
   const handleSendError = useCallback(
-    (error: Error, message: string, options?: SendMessageOptions) => {
+    (error: Error, message: string, options?: SendMessageOptions, offerRetry = true) => {
       if (runtimeDerived?.blocksQueuedDispatch) {
         void recoverCurrentTask('manual-refresh')
         return
@@ -433,10 +440,13 @@ export function useChatStreamHandlers({
 
       resetStreamingState()
       const parsedError = parseError(error)
-      // A user-initiated retry is independent of the original URL action.
-      lastFailedMessageRef.current = {
-        message,
-        options: options?.urlAutoSend ? { ...options, urlAutoSend: undefined } : options,
+      const canRetry = parsedError.retryable && offerRetry
+      if (offerRetry) {
+        // A user-initiated retry is independent of the original URL action.
+        lastFailedMessageRef.current = {
+          message,
+          options: options?.urlAutoSend ? { ...options, urlAutoSend: undefined } : options,
+        }
       }
 
       // Use getErrorDisplayMessage for consistent error display logic
@@ -445,7 +455,7 @@ export function useChatStreamHandlers({
       toast({
         variant: 'destructive',
         title: errorMessage,
-        action: parsedError.retryable
+        action: canRetry
           ? createRetryButton(() => {
               if (lastFailedMessageRef.current && handleSendMessageRef.current) {
                 const failedMessage = lastFailedMessageRef.current
@@ -477,10 +487,9 @@ export function useChatStreamHandlers({
       > | null,
       sendOptions?: SendMessageOptions
     ): PreparedChatSend => {
-      const isArtifactQuestion = Boolean(sendOptions?.artifactContext)
-      const snapshotAttachments = isArtifactQuestion ? [] : [...attachments]
-      const baseContexts = isArtifactQuestion ? [] : [...selectedContextsRef.current]
-      const snapshotContexts = [...baseContexts]
+      const useComposerDraft = !sendOptions?.artifactContext && !sendOptions?.guidanceFollowUp
+      const snapshotAttachments = useComposerDraft ? [...attachments] : []
+      const snapshotContexts = useComposerDraft ? [...selectedContextsRef.current] : []
       sendOptions?.conversationRefs?.forEach(ref => {
         const exists = snapshotContexts.some(
           ctx => ctx.type === 'conversation' && ctx.task_id === ref.task_id
@@ -496,11 +505,11 @@ export function useChatStreamHandlers({
         }
       })
       const snapshotAdditionalSkills =
-        !isArtifactQuestion && additionalSkills ? [...additionalSkills] : undefined
+        useComposerDraft && additionalSkills ? [...additionalSkills] : undefined
       const modelId = selectedModel?.name === DEFAULT_MODEL_NAME ? undefined : selectedModel?.name
 
       let finalMessage = message
-      if (!isArtifactQuestion && Object.keys(externalApiParams).length > 0) {
+      if (useComposerDraft && Object.keys(externalApiParams).length > 0) {
         const paramsJson = JSON.stringify(externalApiParams)
         finalMessage = `[EXTERNAL_API_PARAMS]${paramsJson}[/EXTERNAL_API_PARAMS]\n${message}`
       }
@@ -536,7 +545,7 @@ export function useChatStreamHandlers({
           })
         })
 
-      if (taskType === 'knowledge' && knowledgeBaseId && !sendOptions?.artifactContext) {
+      if (taskType === 'knowledge' && knowledgeBaseId && useComposerDraft) {
         const workspaceKnowledgeContext = {
           type: 'knowledge_base' as const,
           data: {
@@ -593,7 +602,7 @@ export function useChatStreamHandlers({
 
       if (
         taskType === 'knowledge' &&
-        !sendOptions?.artifactContext &&
+        useComposerDraft &&
         selectedDocumentIds &&
         selectedDocumentIds.length > 0 &&
         knowledgeBaseId
@@ -906,8 +915,9 @@ export function useChatStreamHandlers({
     removeExpiredGuidance,
   } = useGuidanceQueue({
     taskId: activeTaskId,
-    isGuidanceAllowed: canSendGuidance,
-    expirationMessage: t('chat:guidance.expired'),
+    activeSubtaskId: activeStreamSubtaskId,
+    turnSettled: Boolean(runtimeDerived?.isTerminal && !isStreaming),
+    messages: taskState?.messages,
   })
 
   useGuidanceSocketHandlers({
@@ -1025,12 +1035,23 @@ export function useChatStreamHandlers({
     [expiredGuidance]
   )
 
+  const dismissGuidance = useCallback(
+    (id: string) => {
+      if (expiredGuidance.some(item => item.guidanceId === id)) {
+        removeExpiredGuidance(id)
+      } else {
+        cancelGuidance(id)
+      }
+    },
+    [cancelGuidance, expiredGuidance, removeExpiredGuidance]
+  )
+
   const editGuidanceMessage = useCallback(
     (id: string) => {
       const guidance = activeGuidanceQueue.find(message => message.guidanceId === id)
       if (!guidance || guidance.status === 'sending') return
 
-      cancelGuidance(id)
+      dismissGuidance(id)
       const currentInput = taskInputMessage.trim()
       setTaskInputMessage(
         currentInput && currentInput !== guidance.content
@@ -1038,7 +1059,7 @@ export function useChatStreamHandlers({
           : guidance.content
       )
     },
-    [activeGuidanceQueue, cancelGuidance, setTaskInputMessage, taskInputMessage]
+    [activeGuidanceQueue, dismissGuidance, setTaskInputMessage, taskInputMessage]
   )
 
   const mergePreparedChatSend = useCallback(
@@ -1081,6 +1102,26 @@ export function useChatStreamHandlers({
     []
   )
 
+  const effectiveSendRepo = useMemo(
+    () =>
+      selectedRepo ||
+      (selectedTaskDetail
+        ? {
+            git_url: selectedTaskDetail.git_url,
+            git_repo: selectedTaskDetail.git_repo,
+            git_repo_id: selectedTaskDetail.git_repo_id,
+            git_domain: selectedTaskDetail.git_domain,
+          }
+        : null),
+    [selectedRepo, selectedTaskDetail]
+  )
+  const sendRequiresRepository =
+    taskType === 'code' &&
+    showRepositorySelector &&
+    Boolean(selectedTeam && (effectiveRequiresWorkspace ?? teamRequiresWorkspace(selectedTeam))) &&
+    !effectiveSendRepo?.git_repo
+  const canForwardGuidance = Boolean(selectedTeam && !sendRequiresRepository)
+
   // Core message sending logic
   const handleSendMessage = useCallback(
     async (overrideMessage?: string, sendOptions?: SendMessageOptions) => {
@@ -1090,13 +1131,14 @@ export function useChatStreamHandlers({
       }
       const message =
         overrideMessage !== undefined ? overrideMessage.trim() : taskInputMessage.trim()
-      const hasAttachments = attachments.length > 0
+      const useComposerDraft = !sendOptions?.artifactContext && !sendOptions?.guidanceFollowUp
+      const hasAttachments = useComposerDraft && attachments.length > 0
       if (!message && !hasAttachments && !shouldHideChatInput) {
         sendOptions?.urlAutoSend?.onFailure()
         return
       }
 
-      if (!sendOptions?.artifactContext && !isAttachmentReadyToSend) {
+      if (useComposerDraft && !isAttachmentReadyToSend) {
         toast({
           variant: 'destructive',
           title: '请等待文件上传完成',
@@ -1105,23 +1147,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      const effectiveRepo =
-        selectedRepo ||
-        (selectedTaskDetail
-          ? {
-              git_url: selectedTaskDetail.git_url,
-              git_repo: selectedTaskDetail.git_repo,
-              git_repo_id: selectedTaskDetail.git_repo_id,
-              git_domain: selectedTaskDetail.git_domain,
-            }
-          : null)
-
-      if (
-        taskType === 'code' &&
-        showRepositorySelector &&
-        (effectiveRequiresWorkspace ?? teamRequiresWorkspace(selectedTeam)) &&
-        !effectiveRepo?.git_repo
-      ) {
+      if (sendRequiresRepository) {
         toast({
           variant: 'destructive',
           title: 'Please select a repository for code tasks',
@@ -1137,7 +1163,7 @@ export function useChatStreamHandlers({
         message,
         localMessageId,
         immediateTaskId,
-        effectiveRepo,
+        effectiveSendRepo,
         sendOptions
       )
 
@@ -1166,7 +1192,7 @@ export function useChatStreamHandlers({
             snapshot: { ...prepared, options },
           })
         }
-        if (!sendOptions?.artifactContext) {
+        if (useComposerDraft) {
           setTaskInputMessage('')
           resetAttachment()
           resetContexts?.()
@@ -1175,7 +1201,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      if (!sendOptions?.artifactContext) {
+      if (useComposerDraft) {
         setTaskInputMessage('')
         resetAttachment()
         resetContexts?.()
@@ -1198,12 +1224,9 @@ export function useChatStreamHandlers({
       shouldHideChatInput,
       isAttachmentReadyToSend,
       toast,
-      selectedRepo,
+      effectiveSendRepo,
       currentTaskId,
-      selectedTaskDetail,
-      taskType,
-      showRepositorySelector,
-      effectiveRequiresWorkspace,
+      sendRequiresRepository,
       selectedTeam,
       prepareChatSend,
       canQueueMessage,
@@ -1225,14 +1248,20 @@ export function useChatStreamHandlers({
   const autoForwardedExpiredGuidanceRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
+    if (!canForwardGuidance) return
     for (const guidance of expiredGuidance) {
-      if (autoForwardedExpiredGuidanceRef.current.has(guidance.guidanceId)) continue
+      if (
+        guidance.requiresManualSend ||
+        autoForwardedExpiredGuidanceRef.current.has(guidance.guidanceId)
+      ) {
+        continue
+      }
 
       autoForwardedExpiredGuidanceRef.current.add(guidance.guidanceId)
       removeExpiredGuidance(guidance.guidanceId)
-      void handleSendMessage(guidance.content)
+      void handleSendMessage(guidance.content, { guidanceFollowUp: true })
     }
-  }, [expiredGuidance, handleSendMessage, removeExpiredGuidance])
+  }, [canForwardGuidance, expiredGuidance, handleSendMessage, removeExpiredGuidance])
 
   const handleSendGuidance = useCallback(
     async (overrideMessage?: string) => {
@@ -1248,9 +1277,13 @@ export function useChatStreamHandlers({
         return
       }
 
-      const guidanceId = `guidance-${activeTaskId}-${Date.now()}`
+      const nonce =
+        globalThis.crypto?.randomUUID?.() ??
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+      const guidanceId = `guidance-${activeTaskId}-${nonce}`
       enqueueGuidance({
         taskId: activeTaskId,
+        subtaskId,
         guidanceId,
         content: message,
       })
@@ -1267,6 +1300,14 @@ export function useChatStreamHandlers({
           client_guidance_id: guidanceId,
         })
 
+        if (response.code === 'no_active_turn' || response.code === 'turn_cancelled') {
+          markGuidanceExpired(
+            guidanceId,
+            t('chat:guidance.expired'),
+            response.code === 'turn_cancelled'
+          )
+          return
+        }
         if (response.error || response.success === false) {
           markGuidanceFailed(guidanceId, response.error || t('chat:guidance.send_failed'))
           return
@@ -1291,6 +1332,7 @@ export function useChatStreamHandlers({
       setTaskInputMessage,
       sendChatGuidance,
       markGuidanceFailed,
+      markGuidanceExpired,
       t,
       toast,
     ]
@@ -1310,12 +1352,12 @@ export function useChatStreamHandlers({
   const sendExpiredGuidanceAsMessage = useCallback(
     async (id: string) => {
       const guidance = expiredGuidance.find(item => item.guidanceId === id)
-      if (!guidance) return
+      if (!guidance || !canForwardGuidance) return
 
       removeExpiredGuidance(id)
-      await handleSendMessage(guidance.content)
+      await handleSendMessage(guidance.content, { guidanceFollowUp: true })
     },
-    [expiredGuidance, handleSendMessage, removeExpiredGuidance]
+    [canForwardGuidance, expiredGuidance, handleSendMessage, removeExpiredGuidance]
   )
   /**
    * Send a message with a temporary model override.
@@ -1329,13 +1371,14 @@ export function useChatStreamHandlers({
     async (
       overrideMessage: string,
       modelOverride: Model,
-      existingContexts?: SubtaskContextBrief[]
+      existingContexts?: SubtaskContextBrief[],
+      options?: SendWithModelOptions
     ) => {
       if (!selectedTeam) return
       const message = overrideMessage.trim()
       if (!message && !shouldHideChatInput) return
 
-      if (!isAttachmentReadyToSend) {
+      if (!options?.preserveDraft && !isAttachmentReadyToSend) {
         toast({
           variant: 'destructive',
           title: t('chat:upload.wait_for_upload'),
@@ -1368,7 +1411,7 @@ export function useChatStreamHandlers({
         return
       }
 
-      setTaskInputMessage('')
+      if (!options?.preserveDraft) setTaskInputMessage('')
       // Note: Don't reset attachments/contexts for regeneration since we're reusing existing ones
 
       // Use the override model instead of the selected model
@@ -1578,7 +1621,7 @@ export function useChatStreamHandlers({
               }
             },
             onError: (error: Error) => {
-              handleSendError(error, message)
+              handleSendError(error, message, undefined, !options?.preserveDraft)
             },
           }
         )
@@ -1593,7 +1636,7 @@ export function useChatStreamHandlers({
 
         setTimeout(() => scrollToBottom(true), 0)
       } catch (err) {
-        handleSendError(err as Error, message)
+        handleSendError(err as Error, message, undefined, !options?.preserveDraft)
       }
     },
     [
@@ -1824,7 +1867,7 @@ export function useChatStreamHandlers({
     canSendGuidance,
     guidanceMessages,
     expiredGuidanceMessages,
-    cancelGuidance,
+    cancelGuidance: dismissGuidance,
     editGuidanceMessage,
     handleSendGuidance,
     sendExpiredGuidanceAsMessage,

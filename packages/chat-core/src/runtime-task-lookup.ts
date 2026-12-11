@@ -2,15 +2,93 @@ import type {
   RuntimeWorkListResponse,
   RuntimeTaskSummary,
   RuntimeDeviceWorkspace,
+  RuntimeProjectWork,
 } from './runtime-task-api-types'
 import type { RuntimeTaskAddress } from './runtime'
+
+interface WorkspaceTasks {
+  projectIndex: number | null
+  workspaceIndex: number
+  taskIndexes: number[]
+}
+
+interface TaskLocations {
+  workspaces: WorkspaceTasks[]
+  projectIndex: number | null
+}
+
+type DeviceTasks = Map<string, TaskLocations>
+
+// Published inventory membership and order are immutable. Summary updates share the index.
+const inventories = new WeakMap<RuntimeWorkListResponse, Map<string, DeviceTasks>>()
+
+function taskLocations(runtimeWork: RuntimeWorkListResponse): Map<string, DeviceTasks> {
+  const existing = inventories.get(runtimeWork)
+  if (existing) return existing
+
+  const index = new Map<string, DeviceTasks>()
+  const addWorkspace = (
+    workspace: RuntimeDeviceWorkspace,
+    projectIndex: number | null,
+    workspaceIndex: number
+  ) => {
+    for (const deviceId of new Set([workspace.deviceId, workspace.remoteHostId])) {
+      if (deviceId == null) continue
+      let tasks = index.get(deviceId)
+      if (!tasks) {
+        tasks = new Map()
+        index.set(deviceId, tasks)
+      }
+      workspace.tasks.forEach((task, taskIndex) => {
+        let locations = tasks.get(task.taskId)
+        if (!locations) {
+          locations = { workspaces: [], projectIndex }
+          tasks.set(task.taskId, locations)
+        } else if (locations.projectIndex === null) {
+          locations.projectIndex = projectIndex
+        }
+        const last = locations.workspaces.at(-1)
+        if (last?.projectIndex === projectIndex && last.workspaceIndex === workspaceIndex) {
+          last.taskIndexes.push(taskIndex)
+        } else {
+          locations.workspaces.push({
+            projectIndex,
+            workspaceIndex,
+            taskIndexes: [taskIndex],
+          })
+        }
+      })
+    }
+  }
+  // Standalone chats take precedence for task lookup, independently of project lookup.
+  runtimeWork.chats.forEach((workspace, index) => addWorkspace(workspace, null, index))
+  runtimeWork.projects.forEach((project, projectIndex) =>
+    project.deviceWorkspaces.forEach((workspace, index) =>
+      addWorkspace(workspace, projectIndex, index)
+    )
+  )
+  inventories.set(runtimeWork, index)
+  return index
+}
+
+function workspaceAt(runtimeWork: RuntimeWorkListResponse, location: WorkspaceTasks) {
+  const { projectIndex, workspaceIndex } = location
+  return projectIndex === null
+    ? runtimeWork.chats[workspaceIndex]
+    : runtimeWork.projects[projectIndex].deviceWorkspaces[workspaceIndex]
+}
+
+function findTaskLocations(runtimeWork: RuntimeWorkListResponse, address: RuntimeTaskAddress) {
+  return taskLocations(runtimeWork).get(address.deviceId)?.get(address.taskId)
+}
 
 export function findRuntimeTask(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   address: RuntimeTaskAddress | null | undefined
 ): RuntimeTaskSummary | null {
-  const workspace = findRuntimeTaskWorkspace(runtimeWork, address)
-  return workspace?.tasks.find(item => item.taskId === address?.taskId) ?? null
+  if (!runtimeWork || !address) return null
+  const location = findTaskLocations(runtimeWork, address)?.workspaces[0]
+  return location ? workspaceAt(runtimeWork, location).tasks[location.taskIndexes[0]] : null
 }
 
 export function findRuntimeTaskWorkspace(
@@ -18,15 +96,63 @@ export function findRuntimeTaskWorkspace(
   address: RuntimeTaskAddress | null | undefined
 ): RuntimeDeviceWorkspace | null {
   if (!runtimeWork || !address) return null
-  const workspaces = [
-    ...runtimeWork.chats,
-    ...runtimeWork.projects.flatMap(project => project.deviceWorkspaces),
-  ]
-  return (
-    workspaces.find(
-      workspace =>
-        (workspace.deviceId === address.deviceId || workspace.remoteHostId === address.deviceId) &&
-        workspace.tasks.some(task => task.taskId === address.taskId)
-    ) ?? null
-  )
+  const location = findTaskLocations(runtimeWork, address)?.workspaces[0]
+  return location ? workspaceAt(runtimeWork, location) : null
+}
+
+export function findRuntimeTaskProjectWork(
+  runtimeWork: RuntimeWorkListResponse | null | undefined,
+  address: RuntimeTaskAddress | null | undefined
+): RuntimeProjectWork | null {
+  if (!runtimeWork || !address) return null
+  const projectIndex = findTaskLocations(runtimeWork, address)?.projectIndex
+  return projectIndex == null ? null : runtimeWork.projects[projectIndex]
+}
+
+/** Replace summaries for an existing address without changing inventory membership or order. */
+export function replaceRuntimeTaskSummaries(
+  runtimeWork: RuntimeWorkListResponse,
+  address: RuntimeTaskAddress,
+  replace: (task: RuntimeTaskSummary) => RuntimeTaskSummary
+): RuntimeWorkListResponse {
+  const locations = findTaskLocations(runtimeWork, address)
+  if (!locations) return runtimeWork
+
+  let { chats, projects } = runtimeWork
+  let membershipUnchanged = true
+  for (const location of locations.workspaces) {
+    const { projectIndex, workspaceIndex, taskIndexes } = location
+    const workspace = workspaceAt(runtimeWork, location)
+    let { tasks } = workspace
+    for (const taskIndex of taskIndexes) {
+      const current = workspace.tasks[taskIndex]
+      const next = replace(current)
+      if (next === current) continue
+      membershipUnchanged &&= current.taskId === next.taskId
+      if (tasks === workspace.tasks) tasks = tasks.slice()
+      tasks[taskIndex] = next
+    }
+    if (tasks === workspace.tasks) continue
+    if (projectIndex === null) {
+      if (chats === runtimeWork.chats) chats = chats.slice()
+      chats[workspaceIndex] = { ...workspace, tasks }
+    } else {
+      if (projects === runtimeWork.projects) projects = projects.slice()
+      if (projects[projectIndex] === runtimeWork.projects[projectIndex]) {
+        const project = projects[projectIndex]
+        projects[projectIndex] = {
+          ...project,
+          deviceWorkspaces: project.deviceWorkspaces.slice(),
+        }
+      }
+      projects[projectIndex].deviceWorkspaces[workspaceIndex] = {
+        ...workspace,
+        tasks,
+      }
+    }
+  }
+  if (projects === runtimeWork.projects && chats === runtimeWork.chats) return runtimeWork
+  const updated = { ...runtimeWork, projects, chats }
+  if (membershipUnchanged) inventories.set(updated, taskLocations(runtimeWork))
+  return updated
 }

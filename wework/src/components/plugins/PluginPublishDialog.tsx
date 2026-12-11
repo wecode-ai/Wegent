@@ -221,6 +221,9 @@ export function PluginPublishDialog({
   ) : null
 
   if (screen === 'enterprise') {
+    const requestClose = () => {
+      if (!publishing) onClose()
+    }
     const stepLabels = [
       t('workbench.plugins_publication_step_version', '确认版本'),
       t('workbench.plugins_publication_step_risk', '权限与风险'),
@@ -230,14 +233,10 @@ export function PluginPublishDialog({
       <div
         data-testid="plugin-publication-overlay"
         className="plugin-dialog-overlay fixed inset-0 z-modal flex justify-end"
-        onClick={event => {
-          if (!publishing && event.target === event.currentTarget) onClose()
-        }}
       >
         <DialogSurface
-          onClose={() => {
-            if (!publishing) onClose()
-          }}
+          onClose={requestClose}
+          onOutsidePress={requestClose}
           render={
             <section
               aria-labelledby="plugin-publication-title"

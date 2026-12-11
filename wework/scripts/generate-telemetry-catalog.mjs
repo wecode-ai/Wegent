@@ -25,11 +25,14 @@ const SAFE_PROPERTY_NAMES = new Set([
   'enabled',
   'action',
   'identity',
+  'assistant_key',
+  'channel',
   'trigger',
   'result',
   'duration_ms',
 ])
 const SAFE_STRING_PROPERTY_PATTERNS = {
+  assistant_key: /^[a-f0-9]{64}$/,
   plugin_id: /^[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._-]{0,95}$/,
   startup_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
 }

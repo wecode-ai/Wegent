@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createIdentities } from './stand-in-identities.scenario.mjs'
+import { createSavedPromptStory } from '../modules/stand-in-saved-prompt.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
@@ -23,9 +24,11 @@ const FACT = '发布计划已经确认改到周二，证据编号RECALL7319。'
 export function createDesktopScenario(options) {
   const original = createIdentities(options)
   const context = createRecallStory(options)
+  const savedPrompt = createSavedPromptStory(options)
   return {
     ...original,
     async handleHttp(req, res, url) {
+      if (await savedPrompt.handleHttp(req, res, url)) return true
       if (context.active && (await context.handleHttp(req, res, url))) return true
       return original.handleHttp(req, res, url)
     },
@@ -33,7 +36,7 @@ export function createDesktopScenario(options) {
       await original.verify(control)
       const rpc = (method, payload) =>
         requestExecutor(control, method, payload, options.uiTimeoutMs)
-      await context.verify(rpc, USER, `stand-in-chat-${USER}-primary`, (message, selection) =>
+      const send = (message, selection) =>
         rpc('runtime.stand_in.conversation', {
           userId: USER,
           message,
@@ -43,7 +46,9 @@ export function createDesktopScenario(options) {
             modelOptions: selection.options,
           },
         })
-      )
+      const taskId = `stand-in-chat-${USER}-primary`
+      await savedPrompt.verify(rpc, USER, taskId, send)
+      await context.verify(rpc, USER, taskId, send)
     },
     diagnostics: () => ({ ...original.diagnostics(), ...context.diagnostics() }),
   }

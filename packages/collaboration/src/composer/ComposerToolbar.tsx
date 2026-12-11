@@ -16,11 +16,12 @@ import {
 } from './ComposerSendButton'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 
-import type { ModelSelectorCloseReason } from '../controls/model-selector-types'
+import type { ModelSelectorCloseReason, ParallelModelSelection } from '../controls/model-selector-types'
 
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
@@ -49,6 +50,7 @@ export interface ComposerToolbarProps {
   selectedModel: UnifiedModel | null
   activeModel?: UnifiedModel | null
   selectedModelOptions: ModelOptions
+  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -103,6 +105,7 @@ export function ComposerToolbar({
   selectedModel,
   activeModel,
   selectedModelOptions,
+  parallelSelection,
   modelSelectorOpenSignal,
   onModelSelectorOpenChange,
   onSelectModel,
@@ -169,6 +172,7 @@ export function ComposerToolbar({
     return () => observer.disconnect()
   }, [])
 
+  const supportedPermissionModes = restrictedRuntimePermissionModes(selectedModel ?? activeModel)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -196,6 +200,8 @@ export function ComposerToolbar({
         iconOnly
         density="dense"
         {...selectedPermissionControls}
+        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
+        onCommandApprovalChange={supportedPermissionModes ? undefined : selectedPermissionControls.onCommandApprovalChange}
         disabled={disabled || selectedPermissionControls.disabled}
       />
     ) : null
@@ -269,6 +275,7 @@ export function ComposerToolbar({
               selectedModel: displayedSelectedModel,
               selectedModelOptions: selectedModelOptions,
               nextTurn: isStreaming && modelChangePending,
+              parallelSelection,
               openSignal: modelSelectorOpenSignal,
               onOpenChange: onModelSelectorOpenChange,
               disabled: disabled,

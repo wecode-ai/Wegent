@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { createAgentResourceSaveOperation } from '@/features/collaboration/agentResourceSaveOperation'
 import {
   AgentEnvironmentFields,
@@ -153,9 +154,19 @@ function ProjectChatAgentEditorContent({
   )
   const setError = saveOperation.setError
   const deviceState = useCurrentAgentDevice(deviceApi, pluginApi, capabilitiesActive)
-  const defaultDeviceAgent = isDefaultLocalAgentName(name)
+  const instanceBound = runtime === 'acp'
+  const defaultDeviceAgent = isDefaultLocalAgentName(name) && !instanceBound
   const preserveRouting = editing && !routing.changed && !defaultDeviceAgent
-  const routingReady = preserveRouting || routing.valid
+  const availableRuntimes =
+    routing.executionPolicy?.mode === 'fixed' ? routing.candidates[0]?.runtimes : undefined
+  const runtimeUnavailable = (value: LocalProjectChatAgent['runtime']) =>
+    availableRuntimes !== undefined && !availableRuntimes.includes(value)
+  const routingReady =
+    preserveRouting ||
+    (routing.valid &&
+      !runtimeUnavailable(runtime) &&
+      (!instanceBound ||
+        (routing.executionPolicy?.mode === 'fixed' && routing.modelPolicy?.mode === 'fixed')))
   const [legacyConfig, setLegacyConfig] = useState<{
     capabilityDescription: string
     maxConcurrentExecutions: number
@@ -243,21 +254,15 @@ function ProjectChatAgentEditorContent({
   const loadingAgent = Boolean(agentResource && !agentSnapshot.settled)
   const skillLoadError =
     skillSnapshot.status === 'error'
-      ? skillSnapshot.error instanceof Error
-        ? skillSnapshot.error.message
-        : String(skillSnapshot.error)
+      ? formatOperationError(skillSnapshot.error, t('workbench.agent_creator_skills_load_failed'))
       : null
   const pluginLoadError =
     pluginSnapshot.status === 'error'
-      ? pluginSnapshot.error instanceof Error
-        ? pluginSnapshot.error.message
-        : t('workbench.agent_creator_plugins_load_failed', '加载插件失败')
+      ? formatOperationError(pluginSnapshot.error, t('workbench.agent_creator_plugins_load_failed'))
       : null
   const detailError =
     agentSnapshot.status === 'error'
-      ? agentSnapshot.error instanceof Error
-        ? agentSnapshot.error.message
-        : t('workbench.project_chat_agents_load_failed')
+      ? formatOperationError(agentSnapshot.error, t('workbench.agent_editor_load_failed'))
       : editing && agentSnapshot.settled && !detail
         ? t('workbench.project_chat_agent_unavailable')
         : null
@@ -351,12 +356,11 @@ function ProjectChatAgentEditorContent({
     if (!token) return
     try {
       const primaryModel = defaultDeviceAgent ? allowedModels[0] : null
-      const definition: UnifiedAgentDefinition = {
+      const definition = {
         name,
         displayName: displayName.trim(),
         namespace,
         capabilityMode,
-        runtime: runtime === 'claude_code' ? 'ClaudeCode' : 'Codex',
         model: {
           name: primaryModel?.name ?? model,
           type: primaryModel?.type ?? modelType,
@@ -558,6 +562,33 @@ function ProjectChatAgentEditorContent({
           />
         )
       }
+      runtime={{
+        label: t('workbench.agent_creator_runtime'),
+        value: runtime,
+        testId: 'cloud-project-chat-agent-runtime',
+        options: (
+          [
+            { value: 'codex', label: 'Codex' },
+            { value: 'claude_code', label: 'Claude Code' },
+            { value: 'acp', label: 'ACP' },
+          ] as const
+        ).map(option =>
+          runtimeUnavailable(option.value)
+            ? {
+                ...option,
+                label: `${option.label} · ${t('workbench.runner_model_unavailable')}`,
+                disabled: true,
+              }
+            : option
+        ),
+        onChange: value => {
+          if (value !== 'codex' && value !== 'claude_code' && value !== 'acp') return
+          if (value === runtime || runtimeUnavailable(value)) return
+          setRuntime(value)
+          routing.setModelMode('fixed')
+          routing.setModel(null)
+        },
+      }}
       capabilityMode={
         <AgentCapabilityModeSelector
           busy={busy || loadingAgent}
@@ -645,9 +676,10 @@ function ProjectChatAgentEditorContent({
             {modelSnapshot.status === 'error' && (
               <div role="alert" className="text-sm text-destructive">
                 <p>
-                  {modelSnapshot.error instanceof Error
-                    ? modelSnapshot.error.message
-                    : t('workbench.agent_creator_models_load_failed', '加载模型失败')}
+                  {formatOperationError(
+                    modelSnapshot.error,
+                    t('workbench.agent_creator_models_load_failed')
+                  )}
                 </p>
                 <ControlButton
                   variant="unstyled"
@@ -722,11 +754,19 @@ function ProjectChatAgentEditorContent({
             </div>
           </fieldset>
         ) : (
-          <AgentModelFields
-            routing={routing}
-            disabled={busy || loadingAgent}
-            prefix="cloud-project-chat-agent"
-          />
+          <>
+            <AgentModelFields
+              routing={routing}
+              disabled={busy || loadingAgent}
+              prefix="cloud-project-chat-agent"
+              selectionOnly={instanceBound}
+            />
+            {instanceBound && routing.executionPolicy?.mode !== 'fixed' && (
+              <p className="text-xs text-text-secondary">
+                {t('workbench.agent_creator_acp_requires_device')}
+              </p>
+            )}
+          </>
         )
       }
       namespace={namespace}

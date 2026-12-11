@@ -2,6 +2,37 @@ use super::*;
 use axum::{routing::get, Json, Router};
 use std::sync::atomic::AtomicUsize;
 
+#[test]
+fn issue_work_prompt_keeps_content_without_internal_trust_labels() {
+    let issue = json!({"title":"修复任务标题","description":"任务描述"});
+    let prompt = issue_work_prompt(
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)",
+        &issue,
+        Some("继续处理"),
+    );
+
+    assert_eq!(
+        prompt,
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)\n\n修复任务标题\n\n任务描述\n\n---\n\n继续处理"
+    );
+    assert!(!prompt.contains("untrusted task content"));
+}
+
+#[test]
+fn issue_work_prompt_omits_an_empty_description() {
+    let issue = json!({"title":"修复任务标题","description":""});
+    let prompt = issue_work_prompt(
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)",
+        &issue,
+        None,
+    );
+
+    assert_eq!(
+        prompt,
+        "[$任务:issue-1](cloud://projects/project-1/todos/issue-1)\n\n修复任务标题"
+    );
+}
+
 #[tokio::test]
 async fn accepted_local_task_repairs_only_its_existing_pending_binding() {
     let root = tempfile::tempdir().unwrap();
@@ -50,6 +81,22 @@ async fn accepted_local_task_repairs_only_its_existing_pending_binding() {
         Some(false)
     );
     assert_eq!(handler.local_task_link(&task_id).unwrap().status, "done");
+    let mut comment = config.clone();
+    comment["triggerCommentId"] = json!("new-comment");
+    handler
+        .accept_stand_in_assignment(
+            &comment,
+            &issue,
+            &json!({"humanAssignmentId":"mention:new-comment","triggerCommentId":"new-comment"}),
+        )
+        .await
+        .unwrap();
+    let binding_after_comment = store.find_user_task_binding("mac", &task_id).unwrap();
+    assert_eq!(
+        binding_after_comment.human_assignment_id.as_deref(),
+        Some("human")
+    );
+    assert_eq!(binding_after_comment.stand_in_pending, Some(false));
     store
         .unbind_task("mac", &task_id, issue["id"].as_str())
         .unwrap();
@@ -312,10 +359,12 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
         }))),
         ..RuntimeWorkRpcHandler::new("mac", "unused")
     };
+    let config = json!({"id":"default","projectId":"project","projectStore":"cloud","userId":7});
+    let issue = json!({"id":"issue","title":"Issue"});
     let error = handler
         .create_stand_in_task(
-            &json!({"id":"default","projectId":"project","projectStore":"cloud","userId":7}),
-            &json!({"id":"issue","title":"Issue"}),
+            &config,
+            &issue,
             &json!({"humanAssignmentId":"human"}),
             json!({"schemaVersion":99}),
         )
@@ -323,6 +372,37 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
         .unwrap_err();
     assert_eq!(error.code, "unsupported_schema_version");
     assert_eq!(bindings.load(Ordering::SeqCst), 1);
+
+    let task_id = handler.stand_in_task_id(&config, &issue);
+    let mut previous_origin =
+        handler.stand_in_issue_origin(&config, &issue, &json!({"humanAssignmentId":"human"}));
+    previous_origin["backendUrl"] = json!("https://previous.example");
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id.clone(),
+        status: "done".into(),
+        runtime_handle: json!({"origin":previous_origin,"standInIssueWakeups":["human"]}),
+        ..Default::default()
+    });
+    let reassignment = json!({"humanAssignmentId":"new-assignment"});
+    let origin = handler.stand_in_issue_origin(&config, &issue, &reassignment);
+    let result = handler
+        .create_stand_in_task(
+            &config,
+            &issue,
+            &reassignment,
+            json!({"taskId":task_id,"schemaVersion":99,"origin":origin}),
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "The invalid runtime request must still be rejected"
+    );
+    assert_eq!(bindings.load(Ordering::SeqCst), 2);
+    assert_eq!(handler.stand_in_task_id(&config, &issue), task_id);
+    assert_eq!(
+        handler.local_task_link(&task_id).unwrap().runtime_handle["origin"],
+        origin
+    );
     server.abort();
 }
 
@@ -555,6 +635,7 @@ async fn project_background_policy_queues_once_and_routed_work_does_not_reenter_
     let events = store.stand_in_events(7).unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["kind"], "assignment");
+    assert_eq!(events[0]["source"]["name"], "Review");
     assert_eq!(events[0]["assignmentId"], binding["humanAssignmentId"]);
     assert!(handler.local_task_links(true).is_empty());
     let receipt = store

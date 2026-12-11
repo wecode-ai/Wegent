@@ -9,6 +9,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 
 use crate::{
+    config::device::ConnectionConfig,
     local::app_ipc::AppIpcError,
     protocol::ExecutionRequest,
     runtime_work::{external_work_kind, ExternalWorkKind},
@@ -51,6 +52,33 @@ pub(crate) struct ControlContext {
     pub device_id: String,
     pub task_id: String,
     pub use_runtime_backend: bool,
+    pub task_authority: Option<ControlTaskAuthority>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ControlTaskAuthority {
+    pub user_id: Option<i64>,
+    pub delegated: bool,
+    pub personal_runtime_control: bool,
+}
+
+fn task_authority(request: &ExecutionRequest) -> Option<ControlTaskAuthority> {
+    let claims =
+        crate::plugin_account_auth::local_http::token_claims(request.auth_token.as_deref()?)?;
+    (claims["type"] == "task_token").then(|| ControlTaskAuthority {
+        user_id: claims["user_id"].as_i64(),
+        delegated: claims["project_group_execution"] == true
+            || !claims["device_manager_execution_id"].is_null()
+            || !claims["dispatch_id"].is_null()
+            || !claims["manager_agent_id"].is_null()
+            || !claims["dispatch_role"].is_null(),
+        personal_runtime_control: claims["personal_runtime_control"] == true
+            && claims["task_id"].as_i64() == Some(0)
+            && claims["subtask_id"].as_i64() == Some(0)
+            && claims["exp"]
+                .as_i64()
+                .is_some_and(|expires| expires > chrono::Utc::now().timestamp()),
+    })
 }
 
 impl std::fmt::Debug for ControlContext {
@@ -68,28 +96,64 @@ impl ControlContext {
         if restricted_request(request) {
             return None;
         }
-        let device_id = request.extra.get("runtimeDeviceId")?.as_str()?.to_owned();
-        let task_id = request
-            .extra
-            .get("runtimeLocalTaskId")?
-            .as_str()?
-            .to_owned();
-        if device_id.is_empty() || task_id.is_empty() {
-            return None;
-        }
+        let (device_id, task_id) = Self::address(request)?;
         Some(Self {
             request: request.clone(),
-            device_id,
-            task_id,
+            device_id: device_id.to_owned(),
+            task_id: task_id.to_owned(),
             use_runtime_backend: false,
+            task_authority: task_authority(request),
         })
+    }
+
+    fn address(request: &ExecutionRequest) -> Option<(&str, &str)> {
+        let device_id = request.extra.get("runtimeDeviceId")?.as_str()?;
+        let task_id = request.extra.get("runtimeLocalTaskId")?.as_str()?;
+        (!device_id.is_empty() && !task_id.is_empty()).then_some((device_id, task_id))
+    }
+
+    pub fn for_personal_project_catalog(request: &ExecutionRequest) -> Option<Self> {
+        let authority = task_authority(request)?;
+        if authority.delegated || restricted_request(request) {
+            return None;
+        }
+        let mut catalog_request = ExecutionRequest {
+            auth_token: request.auth_token.clone(),
+            ..Default::default()
+        };
+        for key in ["runtimeDeviceId", "runtimeLocalTaskId", "user_id"] {
+            if let Some(value) = request.extra.get(key) {
+                catalog_request.extra.insert(key.to_owned(), value.clone());
+            }
+        }
+        let (device_id, task_id) = Self::address(request)?;
+        Some(Self {
+            request: catalog_request,
+            device_id: device_id.to_owned(),
+            task_id: task_id.to_owned(),
+            use_runtime_backend: false,
+            task_authority: Some(authority),
+        })
+    }
+
+    pub fn matches_request(&self) -> bool {
+        !restricted_request(&self.request)
+            && Self::address(&self.request)
+                == Some((self.device_id.as_str(), self.task_id.as_str()))
     }
 }
 
 pub(crate) fn restricted_request(request: &ExecutionRequest) -> bool {
-    restricted_origin(request.extra.get("origin"))
-        || external_work_kind(request) == Some(ExternalWorkKind::Message)
-        || request.extra.get("origin").is_some_and(|origin| {
+    restricted_control(request.extra.get("origin"), external_work_kind(request))
+}
+
+pub(crate) fn restricted_control(
+    origin: Option<&Value>,
+    external_work: Option<ExternalWorkKind>,
+) -> bool {
+    restricted_origin(origin)
+        || external_work == Some(ExternalWorkKind::Message)
+        || origin.is_some_and(|origin| {
             origin["type"] == "project_coordinator" || origin.get("project_coordination").is_some()
         })
 }
@@ -103,11 +167,12 @@ pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str>
     if crate::task_runtime::mcp::is_independent_issue_origin(origin) {
         return Some("projectStore");
     }
-    // A stand-in chat is the owner talking to their own assistant, so it keeps
-    // personal control. Work triggered by external sources stays restricted.
+    // Owner-initiated stand-in chats retain personal control. Connected work and
+    // project dispatches stay in their own scope, including local queue jobs
+    // that have no dispatch ID or role.
     if matches!(
         origin["type"].as_str(),
-        Some("connection_work" | "dingtalk_work")
+        Some("connection_work" | "dingtalk_work" | "project_automation")
     ) {
         return Some("type");
     }
@@ -157,6 +222,25 @@ pub(crate) trait ControlService: Send + Sync {
         operation: &'a str,
         arguments: Value,
     ) -> BoxFuture<'a, Result<Value, AppIpcError>>;
+
+    fn account_connection<'a>(
+        &'a self,
+        _context: &'a ControlContext,
+    ) -> BoxFuture<'a, Result<Option<ConnectionConfig>, AppIpcError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+pub(crate) async fn personal_account_connection(
+    context: &ControlContext,
+) -> Result<Option<ConnectionConfig>, AppIpcError> {
+    let service = services()
+        .lock()
+        .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
+        .get(&context.device_id)
+        .cloned()
+        .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))?;
+    service.account_connection(context).await
 }
 
 fn services() -> &'static Mutex<HashMap<String, Arc<dyn ControlService>>> {
@@ -200,7 +284,7 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
     let mut operation = name.to_owned();
     let result = async {
         catalog::validate_tool_arguments(name, &arguments)?;
-        if ControlContext::from_request(&context.request).is_none() {
+        if !context.matches_request() {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Personal Wework control is unavailable to delegated runs",
@@ -278,6 +362,11 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
 }
 
 pub(crate) fn tools() -> Vec<Value> {
+    static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(build_tools);
+    TOOLS.clone()
+}
+
+fn build_tools() -> Vec<Value> {
     let capabilities = capabilities();
     let mut tools = capabilities.to_vec();
     tools.extend([
@@ -386,6 +475,10 @@ mod tests {
             (json!({"type":"stand_in_identity"}), None),
             (json!({"type":"connection_work"}), Some("type")),
             (json!({"type":"dingtalk_work"}), Some("type")),
+            (
+                json!({"type":"project_automation","projectStore":"local","executionId":1}),
+                Some("type"),
+            ),
             (json!({"dispatchRole":"executor"}), Some("dispatchRole")),
             (json!({"dispatch_role":"manager"}), Some("dispatch_role")),
             (json!({"dispatchId":"delegated"}), Some("dispatchId")),
@@ -431,6 +524,33 @@ mod tests {
             json!({"sourceTaskId": "primary"}),
         );
         assert!(restricted_request(&request));
+    }
+
+    #[test]
+    fn only_current_unbound_personal_tokens_supply_control_claims() {
+        let now = chrono::Utc::now().timestamp();
+        for (personal, task, subtask, expires, expected) in [
+            (true, 0, 0, now + 60, true),
+            (false, 0, 0, now + 60, false),
+            (true, 1, 2, now + 60, false),
+            (true, 0, 0, now - 60, false),
+        ] {
+            let claims = json!({
+                "type":"task_token", "user_id":7, "task_id":task, "subtask_id":subtask,
+                "personal_runtime_control":personal, "exp":expires
+            });
+            let request = ExecutionRequest {
+                auth_token: Some(format!(
+                    "fixture.{}.fixture",
+                    URL_SAFE_NO_PAD.encode(claims.to_string())
+                )),
+                ..Default::default()
+            };
+            assert_eq!(
+                task_authority(&request).unwrap().personal_runtime_control,
+                expected
+            );
+        }
     }
 
     #[tokio::test]

@@ -192,6 +192,10 @@ impl PreparedPlugin {
         if let Some(source) = source {
             validate_package_identity(&source, &result.spec)
                 .map_err(PluginSyncFailure::runtime_metadata)?;
+            if result.spec.connection_bundle {
+                result.path = Some(source);
+                return Ok(result);
+            }
             result.author_source = store
                 .personal_author_source(&result.spec)
                 .map_err(PluginSyncFailure::runtime_metadata)?;
@@ -248,6 +252,28 @@ impl PreparedPlugin {
         manifest: &mut Value,
     ) -> Result<(), PluginSyncFailure> {
         let spec = &self.spec;
+        if spec.connection_bundle {
+            if self._shared_package.is_none() {
+                return Err(PluginSyncFailure::runtime_metadata(
+                    CapabilitySyncError::invalid_payload(
+                        "Connection bundle needs a verified shared package",
+                    ),
+                ));
+            }
+            let account_scope = store.account_scope.lock().unwrap().clone().ok_or_else(|| {
+                PluginSyncFailure::runtime_metadata(CapabilitySyncError::invalid_payload(
+                    "Connection bundle needs a bound plugin account",
+                ))
+            })?;
+            ensure_object_field(manifest, "plugins").insert(spec.key.clone(), json!({
+                "managed":true, "connection_bundle":true, "name":spec.name, "marketplace":spec.marketplace,
+                "version":spec.version, "checksum":spec.checksum, "enabled":spec.enabled,
+                "installed_plugin_id":spec.installed_plugin_id, "cloud_plugin_id":spec.cloud_plugin_id,
+                "account_scope":account_scope,
+                "updated_at":now_rfc3339_like(),
+            }));
+            return Ok(());
+        }
         if self.author_source.is_some() {
             let path = self
                 .path
@@ -342,7 +368,7 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
         let verifying_manifest = manifest.clone();
         let cached = tokio::task::spawn_blocking(move || {
             let _lease = verifying_lease;
-            if verifying_store.shared_packages {
+            if verifying_store.shared_packages && !verifying_spec.connection_bundle {
                 verifying_store
                     .validate_marketplace_preparation(
                         &verifying_spec,

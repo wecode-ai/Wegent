@@ -2,7 +2,12 @@ import { waitForValue } from './wait.mjs'
 import assert from 'node:assert/strict'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 
-export async function verifyAssistantTeamCreation(control, rpc, settings, captureScreenshot) {
+export async function verifyAssistantTeamCreation(
+  control,
+  rpc,
+  settings,
+  { captureScreenshot, readPermissions }
+) {
   const userId = settings.userId
   const projectId = 'default-work-items'
   const select = id => `[data-testid="${id}"]`
@@ -32,15 +37,49 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
     await click('stand-in-create-team')
     await click('stand-in-create-team-option-' + (teamId ?? 'new'))
     await fill('stand-in-role-name', name)
+    const mode = `${select('stand-in-task-permissions')} ${select('permission-mode-menu-button')}`
+    await click('stand-in-advanced-open')
+    await control.command(
+      'waitFor',
+      `${mode}:is([aria-label*="完整访问"], [aria-label*="Full access"])`,
+      { visible: true, timeoutMs: 5000 }
+    )
+    await control.command(
+      'waitFor',
+      `${select('stand-in-manual-tool-review')}[aria-checked="false"]`,
+      { visible: true, timeoutMs: 5000 }
+    )
+    await click('stand-in-back')
     await captureScreenshot(
       control,
       teamId ? 'assistant-reference-existing.png' : 'assistant-create-new.png'
     )
+    if (!teamId) {
+      await click('stand-in-connections-open')
+      await click('stand-in-save')
+      await control.command('waitFor', select('stand-in-prompt'), {
+        visible: true,
+        timeoutMs: 5000,
+      })
+      assert.equal(
+        await control.command('getElementCount', select('stand-in-create-team')),
+        '0',
+        'Saving connections during creation must transition to editing and hide the create team selector'
+      )
+      assert.doesNotMatch(
+        await control.command('getText', select('stand-in-settings')),
+        /stand-in-team-/,
+        'Returning from connections save must not expose the internal stand-in-team reference'
+      )
+    }
     await click('stand-in-save')
     await closed()
     const added = (await read()).filter(role => !previous.has(role.id))
     assert.equal(added.length, 1)
     assert.equal(added[0].name, name)
+    const permissions = await readPermissions(added[0].id)
+    assert.equal(permissions?.permissionMode, 'full-access')
+    assert.notEqual(permissions.commandApproval, 'manual')
     return added[0]
   }
 
@@ -114,4 +153,5 @@ export async function verifyAssistantTeamCreation(control, rpc, settings, captur
   assert.equal(await control.command('getValue', select('stand-in-prompt')), editedPrompt)
   await captureScreenshot(control, 'assistant-copied-team-saved.png')
   await click('stand-in-close')
+  return updated
 }

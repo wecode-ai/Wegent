@@ -14,13 +14,17 @@ export class RuntimeTaskMachine {
   private readonly settledTurnIds = new Set<string>()
   private readonly retiredExecutorEpochs = new Set<string>()
 
-  constructor(address: RuntimeTaskAddress, unread = false) {
+  private readonly onChange?: () => void
+
+  constructor(address: RuntimeTaskAddress, unread = false, onChange?: () => void) {
+    this.onChange = onChange
     this.state = {
       address,
       task: null,
       executionPhase: 'unknown',
       turnPhase: 'idle',
       turnOutcome: null,
+      sendCancelled: false,
       activeTurnId: null,
       latestTurnId: null,
       goalStatus: null,
@@ -59,6 +63,7 @@ export class RuntimeTaskMachine {
     if (changed) {
       this.revision += 1
       this.snapshot = undefined
+      this.onChange?.()
     }
     return changed
   }
@@ -139,6 +144,7 @@ export class RuntimeTaskMachine {
         latestId: this.state.latestTurnId,
         outcome: turnOutcome,
       },
+      ...(this.state.sendCancelled ? { sendCancelled: true } : {}),
       goalStatus,
       interactionStatus,
       continuable,

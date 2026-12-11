@@ -56,11 +56,13 @@ export interface ScrollableMessageAreaProps extends Pick<
   historyError?: ReactNode
   isWaitingForAssistant?: boolean
   waitingIndicatorStyle?: MessageListProps['waitingIndicatorStyle']
+  animatedUserMessage?: MessageListProps['animatedUserMessage']
   hasMoreBefore?: boolean
   beforeCursor?: string | null
   loadingMoreBefore?: boolean
   historyLoadingMode?: 'automatic' | 'manual'
   turnNavigation?: RuntimeTurnNavigationItem[]
+  onRequestTurnNavigation?: () => void
   loadedTranscriptRanges?: RuntimeTranscriptRange[]
   className?: string
   scrollerClassName?: string
@@ -73,6 +75,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   stickyFooterClassName?: string
   scrollButtonClassName?: string
   scrollTestId?: string
+  overlayScrollbar?: boolean
   externalScrollRef?: RefObject<HTMLDivElement | null>
   externalScrollInteractionRef?: RefObject<HTMLElement | null>
   turnNavigationPortalTarget?: Element | null
@@ -107,7 +110,7 @@ export interface ScrollableMessageAreaProps extends Pick<
     message: WorkbenchMessage,
     content: string
   ) => Promise<boolean | void> | boolean | void
-  canEditLastUserMessage?: boolean
+  canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>

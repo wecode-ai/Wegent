@@ -1,9 +1,10 @@
+import { dequal } from 'dequal'
 import {
   getRuntimeConversationTurns,
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
 import { synchronizeRuntimeConversation } from './runtimeConversationSynchronization'
-import { conversationOutcomePresentation } from '@/components/layout/workspace-panels/conversationOutcomePresentation'
+import { projectConversationOutcomeTurn } from '@/components/layout/workspace-panels/conversationOutcomePresentation'
 import i18n from '@/i18n'
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -22,10 +23,8 @@ export interface StandInMessageReminderIdentity {
 
 function completedReplies(address: RuntimeTaskAddress): ReceivedAssistantMessage[] {
   const turns = getRuntimeConversationTurns(address)
-  if (!turns.length) return []
-  const visible = conversationOutcomePresentation([], turns).turns
-  return visible.flatMap((turn, index) => {
-    const original = turns[index]
+  return turns.flatMap(original => {
+    const turn = projectConversationOutcomeTurn(original)
     const settled = !isRuntimeTurnRunningStatus(original.status)
     const replies = turn.items.flatMap<ReceivedAssistantMessage>(entry => {
       if (entry.type !== 'assistant_text' || !entry.content.trim()) return []
@@ -46,19 +45,32 @@ function completedReplies(address: RuntimeTaskAddress): ReceivedAssistantMessage
   })
 }
 
+interface ReminderObservation {
+  identities: StandInMessageReminderIdentity[]
+  inApp: boolean
+  system: boolean
+}
+
 /** Canonical conversation subscriptions publish the actual unread counts shown by the workbench. */
 export function createStandInMessageReminderSource(
-  identities: StandInMessageReminderIdentity[],
   receipts: RuntimeTaskLifecycleStore['messageReceipts'],
-  inApp: boolean,
-  system: boolean,
   runtimeApi?: WorkbenchServices['runtimeWorkApi']
 ) {
   const listeners = new Set<() => void>()
+  const observed = new Map<
+    string,
+    {
+      item: StandInMessageReminderIdentity
+      observe: () => void
+      readHistory: () => void
+      stop: () => void
+    }
+  >()
+  let input: ReminderObservation = { identities: [], inApp: false, system: false }
   let snapshot = new Map<string, number>()
-  let stop: (() => void) | undefined
+  let unsubscribeReceipts: (() => void) | undefined
   const getSnapshot = () => {
-    const next = new Map(identities.map(item => [item.key, receipts.unreadCount(item.key)]))
+    const next = new Map(input.identities.map(item => [item.key, receipts.unreadCount(item.key)]))
     if (
       snapshot.size !== next.size ||
       [...next].some(([key, count]) => snapshot.get(key) !== count)
@@ -66,67 +78,92 @@ export function createStandInMessageReminderSource(
       snapshot = next
     return snapshot
   }
+  const publish = () => {
+    const previous = snapshot
+    if (getSnapshot() !== previous) listeners.forEach(listener => listener())
+  }
+  const watch = (item: StandInMessageReminderIdentity) => {
+    const controller = new AbortController()
+    let needsHistory = true
+    const entry = { item, observe, readHistory, stop }
+    function observe() {
+      if (!listeners.size || controller.signal.aborted) return
+      const { address, key, standInId, unread, title } = entry.item
+      const incoming = receipts.observe(key, completedReplies(address), unread)
+      if (!input.inApp) receipts.markRead(key)
+      if (input.system)
+        for (const message of incoming) {
+          void sendSystemNotification({
+            title: standInId && standInId !== '@primary' ? title : i18n.t('common:standIn.title'),
+            body: message.text.replace(/\s+/g, ' ').trim().slice(0, 160),
+            address,
+          })
+        }
+    }
+    const unsubscribe = subscribeRuntimeConversation(item.address, observe, {
+      retainWhileSubscribed: false,
+    })
+    function stop() {
+      controller.abort()
+      unsubscribe()
+    }
+    function readHistory() {
+      if (!runtimeApi || !needsHistory || !listeners.size || controller.signal.aborted) return
+      needsHistory = false
+      if (getRuntimeConversationTurns(entry.item.address).length) return
+      void synchronizeRuntimeConversation(runtimeApi.getRuntimeTranscript, entry.item.address, {
+        limit: 100,
+        signal: controller.signal,
+      })
+        .then(observe)
+        .catch(error => {
+          if (controller.signal.aborted) return
+          needsHistory = true
+          console.warn('[Wework] Failed to load stand-in notification history', error)
+        })
+    }
+    observed.set(item.key, entry)
+    observe()
+    // Let a replaced source cancel its pending read before joining the shared transcript reader.
+    queueMicrotask(readHistory)
+  }
   return {
     getSnapshot,
-    subscribe(listener: () => void) {
+    subscribe(next: ReminderObservation, listener: () => void) {
+      const previous = input
+      input = next
       listeners.add(listener)
-      if (listeners.size === 1) {
-        const controller = new AbortController()
-        const publish = () => {
-          const previous = snapshot
-          if (getSnapshot() !== previous) listeners.forEach(listener => listener())
+      unsubscribeReceipts ??= receipts.subscribe(publish)
+      const nextByKey = new Map(next.identities.map(item => [item.key, item]))
+      for (const [key, entry] of observed) {
+        const item = nextByKey.get(key)
+        if (!item || !dequal(entry.item.address, item.address)) {
+          entry.stop()
+          observed.delete(key)
         }
-        const cleanups: Array<() => void> = [receipts.subscribe(publish)]
-        stop = () => {
-          controller.abort()
-          cleanups.forEach(cleanup => cleanup())
-        }
-        for (const item of identities) {
-          const title =
-            typeof item.standInId === 'string' && item.standInId !== '@primary'
-              ? item.title
-              : i18n.t('common:standIn.title')
-          const observe = () => {
-            if (controller.signal.aborted) return
-            const incoming = receipts.observe(item.key, completedReplies(item.address), item.unread)
-            if (!inApp) receipts.markRead(item.key)
-            if (system)
-              for (const message of incoming) {
-                void sendSystemNotification({
-                  title,
-                  body: message.text.replace(/\s+/g, ' ').trim().slice(0, 160),
-                  address: item.address,
-                })
-              }
-          }
-          cleanups.push(
-            subscribeRuntimeConversation(item.address, observe, {
-              retainWhileSubscribed: false,
-            })
-          )
-          observe()
-          if (runtimeApi && !getRuntimeConversationTurns(item.address).length) {
-            void synchronizeRuntimeConversation(runtimeApi.getRuntimeTranscript, item.address, {
-              limit: 100,
-              signal: controller.signal,
-            })
-              .then(() => {
-                if (!controller.signal.aborted) observe()
-              })
-              .catch(error => {
-                if (!controller.signal.aborted)
-                  console.warn('[Wework] Failed to load stand-in notification history', error)
-              })
-          }
-        }
-        publish()
       }
+      for (const item of nextByKey.values()) {
+        const entry = observed.get(item.key)
+        if (!entry) watch(item)
+        else {
+          const unreadChanged = entry.item.unread !== item.unread
+          entry.item = item
+          if (unreadChanged || previous.inApp !== next.inApp) entry.observe()
+          queueMicrotask(entry.readHistory)
+        }
+      }
+      publish()
       return () => {
         listeners.delete(listener)
-        if (!listeners.size) {
-          stop?.()
-          stop = undefined
-        }
+        // React replaces the subscribe callback when the observed identities change.
+        queueMicrotask(() => {
+          if (listeners.size) return
+          unsubscribeReceipts?.()
+          unsubscribeReceipts = undefined
+          for (const entry of observed.values()) entry.stop()
+          observed.clear()
+          input = { identities: [], inApp: false, system: false }
+        })
       }
     },
   }

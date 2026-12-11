@@ -61,6 +61,7 @@ class TaskTokenInfo:
     device_manager_execution_id: Optional[int] = None
     expire_at: Optional[int] = None
     project_group_execution: Optional[bool] = False
+    personal_runtime_control: bool = False
 
 
 class _ScopedTask(Protocol):
@@ -112,6 +113,7 @@ def create_task_token(
     *,
     project_group_execution: bool = False,
     device_manager_execution_id: Optional[int] = None,
+    personal_runtime_control: bool = False,
 ) -> str:
     """Create a task token for executor and MCP Server authentication.
 
@@ -143,6 +145,8 @@ def create_task_token(
     }
     if project_group_execution:
         payload["project_group_execution"] = True
+    if personal_runtime_control:
+        payload["personal_runtime_control"] = True
     if device_manager_execution_id is not None:
         payload["device_manager_execution_id"] = device_manager_execution_id
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
@@ -184,6 +188,7 @@ def verify_task_token(token: str) -> Optional[TaskTokenInfo]:
             device_manager_execution_id=payload.get("device_manager_execution_id"),
             expire_at=payload.get("exp"),
             project_group_execution=scope if isinstance(scope, bool) else None,
+            personal_runtime_control=payload.get("personal_runtime_control") is True,
         )
     except jwt.ExpiredSignatureError:
         logger.warning("Task token has expired")

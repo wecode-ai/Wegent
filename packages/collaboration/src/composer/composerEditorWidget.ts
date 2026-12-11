@@ -1,3 +1,9 @@
+import type { MapComposerPosition } from './composerInputTypes'
+import {
+  insertComposerReferences,
+  positionInDocument,
+  trackedPosition,
+} from './composerReferenceInsertion'
 import {
   moveCaretAcrossComposerMention,
   moveComposerCaretToBoundary,
@@ -46,6 +52,7 @@ import type {
 } from './ComposerProseMirrorEditor'
 import {
   EXTERNAL_VALUE_META,
+  REPLACE_VALUE_META,
   editorAttributes,
   keepTrailingComposerCaretVisible,
   insertStructuredComposerText,
@@ -57,6 +64,7 @@ import {
 } from './composerEditorDocument'
 
 const SLOW_INPUT_FRAME_MS = 32
+const MAP_EXTERNAL_INSERTION = 'composer-map-external-insertion'
 
 interface EditorPresentation {
   value: string
@@ -97,6 +105,21 @@ function stopWatchingDetachedWidget(mount: HTMLElement) {
     retained.observer.disconnect()
     retainedDocuments.delete(document)
   }
+}
+
+function mapReplacedValue(before: string, after: string): MapComposerPosition {
+  let start = 0
+  const commonLength = Math.min(before.length, after.length)
+  while (start < commonLength && before[start] === after[start]) start++
+  let beforeEnd = before.length
+  let afterEnd = after.length
+  while (beforeEnd > start && afterEnd > start && before[beforeEnd - 1] === after[afterEnd - 1]) {
+    beforeEnd--
+    afterEnd--
+  }
+  return ({ offset }) => ({
+    offset: offset <= start ? offset : offset < beforeEnd ? afterEnd : offset + afterEnd - beforeEnd,
+  })
 }
 
 /** Owns the actual ProseMirror view, committed native properties and widget lifetime. */
@@ -163,6 +186,51 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         view.focus()
       }
     })
+  let caretBlinkTimer: number | null = null
+  let caretHidden = false
+  const showsEmptyCaret = (state: EditorState) =>
+    state.selection.empty &&
+    state.selection.$head.parent.isTextblock &&
+    state.selection.$head.parent.content.size === 0 &&
+    // WKWebView and explicitly native composers need the only
+    // empty text position to remain native so programmatic focus
+    // can start a platform text input session.
+    !(
+      (currentProps.services.preserveNativeEmptyCaret || currentProps.nativeEmptyCaret) &&
+      state.doc.childCount === 1 &&
+      state.doc.firstChild?.content.size === 0
+    )
+  const stopCaretBlink = (dom?: HTMLElement) => {
+    if (caretBlinkTimer !== null) {
+      window.clearInterval(caretBlinkTimer)
+      caretBlinkTimer = null
+    }
+    caretHidden = false
+    dom?.removeAttribute('data-composer-caret-hidden')
+  }
+  const syncCaretBlink = (view: EditorView, reset = false) => {
+    const focusVisible = view.dom.hasAttribute('data-composer-focus-visible')
+    if (!isActive(view) || currentProps.disabled || !focusVisible || !showsEmptyCaret(view.state)) {
+      stopCaretBlink(view.dom)
+      return
+    }
+    if (reset) stopCaretBlink(view.dom)
+    if (caretBlinkTimer === null) {
+      caretBlinkTimer = window.setInterval(() => {
+        if (
+          !isActive(view) ||
+          currentProps.disabled ||
+          !view.dom.hasAttribute('data-composer-focus-visible') ||
+          !showsEmptyCaret(view.state)
+        ) {
+          stopCaretBlink(view.dom)
+          return
+        }
+        caretHidden = !caretHidden
+        view.dom.toggleAttribute('data-composer-caret-hidden', caretHidden)
+      }, 500)
+    }
+  }
   const create = (mount: HTMLElement) => {
     live = true
 
@@ -192,18 +260,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           new Plugin({
             props: {
               decorations(state) {
-                if (
-                  !state.selection.empty ||
-                  !state.selection.$head.parent.isTextblock ||
-                  state.selection.$head.parent.content.size > 0 ||
-                  // WKWebView and explicitly native composers need the only
-                  // empty text position to remain native so programmatic focus
-                  // can start a platform text input session.
-                  ((currentProps.services.preserveNativeEmptyCaret ||
-                    currentProps.nativeEmptyCaret) &&
-                    state.doc.childCount === 1 &&
-                    state.doc.firstChild?.content.size === 0)
-                ) {
+                if (!showsEmptyCaret(state)) {
                   return null
                 }
                 return DecorationSet.create(state.doc, [
@@ -267,13 +324,38 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         if (!isCurrent(view) || !transaction.before.eq(view.state.doc)) return
         const transactionVersion = ++transactionRevision
         const transactionStartedAt = performance.now()
-        const nextState = view.state.apply(transaction)
+        const previousDoc = view.state.doc
+        const external = Boolean(transaction.getMeta(EXTERNAL_VALUE_META))
+        const trackPositions = currentProps.trackPositions && transaction.docChanged && !external
+        const replaceValue = trackPositions && transaction.getMeta(REPLACE_VALUE_META)
+        const receiveInsertionMap = external
+          ? transaction.getMeta(MAP_EXTERNAL_INSERTION) as ((map: MapComposerPosition) => void) | undefined
+          : undefined
+        const applied =
+          (trackPositions && !replaceValue) || receiveInsertionMap
+            ? view.state.applyTransaction(transaction)
+            : undefined
+        const nextState = applied?.state ?? view.state.apply(transaction)
         if (nextState.doc !== view.state.doc) documentRevision++
         view.updateState(nextState)
+        syncCaretBlink(view, true)
+
+        const mapPosition: MapComposerPosition | undefined = applied && ((anchor, bias = -1) => {
+          let position = positionInDocument(previousDoc, anchor)
+          for (const appliedTransaction of applied.transactions) {
+            position = appliedTransaction.mapping.map(position, bias)
+          }
+          return trackedPosition(nextState.doc, position)
+        })
+        if (receiveInsertionMap && mapPosition) receiveInsertionMap(mapPosition)
         const snapshot = readComposerSnapshot(nextState)
         publish({ value: snapshot.value })
-        if (transaction.docChanged && !transaction.getMeta(EXTERNAL_VALUE_META)) {
-          currentProps.onChange(snapshot.value)
+        if (transaction.docChanged && !external) {
+          const map = replaceValue
+            ? mapReplacedValue(serializeComposerDocument(previousDoc), snapshot.value)
+            : mapPosition
+          if (map) currentProps.onChange(snapshot.value, map)
+          else currentProps.onChange(snapshot.value)
         }
         if (isActive(view) && transactionVersion === transactionRevision)
           currentProps.onSnapshotChange(snapshot)
@@ -281,7 +363,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           recordComposerDiagnostic('transaction', {
             composerId,
             docChanged: true,
-            external: Boolean(transaction.getMeta(EXTERNAL_VALUE_META)),
+            external,
             viewIsComposing: view.composing,
             valueLength: snapshot.value.length,
             selectionStart: snapshot.selectionStart,
@@ -398,12 +480,14 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
             'data-composer-focus-visible',
             currentProps.services.isWindowFocused()
           )
+          syncCaretBlink(view, true)
           currentProps.onFocus()
           return false
         },
         blur() {
           if (!isCurrent(view)) return false
           view.dom.removeAttribute('data-composer-focus-visible')
+          stopCaretBlink(view.dom)
           currentProps.onBlur?.()
           return false
         },
@@ -412,11 +496,13 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     releaseWindowFocus = initialProps.services.subscribeWindowFocus(focused => {
       if (!isActive(view)) return
       view.dom.toggleAttribute('data-composer-focus-visible', focused && view.hasFocus())
+      syncCaretBlink(view, true)
     })
     view.dom.toggleAttribute(
       'data-composer-focus-visible',
       currentProps.services.isWindowFocused() && view.hasFocus()
     )
+    syncCaretBlink(view, true)
 
     /** Lets focused mention nodes handle Enter and Space before composer submit. */
     const handleKeyDownCapture = (event: KeyboardEvent) => {
@@ -589,6 +675,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
 
     return () => {
       live = false
+      stopCaretBlink(view.dom)
       if (inputFrameRequest !== null) window.cancelAnimationFrame(inputFrameRequest)
       recordComposerDiagnostic('editor-unmounted', {
         composerId,
@@ -624,13 +711,16 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     const view = currentView
     if (!view) return
     releaseWindowFocus = currentProps.services.subscribeWindowFocus(focused => {
-      if (isActive(view))
+      if (isActive(view)) {
         view.dom.toggleAttribute('data-composer-focus-visible', focused && view.hasFocus())
+        syncCaretBlink(view, true)
+      }
     })
     view.dom.toggleAttribute(
       'data-composer-focus-visible',
       currentProps.services.isWindowFocused() && view.hasFocus()
     )
+    syncCaretBlink(view, true)
   }
   const bindFade = () => {
     releaseFade?.()
@@ -659,6 +749,24 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
     },
     getSnapshot() {
       return currentView ? readComposerSnapshot(currentView.state) : emptySnapshot()
+    },
+    getPosition() {
+      const view = currentView
+      return view && isActive(view) ? trackedPosition(view.state.doc, view.state.selection.head) : undefined
+    },
+    applyExternalInsertion(before, anchor, references) {
+      const view = currentView
+      if (!view || !isActive(view) || serializeComposerDocument(view.state.doc) !== before) return
+      const transaction = view.state.tr
+      insertComposerReferences(transaction, anchor, references)
+      if (!transaction.docChanged) return
+      let mapPosition: MapComposerPosition | undefined
+      transaction.setMeta(EXTERNAL_VALUE_META, true)
+      transaction.setMeta(MAP_EXTERNAL_INSERTION, (map: MapComposerPosition) => {
+        mapPosition = map
+      })
+      view.dispatch(transaction)
+      return mapPosition && { value: serializeComposerDocument(view.state.doc), mapPosition }
     },
     captureInsertion() {
       const view = currentView,
@@ -749,6 +857,11 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
           editable: () => !currentProps.disabled,
         })
       if (previous.services !== currentProps.services) bindWindowFocus()
+      else if (
+        previous.nativeEmptyCaret !== currentProps.nativeEmptyCaret ||
+        previous.disabled !== currentProps.disabled
+      )
+        syncCaretBlink(view, true)
       if (previous.scrollContainerClassName !== currentProps.scrollContainerClassName) bindFade()
       if (previous.value !== props.value && props.value !== snapshot.value) {
         const selectionOffset = view.hasFocus() ? props.value.length : undefined
@@ -787,6 +900,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
       return () => {
         if (lease !== ticket) return
         attached = false
+        stopCaretBlink(currentView?.dom)
         releaseWindowFocus?.()
         releaseWindowFocus = undefined
         if (currentProps.textareaRef.current === currentView?.dom)

@@ -16,6 +16,7 @@ export function createStandInRoleDraft(
 ) {
   const role = newStandInRole(current.executionDeviceId)
   role.enabled = true
+  role.taskPermissions = { permissionMode: 'full-access' }
   if (request.project) {
     role.name = request.projectRoleName ?? ''
     role.collaboration = {

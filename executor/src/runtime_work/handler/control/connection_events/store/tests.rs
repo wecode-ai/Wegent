@@ -2,6 +2,107 @@ use super::*;
 use rusqlite::StatementStatus;
 
 #[test]
+fn due_observations_keep_temporary_provider_task_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    update(&path, Scope::All, |state| {
+        state["observations"]["temporary"] =
+            json!({"source":{"providerId":"temporary-connection:fixture"}});
+        state["observations"]["shared"] = json!({"source":{"providerId":42}});
+        state["observations"]["later"] = json!({"next_poll_at":200});
+        for source in ["temporary", "shared", "later"] {
+            for task in ["first", "second"] {
+                state["operations"][format!("{source}:{task}")] =
+                    json!({"task_id":task,"observation_id":source,"status":"armed"});
+            }
+        }
+        for (source, user, status, expires) in [
+            ("inquiry", json!(7), "waiting", 101),
+            ("shared", json!(7), "waiting", 101),
+            ("foreign", json!(8), "waiting", 101),
+            ("malformed", json!(true), "waiting", 101),
+            ("expired", json!(7), "waiting", 100),
+            ("closed", json!(7), "closed", 101),
+            ("later", json!(7), "waiting", 101),
+        ] {
+            state["inquiries"][source] = json!({"observation_id":source,"task_id":"inquiry-task","user_id":user,"status":status,"expires_at":expires});
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        due_local_observations(&path, 100, |user| user == 7).unwrap(),
+        std::collections::BTreeSet::from([
+            ("inquiry".into(), None),
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| false).unwrap(),
+        std::collections::BTreeSet::from([
+            ("shared".into(), None),
+            ("temporary".into(), Some("first".into())),
+            ("temporary".into(), Some("second".into())),
+        ])
+    );
+    assert_eq!(
+        due_local_observations(&path, 100, |_| true).unwrap().len(),
+        5
+    );
+}
+
+#[test]
+fn inquiry_polling_skips_terminal_history_until_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let now = now_ms();
+    update(&path, Scope::All, |state| {
+        for (id, status, expires) in [
+            ("waiting", "waiting", Some(now + 60_000)),
+            ("recovering", "recovered", Some(now + 60_000)),
+            ("receipting", "receipting", Some(now + 60_000)),
+            ("closed", "closed", Some(now + 60_000)),
+            ("expired", "closed", Some(now - 1)),
+            ("missing-expiry", "unknown", None),
+        ] {
+            state["inquiries"][id] = json!({"status":status,"expires_at":expires});
+        }
+        state["inquiries"]["retired"] =
+            json!({"status":"closed","expires_at":now-1,"retired_at":now});
+        state["operations"]["unrelated"] = json!({"status":"armed"});
+        Ok(())
+    })
+    .unwrap();
+    let selected = |maintenance| {
+        read(&path, Scope::InquiryPolling(maintenance), |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            let mut ids = state["inquiries"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            Ok(ids)
+        })
+        .unwrap()
+    };
+    assert_eq!(selected(false), ["recovering", "waiting"]);
+    assert_eq!(
+        selected(true),
+        [
+            "expired",
+            "missing-expiry",
+            "receipting",
+            "recovering",
+            "waiting"
+        ]
+    );
+}
+
+#[test]
 fn admission_write_waits_for_an_external_database_transaction() {
     use std::sync::mpsc;
     use std::thread;
@@ -315,4 +416,200 @@ fn renewal_waits_for_an_in_process_collection_transaction() {
         ));
         renewal_finished.recv().unwrap().unwrap();
     });
+}
+
+#[test]
+fn task_projection_releases_delivered_snapshots_without_deleting_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    let receipt = json!({
+        "task_id": "task",
+        "subscription_key": "wait",
+        "status": "delivered",
+        "source": {
+            "kind": "repository",
+            "providerId": "@wegent/dsh-connection-git/github",
+            "name": "owner/repo",
+            "profile": "[\"https://github.com\",\"fixture\"]",
+            "monitoredObjects": [{"entityKind": "change_request", "number": 1}],
+        },
+        "resource_states": [{"data": {"summary": "x".repeat(16_384)}}],
+        "handled_events": [{
+            "topicId": "https://github.com/owner/repo/pull/1",
+            "external": {"headSha": "head", "objectKind": "check_run", "conclusion": "failure"},
+        }],
+    });
+    update(&path, Scope::All, |state| {
+        state["operations"]["failure"] = receipt.clone();
+        state["operations"]["success"] = receipt.clone();
+        state["operations"]["success"]["handled_events"][0]["external"]["conclusion"] =
+            json!("success");
+        Ok(())
+    })
+    .unwrap();
+    let connection = open(&path).unwrap();
+    connection
+        .execute_batch(
+            "DROP INDEX records_task_projection;
+             WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000)
+             INSERT INTO records
+             SELECT section, 'receipt-' || n, value, task, source, status, expires, cloud,
+                    active, metadata, waiting, consuming, consumers, stop_pending, stop_attempt
+             FROM records CROSS JOIN seq WHERE section='operations' AND id='success';",
+        )
+        .unwrap();
+    drop(connection);
+    prepare_existing(&path).unwrap();
+
+    let connection = open(&path).unwrap();
+    let mut projection = connection.prepare(TASK_PROJECTION_SQL).unwrap();
+    assert_eq!(
+        projection
+            .query_map(["task"], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap(),
+        ["failure"]
+    );
+    assert!(
+        projection.get_status(StatementStatus::VmStep) < 200,
+        "projection must not scan omitted delivery receipts"
+    );
+    read(&path, Scope::TaskProjection("task"), |state| {
+        let operations = state["operations"].as_object().unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(
+            operations["failure"]["handled_events"],
+            receipt["handled_events"]
+        );
+        assert!(operations["failure"].get("resource_states").is_none());
+        Ok(())
+    })
+    .unwrap();
+    read(&path, Scope::Task("task"), |state| {
+        assert_eq!(state["operations"]["failure"], receipt);
+        assert_eq!(state["operations"]["receipt-2000"]["status"], "delivered");
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn fail_resuming_goal_operations_uses_operation_index_and_batches_projection() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.sqlite");
+    transact(&path, |state| {
+        for index in 0..2000 {
+            state["operations"][format!("history-{index}")] = json!({
+                "task_id": "task",
+                "status": "cancelled",
+                "operation_id": format!("old-op-{index}"),
+                "events": [{"text": "x".repeat(512)}],
+            });
+        }
+        state["operations"]["target-1"] = json!({
+            "task_id": "task",
+            "subscription_key": "target-1",
+            "status": "resuming_goal",
+            "operation_id": "op-1",
+        });
+        state["operations"]["target-2"] = json!({
+            "task_id": "task",
+            "subscription_key": "target-2",
+            "status": "resuming_goal",
+            "operation_id": "op-2",
+        });
+        state["operations"]["guided"] = json!({
+            "task_id": "task",
+            "subscription_key": "guided",
+            "status": "resuming_goal",
+            "operation_id": "op-guided",
+            "native_guidance": "accepted",
+        });
+        state["operations"]["reused"] = json!({
+            "task_id": "task",
+            "subscription_key": "reused",
+            "status": "resuming_goal",
+            "operation_id": "op-reused",
+            "reused_operation_id": "earlier-op",
+        });
+        state["operations"]["other-resuming"] = json!({
+            "task_id": "task",
+            "subscription_key": "other-resuming",
+            "status": "resuming_goal",
+            "operation_id": "op-other",
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    // Simulate an existing v1 database opened before the operation expression index existed.
+    let connection = open(&path).unwrap();
+    connection
+        .execute("DROP INDEX IF EXISTS records_task_operation", [])
+        .unwrap();
+    drop(connection);
+
+    // Live recovery must never build an index on an existing database.
+    assert!(fail_resuming_goal_operations(&path, "task", &["op-1"]).is_err());
+    assert!(!has_task_operation_indexes(&open(&path).unwrap()).unwrap());
+    prepare_existing(&path).unwrap();
+    prepare_existing(&path).unwrap();
+    assert!(fail_resuming_goal_operations(
+        &path,
+        "task",
+        &["op-guided", "op-reused", "op-missing"]
+    )
+    .unwrap()
+    .is_none());
+    let connection = open(&path).unwrap();
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version, 1,
+        "index migration must preserve rollback compatibility"
+    );
+    let mut query = connection
+        .prepare(
+            "SELECT id FROM records \
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
+               AND json_extract(value,'$.operation_id')=?2",
+        )
+        .unwrap();
+    assert_eq!(
+        query
+            .query_row(params!["task", "op-1"], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "target-1"
+    );
+    assert_eq!(query.get_status(StatementStatus::FullscanStep), 0);
+    assert!(
+        query.get_status(StatementStatus::VmStep) < 100,
+        "lookup must stay O(log n) via records_task_operation"
+    );
+    drop(query);
+    drop(connection);
+
+    let projected = fail_resuming_goal_operations(&path, "task", &["op-1", "op-2"])
+        .unwrap()
+        .expect("matching rows should return one batched task projection");
+    let projected_ops = projected["operations"].as_object().unwrap();
+    for id in ["target-1", "target-2"] {
+        assert_eq!(projected_ops[id]["status"], "needs_attention");
+        assert_eq!(projected_ops[id]["error_code"], "event_admission_failed");
+        let saved = read(&path, Scope::Row("operations", id), |state| {
+            Ok(state["operations"][id].clone())
+        })
+        .unwrap();
+        assert_eq!(saved["status"], "needs_attention");
+        assert_eq!(saved["error_code"], "event_admission_failed");
+    }
+    for untouched in ["guided", "reused", "other-resuming"] {
+        let saved = read(&path, Scope::Row("operations", untouched), |state| {
+            Ok(state["operations"][untouched].clone())
+        })
+        .unwrap();
+        assert_eq!(saved["status"], "resuming_goal");
+    }
 }

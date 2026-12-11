@@ -28,7 +28,13 @@ When signed out, the page shows **Local mode**. The **After connecting** row lis
 
 In **Cloud work → Devices**, select the pencil beside the device name, enter a name, and save. You can rename registered computers, remote Docker devices, and cloud devices on the connected account, including offline devices.
 
+In **Cloud work → Devices → Registered computers**, select the trash icon on an offline computer's card, then select **Confirm deletion** to remove its registration. The action is hidden for the current computer and for online computers. A computer may register again when it reconnects.
+
 Wework manages a local execution environment for local projects, conversations, Codex, and local models. Closing the window to the tray keeps local tasks running; quitting the application stops Wework-managed local processes.
+
+## Stop or resume assistants on a device
+
+After signing in, open **Left sidebar → Cloud work → Devices → Assistants on this device** and check the default assistant’s current execution device. Confirm **Stop all assistants on this device** to stop assistant intake and work there. Use the same section to resume intake after the device has stopped. For offline behavior and retained work, see [Execution devices and legacy recovery](./personal-stand-in.md#instance-binding-and-stopping).
 
 ## Access this computer's tasks from a phone or another computer
 
@@ -37,6 +43,8 @@ On the computer that should execute tasks, open **Settings → Personal → Clou
 If local settings fail to load, the switch stays disabled. Click **Retry** beside the error to read the settings again. Changing the interface language does not interrupt a pending save.
 
 Once enabled, phones and other computers using the same account can select this online computer to view, create, and continue its tasks. Operations execute on the selected computer. Each installation manages its own switch independently, and the current computer is not duplicated in its own remote device list.
+
+To edit the last message in one of this computer's tasks, open the task on this computer.
 
 Turning the switch off blocks subsequent remote task access. Keep Wework running and connected to the cloud on the target computer. This setting does not additionally expose device terminals or IDE access.
 
@@ -62,9 +70,11 @@ The workbench then includes server models, cloud devices, and remote devices. Di
 
 ### Cloud device upgrade reminder
 
-The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client.
+The deployment sets a single reminder threshold in `CLOUD_DEVICE_UPGRADE_THRESHOLD`. For example, with a threshold of `2.0.4`, the desktop app prompts on a device running `2.0.4` or earlier when the environment has published a newer version and you send a task to that device, message an assistant running on it, open its cloud terminal, or access its cloud workspace. Opening Wework, restoring a project, browsing history, and working locally do not prompt. Each device prompts at most once a day per account in this desktop client. The automatic reminder appears only while the window is visible, no restart confirmation is open, and the device is not restarting. Sending an assistant message proceeds without waiting for a dialog choice.
 
 Choose **Not now** to continue without restarting. The project row keeps its **Upgrade needed** badge. Use **Upgrade needed** next to the composer or **Restart to upgrade** in the dialog to use the existing restart flow. Wait for running tasks to finish. The desktop app verifies the version reported by the device after reconnecting.
+
+If cloud and remote devices fail to load, select **Retry** in the Cloud work device section. Previously loaded devices remain visible.
 
 In the desktop app, **left sidebar → Cloud work** includes local recovery guidance in the device section. The current Wework app manages local execution; local devices are not mixed into cloud and remote device cards. For incompatible local versions, select **View local version** to open **Settings → Personal → About**, use the existing update controls, follow any upgrade and restart instructions, then select **My assistants** in the Cloud work sidebar to return and reload. This entry remains available without cloud devices or a cloud connection, but is hidden in web browsers. Selecting it only navigates; it does not install or restart anything automatically.
 

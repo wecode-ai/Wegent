@@ -47,6 +47,7 @@ from app.models.delivery import (
     loop_node_non_nullable_attributes,
 )
 from app.models.kind import Kind
+from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.task import TaskResource
 from app.models.user import User
@@ -186,6 +187,7 @@ def _task_binding_metadata(
             if key
             in {
                 "runtime",
+                "providerInstanceId",
                 "threadId",
                 "workspacePath",
                 "workspaceKind",
@@ -379,8 +381,13 @@ class LoopItemService:
         values["execution_error"] = (
             execution.error_message or None if execution else None
         )
-        values["can_approve"] = self._can_approve_run(
-            db, item=item, execution=execution, user_id=user_id, agents=context.agents
+        values["can_approve"] = can_view_detail and self._can_approve_run(
+            db,
+            item=item,
+            execution=execution,
+            user_id=user_id,
+            agents=context.agents,
+            check_live_group=read_context is None,
         )
         values["approval"] = self._approval_view(execution)
         values["human_task_binding"] = context.human_bindings.get(item.id)
@@ -1105,11 +1112,10 @@ class LoopItemService:
             notify_issue_participation(
                 db, user_id=user_id, actor_user_id=user_id, target=target, created=True
             )
+        db.flush()
         if commit:
             db.commit()
             db.refresh(item)
-        else:
-            db.flush()
         return item
 
     def list(
@@ -1262,7 +1268,28 @@ class LoopItemService:
             if item.cloud_project_id
             else None
         )
-        return self.detail_values(db, item, user_id, access)
+        related = (
+            self._related_issue_rows(db, item)
+            if access is not None
+            and not any(
+                source.get("kind") == "issue_invitation" for source in access.sources
+            )
+            else None
+        )
+        return self.detail_values(db, item, user_id, access, related=related)
+
+    @staticmethod
+    def _related_issue_rows(db: Session, item: LoopItem) -> list[LoopItem]:
+        return (
+            db.query(LoopItem)
+            .filter(
+                LoopItem.cloud_project_id == item.cloud_project_id,
+                loop_datetime_is_unset(LoopItem.deleted_at),
+                or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
+            )
+            .order_by(LoopItem.created_at, LoopItem.id)
+            .all()
+        )
 
     def detail_values(
         self,
@@ -1270,21 +1297,22 @@ class LoopItemService:
         item: LoopItem,
         user_id: int,
         access: CloudProjectAccess | None = None,
+        *,
+        related: list[LoopItem] | None = None,
     ) -> dict[str, object]:
-        values = self.response_values(db, item, user_id, access)
+        context = (
+            LoopItemReadContext.load(db, [item, *related], user_id, access)
+            if related
+            else None
+        )
+        values = self.response_values(db, item, user_id, access, read_context=context)
         if values["can_view_detail"]:
-            related = (
-                db.query(LoopItem)
-                .filter(
-                    LoopItem.cloud_project_id == item.cloud_project_id,
-                    loop_datetime_is_unset(LoopItem.deleted_at),
-                    or_(LoopItem.parent_id == item.id, LoopItem.id == item.parent_id),
-                )
-                .order_by(LoopItem.created_at, LoopItem.id)
-                .all()
-            )
+            if related is None:
+                related = self._related_issue_rows(db, item)
             if related:
-                context = LoopItemReadContext.load(db, related, user_id, access)
+                context = context or LoopItemReadContext.load(
+                    db, related, user_id, access
+                )
                 values["related_issues"] = [
                     self.response_values(
                         db, relation, user_id, access, read_context=context
@@ -1407,10 +1435,9 @@ class LoopItemService:
         item.metadata_json = metadata
         if badges_changed:
             item.version += 1
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(comment)
         if commit and badges_changed:
             from app.services.loop_item_events import publish_loop_item_changed
@@ -2331,10 +2358,9 @@ class LoopItemService:
                 actor_user_id=user_id,
                 automation_run_id=(automation_context or {}).get("run_id"),
             )
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(item)
         if cancelled_runs:
             from app.services.loop_item_executions.cancellation import (
@@ -2903,7 +2929,7 @@ class LoopItemService:
             require_active_issue_user(db, target_user_id)
             from app.services.issue_assignments import issue_assignment_service
 
-            _, assignment_created = issue_assignment_service.record(
+            human_assignment, assignment_created = issue_assignment_service.record(
                 db,
                 project_id=project.id,
                 issue_id=item.id,
@@ -3047,19 +3073,27 @@ class LoopItemService:
             from app.services.collaboration_human_assignments import (
                 notify_direct_human_assignment,
             )
-            from app.services.issue_assignments import issue_assignment_service
 
-            assignment = issue_assignment_service.active(
-                db,
-                issue_id=item.id,
-                member_type="human",
-                member_id=str(target_user_id),
-                workflow_step=values.workflow_step,
-            )
-            if assignment is None:
-                raise RuntimeError(
-                    "Direct human assignment notification has no assignment"
+            # A new root event supersedes prior root events for this recipient.
+            if (
+                assignment_created
+                and values.workflow_step is None
+                and assignment_comment_id is None
+            ):
+                assignment_id = human_assignment.id
+            else:
+                assignment = issue_assignment_service.active(
+                    db,
+                    issue_id=item.id,
+                    member_type="human",
+                    member_id=str(target_user_id),
+                    workflow_step=values.workflow_step,
                 )
+                if assignment is None:
+                    raise RuntimeError(
+                        "Direct human assignment notification has no assignment"
+                    )
+                assignment_id = assignment.id
             human = db.get(User, target_user_id)
             if human is None:
                 raise HTTPException(422, "Assignee does not exist")
@@ -3069,7 +3103,7 @@ class LoopItemService:
                 issue=item,
                 human=human,
                 actor_user_id=user_id,
-                assignment_id=assignment.id,
+                assignment_id=assignment_id,
             )
 
         metadata = advance_content_revision(metadata, actor_user_id=user_id)
@@ -3116,14 +3150,7 @@ class LoopItemService:
     ) -> LoopItem:
         """Approve a pending robot run. Only the robot creator can approve."""
 
-        item = self.get(db, item_id, user_id)
-        self._require_bot_creator_scope(db, project_id, item, user_id)
-        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
-        if execution is None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Task is not assigned to a robot",
-            )
+        item, execution, agent = self._approval_scope(db, project_id, item_id, user_id)
         if item.version != values.version:
             raise HTTPException(status.HTTP_409_CONFLICT, "TODO changed")
         loop_item_execution_service.approve(
@@ -3134,12 +3161,7 @@ class LoopItemService:
         # change in one transaction; on a version race it rolls the approval
         # back instead of half-applying it.
         updated = self._versioned_metadata_update(db, item, values.version, metadata)
-        agent = (
-            db.get(ProjectChatAgent, item.assignee_agent_id)
-            if item.assignee_agent_id
-            else None
-        )
-        if agent is not None and agent.created_by_user_id:
+        if agent.created_by_user_id:
             wake_robot_creator(
                 user_id=agent.created_by_user_id,
                 project_id=str(project_id),
@@ -3158,14 +3180,7 @@ class LoopItemService:
     ) -> LoopItem:
         """Reject a pending robot run. Only the robot creator can reject."""
 
-        item = self.get(db, item_id, user_id)
-        self._require_bot_creator_scope(db, project_id, item, user_id)
-        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
-        if execution is None:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Task is not assigned to a robot",
-            )
+        item, execution, agent = self._approval_scope(db, project_id, item_id, user_id)
         if item.version != values.version:
             raise HTTPException(status.HTTP_409_CONFLICT, "TODO changed")
         rejected_execution = loop_item_execution_service.reject(
@@ -3181,12 +3196,7 @@ class LoopItemService:
         loop_item_execution_service.push_linked_activity_after_commit(
             db, execution=rejected_execution
         )
-        agent = (
-            db.get(ProjectChatAgent, item.assignee_agent_id)
-            if item.assignee_agent_id
-            else None
-        )
-        if agent is not None and agent.created_by_user_id:
+        if agent.created_by_user_id:
             wake_robot_creator(
                 user_id=agent.created_by_user_id,
                 project_id=str(project_id),
@@ -3198,8 +3208,6 @@ class LoopItemService:
         self, db: Session, item_id: str, user_id: int, *, version: int | None = None
     ) -> LoopItem:
         """Remove an Issue and preserve the lifecycle of its project scope."""
-
-        from app.models.loop_item_execution import LoopItemExecution
 
         item = self._get_item_row(db, item_id, for_update=True)
         if not item.cloud_project_id:
@@ -3357,6 +3365,7 @@ class LoopItemService:
         for restored_item in restored_items:
             restored_item.deleted_at = None
             restored_item.version += 1
+        db.flush()
         db.commit()
         for restored_item in restored_items:
             db.refresh(restored_item)
@@ -4058,6 +4067,7 @@ class LoopItemService:
                     for project_id in ordinary_by_project
                     if project_id
                 ],
+                active_assignments=assignments,
             )
             for project_id, project_items in ordinary_by_project.items():
                 for view in self.response_values_many(
@@ -4215,48 +4225,137 @@ class LoopItemService:
                 )
         return result, next_cursor
 
-    @staticmethod
+    @classmethod
     def _can_approve_run(
+        cls,
         db: Session,
         *,
         item: LoopItem,
-        execution: Any,
+        execution: LoopItemExecution | None,
         user_id: int,
         agents: dict[str, ProjectChatAgent] | None = None,
+        check_live_group: bool = False,
     ) -> bool:
         """Whether the current user is the assigned robot's creator and this
         run is waiting for their manual approval."""
 
-        if (
-            execution is None
-            or getattr(execution, "status", None) != "pending_approval"
-        ):
+        if execution is None or execution.status != "pending_approval":
             return False
-        if not item.assignee_agent_id:
+        try:
+            agent = cls._approval_agent(db, item, execution, agents)
+            if agent is None or agent.created_by_user_id != user_id:
+                return False
+            if check_live_group and not item.assignee_agent_id:
+                cls._require_live_group_leader(db, item, execution, agent)
+        except HTTPException:
             return False
-        agent = (
-            agents.get(item.assignee_agent_id)
-            if agents is not None
-            else db.get(ProjectChatAgent, item.assignee_agent_id)
-        )
-        return agent is not None and agent.created_by_user_id == user_id
+        return True
 
-    def _require_bot_creator_scope(
-        self, db: Session, project_id: int, item: LoopItem, user_id: int
+    @staticmethod
+    def _approval_agent(
+        db: Session,
+        item: LoopItem,
+        execution: LoopItemExecution | None,
+        agents: dict[str, ProjectChatAgent] | None = None,
+    ) -> ProjectChatAgent | None:
+        if (
+            execution is not None
+            and item.assignee_agent_id
+            and execution.runtime_origin_context.get("dispatch_kind")
+            == "collaboration_group"
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Issue assignment has changed"
+            )
+        agent_id = item.assignee_agent_id or (execution.agent_id if execution else None)
+        if not agent_id:
+            return None
+        agent = (
+            agents.get(agent_id)
+            if agents is not None
+            else db.get(ProjectChatAgent, agent_id)
+        )
+        if agent is None or execution is None or item.assignee_agent_id:
+            return agent
+
+        from app.services.collaboration_group_execution import (
+            collaboration_group_agent_matches,
+            collaboration_group_snapshot_for_dispatch,
+        )
+        from app.services.issue_coordination import current_dispatch_id
+
+        snapshot = collaboration_group_snapshot_for_dispatch(
+            item=item, execution=execution
+        )
+        context = execution.runtime_origin_context
+        if (
+            context.get("dispatch_protocol_version") != 2
+            or context.get("dispatch_id") != current_dispatch_id(item)
+            or context.get("dispatch_task_id") != item.id
+            or context.get("dispatch_role") != "manager"
+            or context.get("manager_agent_id") != agent.id
+            or execution.loop_item_id != item.id
+            or execution.cloud_project_id != item.cloud_project_id
+            or agent.cloud_project_id != item.cloud_project_id
+            or agent.status != "active"
+            or not loop_datetime_value_is_unset(agent.deleted_at)
+            or not collaboration_group_agent_matches(snapshot.get("leader"), agent)
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Issue assignment has changed"
+            )
+        return agent
+
+    @staticmethod
+    def _require_live_group_leader(
+        db: Session,
+        item: LoopItem,
+        execution: LoopItemExecution,
+        agent: ProjectChatAgent,
     ) -> None:
+        from app.services.collaboration_group_execution import (
+            collaboration_group_agent_matches,
+        )
+        from app.services.collaboration_permissions import (
+            collaboration_permission_service,
+        )
+
+        group_id = str(execution.runtime_origin_context["collaboration_group_id"])
+        group = collaboration_permission_service.require_project_group(
+            db, item.cloud_project_id, group_id
+        )
+        leader = ((group.json or {}).get("spec") or {}).get("leader")
+        if not collaboration_group_agent_matches(leader, agent):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Collaboration group leader has changed"
+            )
+
+    def _approval_scope(
+        self, db: Session, project_id: int, item_id: str, user_id: int
+    ) -> tuple[LoopItem, LoopItemExecution, ProjectChatAgent]:
+        item = self._get_item_row(db, item_id, for_update=True)
         if item.cloud_project_id != str(project_id):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "TODO not found")
-        if not item.assignee_agent_id:
+        self._require_issue_access(db, item, user_id, allow_no_project=False)
+        execution = loop_item_execution_service.active_for_item(db, item_id=item.id)
+        if execution is None and not item.assignee_agent_id:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Task is not assigned to a robot"
             )
-        agent = db.get(ProjectChatAgent, item.assignee_agent_id)
+        agent = self._approval_agent(db, item, execution)
         if agent is None or agent.created_by_user_id != user_id:
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
                 "Only the robot creator can approve or reject this run",
             )
         require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)
+        if execution is None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Task is not assigned to a robot"
+            )
+        if not item.assignee_agent_id:
+            self._require_live_group_leader(db, item, execution, agent)
+        return item, execution, agent
 
     @staticmethod
     def record_assignment_change(
@@ -4521,10 +4620,9 @@ class LoopItemService:
                 previous_status=previous_status,
                 automation_run_id=automation_run_id,
             )
+        db.flush()
         if commit:
             db.commit()
-        else:
-            db.flush()
         db.refresh(item)
         return item
 

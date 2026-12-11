@@ -285,12 +285,16 @@ async fn missing_local_history_is_explicit_while_liveness_remains_readable() {
 }
 
 #[test]
-fn claude_missing_request_ids_are_assigned_before_recording_messages() {
-    let mut first = ExecutionRequest::default();
+fn claude_direct_requests_are_given_an_agent_and_execution_ids() {
+    let mut first = ExecutionRequest {
+        bot: json!([]),
+        ..ExecutionRequest::default()
+    };
     ensure_claude_execution_identity("claude-1", &mut first);
     let mut second = ExecutionRequest::default();
     ensure_claude_execution_identity("claude-1", &mut second);
     assert_eq!(first.task_id, "claude-1");
+    assert_eq!(first.resolved_shell_type().as_deref(), Some("claudecode"));
     assert!(!first.subtask_id.is_empty());
     assert_ne!(first.subtask_id, second.subtask_id);
     let id = first.subtask_id.clone();

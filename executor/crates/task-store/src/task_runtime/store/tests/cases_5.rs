@@ -781,6 +781,24 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
         )
         .unwrap();
 
+    assert!(store
+        .project_bound_task_statuses(
+            "local-device",
+            &[
+                ("runtime-status-1", "running", 100),
+                ("runtime-status-1", "unknown", 101),
+            ],
+        )
+        .is_err());
+    assert_eq!(
+        store
+            .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &task.id)
+            .unwrap()
+            .status
+            .as_deref(),
+        Some("in_review")
+    );
+
     assert_eq!(
         store
             .project_bound_task_status("local-device", "runtime-status-1", "running", 100)
@@ -795,6 +813,44 @@ fn projects_runtime_status_to_bound_issue_without_renderer_writeback() {
             .as_deref(),
         Some("in_progress")
     );
+
+    store
+        .bind_task(
+            DEFAULT_WORK_ITEM_PROJECT_ID,
+            Some(&task.id),
+            None,
+            RuntimeTaskAddress {
+                device_id: "local-device".to_owned(),
+                task_id: "runtime-status-2".to_owned(),
+                task_title: task.title.clone(),
+                backend_task_id: None,
+                model_selection: None,
+                execution_context: None,
+                workflow_node_id: None,
+            },
+            None,
+        )
+        .unwrap();
+    let changed = super::super::sqlite_budget::check(&store, "unchanged bindings", 1, 1, || {
+        store
+            .project_bound_task_statuses(
+                "local-device",
+                &[
+                    ("runtime-status-1", "running", 125),
+                    ("runtime-status-2", "running", 126),
+                ],
+            )
+            .unwrap()
+    });
+    assert_eq!(changed, 0);
+    for task_id in ["runtime-status-1", "runtime-status-2"] {
+        assert_eq!(
+            store
+                .project_bound_task_status("local-device", task_id, "succeeded", 120)
+                .unwrap(),
+            0
+        );
+    }
 
     assert_eq!(
         store
@@ -887,6 +943,47 @@ fn creates_and_reuses_default_work_item_binding_atomically() {
 }
 
 #[test]
+fn generated_title_tracks_the_technical_source_and_preserves_an_issue_rename() {
+    let (_directory, store) = store();
+    let binding = store
+        .ensure_default_work_item_binding("mac", "task-1", "Prompt", "Original description")
+        .unwrap();
+    let item_id = binding.loop_item_id.unwrap();
+    store
+        .rename_derived_work_item("mac", "task-1", "Prompt", "Generated title")
+        .unwrap();
+    let item = store
+        .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &item_id)
+        .unwrap();
+    assert_eq!(item.title.as_deref(), Some("Generated title"));
+    assert_eq!(
+        item.metadata[RUNTIME_PROJECTION_METADATA_KEY]["source_title"],
+        "Generated title"
+    );
+    assert_eq!(item.metadata["has_additional_context"], false);
+    assert_eq!(item.description, "Original description");
+    store
+        .update_task(
+            DEFAULT_WORK_ITEM_PROJECT_ID,
+            &item_id,
+            serde_json::from_value(json!({"version":item.version,"title":"Renamed by user"}))
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .rename_derived_work_item("mac", "task-1", "Generated title", "Later title")
+        .unwrap();
+    let item = store
+        .get_task(DEFAULT_WORK_ITEM_PROJECT_ID, &item_id)
+        .unwrap();
+    assert_eq!(item.title.as_deref(), Some("Renamed by user"));
+    assert_eq!(
+        item.metadata[RUNTIME_PROJECTION_METADATA_KEY]["source_title"],
+        "Generated title"
+    );
+}
+
+#[test]
 fn startup_reads_do_not_acquire_database_or_initialization_write_locks() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("tasks.sqlite");
@@ -939,10 +1036,17 @@ fn opening_repairs_missing_history_indexes_before_using_the_read_path() {
         .execute_batch("DROP INDEX ix_loop_items_git_sent_event")
         .unwrap();
     assert!(stand_in_history_index::schema_is_current(&connection).unwrap());
-    assert!(!schema::runtime_query_indexes_are_current(&connection).unwrap());
+    assert!(!store_is_current(&connection).unwrap());
     drop(store);
     let store = LocalTaskStore::open(&path).unwrap();
-    assert!(schema::runtime_query_indexes_are_current(&connection).unwrap());
+    assert!(store_is_current(&connection).unwrap());
+    connection
+        .execute_batch("DROP INDEX ix_project_coordination_legacy_issues")
+        .unwrap();
+    assert!(!store_is_current(&connection).unwrap());
+    drop(store);
+    let store = LocalTaskStore::open(&path).unwrap();
+    assert!(store_is_current(&connection).unwrap());
     connection
         .execute_batch("DROP INDEX ix_stand_in_history_event_ref")
         .unwrap();

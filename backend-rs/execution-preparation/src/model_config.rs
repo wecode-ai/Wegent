@@ -14,6 +14,17 @@
 //! in the recorded header/API-key placeholders) and render as `""`.
 use serde_json::{Map, Value};
 
+pub fn media_model_type(value: &Value) -> Option<&'static str> {
+    let value = value.as_str()?.trim();
+    if value.eq_ignore_ascii_case("image") {
+        Some("image")
+    } else if value.eq_ignore_ascii_case("video") {
+        Some("video")
+    } else {
+        None
+    }
+}
+
 /// Apply request-scoped options to a direct image or video execution model.
 pub fn apply_generation_params(
     model: &mut Map<String, Value>,
@@ -24,15 +35,8 @@ pub fn apply_generation_params(
     };
     let selected = |key: &str| params.get(key).filter(|value| !value.is_null());
     let truthy = |key: &str| selected(key).filter(|value| crate::json_compat::python_truthy(value));
-    match model
-        .get("modelType")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "image" => {
+    match model.get("modelType").and_then(media_model_type) {
+        Some("image") => {
             let unsupported: Vec<_> = ["resolution", "ratio", "duration", "generation_mode_id"]
                 .into_iter()
                 .filter(|key| selected(key).is_some())
@@ -53,7 +57,7 @@ pub fn apply_generation_params(
                 model.insert("imageConfig".into(), Value::Object(image));
             }
         }
-        "video" => {
+        Some("video") => {
             if selected("size").is_some() {
                 return Err("Video generation does not support option: size".to_owned());
             }
@@ -406,9 +410,10 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
             .cloned()
             .unwrap_or(Value::Null),
     );
+    let model_type = &model_spec["modelType"];
     result.insert(
         "modelType".into(),
-        model_spec.get("modelType").cloned().unwrap_or(Value::Null),
+        media_model_type(model_type).map_or_else(|| model_type.clone(), Value::from),
     );
     if let Some(image) = model_spec
         .get("imageConfig")
@@ -807,6 +812,18 @@ mod tests {
             build_agent_config(&Value::Null, false, None, None),
             Value::Null
         );
+    }
+
+    #[test]
+    fn extract_model_config_normalizes_media_types_for_dispatch() {
+        for (stored, canonical) in [(" Video ", "video"), ("IMAGE", "image"), ("llm", "llm")] {
+            let config = extract_model_config(&json!({
+                "modelType": stored,
+                "modelConfig": {"env": {"model": "test-model"}},
+            }))
+            .unwrap();
+            assert_eq!(config["modelType"], canonical);
+        }
     }
 
     #[test]

@@ -167,6 +167,10 @@ fn eligible_rows(rows: &[InstalledKindRow]) -> Vec<EligibleRow<'_>> {
         let release_id = spec.release_id.as_ref().and_then(Value::as_i64);
         if source_ok
             && update_policy == Some("auto")
+            && !spec.source_payload.as_ref().is_some_and(|payload| {
+                payload["connectionBundle"] == Value::Bool(true)
+                    || !payload["confirmedRelease"].is_null()
+            })
             && let (Some(plugin_id), Some(release_id)) = (plugin_id, release_id)
         {
             eligible.push(EligibleRow {
@@ -199,6 +203,8 @@ struct InstalledSpec {
     enabled: Option<Value>,
     #[serde(rename = "componentStates")]
     component_states: Option<Value>,
+    #[serde(rename = "sourcePayload")]
+    source_payload: Option<Value>,
     source: Option<InstalledSource>,
 }
 
@@ -491,6 +497,7 @@ fn candidates<'a>(
         if release.plugin_id == plugin.id
             && release.status == "ready"
             && release.scan_status == "passed"
+            && release.scan_report_json.0.to_value()["connectionBundle"] != Value::Bool(true)
         {
             candidates.push((row.installed, plugin, release));
         }
@@ -727,36 +734,8 @@ pub(super) fn kind_name(catalog_namespace: &str, slug: &str) -> String {
     format!("{prefix}-{}", &hex[..10])
 }
 
-/// `_component_states`: `{prefix:name: true}` over the scan report's component
-/// lists.
-pub(super) fn component_states(components: &Value) -> Value {
-    let mut states = serde_json::Map::new();
-    for (key, prefix) in [
-        ("skills", "skill"),
-        ("commands", "command"),
-        ("agents", "agent"),
-        ("hooks", "hook"),
-        ("mcps", "mcp"),
-        ("lsps", "lsp"),
-        ("monitors", "monitor"),
-        ("bins", "bin"),
-    ] {
-        let Some(items) = components.get(key).and_then(Value::as_array) else {
-            continue;
-        };
-        for item in items {
-            if let Some(name) = item.get("name").and_then(Value::as_str)
-                && !name.is_empty()
-            {
-                states.insert(format!("{prefix}:{name}"), Value::Bool(true));
-            }
-        }
-    }
-    Value::Object(states)
-}
-
 /// Match the first declaration accepted by the package parser, before deduping.
-fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
+fn manifest_connector_slug(item: &Value) -> Option<String> {
     let item_slug = item
         .get("slug")
         .filter(|value| python_truthy(value))
@@ -767,8 +746,44 @@ fn manifest_connector_matches(item: &Value, slug: &str) -> bool {
         .filter(|value| python_truthy(value))
         .map(python_str)
         .unwrap_or_else(|| "optional".to_owned());
-    python_strip(&item_slug) == slug
-        && matches!(policy.as_str(), "on_install" | "on_use" | "optional")
+    matches!(policy.as_str(), "on_install" | "on_use" | "optional")
+        .then(|| python_strip(&item_slug).to_owned())
+}
+
+pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Value) -> bool {
+    // Historical scans omitted accountAuth. The immutable target manifest is
+    // authoritative, including when a release removes an auth declaration.
+    let Some(connectors) = components
+        .get_mut("connectors")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let mut by_slug = HashMap::new();
+    for item in manifest["connectors"].as_array().into_iter().flatten() {
+        if let Some(slug) = manifest_connector_slug(item) {
+            by_slug
+                .entry(slug)
+                .or_insert_with(|| item.get("accountAuth").filter(|value| !value.is_null()));
+        }
+    }
+    let mut changed = false;
+    for connector in connectors.iter_mut().filter_map(Value::as_object_mut) {
+        let account_auth = connector
+            .get("slug")
+            .and_then(Value::as_str)
+            .and_then(|slug| by_slug.get(slug.trim()).copied().flatten());
+        if connector.get("accountAuth") == account_auth {
+            continue;
+        }
+        changed = true;
+        if let Some(account_auth) = account_auth {
+            connector.insert("accountAuth".to_owned(), account_auth.clone());
+        } else {
+            connector.remove("accountAuth");
+        }
+    }
+    changed
 }
 
 /// Build the advanced release document while preserving its runtime preferences.
@@ -783,35 +798,7 @@ fn installed_payload(
         .filter(|value| value.is_object())
         .cloned()
         .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
-    // Historical scans omitted accountAuth. The immutable target manifest is
-    // authoritative, including when a release removes an auth declaration.
-    let manifest = release.manifest_json.0.to_value();
-    if let Some(connectors) = components
-        .get_mut("connectors")
-        .and_then(Value::as_array_mut)
-    {
-        for connector in connectors {
-            let account_auth = manifest
-                .get("connectors")
-                .and_then(Value::as_array)
-                .and_then(|items| {
-                    items.iter().find(|item| {
-                        connector
-                            .get("slug")
-                            .and_then(Value::as_str)
-                            .is_some_and(|slug| manifest_connector_matches(item, slug.trim()))
-                    })
-                })
-                .and_then(|item| item.get("accountAuth"))
-                .filter(|value| !value.is_null());
-            if let Some(connector) = connector.as_object_mut() {
-                connector.remove("accountAuth");
-                if let Some(account_auth) = account_auth {
-                    connector.insert("accountAuth".to_string(), account_auth.clone());
-                }
-            }
-        }
-    }
+    apply_manifest_account_auth(&mut components, &release.manifest_json.0.to_value());
     let interface = release.interface_json.0.to_value();
 
     let mut spec = serde_json::Map::new();

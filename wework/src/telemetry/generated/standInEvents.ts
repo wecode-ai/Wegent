@@ -18,6 +18,7 @@ export interface StandInGeneratedEventMap {
       | 'unknown'
     trigger: 'automatic' | 'manual' | 'conversation' | 'unknown'
     executor_location: 'local' | 'cloud' | 'remote' | 'unknown'
+    assistant_key: string
   }
   stand_in_execution_waiting: {
     domain: 'stand_in'
@@ -46,6 +47,30 @@ export interface StandInGeneratedEventMap {
     result: 'success' | 'failure' | 'cancelled'
     duration_ms: number
     executor_location: 'local' | 'cloud' | 'remote' | 'unknown'
+  }
+  stand_in_message_received: {
+    domain: 'stand_in'
+    channel:
+      | 'conversation'
+      | 'project_comment'
+      | 'dingtalk'
+      | 'email'
+      | 'github'
+      | 'gitlab'
+      | 'telegram'
+      | 'weibo'
+  }
+  stand_in_message_sent: {
+    domain: 'stand_in'
+    channel:
+      | 'conversation'
+      | 'project_comment'
+      | 'dingtalk'
+      | 'email'
+      | 'github'
+      | 'gitlab'
+      | 'telegram'
+      | 'weibo'
   }
   stand_in_configuration_succeeded: {
     domain: 'stand_in'
@@ -265,7 +290,14 @@ export type StandInGeneratedEventName = keyof StandInGeneratedEventMap
 
 export const STAND_IN_EVENT_PROPERTY_KEYS = {
   stand_in_opened: ['domain', 'surface', 'identity'],
-  stand_in_execution_started: ['domain', 'identity', 'source', 'trigger', 'executor_location'],
+  stand_in_execution_started: [
+    'domain',
+    'identity',
+    'source',
+    'trigger',
+    'executor_location',
+    'assistant_key',
+  ],
   stand_in_execution_waiting: ['domain', 'identity', 'source', 'trigger', 'executor_location'],
   stand_in_execution_completed: [
     'domain',
@@ -276,6 +308,8 @@ export const STAND_IN_EVENT_PROPERTY_KEYS = {
     'duration_ms',
     'executor_location',
   ],
+  stand_in_message_received: ['domain', 'channel'],
+  stand_in_message_sent: ['domain', 'channel'],
   stand_in_configuration_succeeded: [
     'domain',
     'identity',
@@ -376,6 +410,10 @@ export const STAND_IN_EVENT_VALUE_CONSTRAINTS = {
     source: ['local_project', 'cloud_project', 'dingtalk', 'connection', 'conversation', 'unknown'],
     trigger: ['automatic', 'manual', 'conversation', 'unknown'],
     executor_location: ['local', 'cloud', 'remote', 'unknown'],
+    assistant_key: {
+      maxLength: 64,
+      pattern: /^[a-f0-9]{64}$/,
+    },
   },
   stand_in_execution_waiting: {
     domain: ['stand_in'],
@@ -395,6 +433,32 @@ export const STAND_IN_EVENT_VALUE_CONSTRAINTS = {
       max: 2592000000,
     },
     executor_location: ['local', 'cloud', 'remote', 'unknown'],
+  },
+  stand_in_message_received: {
+    domain: ['stand_in'],
+    channel: [
+      'conversation',
+      'project_comment',
+      'dingtalk',
+      'email',
+      'github',
+      'gitlab',
+      'telegram',
+      'weibo',
+    ],
+  },
+  stand_in_message_sent: {
+    domain: ['stand_in'],
+    channel: [
+      'conversation',
+      'project_comment',
+      'dingtalk',
+      'email',
+      'github',
+      'gitlab',
+      'telegram',
+      'weibo',
+    ],
   },
   stand_in_configuration_succeeded: {
     domain: ['stand_in'],

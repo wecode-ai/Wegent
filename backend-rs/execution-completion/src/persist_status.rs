@@ -73,6 +73,7 @@ pub(crate) async fn update_task_status_on<T: MysqlTransaction>(
         changed_subtask_id,
         None,
         false,
+        false,
         None,
         None,
     )
@@ -102,6 +103,7 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     changed_subtask_id: i64,
     pending_delivery: Option<(Delivery<'_>, Option<&Value>)>,
     terminal: bool,
+    advance_only: bool,
     required_status: Option<&str>,
     terminal_result: Option<&Value>,
 ) -> MysqlResult<Option<CollaborationStatus>> {
@@ -227,7 +229,9 @@ pub(super) async fn update_locked_task_status<T: MysqlTransaction>(
     if terminal {
         wegent_task_store::settle_pipeline_handoff(&mut document, changed_subtask_id);
     }
-    if let Some((pending, payload)) = pending_delivery {
+    if let Some((pending, payload)) = pending_delivery
+        && (!advance_only || decision.auto_advance)
+    {
         let marker = if decision.auto_advance {
             "advance"
         } else {

@@ -1,3 +1,4 @@
+import { platformMessages } from './platformMessages'
 import { DialogSurface } from '../controls/DialogSurface'
 import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
@@ -75,9 +76,7 @@ export function RootTeamEditor({
   const loading = !participantSnapshot.settled
   const error =
     participantSnapshot.status === 'error'
-      ? participantSnapshot.error instanceof Error
-        ? participantSnapshot.error.message
-        : String(participantSnapshot.error)
+      ? platformMessages[locale].teamParticipantsLoadFailed
       : null
   const commands = useMemo<WorkspaceResourceCommands>(() => {
     if (!api.workspaces) {
@@ -102,6 +101,7 @@ export function RootTeamEditor({
           role: inputRole,
         }),
       removeMember: userId => api.workspaces!.removeMember(workspace.id, userId),
+      listTemplateEnvironments: () => api.workspaces!.listExecutionEnvironments(workspace.id),
       async loadTemplateAgents(group) {
         const agents = await api.workspaces!.listAgents(workspace.id, {
           forceRefresh: true,

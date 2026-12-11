@@ -184,6 +184,7 @@ export type WorkbenchMessageAction<
       reasoningChunk?: string
       blocks?: WorkbenchProcessingBlock<TFileChanges>[]
     }
+  | { type: 'assistant_items_discarded'; subtaskId: string; itemIds: string[] }
   | {
       type: 'assistant_done'
       messageId?: string
@@ -233,6 +234,7 @@ export type WorkbenchMessageAction<
       messageId?: string
       subtaskId?: string
       blockId: string
+      snapshotBlock?: WorkbenchProcessingBlock<TFileChanges>
       updates: ProcessingBlockUpdate
     }
 
@@ -511,8 +513,16 @@ export function reduceWorkbenchMessages<
           ? limitWorkbenchMessage(createBlockCreatedMessage(message, action))
           : message
       )
-    case 'block_updated':
-      return state.map((message) => {
+    case 'block_updated': {
+      const messages = action.snapshotBlock
+        ? reduceWorkbenchMessages(state, {
+            type: 'block_created',
+            messageId: action.messageId,
+            subtaskId: action.subtaskId,
+            block: action.snapshotBlock
+          })
+        : state
+      return messages.map((message) => {
         if (!isAssistantMessageForAction(message, action)) return message
 
         const previousBlock = message.blocks?.find(
@@ -537,6 +547,7 @@ export function reduceWorkbenchMessages<
                 : message.streamingThinkingContent
         })
       })
+    }
     default:
       return state
   }
@@ -782,25 +793,27 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
     string,
     WorkbenchSubagentBlock<TFileChanges>
   >()
+  const waitBlocks: WorkbenchToolBlock[] = []
+  const spawnBlocks = new Set<WorkbenchToolBlock>()
   for (const block of blocks) {
-    if (block.type !== 'subagent') continue
-    explicitSubagents.set(subagentIdentity(block), block)
+    if (block.type === 'subagent') explicitSubagents.set(subagentIdentity(block), block)
+    if (block.type !== 'tool') continue
+    const name = normalizedCoordinationToolName(block.toolName)
+    if (name === 'wait' || name.endsWith('waitagent')) waitBlocks.push(block)
+    else if (name.endsWith('spawnagent')) spawnBlocks.add(block)
   }
-
-  const waitBlocks = blocks.filter(
-    (block): block is WorkbenchToolBlock =>
-      block.type === 'tool' && isSubagentWaitTool(block.toolName)
-  )
+  if (!explicitSubagents.size && !waitBlocks.length && !spawnBlocks.size) return blocks
+  const waits = new Set(waitBlocks)
   const projected: WorkbenchProcessingBlock<TFileChanges>[] = []
   const consumedSubagents = new Set<string>()
 
   for (const block of blocks) {
     if (block.type === 'subagent') continue
-    if (block.type !== 'tool' || !isSubagentCoordinationTool(block.toolName)) {
+    if (block.type === 'tool' && waits.has(block)) continue
+    if (block.type !== 'tool' || !spawnBlocks.has(block)) {
       projected.push(block)
       continue
     }
-    if (isSubagentWaitTool(block.toolName)) continue
 
     const agentId = subagentAgentId(block)
     const identity = agentId ?? block.id
@@ -840,19 +853,6 @@ export function projectWorkbenchSubagentActivity<TFileChanges>(
     if (!consumedSubagents.has(subagentIdentity(block))) projected.push(block)
   }
   return projected
-}
-
-function isSubagentCoordinationTool(toolName: string): boolean {
-  return isSubagentSpawnTool(toolName) || isSubagentWaitTool(toolName)
-}
-
-function isSubagentSpawnTool(toolName: string): boolean {
-  return normalizedCoordinationToolName(toolName).endsWith('spawnagent')
-}
-
-function isSubagentWaitTool(toolName: string): boolean {
-  const normalized = normalizedCoordinationToolName(toolName)
-  return normalized === 'wait' || normalized.endsWith('waitagent')
 }
 
 function normalizedCoordinationToolName(toolName: string): string {
@@ -979,25 +979,22 @@ function limitTextContent(
   value: string,
   maxChars: number,
   knownOriginalChars?: number
-): { text: string; truncated: boolean; originalChars: number } {
+):
+  | { text: string; truncated: false }
+  | { text: string; truncated: true; originalChars: number } {
+  // UTF-16 length bounds the code-point count without reading the stream text.
+  if (value.length <= maxChars && !((knownOriginalChars ?? 0) > maxChars)) {
+    return { text: value, truncated: false }
+  }
   const currentChars = textCodePointLength(value)
-  const originalChars = Math.max(
-    knownOriginalChars ?? currentChars,
-    currentChars
-  )
-  if (currentChars <= maxChars) {
-    return {
-      text: value,
-      truncated: originalChars > maxChars && originalChars > currentChars,
-      originalChars
-    }
+  const originalChars = Math.max(knownOriginalChars ?? currentChars, currentChars)
+  if (currentChars > maxChars) {
+    return { text: tailTextCodePoints(value, maxChars), truncated: true, originalChars }
   }
-
-  return {
-    text: tailTextCodePoints(value, maxChars),
-    truncated: true,
-    originalChars
+  if (originalChars > maxChars) {
+    return { text: value, truncated: true, originalChars }
   }
+  return { text: value, truncated: false }
 }
 
 function messageContentLoadRef<TAttachment, TFileChanges>(
@@ -1473,12 +1470,9 @@ function nextMergedOriginalChars(
   incomingOffset: number | undefined,
   incomingLength: number
 ): number {
-  const currentVisibleChars = textCodePointLength(currentContent)
-  const localOriginalChars =
-    currentOriginalChars !== undefined &&
-    currentOriginalChars > currentVisibleChars
-      ? currentOriginalChars + appendedChars
-      : currentVisibleChars + appendedChars
+  const knownChars = currentOriginalChars ?? 0
+  const visibleChars = knownChars >= currentContent.length ? 0 : textCodePointLength(currentContent)
+  const localOriginalChars = (knownChars > visibleChars ? knownChars : visibleChars) + appendedChars
   const offsetOriginalChars =
     incomingOffset === undefined ? 0 : incomingOffset + incomingLength
   return Math.max(localOriginalChars, offsetOriginalChars)

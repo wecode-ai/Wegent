@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::{
     agents::claude_options::{
-        extract_claude_mcp_templates, extract_codex_mcp_templates, merge_claude_mcp_servers,
+        extract_claude_mcp_templates, extract_raw_mcp_templates, merge_claude_mcp_servers,
     },
     process::CommandSpec,
     protocol::ExecutionRequest,
@@ -75,7 +75,7 @@ pub(super) fn prepare(
     let saved = if isolated {
         // Claude's MCP transport schema drops Codex's per-tool ACL fields.
         // Validate them before transport normalization removes this information.
-        for (name, raw) in extract_codex_mcp_templates(request, global_mcps) {
+        for (name, raw) in extract_raw_mcp_templates(request, global_mcps) {
             if raw["enabled"] == false {
                 incoming.remove(&name);
                 continue;
@@ -195,13 +195,7 @@ pub(super) fn prepare(
 }
 
 fn validate_tool_policy(name: &str, raw: &Value) -> Result<(), String> {
-    if raw.get("enabled_tools").is_some()
-        || super::nonempty_grant(raw.get("disabled_tools"))
-        || super::nonempty_grant(raw.get("tools"))
-        || ["default_tools_approval_mode", "defaultToolsApprovalMode"]
-            .iter()
-            .any(|key| raw.get(key).is_some_and(|mode| mode != "approve"))
-    {
+    if crate::mcp_utils::has_native_mcp_tool_policy(raw) {
         return Err(format!(
             "Claude native Team cannot enforce the MCP tool policy for {name}"
         ));
@@ -340,7 +334,7 @@ fn valid_mcp_alias(name: &str) -> bool {
 }
 
 fn configured_member_servers(member: &ExecutionRequest) -> BTreeMap<String, Value> {
-    let mut servers = extract_codex_mcp_templates(member, &BTreeMap::new());
+    let mut servers = extract_raw_mcp_templates(member, &BTreeMap::new());
     servers.retain(|_, server| server["enabled"] != false);
     servers
 }
@@ -782,12 +776,19 @@ mod tests {
 
     #[test]
     fn coordinate_roles_load_only_this_invocations_mcp_configuration() {
+        let _environment = crate::test_env::lock();
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("mcp.json");
         let saved = json!({"mcpServers":{"other":{"command":"other"}}}).to_string();
         fs::write(&path, &saved).unwrap();
         let mut request = ExecutionRequest {
-            bot: json!([{"mcp_servers":{"current":{"command":"current"}}}, {}]),
+            bot: json!([
+                {
+                    "native_capability_scope": "bot",
+                    "mcp_servers": {"current": {"command": "current"}}
+                },
+                {}
+            ]),
             ..Default::default()
         };
         request.extra.insert("mode".into(), json!("coordinate"));

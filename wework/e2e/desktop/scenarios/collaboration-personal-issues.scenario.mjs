@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
   verifyIndependentIssueDraft,
@@ -12,6 +13,7 @@ import {
 import assert from 'node:assert/strict'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
+import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
 import {
@@ -24,6 +26,7 @@ import {
 export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
   let deviceEnvironment
   let cloud,
+    owner,
     participant,
     outsider,
     participantToken,
@@ -137,7 +140,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         cloud.authToken,
         201
       )
-      const owner = await request('/api/users/me')
+      owner = await request('/api/users/me')
       group = await request(
         `/api/v1/workspaces/${project.workspace_id}/collaboration-groups`,
         'POST',
@@ -322,6 +325,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
         '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert]) [data-testid="cloud-todo-detail-content"]',
         { visible: true, text: homeProjectIssue.title }
       )
+      await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
       await expectTaskActions()
       await expectDiscussionActions({ canMove: true })
       await expectTaskComposer()
@@ -488,6 +492,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await wait(control, '[data-testid="independent-issue-dialog"]', {
         text: 'Participant progress persisted',
       })
+      await verifyIssueCreator(
+        control,
+        selector => `[data-testid="independent-issue-dialog"] ${selector}`,
+        owner.user_name,
+        uiTimeoutMs,
+        { expandedProperties: false }
+      )
       const attachmentName = 'issue-discussion.txt'
       const attachmentContent = 'An attachment added from the shared Issue discussion.'
       await control.command('selectFile', '[data-testid="task-comment-file-input"]', {
@@ -580,6 +591,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
             center.left + center.width <= detail.left + 1,
             'Drawer must push the list, not cover it'
           )
+          await wait(control, '[data-testid="personal-issue-detail-expand"]')
           await click(control, 'personal-issue-detail-expand')
           await wait(control, '[data-testid="personal-issue-detail-expand"][aria-pressed="true"]')
           await click(control, `personal-home-issue-${sibling.id}`)

@@ -148,33 +148,10 @@ impl GlobalCapabilityStore {
             if plugin.get("managed").and_then(Value::as_bool) != Some(true) {
                 continue;
             }
-            let spec = PluginSyncSpec {
-                name: value_string(plugin.get("name"))
-                    .or_else(|| key.split_once('@').map(|(name, _)| name.to_owned()))
-                    .unwrap_or_else(|| key.clone()),
-                key: key.clone(),
-                installed_plugin_id: value_i64(plugin.get("installed_plugin_id")),
-                cloud_plugin_id: value_i64(plugin.get("cloud_plugin_id")),
-                personal_source_owner: plugin["personal_source_owner"] == true,
-                marketplace: value_string(plugin.get("marketplace"))
-                    .or_else(|| {
-                        key.split_once('@')
-                            .map(|(_, marketplace)| marketplace.to_owned())
-                    })
-                    .unwrap_or_else(|| DEFAULT_PLUGIN_MARKETPLACE.to_owned()),
-                enabled: plugin
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                version: value_string(plugin.get("version")).unwrap_or_else(|| "latest".to_owned()),
-                checksum: value_string(plugin.get("checksum")),
-                download_path: None,
-                component_states: plugin
-                    .get("component_states")
-                    .cloned()
-                    .unwrap_or_else(|| Value::Object(Map::new())),
-                sync_generation: plugin.get("plugin_sync_generation").and_then(Value::as_u64),
-            };
+            if plugin["connection_bundle"] == true {
+                continue;
+            }
+            let spec = PluginSyncSpec::from_manifest_entry(&key, &plugin);
             let Some(store_path) = value_string(plugin.get("store_path")).map(PathBuf::from) else {
                 continue;
             };

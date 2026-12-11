@@ -6,7 +6,7 @@ import builtins
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -262,11 +262,28 @@ async def test_expired_grant_stays_connected_while_it_can_be_refreshed(
         external_account_name=None,
         expires_at=expired,
     )
+    connector_connection_service.save_oauth_connection(
+        test_db,
+        slug="removed-app",
+        user_id=test_user.id,
+        access_token="previous-grant",
+        refresh_token="previous-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=expired,
+    )
 
     apps, connections = ConnectorRuntimeService._connected_apps(test_db, test_user)
 
     assert [app.slug for app in apps] == ["refreshable"]
+    assert set(connections) == {"refreshable", "dead"}
     assert connector_connection_service.is_usable(connections["dead"]) is False
+    scoped_apps, scoped_connections = ConnectorRuntimeService._connected_apps(
+        test_db, test_user, app_slug="refreshable"
+    )
+    assert [app.slug for app in scoped_apps] == ["refreshable"]
+    assert set(scoped_connections) == {"refreshable"}
 
 
 @pytest.mark.asyncio
@@ -478,9 +495,44 @@ async def test_tool_call_skips_listing_for_a_known_cached_tool(
 
     monkeypatch.setattr(ConnectorRuntimeService, "_mcp_session", fake_session)
 
+    read_catalog = Mock(side_effect=AssertionError("must not read the app catalog"))
+    monkeypatch.setattr(
+        type(connector_app_service), "list_all_apps", staticmethod(read_catalog)
+    )
+
     await ConnectorRuntimeService.call_tool(test_db, test_user, "known__search", {})
 
     session.call_tool.assert_awaited_once_with("search", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_exact_connector_call_hides_disabled_or_role_restricted_app(
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    enabled: bool,
+) -> None:
+    assert test_user.role != "admin"
+    connector_app_service.create_app(
+        test_db,
+        ConnectorAppWrite(
+            slug="restricted",
+            name="Restricted",
+            mcp_url="https://mcp.example.test/restricted",
+            enabled=enabled,
+            visibility="roles" if enabled else "all",
+            allowed_roles=["admin"] if enabled else [],
+        ),
+        test_admin_user,
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await ConnectorRuntimeService.call_tool(
+            test_db, test_user, "restricted__search", {}
+        )
+
+    assert exc_info.value.status_code == 404
 
 
 def test_coerces_scalar_arguments_to_declared_schema_types() -> None:

@@ -272,6 +272,15 @@ speedup from a new CI run.
   response and call `gate.resolve()` once the scenario observes the expected
   state. Call `gates.cleanup()` during teardown to release all pending responses.
 
+- The shared Codex configuration routes ChatGPT backend requests to a loopback
+  fault endpoint. The endpoint leaves the response pending until Codex times
+  out or cancels. The desktop E2E HTTP diagnostics record the request path and
+  abort time. Model inference continues through the existing model fixture.
+- Subscription, cloud configuration, and proxy isolation scenarios can specify
+  their own ChatGPT backend or blocking proxy to verify the real protocol.
+  Local real-model mode uses its real model configuration. Fault injection
+  covers the HTTP response deadline for configured Codex ChatGPT backend calls.
+
 #### Waiting for observable state
 
 - For UI visibility, actionability, or a refreshed view, use the desktop
@@ -1050,7 +1059,7 @@ The desktop control channel registers after model fixtures finish seeding, retai
 
 Opening project settings waits for and clicks the current project's edit or rename action directly. The sidebar chooses its menu identifier from the project's state owner and source; a snapshot taken before the menu renders cannot determine that action. Cloud project save, restart, and restored-settings assertions remain unchanged.
 
-During local macOS verification of cloud project state files, a running ChatGPT or Codex desktop application activates the existing state-write guard. A runner whose HOME and Codex Home are both inside its isolated test-result directory can use `WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH=1` to verify that state reaches disk.
+To verify cloud project persistence, read `runtime-work/project-state.json` from the owning device’s Executor home and check the local mirror after a desktop restart. Migration tests put the legacy Codex state and pending operations in an isolated result directory and verify that both source files retain their original contents.
 
 CI can run Wework E2E as a separate job:
 

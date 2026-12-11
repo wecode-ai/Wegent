@@ -234,7 +234,7 @@ export function isModelInterfaceModel(model: UnifiedModel | null): boolean {
 export function modelSelectionKey(model: UnifiedModel): string {
   return JSON.stringify([
     model.type,
-    model.name,
+    modelConfigString(model, "providerModelFamilyId") || model.name,
     modelConfigString(model, "codexProviderId") ||
       (model.type === "runtime" ? (model.runtime?.provider ?? "") : ""),
     model.namespace ?? "",
@@ -775,8 +775,12 @@ export function getSelectedModelDisplayLabel(
     })
     .filter(Boolean);
 
+  const providerLabel = modelConfigString(model, "harnessProviderLabel");
+  const modelLabel = regionLabel
+    ? `${regionLabel}:${metadata.modelLabel}`
+    : metadata.modelLabel;
   return [
-    regionLabel ? `${regionLabel}:${metadata.modelLabel}` : metadata.modelLabel,
+    providerLabel ? `${providerLabel} · ${modelLabel}` : modelLabel,
     resolveOptionSummaryLabel(
       getSelectedReasoningOption(model, options),
       resolveLabel,
@@ -902,10 +906,12 @@ export function groupModelsByFamily(models: UnifiedModel[]) {
     const family = metadata.family;
     if (HIDDEN_MODEL_FAMILIES.has(family)) continue;
     const group = groups.get(family);
-    groups.set(family, {
-      models: [...(group?.models ?? []), model],
-      familyLabel: group?.familyLabel ?? metadata.familyLabel,
-    });
+    if (group) {
+      group.models.push(model);
+      group.familyLabel ??= metadata.familyLabel;
+    } else {
+      groups.set(family, { models: [model], familyLabel: metadata.familyLabel });
+    }
   }
 
   return [...groups.entries()]

@@ -66,7 +66,59 @@ pub(super) fn preserve_stopped_import(
     Ok(())
 }
 
+fn assistant_lifecycle_key(user: i64, role: &str) -> String {
+    format!("stand-in-role-lifecycle:{user}:{role}")
+}
+
 impl LocalTaskStore {
+    pub fn assistant_is_stopped(&self, user: i64, role: &str) -> Result<bool, TaskRuntimeError> {
+        let connection = self.connection()?;
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM loop_items WHERE id=?1 AND resource_type='stand_in_role_lifecycle')",
+            [assistant_lifecycle_key(user, role)],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn stopped_assistant_ids(
+        &self,
+        user: i64,
+    ) -> Result<std::collections::BTreeSet<String>, TaskRuntimeError> {
+        let connection = self.connection()?;
+        let prefix = assistant_lifecycle_key(user, "");
+        let upper = format!("stand-in-role-lifecycle:{user};");
+        let mut statement = connection.prepare(
+            "SELECT substr(id,?3) FROM loop_items
+             WHERE id>=?1 AND id<?2 AND resource_type='stand_in_role_lifecycle'",
+        )?;
+        let roles =
+            statement.query_map(params![prefix, upper, prefix.len() + 1], |row| row.get(0))?;
+        Ok(roles.collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_assistant_stopped(
+        &self,
+        user: i64,
+        role: &str,
+        stopped: bool,
+    ) -> Result<(), TaskRuntimeError> {
+        let connection = self.connection()?;
+        let key = assistant_lifecycle_key(user, role);
+        if stopped {
+            connection.execute(
+                "INSERT INTO loop_items (id,resource_type,created_at,updated_at)
+                 VALUES (?1,'stand_in_role_lifecycle',?2,?2) ON CONFLICT(id) DO NOTHING",
+                params![key, now()],
+            )?;
+        } else {
+            connection.execute(
+                "DELETE FROM loop_items WHERE id=?1 AND resource_type='stand_in_role_lifecycle'",
+                [key],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn remember_stand_in_stop_tasks(
         &self,
         user: i64,
@@ -871,6 +923,54 @@ mod tests {
         assert_eq!(resumed["roles"], expected_roles);
         assert_eq!(resumed["primary"]["enabled"], true);
         assert!(resumed["lifecycle"].is_null());
+    }
+
+    #[test]
+    fn stopped_profile_deletion_preserves_lifecycle_and_restores_only_remaining_roles() {
+        use crate::task_runtime::personal_stand_in::empty_role;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(root.path().join("tasks.sqlite")).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        let mut removed = empty_role("removed", "mac");
+        removed["enabled"] = json!(true);
+        let mut retained = empty_role("retained", "mac");
+        retained["enabled"] = json!(true);
+        settings["roles"] = json!([removed, retained]);
+        store.save_personal_stand_in(7, "mac", settings).unwrap();
+        store
+            .transition_personal_stand_in(7, "mac", "stop")
+            .unwrap();
+        let stopped = store
+            .transition_personal_stand_in(7, "mac", "stopped")
+            .unwrap();
+        let version = stopped["version"].as_i64().unwrap();
+        assert!(matches!(
+            store.delete_personal_stand_in_role(7, "mac", None, "removed", version - 1),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+        let saved = store
+            .delete_personal_stand_in_role(7, "mac", None, "removed", version)
+            .unwrap();
+        assert_eq!(saved["lifecycle"]["status"], "stopped");
+        assert_eq!(saved["lifecycle"]["enabledRoles"], json!(["retained"]));
+        assert_eq!(saved["primary"], stopped["primary"]);
+        assert_eq!(saved["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["roles"][0], stopped["roles"][1]);
+        assert_eq!(saved["roles"][0]["enabled"], false);
+        assert_eq!(store.read_personal_stand_in(7, "mac").unwrap(), saved);
+        assert_eq!(
+            store
+                .delete_personal_stand_in_role(7, "mac", None, "removed", version + 1)
+                .unwrap(),
+            saved
+        );
+        let resumed = store
+            .transition_personal_stand_in(7, "mac", "start")
+            .unwrap();
+        assert_eq!(resumed["roles"].as_array().unwrap().len(), 1);
+        assert_eq!(resumed["roles"][0]["id"], "retained");
+        assert_eq!(resumed["roles"][0]["enabled"], true);
     }
 
     #[test]

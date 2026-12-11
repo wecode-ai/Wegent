@@ -82,7 +82,7 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         let mut link = seed(&handler,"caller");
         link.runtime_handle["executionRequest"]["user_id"] = json!(7);
         handler.store.upsert_task(link.clone());
-        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { owner_request:None,quota_recheck_key:None,cancellation_requested:false });
+        handler.preparing_turns.lock().unwrap().insert("caller".into(), PreparingTurn { client_user_message_id:None,owner_request:None,quota_recheck:None,issue_grant_owner:None,cancellation_requested:false });
         handler.turn_scheduler.lock().unwrap().active_task_ids.insert("caller".into(), RuntimeTaskKind::Personal.into());
         let key = "a".repeat(64);
         let subscription_key = "busy-event";
@@ -103,11 +103,11 @@ fn received_event_enters_the_message_queue_while_the_conversation_is_busy() {
         let receipt = handler.control_get_operation(&context("caller"),&json!({"operation_id":operation})).await.unwrap();
         assert_eq!(receipt["operation"]["delivery_status"],"accepted", "{receipt}");
         assert_eq!(saved["status"],"delivered");
-        let queued = handler.turn_scheduler.lock().unwrap().queued_turns.clone();
+        let queued = handler.turn_scheduler.lock().unwrap().queued_turns.snapshot();
         assert_eq!(queued.len(),1);
         assert_eq!(queued[0].request.extra["resource_event_keys"],json!([key]));
         handler.collect_conversation_subscription(id,saved).await.unwrap();
-        assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.clone().len(),1,"The accepted event must not be enqueued twice");
+        assert_eq!(handler.turn_scheduler.lock().unwrap().queued_turns.snapshot().len(),1,"The accepted event must not be enqueued twice");
         let unrelated = handler.control_continue(
             &context("caller"), link, json!({
                 "conversation_id":workbench_control::conversation_id("control-test-device", "caller"),

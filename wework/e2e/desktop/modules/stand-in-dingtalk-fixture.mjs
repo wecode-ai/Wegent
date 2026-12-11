@@ -94,6 +94,14 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
     async operations() {
       return (await readFile(operationsPath, 'utf8')).trim().split('\n').filter(Boolean)
     },
+    publish(cloud) {
+      return cloud.publishPluginRelease({
+        slug: 'dingtalk',
+        version: '1.0.0',
+        packageRoot: pluginRoot,
+        visibility: 'public',
+      })
+    },
     async install(control, request = rpc, { desktop = true } = {}) {
       await writeFile(authStatePath, 'ready')
       if (desktop) await waitForBundledMarketplaceRegistration(codexHome)
@@ -108,13 +116,14 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
         { providerId: PROVIDER, aliases: ['dingtalk'] },
         workbenchReadyTimeoutMs
       )
-      const catalog = await request(control, 'runtime.connections.catalog', {})
-      const provider = catalog.items.find(item => item.id === PROVIDER)
-      assert.equal(provider.availability.status, 'ready')
-      assert.deepEqual(provider.authTarget, {
-        pluginKey: 'dingtalk',
-        connectorSlug: 'dingtalk-local',
+      const catalog = await request(control, 'runtime.connections.catalog', {
+        providerId: PROVIDER,
+        catalogSource: 'device',
+        checkAccounts: false,
       })
+      const provider = catalog.items.find(item => item.id === PROVIDER)
+      assert.equal(provider.availability.status, 'unchecked')
+      assert.equal(provider.dependencies[0].status, 'ready')
     },
     // The desktop runner owns teardown of this isolated app and Codex home.
   }

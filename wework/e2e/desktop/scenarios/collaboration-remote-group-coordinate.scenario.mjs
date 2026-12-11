@@ -31,7 +31,7 @@ import { selectCollaborationProjectView } from '../modules/collaboration-project
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
-  verifyRecordedMemberTranscript,
+  verifyRecordedMemberAccess,
   assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
@@ -423,7 +423,7 @@ export async function createDesktopScenario({
       const requestRole = collaborationRequestRole(body)
       assert.ok(requestRole, '协作调度请求没有携带明确的 manager/member 请求上下文')
       if (requestRole === 'manager' && requestText.includes(cancellation.title)) {
-        cancellation.hold(response)
+        cancellation.hold(request, response)
         return true
       }
       if (requestRole === 'member') {
@@ -1022,13 +1022,14 @@ export async function createDesktopScenario({
       ).runtimeTaskId
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      await verifyRecordedMemberTranscript({
+      await verifyRecordedMemberAccess({
         request,
         backendUrl,
         projectId: project.id,
         issueId: rootIssue.id,
         memberMessageId,
         memberBinding,
+        memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
@@ -1115,6 +1116,7 @@ export async function createDesktopScenario({
         request,
         projectId: project.id,
         issueId: stopIssue.id,
+        deviceId: REMOTE_DOCKER_DEVICE_ID,
         timeoutMs: modelResponseTimeoutMs,
       })
     },

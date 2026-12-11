@@ -8,34 +8,7 @@ use crate::runtime_work::transcript::tool_update_from_notification;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn background_terminal_count(&self) -> usize {
-        self.store
-            .list_task_summaries(true)
-            .into_iter()
-            .filter(|link| link.runtime == "codex")
-            .filter_map(|link| self.local_task_link(&link.local_task_id))
-            .flat_map(|link| completed_transcript_messages(&link))
-            .flat_map(|message| {
-                message
-                    .get("blocks")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .filter(|block| {
-                block
-                    .pointer("/render_payload/kind")
-                    .and_then(Value::as_str)
-                    == Some("command_execution")
-                    && block
-                        .pointer("/render_payload/status")
-                        .and_then(Value::as_str)
-                        == Some("inProgress")
-                    && !matches!(
-                        block.get("status").and_then(Value::as_str),
-                        Some("done" | "error")
-                    )
-            })
-            .count()
+        self.store.background_terminal_count()
     }
 
     pub(super) fn record_background_terminal_notification(&self, task_id: &str, message: &Value) {
@@ -50,15 +23,12 @@ impl RuntimeWorkRpcHandler {
                 let Some(delta) = raw_string_field(notification.params, "delta") else {
                     return;
                 };
-                if let Some(active) = active_items.as_mut() {
-                    if let Some(item) = active
-                        .get_mut(task_id)
-                        .into_iter()
-                        .flat_map(|turn| &mut turn.items)
-                        .find(|item| string_field(item, "id").as_deref() == Some(&item_id))
-                    {
-                        append_command_output(item, "aggregatedOutput", &delta);
-                    }
+                if let Some(item) = active_items
+                    .as_mut()
+                    .and_then(|active| active.get_mut(task_id))
+                    .and_then(|turn| turn.item_mut(&item_id))
+                {
+                    append_command_output(item, "aggregatedOutput", &delta);
                 }
                 (item_id, json!({"tool_output_delta": delta}))
             }
@@ -72,9 +42,15 @@ impl RuntimeWorkRpcHandler {
             }
             _ => return,
         };
-        self.store.update_task(task_id, |link| {
-            update_completed_command(&mut link.runtime_handle, &update.0, &update.1);
-        });
+        let delta = update.1["tool_output_delta"].as_str();
+        self.store
+            .update_completed_codex_command(task_id, &update.0, |block| {
+                if let Some(delta) = delta {
+                    append_command_block_output(block, delta);
+                } else if let Some(updates) = update.1.as_object() {
+                    block.extend(updates.clone());
+                }
+            });
         drop(active_items);
     }
 
@@ -107,32 +83,14 @@ fn append_command_output(value: &mut Value, field: &str, delta: &str) {
     value[field] = Value::String(output);
 }
 
-fn update_completed_command(handle: &mut Value, id: &str, updates: &Value) {
-    let Some(messages) = handle
-        .get_mut("completedTranscriptMessages")
-        .and_then(Value::as_array_mut)
-    else {
-        return;
-    };
-    for message in messages {
-        visit_transcript_blocks_mut(message, |block| {
-            if block["id"] != id
-                || block
-                    .pointer("/render_payload/kind")
-                    .and_then(Value::as_str)
-                    != Some("command_execution")
-            {
-                return;
-            }
-            if let Some(delta) = updates.get("tool_output_delta").and_then(Value::as_str) {
-                append_command_output(block, "tool_output", delta);
-            } else if let (Some(block), Some(updates)) =
-                (block.as_object_mut(), updates.as_object())
-            {
-                block.extend(updates.clone());
-            }
-        });
-    }
+fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) {
+    let mut output = block
+        .get("tool_output")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    push_limited_tool_output(&mut output, delta);
+    block.insert("tool_output".into(), Value::String(output));
 }
 
 #[cfg(test)]
@@ -158,11 +116,22 @@ mod tests {
                 "blocks": [{"id": "command-1", "status": "pending", "tool_output": "ready\n", "render_payload": {"kind": "command_execution", "status": "inProgress"}}],
             }))],
         );
-        update_completed_command(
-            &mut link.runtime_handle,
-            "command-1",
-            &json!({"tool_output_delta": "tick\n"}),
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = RuntimeWorkRpcHandler::new("device", "/bin/false");
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        link.status = "archived".into();
+        handler.store.upsert_task(link);
+        let reads = handler.store.full_task_read_count();
+        assert_eq!(handler.background_terminal_count(), 1);
+        assert_eq!(handler.store.full_task_read_count(), reads);
+        handler.record_background_terminal_notification(
+            "task-1",
+            &json!({
+                "method": "item/commandExecution/outputDelta",
+                "params": {"itemId": "command-1", "delta": "tick\n"}
+            }),
         );
+        let link = handler.store.get_task("task-1").unwrap();
         let mut messages = vec![command_message(json!({
             "id": "assistant-1", "role": "assistant", "status": "done", "content": "Started",
             "blocks": [{"id": "command-1", "status": "pending", "tool_output": "ready\n", "render_payload": {"kind": "command_execution", "status": "inProgress"}}],

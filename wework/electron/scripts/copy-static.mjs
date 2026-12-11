@@ -57,6 +57,10 @@ await cp(
   resolve(root, 'dist/host/json-line-reader.mjs')
 )
 await cp(
+  resolve(root, '../dsh/transcript-sync/portable-segment.js'),
+  resolve(root, 'dist/host/portable-segment.mjs')
+)
+await cp(
   resolve(root, 'src/host/macos-quit-workaround.mjs'),
   resolve(root, 'dist/host/macos-quit-workaround.mjs')
 )
@@ -67,6 +71,10 @@ await cp(
 await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_action.js'),
   resolve(root, 'dist/host/browser-runtime/embedded_browser_action.js')
+)
+await cp(
+  resolve(root, 'src/host/browser-runtime/embedded_browser_visibility.js'),
+  resolve(root, 'dist/host/browser-runtime/embedded_browser_visibility.js')
 )
 await cp(
   resolve(root, 'src/host/browser-runtime/embedded_browser_wait.js'),

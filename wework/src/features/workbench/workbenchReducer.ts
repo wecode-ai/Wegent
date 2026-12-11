@@ -21,7 +21,7 @@ import {
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
-import { workbenchDeviceMatchesId } from '@/lib/workbench-device'
+import { mapWorkbenchDeviceMetadata, workbenchDeviceMatchesId } from '@/lib/workbench-device'
 import {
   getDefaultProjectDeviceWorkspaceId,
   mergeRuntimeTaskAddresses,
@@ -117,6 +117,7 @@ export type WorkbenchAction =
     }
   | {
       type: 'devices_refreshed'
+      authoritative?: boolean
       devices: DeviceInfo[]
       user?: User
       standaloneDeviceId?: string | null
@@ -364,7 +365,9 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       return reuseSnapshot(state, refreshedState)
     }
     case 'devices_refreshed': {
-      const devices = keepDevicesOnTransientEmpty(state.devices, action.devices)
+      const devices = action.authoritative
+        ? reuseSnapshot(state.devices, action.devices)
+        : keepDevicesOnTransientEmpty(state.devices, action.devices)
       return reuseSnapshot(state, {
         ...state,
         user: userForNavigationRefresh(state.user, action.user),
@@ -424,7 +427,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
         state.devices.find(device => workbenchDeviceMatchesId(device, action.deviceId)) ?? undefined
       return {
         ...state,
-        devices: state.devices.map(device => {
+        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
           if (!workbenchDeviceMatchesId(device, action.deviceId)) return device
           return {
             ...device,
@@ -444,7 +447,7 @@ function reduceWorkbenchState(state: WorkbenchState, action: WorkbenchAction): W
       const { device_id: deviceId, ...slotState } = action.payload
       return {
         ...state,
-        devices: state.devices.map(device => {
+        devices: mapWorkbenchDeviceMetadata(state.devices, device => {
           if (!workbenchDeviceMatchesId(device, deviceId)) return device
           return {
             ...device,

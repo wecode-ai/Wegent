@@ -26,6 +26,7 @@ export interface RuntimeTaskLifecycleState {
   executionPhase: RuntimeTaskExecutionPhase
   turnPhase: RuntimeTaskTurnPhase
   turnOutcome: RuntimeTaskTurnOutcome
+  sendCancelled: boolean
   activeTurnId: string | null
   latestTurnId: string | null
   goalStatus: RuntimeGoalStatus | null
@@ -67,6 +68,7 @@ export interface RuntimeTaskLifecycleSnapshot {
     latestId: string | null
     outcome: RuntimeTaskTurnOutcome
   }
+  sendCancelled?: boolean
   goalStatus: RuntimeGoalStatus | null
   interactionStatus: RuntimeTaskInteractionStatus | null
   continuable: boolean
@@ -85,6 +87,7 @@ export type RuntimeTaskLifecycleEvent =
   | { type: 'send_accepted' }
   | { type: 'send_queued'; queuePosition?: number | null }
   | { type: 'send_rejected' }
+  | { type: 'pending_send_cancelled' }
   | { type: 'send_blocked_by_active_turn' }
   | { type: 'stop_requested' }
   | { type: 'stop_rejected' }
@@ -105,7 +108,15 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: ReadonlyMap<string, RuntimeTaskLifecycleSnapshot>
+  tasks: Iterable<[string, RuntimeTaskLifecycleSnapshot]> & {
+    readonly size: number
+    get(key: string): RuntimeTaskLifecycleSnapshot | undefined
+    has(key: string): boolean
+    keys(): IterableIterator<string>
+    entries(): IterableIterator<[string, RuntimeTaskLifecycleSnapshot]>
+    values(): IterableIterator<RuntimeTaskLifecycleSnapshot>
+    forEach(callback: (task: RuntimeTaskLifecycleSnapshot, key: string) => void): void
+  }
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>

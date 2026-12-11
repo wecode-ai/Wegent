@@ -2,6 +2,7 @@ import { expect, test, vi } from 'vitest'
 import { performance as diagnosticsPerformance } from 'node:perf_hooks'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { beginPluginRefreshDiagnostics } from '@/lib/plugin-refresh-diagnostics'
+import { runtimeConversationKey } from './runtimeConversationCache'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { createWorkbenchSessionState } from './workbenchSessionState'
 
@@ -20,6 +21,113 @@ test('restores and persists the active blank chat scope', () => {
   expect(session.getSnapshot().state.standaloneChatKey).toBe(5)
   expect(onStandaloneChatKeyChange).toHaveBeenCalledOnce()
   expect(onStandaloneChatKeyChange).toHaveBeenCalledWith(5)
+})
+
+test('isolates point snapshot and supervisor updates from unrelated task lifecycle state', () => {
+  const store = new RuntimeTaskLifecycleStore('workbench-point-update')
+  const session = createWorkbenchSessionState(LOCAL_USER, store, true)
+  const address = { deviceId: 'local-installation', taskId: 'selected-task' }
+  const pointTask = {
+    taskId: address.taskId,
+    title: 'Selected task',
+    runtime: 'acp',
+    workspacePath: '/workspace',
+  } as const
+  const task = { ...pointTask, pinned: true }
+
+  session.dispatch({
+    type: 'runtime_work_refreshed',
+    runtimeWork: {
+      projects: [],
+      chats: [
+        {
+          deviceId: address.deviceId,
+          remoteHostId: 'registered-device',
+          workspacePath: '/workspace',
+          available: true,
+          tasks: [task, { ...task, taskId: 'other-task' }],
+        },
+      ],
+      totalTasks: 2,
+    },
+  })
+  const other = store.getTask({ ...address, taskId: 'other-task' })
+
+  const remoteAddress = { ...address, deviceId: 'registered-device' }
+  const expectedLifecycle = store.getTask(remoteAddress)
+  const updated = {
+    ...pointTask,
+    threadId: 'native-session',
+    snapshotRevision: '2',
+    running: true,
+    interactionStatus: 'waitingForUserInput',
+  } as const
+
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, updated, expectedLifecycle)).toBe(true)
+  const inventory = session.getSnapshot().state.runtimeWork
+  const settled = { ...pointTask, snapshotRevision: updated.snapshotRevision, running: false }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, settled, expectedLifecycle)).toBe(false)
+  const stale = { ...updated, title: 'Stale title', snapshotRevision: '1' }
+  expect(session.applyRuntimeTaskSnapshot(remoteAddress, stale, store.getTask(remoteAddress))).toBe(
+    false
+  )
+  expect(session.getSnapshot().state.runtimeWork).toBe(inventory)
+
+  expect(store.getTask(address)?.task).toMatchObject({
+    threadId: 'native-session',
+    pinned: true,
+    interactionStatus: 'waitingForUserInput',
+  })
+  expect(store.getTask({ ...address, taskId: 'other-task' })).toBe(other)
+
+  const otherAddress = { ...address, taskId: 'other-task' }
+  store.syncRuntimeTask(otherAddress, { ...task, taskId: 'other-task', title: 'Live title' })
+  session.dispatch({
+    type: 'runtime_task_supervisor_updated',
+    address: remoteAddress,
+    supervisor: null,
+  })
+
+  expect(session.getSnapshot().state.runtimeWork?.chats[0].tasks[0].supervisor).toBeNull()
+  expect(store.getTask(otherAddress)?.task?.title).toBe('Live title')
+  session.dispose()
+})
+
+test('keeps background context usage available without invalidating the rendered task', () => {
+  const session = createWorkbenchSessionState(
+    LOCAL_USER,
+    new RuntimeTaskLifecycleStore('context-usage-test'),
+    false
+  )
+  const foreground = { deviceId: 'usage-device', taskId: 'foreground-task' }
+  const background = { deviceId: 'usage-device', taskId: 'background-task' }
+  const tokens = {
+    totalTokens: 3,
+    inputTokens: 2,
+    cachedInputTokens: 0,
+    outputTokens: 1,
+    reasoningOutputTokens: 0,
+  }
+  const foregroundUsage = { total: tokens, last: tokens, modelContextWindow: 10 }
+  const backgroundUsage = { total: tokens, last: tokens, modelContextWindow: 20 }
+
+  session.dispatch({ type: 'runtime_task_opened', address: foreground, project: null })
+  const before = session.getRenderSnapshot()
+  session.setContextUsageByRuntimeTask({ [runtimeConversationKey(background)]: backgroundUsage })
+
+  expect(session.getRenderSnapshot()).toBe(before)
+  expect(session.getSnapshot().contextUsageByRuntimeTask[runtimeConversationKey(background)]).toBe(
+    backgroundUsage
+  )
+
+  session.setContextUsageByRuntimeTask(current => ({
+    ...current,
+    [runtimeConversationKey(foreground)]: foregroundUsage,
+  }))
+  expect(session.getRenderSnapshot().currentContextUsage).toBe(foregroundUsage)
+
+  session.dispatch({ type: 'runtime_task_opened', address: background, project: null })
+  expect(session.getRenderSnapshot().currentContextUsage).toBe(backgroundUsage)
 })
 
 test('settles an E2E refresh observation when its scheduled owner is disposed', () => {

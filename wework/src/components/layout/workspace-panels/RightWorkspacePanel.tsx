@@ -87,7 +87,6 @@ import {
   isRightWorkspaceChatTab,
   isRightWorkspaceHarnessTab,
   isRightWorkspaceTerminalTab,
-  requestIdForWorkspaceFileTab,
 } from './rightWorkspacePanelHelpers'
 
 export type {
@@ -128,6 +127,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   initialFileSelection,
   fileTabs = {},
   onOpenFileTab,
+  onRetargetFileTab,
   workspaceTargetError,
   review,
   planContent,
@@ -175,13 +175,6 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
   const filePanelRef = useRef<FileWorkspacePanelHandle>(null)
   const activeFileTab = isWorkspaceFileTab(activeView) ? fileTabs[activeView] : undefined
   const activeFilePanelTarget = activeFileTab?.target ?? fileWorkspaceTarget
-  const activeFileOpenRequest =
-    activeFileTab && isWorkspaceFileTab(activeView)
-      ? (activeFileTab.openRequest ?? {
-          id: requestIdForWorkspaceFileTab(activeView),
-          path: activeFileTab.path,
-        })
-      : null
   const fileViewActive = activeView === 'files' || Boolean(activeFileTab)
   const primaryFilePath =
     openFileRequest?.attachment?.filename ??
@@ -427,7 +420,7 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
     >
       {renderTabsInTitlebar ? <TitlebarRightPanelPortal>{tabBar}</TitlebarRightPanelPortal> : null}
       {renderTabsInTitlebar ? null : tabBar}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">
         {!isRightWorkspaceChatTab(activeView) && activeView === 'launcher' ? (
           <RightWorkspaceLauncher
             canOpenReview={canOpenReview}
@@ -489,11 +482,22 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
               target={activeFilePanelTarget}
               workspaceTargets={fileWorkspaceTargets}
               workspaceFileApi={workspaceFileApi}
-              openFileRequest={activeFileOpenRequest ?? openFileRequest}
-              initialSelection={activeFileTab ? null : initialFileSelection}
+              openFileRequest={activeFileTab ? activeFileTab.openRequest : openFileRequest}
+              initialSelection={
+                activeFileTab
+                  ? { path: activeFileTab.path, isDirectory: false }
+                  : initialFileSelection
+              }
+              documentTab={Boolean(activeFileTab)}
               onAddCodeComment={onAddCodeComment}
               onDirtyChange={onFileDirtyChange}
-              onSelectionChange={activeFileTab ? undefined : onFileSelectionChange}
+              onSelectionChange={
+                isWorkspaceFileTab(activeView)
+                  ? selection => {
+                      if (!selection.isDirectory) onRetargetFileTab?.(activeView, selection.path)
+                    }
+                  : onFileSelectionChange
+              }
               onSelectWorkspaceTarget={onSelectFileWorkspaceTarget}
               onOpenFileTab={onOpenFileTab}
             />
@@ -696,7 +700,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           return (
             <div
               key={tab}
-              className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === tab ? 'flex' : 'hidden'
+              )}
             >
               <CentralHarnessTerminal
                 sessionId={session.sessionId}
@@ -712,7 +719,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
         {openTabs.filter(isQuestionDiscussionTab).map(tab => (
           <div
             key={tab}
-            className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+            className={cn(
+              'min-h-0 min-w-0 flex-1 flex-col',
+              activeView === tab ? 'flex' : 'hidden'
+            )}
           >
             <QuestionDiscussionTabPanel
               tab={tab}
@@ -726,7 +736,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
           .map(panel => (
             <div
               key={panel.id}
-              className={cn('min-h-0 flex-1 flex-col', activeView === panel.id ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === panel.id ? 'flex' : 'hidden'
+              )}
             >
               <McpAppPanelSlot panel={panel} />
             </div>
@@ -739,7 +752,10 @@ export const RightWorkspacePanel = memo(function RightWorkspacePanel({
             <div
               key={tab}
               data-testid={`right-workspace-extension-panel-${descriptor.id}`}
-              className={cn('min-h-0 flex-1 flex-col', activeView === tab ? 'flex' : 'hidden')}
+              className={cn(
+                'min-h-0 min-w-0 flex-1 flex-col',
+                activeView === tab ? 'flex' : 'hidden'
+              )}
             >
               <DshSidebarExtensionPanel
                 descriptor={descriptor}

@@ -50,7 +50,10 @@ pub(super) fn configure_task_mcp(
     } else {
         request
     };
-    if !request.project_group_execution()
+    let manual_native_team =
+        coordinate_team(request) && request.bot[0]["capability_mode"] != "follow_device";
+    if !manual_native_team
+        && !request.project_group_execution()
         && super::super::instance_home::request_home(request).is_none()
     {
         launch.mcp_unavailable = configure_global_mcps(request, &mut launch.thread_config)?;
@@ -66,20 +69,6 @@ pub(super) fn configure_task_mcp(
     configure_diagnostics_mcp(request, launch);
     launch.mcp_unavailable |=
         runtime_capabilities::configure_request_mcps(request, &mut launch.thread_config)?;
-    if crate::runtime_work::stand_in_requires_confirmation(request)
-        && !external_work::applies(request)
-    {
-        let home =
-            super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
-        launch
-            .config_overrides
-            .extend(stand_in_mcp_approval_overrides(
-                request,
-                &home,
-                &launch.config_overrides,
-                &launch.thread_config,
-            )?);
-    }
     super::stand_in_approval::configure_identity_review(request, launch);
     Ok(())
 }

@@ -77,10 +77,11 @@ async fn standalone_router_launch_preserves_a_live_subscription_process_auth() {
         &launch,
         Some(CodexAuthMode::LocalSubscription),
     )
+    .await
     .unwrap();
     assert!(shared_home.join("auth.json").is_file());
 
-    let router = spawn_codex_app_server(binary.to_str().unwrap(), &launch, None);
+    let router = spawn_codex_app_server(binary.to_str().unwrap(), &launch, None).await;
 
     assert!(
         shared_home.join("auth.json").is_file(),
@@ -182,9 +183,10 @@ fn unscoped_standalone_reuses_router_mode_and_allows_subscription_when_idle() {
     assert!(!shared_home.join("auth.json").exists());
 }
 
-#[test]
+#[tokio::test]
 #[cfg(unix)]
-fn failed_spawn_releases_authentication_ownership() {
+#[allow(clippy::await_holding_lock)] // The fixture changes process-wide Home variables.
+async fn failed_spawn_releases_authentication_ownership() {
     let _lock = crate::test_env::lock();
     let root = tempfile::tempdir().unwrap();
     let _shared_home = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
@@ -201,6 +203,7 @@ fn failed_spawn_releases_authentication_ownership() {
         &CodexLaunchConfig::default(),
         None
     )
+    .await
     .is_err());
 
     let _official =
@@ -228,6 +231,7 @@ async fn cancelled_startup_releases_auth_ownership_only_after_native_process_exi
             &CodexLaunchConfig::default(),
             None,
         )
+        .await
         .unwrap();
         started_tx.send(child.id().unwrap()).unwrap();
         std::future::pending::<()>().await;

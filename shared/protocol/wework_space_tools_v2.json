@@ -1496,6 +1496,269 @@
           }
         ]
       }
+    },
+    {
+      "name": "list_space_members",
+      "description": "Read the effective human roster, direct and inherited roles, project duties, membership mode and version.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "backend"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "local"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "device_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id", "device_id"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["space"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "search_space_member_candidates",
+      "description": "Search active accounts by username or email to invite to this project. Resolve ambiguous matches before adding.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "backend"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "local"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "device_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id", "device_id"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": ["space", "query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_space_member",
+      "description": "Add a user by ID, defaulting to Developer. Existing effective membership and duties are preserved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "backend"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "local"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "device_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id", "device_id"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "user_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": ["Maintainer", "Developer", "Viewer"]
+          }
+        },
+        "required": ["space", "user_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_space_member",
+      "description": "Edit a project member’s direct role or project duties. Omitted fields are preserved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "backend"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "local"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "device_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id", "device_id"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "user_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": ["Maintainer", "Developer", "Viewer"]
+          },
+          "capability_description": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": ["space", "user_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "remove_space_member",
+      "description": "Remove a direct project grant and return any remaining inherited role.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "backend"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "project_store": {
+                    "const": "local"
+                  },
+                  "space_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "device_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["project_store", "space_id", "device_id"],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "user_id": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": ["space", "user_id"],
+        "additionalProperties": false
+      }
     }
   ]
 }

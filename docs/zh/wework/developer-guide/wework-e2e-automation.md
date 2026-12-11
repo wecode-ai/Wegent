@@ -256,6 +256,13 @@ checkpoint 并发上限保持 4。保留的 Core 性能基准分片以及 Cloud 
   `gate.promise`，场景观测到目标状态后调用 `gate.resolve()`。在场景清理时调用
   `gates.cleanup()`，统一释放仍在等待的响应。
 
+- 共享 Codex 配置将 ChatGPT 后端请求指向回环故障端点。端点接收请求后保持响应挂起，
+  由 Codex 自身的超时或取消机制结束请求。桌面 E2E 的 HTTP 请求诊断会保留这类请求的路径
+  和中断时间。模型推理仍由原模型 fixture 提供。
+- 订阅、云配置和代理隔离场景可以指定自己的 ChatGPT 后端或阻塞代理，以验证真实协议。
+  本地真实模型模式继续使用真实模型配置。此注入覆盖 Codex 配置管理的 ChatGPT 后端请求，
+  作用范围是 HTTP 响应超时。
+
 #### 等待可观测状态
 
 - 等界面出现、可点击或刷新时，优先使用桌面控制器的 `waitFor`、
@@ -897,7 +904,7 @@ Windows 上工作树的 `.git` 文件可能带隐藏属性，Node 默认的 `wri
 
 打开项目设置时，直接等待并点击当前项目的编辑或重命名入口。侧栏根据项目的状态所属设备和来源选择菜单标识，不能根据菜单尚未渲染时的即时快照猜选入口。云端项目保存、重启和设置恢复断言保持不变。
 
-macOS 本地验证云端项目状态文件时，运行中的 ChatGPT 或 Codex 桌面应用会触发既有的状态写入保护。在 HOME 和 Codex Home 均位于独立测试结果目录的 runner 中，可用 `WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH=1` 验证状态实际落盘。
+验证云端项目持久化时，从所属设备的 Executor Home 读取 `runtime-work/project-state.json`，并在桌面重启后复核本机镜像。迁移测试把旧 Codex 状态与待处理日志放在独立测试目录，核对导入后两个旧文件内容保持原样。
 
 CI 可以把 Wework E2E 作为独立 job：
 

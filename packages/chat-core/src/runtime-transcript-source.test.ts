@@ -20,7 +20,7 @@ function snapshot(
   }
 }
 
-it.each(['im', 'stand_in_activity', 'connection_event'])(
+it.each(['im', 'stand_in_activity', 'connection_event', 'connection_work'])(
   'preserves explicit %s origin through both message and turn snapshot projection',
   (source) => {
     const original = snapshot({ source, taskId: 'internal-task-42' })

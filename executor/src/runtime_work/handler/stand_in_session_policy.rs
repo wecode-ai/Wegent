@@ -140,7 +140,6 @@ impl RuntimeWorkRpcHandler {
         user: i64,
         role: &Value,
         events: &[Value],
-        title: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         let mut groups: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
         for event in events {
@@ -168,9 +167,6 @@ impl RuntimeWorkRpcHandler {
                         format!("Work \"{}\" from \"{}\" is archived. Restore it from recent activities before continuing.", link.title, event["source"]["name"].as_str().unwrap_or("this source")),
                     ));
                 }
-                if waits_for_user(&link) {
-                    return Ok(json!({"pending":true,"taskId":id}));
-                }
                 self.validate_followup_role(store, user, role, &link)
                     .await?;
             }
@@ -180,7 +176,7 @@ impl RuntimeWorkRpcHandler {
                     required(role, "id")?,
                     &id,
                     &event["source"],
-                    title.unwrap_or("Work"),
+                    &crate::task_runtime::personal_stand_in::source_work_title(&event["source"]),
                 )
                 .map_err(settings_error)?;
             let work = store
@@ -686,29 +682,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn reused_work_waits_for_user_without_ingesting_or_dispatching_new_events() {
-        let root = tempfile::tempdir().unwrap();
-        let (handler, store, role, source) = fixture(root.path(), true, "reuse");
-        handler
-            .collect_connection_message(&store, 7, &role, &source, &message("first"))
-            .await
-            .unwrap();
-        let work = store.list_stand_in_work(7, None).unwrap().remove(0);
-        let id = work["id"].as_str().unwrap();
-        for status in ["waitingForUserInput", "waitingForApproval"] {
-            handler.upsert_local_task(RuntimeTaskLink {
-                local_task_id: id.into(),
-                status: "active".into(),
-                interaction_status: Some(status.into()),
-                ..Default::default()
-            });
-            let result=handler.dispatch_connection_intake(&store,7,&role,&[json!({"id":"event-two","kind":"connection","source":source,"message":message("second")})],Some("Work")).await.unwrap();
-            assert_eq!(result["pending"], true);
-            assert_eq!(store.stand_in_messages(7, id).unwrap().len(), 1);
         }
     }
 }

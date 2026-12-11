@@ -4,8 +4,10 @@ import {
   WorkbenchQueueActionsContext,
   WorkbenchSidebarRemindersContext,
 } from './workbenchContexts'
+import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useRuntimeTaskReminders, type RuntimeTaskReminderState } from './runtimeTaskReminders'
 import { AttachmentDownloadProvider } from '@/components/chat/AttachmentDownloadProvider'
+import { AttachmentPreviewProvider } from '@/components/chat/AttachmentPreviewProvider'
 import { WorkspaceFileReaderProvider } from '@/components/chat/WorkspaceFileReaderProvider'
 import { DesktopGitAccountConfigurationProvider } from '@/components/settings/DesktopGitAccountConfigurationProvider'
 import { QuestionDiscussionScope } from '@/features/notifications/QuestionDiscussionScope'
@@ -14,28 +16,36 @@ import {
   RuntimeTaskLifecycleProvider,
   useRuntimeTaskLifecycleStoreSnapshot,
   type RuntimeTaskLifecycleStore,
+  type RuntimeTaskLifecycleStoreSnapshot,
 } from './runtimeTaskLifecycle'
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { useDeferredValue, useMemo, type ReactNode } from 'react'
+import { memo, useDeferredValue, useMemo, type ReactNode } from 'react'
 
-function WorkbenchReminderProvider({
-  runtimeWork,
-  lifecycleStore,
-  services,
-  publish,
-  children,
-}: {
+interface WorkbenchReminderProps {
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
   lifecycleStore: RuntimeTaskLifecycleStore
   services: WorkbenchPaneContextValue['services']
   publish: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
-}) {
-  // Keep reminder projection out of the synchronous turn update. The
-  // notification source still observes the live store for completion events.
+}
+
+function WorkbenchReminderProvider(props: WorkbenchReminderProps) {
   const lifecycleSnapshot = useDeferredValue(useRuntimeTaskLifecycleStoreSnapshot())
+  return <WorkbenchReminderProjection {...props} lifecycleSnapshot={lifecycleSnapshot} />
+}
+
+// The urgent pass of a deferred lifecycle update still has the old snapshot.
+// Keep the reminder hooks and context tree out of that pass.
+const WorkbenchReminderProjection = memo(function WorkbenchReminderProjection({
+  runtimeWork,
+  lifecycleStore,
+  lifecycleSnapshot,
+  services,
+  publish,
+  children,
+}: WorkbenchReminderProps & { lifecycleSnapshot: RuntimeTaskLifecycleStoreSnapshot }) {
   const runtimeTaskReminders = useRuntimeTaskReminders({
     runtimeWork,
     lifecycleStore,
@@ -56,7 +66,7 @@ function WorkbenchReminderProvider({
       </WorkbenchSidebarRemindersContext.Provider>
     </RuntimeTaskRemindersContext.Provider>
   )
-}
+})
 
 export function WorkbenchContextProviders({
   value,
@@ -77,6 +87,7 @@ export function WorkbenchContextProviders({
   publishTaskReminders: (reminders: RuntimeTaskReminderState) => void
   children: ReactNode
 }) {
+  recordComponentRenderDiagnostic('workbench-context-providers')
   const { forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError } = value
   const queueActions = useMemo(
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
@@ -105,7 +116,9 @@ export function WorkbenchContextProviders({
                         services={paneValue.services}
                         publish={publishTaskReminders}
                       >
-                        <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        <AttachmentPreviewProvider>
+                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                        </AttachmentPreviewProvider>
                       </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>
                   </WorkbenchCloudDeviceRestarts>

@@ -22,14 +22,14 @@
 //! origin. This preserves the source's outer `ServerErrorMiddleware` response:
 //! no CORS headers or `Vary: Origin`. Ordinary business results keep CORS.
 
-use brz_mysql::MysqlResult;
-use brz_mysql::{MysqlError, MysqlIsolationLevel, MysqlTransactionOptions};
+use brz_mysql::{MysqlError, MysqlIsolationLevel, MysqlResult, MysqlTransactionOptions};
 use brz_redis::Redis;
 use chrono::Local;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::PluginState;
-use crate::device_identity::plugin_device_id_on;
+use crate::device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
 use crate::http_compat::FastApiError;
 use crate::user_reader::UserRecord;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
@@ -43,8 +43,8 @@ use super::online_route::{
     OnlineRoute, OnlineRouteResolution, resolve_online_route, supports_plugin_delta,
 };
 use super::plugin_sync_protocol::{
-    load_versioned_registration_payload, register_plugin_snapshot_intent, supports_plugin_sync_v2,
-    validate_plugin_ack,
+    WRITE_BUDGET, load_versioned_registration_payload, register_plugin_snapshot_intent,
+    supports_plugin_sync_v2, validate_plugin_ack,
 };
 use super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
 use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
@@ -58,7 +58,8 @@ const SYNC_EVENT: &str = "device:sync_capabilities";
 /// `SYNC_NAMESPACE`.
 const SYNC_NAMESPACE: &str = "/local-executor";
 /// `SYNC_TIMEOUT_SECONDS`: the API-driven capability sync deadline.
-pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration = std::time::Duration::from_secs(180);
+pub(super) const SYNC_TIMEOUT_SECONDS: std::time::Duration =
+    crate::socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
 /// `DESIRED_STATE_SYNC_ATTEMPTS`.
 pub(super) const DESIRED_STATE_SYNC_ATTEMPTS: usize = 3;
 /// Reason text used to roll back the reconcile request-session transaction
@@ -93,14 +94,45 @@ struct DesiredInstalledKind {
 async fn sync_installed_plugins_to_device(
     #[inject(state)] state: &PluginState,
     #[auth] actor: auth::SyncDeviceUser,
-    device_id: String,
-    reconcile: Option<bool>,
+    device_id: Option<String>,
+    reconcile: Option<String>,
 ) -> Result<Value, FastApiError> {
-    if reconcile.unwrap_or(false) {
-        reconcile_device_plugins(state, &actor, &device_id).await
-    } else {
-        sync_device(state, &actor, &device_id).await
+    let flag = auth::reconcile_flag(reconcile.as_deref());
+    let device_id = sync_query(device_id.as_deref(), flag);
+    match flag {
+        Ok(true) => reconcile_device_plugins(state, &actor, device_id).await,
+        Ok(false) => {
+            let user_id = request_session_user(state, &actor.user_name).await?;
+            sync_device(state, user_id, device_id?).await
+        }
+        Err(_) => Err(device_id.expect_err("invalid reconcile flag")),
     }
+}
+
+pub(super) fn sync_query<'a>(
+    device_id: Option<&'a str>,
+    reconcile: Result<bool, &str>,
+) -> Result<&'a str, FastApiError> {
+    if let (Some(device_id), Ok(_)) = (device_id, reconcile) {
+        return Ok(device_id.trim());
+    }
+    let mut errors = Vec::new();
+    let bool_error = reconcile.err().map(|input| {
+        serde_json::json!({
+            "type": "bool_parsing", "loc": ["query", "reconcile"],
+            "msg": "Input should be a valid boolean, unable to interpret input", "input": input,
+        })
+    });
+    errors.extend(bool_error.clone());
+    if device_id.is_none() {
+        errors.push(serde_json::json!({
+            "type": "missing", "loc": ["query", "device_id"],
+            "msg": "Field required", "input": null,
+        }));
+    }
+    // FastAPI validates the flag in both the authentication dependency and endpoint.
+    errors.extend(bool_error);
+    Err(FastApiError::request_validation(errors))
 }
 
 /// Source `get_current_user` on the request session: the active `users` row,
@@ -159,80 +191,38 @@ async fn request_session_user(state: &PluginState, user_name: &str) -> Result<i6
 
 /// Source `sync_installed_plugins_to_device`'s non-reconcile branch.
 ///
-/// The source runs this branch as two sequential sessions. `_get_plugin_sync_user`
-/// -> `get_current_user` reads the `users` row on the `get_plugin_db` request
-/// session, which `configure_plugin_session` pins to READ COMMITTED before its
-/// first query; the endpoint then calls `db.close()` and rolls that session
-/// back. `run_plugin_operation(prepare_device_plugin_sync, ...)` opens a second
-/// READ COMMITTED session, and `reconcile_stale_installed_catalog_refs` plus
-/// `ensure_pending_for_device` commit inside it. Both sessions therefore emit
-/// the source's isolation setup before their first business statement, so each
-/// is reproduced by its own `with_transaction_options(ReadCommitted)`.
+/// The source runs this branch as sequential sessions: request-session user
+/// validation, per-plugin pending preparation, capability sync RPC, and
+/// per-plugin receipt persistence. Isolating each plugin (or duplicate catalog
+/// identity group) to its own Redis lease and short transaction ensures a
+/// blocked installation row cannot hold unrelated plugins' leases.
 async fn sync_device(
     state: &PluginState,
-    actor: &auth::SyncDeviceUser,
+    user_id: i64,
     device_id: &str,
 ) -> Result<Value, FastApiError> {
-    // A device key authenticates only `reconcile=true`, so this branch always
-    // takes `get_current_user`'s in-session `users` read.
-    let user_id = request_session_user(state, &actor.user_name).await?;
     if device_id.trim().is_empty() {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::BAD_REQUEST,
             "device_id is required",
         ));
     }
-    let lease = acquire_sync_installations(state, user_id, None)
-        .await
-        .map_err(super::write_coordination::http_error)?;
-    let pending_count = state
-        .mysql
-        .with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                let repaired = reconcile_installed_catalog_refs(
-                    &mut session,
-                    state.redis.as_ref(),
-                    &state.entity_resolvers,
-                    user_id,
-                    lease.installation_ids(),
-                )
-                .await?;
-                lease.verify_owned().await?;
-                let changed = ensure_pending_for_installs(
-                    &mut session,
-                    user_id,
-                    device_id,
-                    Some(&lease),
-                    lease.installation_ids(),
-                )
-                .await?;
-                if repaired > 0 {
-                    super::plugin_sync_protocol::touch_desired_state(&mut session, user_id).await?;
+    let prepare_deadline = Instant::now() + WRITE_BUDGET;
+    let pending_count =
+        prepare_device_plugins_until(state, user_id, device_id, prepare_deadline, false)
+            .await
+            .map_err(|error| {
+                // Source `PluginWriteError` is an `HTTPException(503, code)` raised out
+                // of `run_plugin_operation`, so a busy or unavailable lease surfaces as
+                // its code rather than an unhandled 500. Transport and statement
+                // failures keep the unhandled mapping.
+                if super::write_coordination::is_plugin_write_error(&error) {
+                    tracing::warn!(%error, user_id, "sync-device pending refresh deferred");
+                    return super::write_coordination::http_error(error);
                 }
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
-                Ok(changed)
-            },
-        )
-        .await;
-    lease.release().await;
-    let pending_count = pending_count.map_err(|error| {
-        // Source `PluginWriteError` is an `HTTPException(503, code)` raised out
-        // of `run_plugin_operation`, so a busy or unavailable lease surfaces as
-        // its code rather than an unhandled 500. Transport and statement
-        // failures keep the unhandled mapping.
-        if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_name = actor.user_name, "sync-device pending refresh deferred");
-            return super::write_coordination::http_error(error);
-        }
-        tracing::error!(%error, user_name = actor.user_name, "sync-device pending refresh failed");
-        FastApiError::unhandled()
-    })?;
+                tracing::error!(%error, user_id, "sync-device pending refresh failed");
+                FastApiError::unhandled()
+            })?;
 
     // Source `db.close()` ends the pending session: SQLAlchemy rolls back the
     // idle transaction started after the commit.
@@ -249,50 +239,25 @@ async fn sync_device(
     Ok(Value::Object(response))
 }
 
-/// Record the round trip in a fresh session, like the source's
-/// `run_plugin_operation(record_device_sync_result, ...)` block, whose
-/// `configure_plugin_session` pins the session to READ COMMITTED before its
-/// first query.
+/// Record the round trip in fresh per-installation sessions so a blocked
+/// installation row never holds peer plugins' write leases or account state.
 async fn record_sync_result(
     state: &PluginState,
     user_id: i64,
     result: &SyncResult,
 ) -> Result<(), FastApiError> {
     let ids = sync_result_installation_ids(result);
-    let lease = acquire_sync_installations(state, user_id, ids.as_deref())
+    let deadline = Instant::now() + WRITE_BUDGET;
+    record_sync_result_until(state, user_id, result, ids.as_deref(), deadline)
         .await
-        .map_err(super::write_coordination::http_error)?;
-    let outcome = state
-        .mysql
-        .with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |transaction| {
-                let mut session = &mut *transaction;
-                let revisions = lease.read_plugin_revisions(&mut *session).await?;
-                record_device_sync_result_for_installs(
-                    &mut session,
-                    user_id,
-                    result,
-                    Some(&lease),
-                    lease.installation_ids(),
-                )
-                .await?;
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await
-            },
-        )
-        .await;
-    lease.release().await;
-    outcome.map_err(|error| {
-        if super::write_coordination::is_plugin_write_error(&error) {
-            tracing::warn!(%error, user_id, "sync-device result persistence deferred");
-            return super::write_coordination::http_error(error);
-        }
-        tracing::error!(%error, user_id, "sync-device result persistence failed");
-        FastApiError::unhandled()
-    })?;
+        .map_err(|error| {
+            if super::write_coordination::is_plugin_write_error(&error) {
+                tracing::warn!(%error, user_id, "sync-device result persistence deferred");
+                return super::write_coordination::http_error(error);
+            }
+            tracing::error!(%error, user_id, "sync-device result persistence failed");
+            FastApiError::unhandled()
+        })?;
     let _ = state.mysql.execute("ROLLBACK", ()).await;
     Ok(())
 }
@@ -537,7 +502,7 @@ pub(super) async fn ensure_pending_for_device<Q>(
 where
     Q: MysqlQuery,
 {
-    ensure_pending_for_installs(session, user_id, device_id, guard, None).await
+    ensure_pending_for_installs(session, user_id, device_id, guard, None, None).await
 }
 
 pub(super) async fn ensure_pending_for_installs<Q>(
@@ -546,23 +511,39 @@ pub(super) async fn ensure_pending_for_installs<Q>(
     device_id: &str,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
+    devices: Option<&DeviceIdentitySnapshot>,
 ) -> MysqlResult<usize>
 where
     Q: MysqlQuery,
 {
-    let identity_map = wegent_plugin_store::reconcile_plugin_device_rows_for_installs_on::<
-        _,
-        PluginDeviceInstallationRow,
-    >(session, user_id, guard, installed_ids)
-    .await?;
-    let normalized_device_id = plugin_device_id_on(session, user_id, device_id).await?;
+    let identity_map =
+        wegent_plugin_store::reconcile_plugin_device_rows_for_installs_with_snapshot_on::<
+            _,
+            PluginDeviceInstallationRow,
+        >(session, user_id, guard, installed_ids, devices)
+        .await?;
+    let normalized_device_id = match devices {
+        Some(snapshot) => snapshot.resolve_shared(user_id, device_id),
+        None => plugin_device_id_on(session, user_id, device_id).await?,
+    };
     if normalized_device_id.is_empty() {
         return Ok(0);
     }
-    let mut desired: Vec<DesiredInstalledKind> = session
-        .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
-        .await?;
-    desired.retain(|row| installed_ids.is_none_or(|ids| ids.contains(&row.id)));
+    let desired: Vec<DesiredInstalledKind> = match installed_ids {
+        None => {
+            session
+                .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
+                .await?
+        }
+        Some([]) => Vec::new(),
+        Some(ids) => {
+            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
+            let statement = format!("{DESIRED_INSTALLS_QUERY} AND {filter}");
+            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
+            arguments.extend(id_arguments);
+            session.fetch_all(statement, arguments).await?
+        }
+    };
     let mut changed = 0usize;
     // The session's identity map is seeded by `reconcile_plugin_device_rows`'s
     // leading read (primary-key ascending), so the flush emits the UPDATE
@@ -608,6 +589,12 @@ mod sync_device_flush;
 use sync_device_flush::*;
 #[cfg(test)]
 use sync_device_flush::{flush_timestamp, pending_row_times};
+
+#[path = "sync_device_writes.rs"]
+mod sync_device_writes;
+#[cfg(test)]
+use sync_device_writes::group_preparation_installations;
+pub(super) use sync_device_writes::{prepare_device_plugins_until, record_sync_result_until};
 
 /// Source `_ensure_desired_install_pending`. Returns 1 when a new row is
 /// materialized or an existing row is (re)queued, 0 otherwise. The dirty fields

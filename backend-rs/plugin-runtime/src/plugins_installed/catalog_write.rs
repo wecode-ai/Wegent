@@ -18,7 +18,8 @@ use crate::plugins_marketplace::db::{InstalledKindRow, PluginReleaseRow, PluginR
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::auto_update::{
-    component_states, kind_name, marketplace_name_for_visibility, source_label, source_provider,
+    apply_manifest_account_auth, kind_name, marketplace_name_for_visibility, source_label,
+    source_provider,
 };
 use super::catalog_reconcile::{DELETE_DEVICE_BY_KIND_QUERY, FAILED_DEVICE_ROWS_QUERY, spec_str};
 
@@ -158,13 +159,14 @@ pub(super) async fn apply_catalog_ref_to_installed_kind<Q: MysqlQuery>(
         spec.insert("interface".to_string(), release.interface_json.0.to_value());
     }
     let scan_report = release.scan_report_json.0.to_value();
-    let components = scan_report
+    let mut components = scan_report
         .get("components")
-        .filter(|value| value.is_object())
-        .cloned();
-    if let Some(components) = components {
-        spec.insert("components".to_string(), component_states(&components));
-    }
+        .filter(|value| value.as_object().is_some_and(|map| !map.is_empty()))
+        .or_else(|| spec.get("components").filter(|value| value.is_object()))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    apply_manifest_account_auth(&mut components, &release.manifest_json.0.to_value());
+    spec.insert("components".to_string(), components);
     spec.insert("packageRef".to_string(), package_ref);
     spec.insert("sourcePayload".to_string(), Value::Object(source_payload));
     document

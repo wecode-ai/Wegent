@@ -43,7 +43,10 @@ import {
 import type { IssueDispatchPersonalTaskAction } from './NotificationTaskSourceContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import { formatNotificationTime } from './notificationTime'
-import { useRuntimeInteractions } from './RuntimeInteractionsContext'
+import {
+  PendingInteractionCountContext,
+  useRuntimeInteractions,
+} from './RuntimeInteractionsContext'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
 import { StandInNotificationProcessing } from './StandInNotificationProcessing'
@@ -220,6 +223,35 @@ function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
   }
 }
 
+function PendingInteractionsEntry({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation('common')
+  const interactions = useRuntimeInteractions()
+  if (!interactions) return null
+  return (
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="wework-notifications-pending"
+      onClick={() => {
+        onClose()
+        interactions.open()
+      }}
+      className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium">{t('interactions.title')}</span>
+        <span className="mt-0.5 block truncate text-xs text-text-secondary">
+          {interactions.pending[0]?.question || t('interactions.empty')}
+        </span>
+      </span>
+      <span data-testid="notification-pending-count" className="text-sm text-text-secondary">
+        {interactions.pending.length}
+      </span>
+      <ChevronRight className="h-4 w-4" />
+    </ControlButton>
+  )
+}
+
 function ConnectedNotificationCenter({
   baseUrl,
   token,
@@ -231,7 +263,7 @@ function ConnectedNotificationCenter({
 }) {
   const { t } = useTranslation('common')
   const taskSource = useNotificationTaskSource()
-  const interactions = useRuntimeInteractions()
+  const pendingInteractionCount = useContext(PendingInteractionCountContext)
   const api = useMemo(
     () =>
       baseUrl && token
@@ -273,7 +305,8 @@ function ConnectedNotificationCenter({
     subscribeFeed,
     feed.getSnapshot
   )
-  const { setPreferences, setInboxes, setError, setBusy, refresh, refreshPreferences } = feed
+  const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
+    feed
   const openSettings = useCallback(() => {
     if (!buttonRef.current) return
     setAnchor(buttonRef.current)
@@ -285,7 +318,7 @@ function ConnectedNotificationCenter({
     if (!anchor) void refresh()
   })
   useDOMEvent('window', 'wework-notifications-changed', () => {
-    void refresh()
+    void reload()
   })
   useDOMEvent('window', OPEN_NOTIFICATION_SETTINGS_EVENT, openSettings)
 
@@ -295,7 +328,8 @@ function ConnectedNotificationCenter({
     accountKey,
     preferences.stand_in.in_app,
     preferences.stand_in.system === true,
-    userId
+    userId,
+    Boolean(anchor)
   )
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
@@ -432,7 +466,7 @@ function ConnectedNotificationCenter({
         }))
       }
       for (const item of unreadTasks) taskSource?.markRuntimeTaskRead(item.address)
-      await refresh()
+      await reload()
     })
 
   const loadMore = (cloudCategory: WeworkNotificationCategory) =>
@@ -501,7 +535,7 @@ function ConnectedNotificationCenter({
       }
       setPreferences(next)
       feed.cachePreferences(next)
-      await refresh()
+      await reload()
     })
 
   const selectedCloudCategory =
@@ -564,8 +598,8 @@ function ConnectedNotificationCenter({
           aria-label={
             unreadCount > 0
               ? t('notifications.title_with_count', { count: unreadCount })
-              : interactions?.pending.length
-                ? t('interactions.title_with_count', { count: interactions.pending.length })
+              : pendingInteractionCount
+                ? t('interactions.title_with_count', { count: pendingInteractionCount })
                 : t('notifications.title')
           }
           aria-haspopup="dialog"
@@ -584,7 +618,7 @@ function ConnectedNotificationCenter({
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           )}
-          {unreadCount === 0 && Boolean(interactions?.pending.length) && (
+          {unreadCount === 0 && pendingInteractionCount > 0 && (
             <span
               data-testid="wework-notifications-pending-indicator"
               className="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-text-primary"
@@ -654,7 +688,7 @@ function ConnectedNotificationCenter({
                   aria-label={t('notifications.refresh')}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7"
                   disabled={busy || !api}
-                  onClick={() => void refresh()}
+                  onClick={() => void reload()}
                 >
                   <RefreshCw className="h-4 w-4" aria-hidden="true" />
                 </ControlButton>
@@ -701,32 +735,7 @@ function ConnectedNotificationCenter({
             </>
           ) : !category ? (
             <div data-testid="wework-notifications-categories">
-              {interactions && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-pending"
-                  onClick={() => {
-                    close()
-                    interactions.open()
-                  }}
-                  className="flex min-h-11 w-full items-center gap-3 border-b border-border/60 px-3 py-2 text-left hover:bg-muted"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{t('interactions.title')}</span>
-                    <span className="mt-0.5 block truncate text-xs text-text-secondary">
-                      {interactions.pending[0]?.question || t('interactions.empty')}
-                    </span>
-                  </span>
-                  <span
-                    data-testid="notification-pending-count"
-                    className="text-sm text-text-secondary"
-                  >
-                    {interactions.pending.length}
-                  </span>
-                  <ChevronRight className="h-4 w-4" />
-                </ControlButton>
-              )}
+              <PendingInteractionsEntry onClose={close} />
               {categoryRows.map(row => {
                 const Icon = row.icon
                 return (
@@ -843,7 +852,7 @@ function ConnectedNotificationCenter({
                     onChanged={async () => {
                       if (selectedCloudCategory)
                         await markNotificationRead(notification, selectedCloudCategory)
-                      await refresh()
+                      await reload()
                     }}
                   />
                 ) : (

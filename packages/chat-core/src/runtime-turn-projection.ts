@@ -1,6 +1,11 @@
 import { processingBlocks, turnStatus } from "./runtime-turn-helpers";
 import { nestWorkbenchProcessingBlocks } from "./workbench-message-reducer";
 
+import type { ConversationSearchSource } from "./conversation-search";
+import {
+  projectPluginWorkspaceResultText,
+  stripPluginWorkspaceResultMarkers,
+} from "./plugin-workspace-result";
 import { parseCodeCommentContexts } from "./code-comment-context";
 import type {
   ProcessingBlock,
@@ -11,15 +16,83 @@ import type {
 } from "./runtime-conversation";
 
 type UserItem = Extract<RuntimeConversationItem, { type: "user_message" }>;
+type BlockItem = Extract<RuntimeConversationItem, { type: "block" }>;
+type DisplayBlock = Extract<RuntimeAssistantDisplayItem, { type: "block" }>;
+
+const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
 const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
 >();
-const textTurnProjections = new WeakMap<
-  RuntimeConversationTurn,
-  WorkbenchMessage[]
->();
+interface FlatTurnProjection {
+  messages: WorkbenchMessage[];
+  textOnly: boolean;
+}
+const flatTurnProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+const precedingTailProjections = new WeakMap<RuntimeConversationTurn, FlatTurnProjection>();
+
+const tailRevisionKeys = new WeakMap<RuntimeConversationTurn, object>();
+
+export function runtimeTurnTailRevisionKey(turn: RuntimeConversationTurn): object {
+  return tailRevisionKeys.get(turn) ?? turn;
+}
+
+/** Keep the last rendered view across revisions that replace only the last item. */
+export function retainProjectionForTailItem(
+  before: RuntimeConversationTurn,
+  after: RuntimeConversationTurn,
+) {
+  const revisionKey = runtimeTurnTailRevisionKey(before);
+  tailRevisionKeys.set(after, revisionKey);
+  const projection = flatTurnProjections.get(before) ?? precedingTailProjections.get(before);
+  if (projection) precedingTailProjections.set(after, projection);
+}
+
+function updateTailProjection(
+  turn: RuntimeConversationTurn,
+  previous: FlatTurnProjection,
+): FlatTurnProjection | undefined {
+  const message = previous.messages.at(-1);
+  const items = message?.runtimeDisplayItems;
+  const before = items?.at(-1);
+  const after = turn.items.at(-1);
+  if (!message || !items || !before || !after || before.id !== after.id) return;
+
+  let next: WorkbenchMessage;
+  if (before.type === "assistant_text" && after.type === "assistant_text") {
+    const displayItems = items.slice();
+    displayItems[displayItems.length - 1] = { ...before, content: after.content };
+    next = {
+      ...message,
+      content: message.content.slice(0, message.content.length - before.content.length) + after.content,
+      runtimeDisplayItems: displayItems,
+    };
+  } else {
+    const blocks = message.blocks;
+    const lastBlock = blocks?.at(-1);
+    if (
+      before.type !== "block" ||
+      after.type !== "block" ||
+      after.block.type !== "thinking" ||
+      !blocks ||
+      lastBlock?.type !== "thinking" ||
+      lastBlock.id !== after.block.id
+    ) return;
+
+    const nextBlocks = blocks.slice();
+    nextBlocks[nextBlocks.length - 1] = after.block;
+    next = {
+      ...message,
+      blocks: nextBlocks,
+      streamingThinkingContent: turn.streamingThinkingContent,
+    };
+  }
+
+  const messages = previous.messages.slice();
+  messages[messages.length - 1] = next;
+  return { messages, textOnly: previous.textOnly };
+}
 
 export function runtimeAssistantViewId(
   turnId: string,
@@ -40,29 +113,38 @@ export function projectRuntimeConversationTurns(
 ): WorkbenchMessage[] {
   // A child can keep streaming after guidance splits its parent's display
   // message, or after the root starts another turn. Resolve ownership first.
-  const hierarchy = turns.some((turn) =>
-    turn.items.some(
-      (item) =>
-        item.type === "block" &&
-        (item.block.type === "subagent" || item.block.parentToolUseId),
-    ),
+  const hierarchy = turns.some(
+    (turn) =>
+      !flatTurnProjections.has(turn) &&
+      !precedingTailProjections.has(turn) &&
+      turn.items.some(
+        (item) =>
+          item.type === "block" &&
+          (item.block.type === "subagent" || item.block.parentToolUseId),
+      ),
   )
     ? resolveBlockHierarchy(turns)
     : undefined;
   return turns.flatMap((turn) => {
-    const cached = textTurnProjections.get(turn);
-    if (cached) return cached;
-    const messages = projectTurn(turn, hierarchy);
-    // Tool blocks can share ownership across turns; only text turns are local.
-    if (
-      turn.items.every(
-        (item) =>
-          item.type === "assistant_text" ||
-          (item.type === "user_message" && !item.message.runtimeGuidance),
-      )
-    ) {
-      textTurnProjections.set(turn, messages);
+    const cached = flatTurnProjections.get(turn);
+    if (cached && (!hierarchy || cached.textOnly)) return cached.messages;
+    const preceding = precedingTailProjections.get(turn);
+    if (preceding && (!hierarchy || preceding.textOnly)) {
+      const updated = updateTailProjection(turn, preceding);
+      if (updated) {
+        flatTurnProjections.set(turn, updated);
+        return updated.messages;
+      }
     }
+    const messages = projectTurn(turn, hierarchy);
+    // Text projections are independent of child ownership across turns.
+    const textOnly = turn.items.every(
+      (item) =>
+        item.type === "assistant_text" ||
+        (item.type === "user_message" && !item.message.runtimeGuidance),
+    );
+    if (!hierarchy || textOnly)
+      flatTurnProjections.set(turn, { messages, textOnly });
     return messages;
   });
 }
@@ -120,7 +202,11 @@ function projectTurn(
     return [];
   }
   const messages: WorkbenchMessage[] = [];
-  let assistantItems: RuntimeConversationItem[] = [];
+  let displayItems: RuntimeAssistantDisplayItem[] = [];
+  let blocks: ProcessingBlock[] = [];
+  let text: string[] = [];
+  let firstTextAt: string | undefined;
+
   let followsGuidance = false;
   let assistantAnchor = "assistant";
   let hasUser = false;
@@ -130,15 +216,11 @@ function projectTurn(
       isLast &&
       turn.status !== "done" &&
       (turn.id !== null || turn.stoppedNotice === true);
-    if (assistantItems.length === 0 && !shouldProjectEmptyAssistant) {
+    if (displayItems.length === 0 && !shouldProjectEmptyAssistant) {
       return;
     }
-    const textItems = assistantItems.filter(
-      (item) => item.type === "assistant_text",
-    );
-    const blocks = processingBlocks(assistantItems);
     const createdAt =
-      textItems[0]?.createdAt ??
+      firstTextAt ??
       (blocks[0] ? new Date(blocks[0].createdAt).toISOString() : "");
     messages.push({
       id: runtimeAssistantViewId(
@@ -146,7 +228,7 @@ function projectTurn(
         assistantAnchor,
       ),
       role: "assistant",
-      content: textItems.map((item) => item.content).join("\n\n"),
+      content: text.join("\n\n"),
       status: isLast ? turnStatus(turn) : "done",
       runtimeStatus: isLast ? turn.status : "done",
       subtaskId: turn.id ?? undefined,
@@ -154,14 +236,7 @@ function projectTurn(
       runtimeMessageIndex: turn.runtimeMessageIndex,
       runtimeClientUserMessageId: turn.clientUserMessageId ?? undefined,
       blocks: blocks.length > 0 ? blocks : undefined,
-      runtimeDisplayItems: assistantItems.flatMap<RuntimeAssistantDisplayItem>(
-        (item) =>
-          item.type === "assistant_text"
-            ? [{ id: item.id, type: item.type, content: item.content }]
-            : item.type === "block"
-              ? [{ id: item.id, type: item.type }]
-              : [],
-      ),
+      runtimeDisplayItems: displayItems,
       fileChanges: isLast ? turn.fileChanges : undefined,
       error: isLast ? turn.error : undefined,
       errorType: isLast ? turn.errorType : undefined,
@@ -177,17 +252,20 @@ function projectTurn(
       runtimeGuidanceContinuation: followsGuidance || undefined,
       createdAt,
     });
-    assistantItems = [];
+    displayItems = [];
+    text = [];
+    blocks = [];
+    firstTextAt = undefined;
     followsGuidance = false;
   };
 
   for (const item of turn.items) {
     if (item.type === "user_message") {
-      const hadAssistant = assistantItems.length > 0;
+      const hadAssistant = displayItems.length > 0;
       const splitsReply =
         hasUser ||
         item.message.runtimeGuidance === true ||
-        assistantItems.some((item) => item.type === "assistant_text");
+        text.length > 0;
       if (splitsReply) flushAssistant(false, hadAssistant);
       hasUser = true;
       messages.push(projectUserItem(item, turn.id));
@@ -202,24 +280,32 @@ function projectTurn(
       }
       if (followsGuidance && turn.id !== null) {
         const block = projectedGuidanceBlock(item.message, turn.id);
-        assistantItems.push({ id: block.id, type: "block", block });
+        blocks.push(block);
+        displayItems.push({ id: block.id, type: "block" });
       }
       continue;
     }
-    if (item.type === "block" && hierarchy) {
+    if (item.type === "block") {
       // An unloaded parent does not turn a child into root output. The flat
       // canonical items retain it until its parent is available.
       if (
+        hierarchy &&
         item.block.parentToolUseId &&
         !hierarchy.nonSubagentParentIds.has(item.block.parentToolUseId)
       )
         continue;
-      assistantItems.push({
-        ...item,
-        block: hierarchy.blocksById.get(item.block.id) ?? item.block,
-      });
+      blocks.push(hierarchy?.blocksById.get(item.block.id) ?? item.block);
+      // Content deltas reuse the canonical block items from earlier snapshots.
+      let display = displayBlocks.get(item);
+      if (!display) {
+        display = { id: item.id, type: "block" };
+        displayBlocks.set(item, display);
+      }
+      displayItems.push(display);
     } else {
-      assistantItems.push(item);
+      if (text.length === 0) firstTextAt = item.createdAt;
+      text.push(item.content);
+      displayItems.push({ id: item.id, type: item.type, content: item.content });
     }
   }
   flushAssistant(true, false);
@@ -239,5 +325,241 @@ export function projectedGuidanceBlock(
     toolInput: { message: message.content },
     status: message.status === "pending" ? "streaming" : "done",
     createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+  };
+}
+
+type RuntimeDisplaySegment<Block> =
+  | {
+      id: string;
+      kind: "content";
+      content: string;
+      sources: ConversationSearchSource[];
+    }
+  | {
+      id: string;
+      kind: "processing";
+      blocks: Block[];
+    };
+
+function getOrderedRuntimeDisplaySegments<
+  Block extends { id: string; type: string; anchorBlockId?: string },
+>(
+  items: RuntimeAssistantDisplayItem[] | undefined,
+  displayBlocks: Block[],
+  includeSearchSources: boolean,
+): RuntimeDisplaySegment<Block>[] {
+  if (!items?.length) return [];
+
+  const blocksById = new Map(displayBlocks.map((block) => [block.id, block]));
+  const subagentsByAnchorId = new Map(
+    displayBlocks.flatMap((block) =>
+      block.type === "subagent" && block.anchorBlockId
+        ? [[block.anchorBlockId, block] as const]
+        : [],
+    ),
+  );
+  const renderedAnchoredSubagentIds = new Set<string>();
+  const segments: RuntimeDisplaySegment<Block>[] = [];
+
+  items.forEach((item) => {
+    if (item.type === "assistant_text") {
+      const projection = includeSearchSources
+        ? projectPluginWorkspaceResultText(item.content)
+        : undefined;
+      const content =
+        projection?.content ?? stripPluginWorkspaceResultMarkers(item.content);
+      if (!content.trim()) return;
+      const previous = segments.at(-1);
+      if (previous?.kind === "content") {
+        const start = previous.content.length + 2;
+        if (projection)
+          previous.sources.push(
+            ...projection.sources.map((source) => ({
+              ...source,
+              itemId: item.id,
+              start: source.start + start,
+              end: source.end + start,
+            })),
+          );
+        previous.content = `${previous.content}\n\n${content}`;
+      } else {
+        segments.push({
+          kind: "content",
+          id: item.id,
+          content,
+          sources:
+            projection?.sources.map((source) => ({
+              ...source,
+              itemId: item.id,
+            })) ?? [],
+        });
+      }
+      return;
+    }
+
+    const block = subagentsByAnchorId.get(item.id) ?? blocksById.get(item.id);
+    if (!block) return;
+    if (block.type === "subagent" && block.anchorBlockId) {
+      if (renderedAnchoredSubagentIds.has(block.id)) return;
+      renderedAnchoredSubagentIds.add(block.id);
+    }
+    const previous = segments.at(-1);
+    if (previous?.kind === "processing") {
+      previous.blocks.push(block);
+    } else {
+      segments.push({ id: item.id, kind: "processing", blocks: [block] });
+    }
+  });
+
+  return segments;
+}
+
+interface RuntimeAssistantContent {
+  id: string;
+  content: string;
+  status: string;
+  error?: string | null;
+  runtimeStatus?: WorkbenchMessage["runtimeStatus"];
+  runtimeDisplayItems?: RuntimeAssistantDisplayItem[];
+}
+
+export function isCancelledAssistantMessage(
+  message: RuntimeAssistantContent,
+): boolean {
+  return message.runtimeStatus === "cancelled";
+}
+
+function isCancelledPlaceholderContent(content: string): boolean {
+  return ["interrupted", "cancelled", "canceled", "aborted"].includes(
+    content.trim().toLowerCase(),
+  );
+}
+
+const RAW_FAILED_MESSAGE_PATTERNS = [
+  /^api error:/i,
+  /^task failed/i,
+  /^error:/i,
+  /"error"\s*:/i,
+  /"error_(type|code)"\s*:/i,
+  /\b(status|type)\s*:\s*failed\b/i,
+];
+
+export function shouldHideFailedAssistantContent(message: RuntimeAssistantContent) {
+  if (message.status !== "failed" || !message.error) return false;
+
+  const content = message.content.trim();
+  const error = message.error.trim();
+  if (!content) return false;
+  if (content === error) return true;
+
+  return RAW_FAILED_MESSAGE_PATTERNS.some((pattern) => pattern.test(content));
+}
+
+/** Applies the same prose visibility rules to rendering and search projection. */
+export function getAssistantContentPresentation(message: RuntimeAssistantContent): {
+  content: string;
+  hidden: boolean;
+} {
+  const hidden =
+    shouldHideFailedAssistantContent(message) ||
+    (isCancelledAssistantMessage(message) &&
+      isCancelledPlaceholderContent(message.content));
+  return {
+    content: hidden ? "" : stripPluginWorkspaceResultMarkers(message.content),
+    hidden,
+  };
+}
+
+export interface AssistantProseRegion {
+  id: string;
+  content: string;
+  sources: ConversationSearchSource[];
+}
+
+/** Rendering and search share the prose layout. Only the index needs source offsets. */
+export function projectRuntimeAssistantDisplay<
+  Block extends { id: string; type: string; anchorBlockId?: string },
+>(
+  message: RuntimeAssistantContent,
+  blocks: Block[],
+  includeSearchSources = false,
+) {
+  const presentation = getAssistantContentPresentation(message);
+  const hasContent = Boolean(presentation.content.trim());
+  const items = message.runtimeDisplayItems;
+  const firstTextIndex =
+    items?.findIndex((item) => item.type === "assistant_text") ?? -1;
+  const firstItem = items?.[firstTextIndex];
+  // Tool history followed by prose already has the default presentation order.
+  const ordered =
+    (hasContent &&
+      blocks.length &&
+      firstTextIndex >= 0 &&
+      items?.some(
+        (item, index) => index > firstTextIndex && item.type === "block",
+      )) ||
+    includeSearchSources
+      ? getOrderedRuntimeDisplaySegments(
+          message.runtimeDisplayItems,
+          blocks,
+          includeSearchSources,
+        )
+      : [];
+  const contentSegments = ordered.filter(
+    (segment) => segment.kind === "content",
+  );
+  const orderedContent = contentSegments
+    .map((segment) => segment.content)
+    .join("\n\n");
+  const firstProseIndex = ordered.findIndex(
+    (segment) => segment.kind === "content",
+  );
+  const interleaved =
+    hasContent &&
+    orderedContent === presentation.content &&
+    ordered.some(
+      (segment, index) =>
+        index > firstProseIndex && segment.kind === "processing",
+    );
+  const finalRegion: AssistantProseRegion = {
+    id: firstItem?.id ?? message.id,
+    content: presentation.content,
+    sources: [],
+  };
+  if (includeSearchSources && !firstItem && presentation.content) {
+    finalRegion.sources = projectPluginWorkspaceResultText(
+      message.content,
+    ).sources.map((source) => ({ ...source, itemId: message.id }));
+  } else if (includeSearchSources) {
+    let cursor = 0;
+    for (const segment of contentSegments) {
+      const offset = presentation.content.indexOf(segment.content, cursor);
+      if (offset < 0) continue;
+      finalRegion.sources.push(
+        ...segment.sources.map((source) => ({
+          ...source,
+          start: source.start + offset,
+          end: source.end + offset,
+        })),
+      );
+      cursor = offset + segment.content.length;
+    }
+  }
+  const segments: RuntimeDisplaySegment<Block>[] = interleaved
+    ? ordered
+    : [
+        ...(blocks.length
+          ? [{ id: blocks[0].id, kind: "processing" as const, blocks }]
+          : []),
+        ...(presentation.content
+          ? [{ kind: "content" as const, ...finalRegion }]
+          : []),
+      ];
+  return {
+    ...presentation,
+    blocks,
+    segments,
+    interleaved,
+    finalRegion,
   };
 }

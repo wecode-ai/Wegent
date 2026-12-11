@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 
+import { waitForBundledPluginMarketplace } from './plugin-inventory-state.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import { requestPluginExecutor, testId } from './plugin-regression-fixture.mjs'
 import {
@@ -204,9 +205,7 @@ export async function verifyPluginSourceContinuation({
     const fixtureRoot = join(resultDir, 'plugin-source-continuation-fixture')
     await mkdir(fixtureRoot, { recursive: true })
     const archivePath = join(fixtureRoot, `${PLUGIN_NAME}.zip`)
-    const bundled = JSON.parse(await control.command('getBundledPluginUpdates', 'body'))
-    const marketplacePath = bundled.marketplace?.path
-    assert.equal(typeof marketplacePath, 'string', 'The real personal marketplace was not ready')
+    const { path: marketplacePath } = await waitForBundledPluginMarketplace(control)
     assertWithin(root, await realpath(marketplacePath))
     await createZipFixture(archivePath, {
       '.codex-plugin/plugin.json': JSON.stringify({

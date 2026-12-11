@@ -4,6 +4,8 @@ import {
   openStandInActivity,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { modelApplicationContextText } from '../modules/application-context-model.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   openProjectStandIn,
   discardStandInDraft,
@@ -27,8 +29,10 @@ import {
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   functionCall,
   isReplyPredictionRequest,
+  modelMessageText,
   requestContainsToolOutput,
   selectShellToolCommand,
   mcpToolRequestEvents,
@@ -38,9 +42,15 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
+const ASSISTANT_COMPOSER =
+  '[data-testid="stand-in-conversation"] [data-testid="chat-message-input"]'
 const PROJECT = `助理工作区-${process.pid}`
 const SOURCE = `助理代码-${process.pid}`
 const MARKER = `STAND_IN_WORKSPACE_${process.pid}`
+const SELECTED_PROJECT_REQUEST = 'CREATE_TASK_ON_MENTIONED_PROJECT'
+const SELECTED_PROJECT_TASK_PROMPT = 'Check the workspace for this independent task.'
+const SELECTED_PROJECT_CREATED = 'MENTIONED_PROJECT_TASK_CREATED'
+const SELECTED_PROJECT_CALL = 'stand-in-create-on-selected-project'
 const USER_ID = 9001
 const hasOsSandbox = process.platform !== 'win32'
 const outsideWriteMarker = hasOsSandbox
@@ -68,6 +78,8 @@ export function createDesktopScenario({
   const elevatedFile = join(dirname(workspacePath), 'source-approved-proof.txt')
   const ghConfigDirectory = join(homePath, '.config', 'gh')
   let pluginSkill
+  let selectedFixtureDeviceId
+  let selectedProjectTaskId
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'"
   const powershellQuote = value => "'" + value.replaceAll("'", "''") + "'"
   let networkProbeRequests = 0
@@ -118,8 +130,48 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(request)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const id = `stand-in-workspace-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(createSse([responseCreated(id), ...resultEvents, responseCompleted(id)]))
+        return true
+      }
       let events = [assistantMessage('已完成核对。')]
-      if (JSON.stringify(body.input ?? []).includes(MARKER)) {
+      const selectedProjectTurn = modelMessageText(
+        Array.isArray(body.input) ? body.input.findLast(item => item.role === 'user') : undefined
+      ).includes(SELECTED_PROJECT_REQUEST)
+      if (selectedProjectTurn && requestContainsToolOutput(body, SELECTED_PROJECT_CALL)) {
+        const task = JSON.parse(readMcpToolOutput(body, SELECTED_PROJECT_CALL))
+        assert.equal(task.accepted, true)
+        assert.equal(task.workspacePath, workspacePath)
+        assert.equal(task.device_id, selectedFixtureDeviceId)
+        selectedProjectTaskId = task.taskId
+        events = [assistantMessage(SELECTED_PROJECT_CREATED)]
+      } else if (selectedProjectTurn) {
+        const selection = modelApplicationContextText(body, 'selectedExecutionTargets')
+        assert.ok(selection.trim(), 'The project mention must reach the model as execution context')
+        const [target] = JSON.parse(selection.trim().split('\n').at(-1))
+        assert.deepEqual(target, {
+          kind: 'project',
+          deviceId: selectedFixtureDeviceId,
+          projectKey: SOURCE,
+          workspacePath,
+        })
+        events = mcpToolRequestEvents(body, {
+          toolName: 'create_conversation',
+          directToolName: 'mcp__wework_control__create_conversation',
+          searchCallId: 'stand-in-discover-selected-project-creation',
+          toolCallId: SELECTED_PROJECT_CALL,
+          argumentsValue: {
+            title: SELECTED_PROJECT_CREATED,
+            message: SELECTED_PROJECT_TASK_PROMPT,
+            request_key: SELECTED_PROJECT_CALL,
+            workspace_path: target.workspacePath,
+            options: { deviceId: target.deviceId, runtimeProjectKey: target.projectKey },
+          },
+        }).events
+      } else if (JSON.stringify(body.input ?? []).includes(MARKER)) {
         const pending = [
           'source-private-review',
           'source-escalation-not-persistent',
@@ -215,6 +267,9 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
+      selectedFixtureDeviceId = JSON.parse(
+        await control.command('getLocalExecutorStatus', 'body')
+      ).deviceId
       await writeFile(privateFile, 'SYNTHETIC_SOURCE_PRIVATE_DATA', 'utf8')
       await control.command('seedLocalProject', 'body', {
         value: JSON.stringify({ projectKey: SOURCE, name: SOURCE, path: workspacePath }),
@@ -331,6 +386,44 @@ export function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-overview"]')
       await control.command('waitFor', '[data-testid="stand-in-overview-status"]')
       await verifyStandInInstantReturn(control)
+      // The selected project from the loaded inventory reaches native task creation.
+      const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)
+      await control.command('fill', ASSISTANT_COMPOSER, { value: `${SELECTED_PROJECT_REQUEST} @` })
+      await control.command('clickWhenEnabled', selector('mention-execution-devices'))
+      await control.command('waitFor', selector('mention-execution-back'), { visible: true })
+      await control.command('clickWhenEnabled', selector('mention-execution-back'))
+      await control.command('clickWhenEnabled', selector('mention-execution-projects'))
+      const target = await waitForTestIdByText(
+        control,
+        '[data-testid="local-skill-autocomplete"]',
+        'mention-execution-',
+        SOURCE
+      )
+      await control.command('clickWhenEnabled', selector(target))
+      await control.command(
+        'waitFor',
+        `${ASSISTANT_COMPOSER} [data-composer-reference-kind="project"]`,
+        { visible: true, text: SOURCE }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="stand-in-conversation"] [data-testid="send-message-button"]'
+      )
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]',
+        { text: SELECTED_PROJECT_CREATED, visible: true, timeoutMs: modelResponseTimeoutMs }
+      )
+      assert.ok(selectedProjectTaskId, 'Native creation must return a task ID')
+      const { workspaces } = await requestExecutor(control, 'runtime.tasks.list', {}, uiTimeoutMs)
+      const selectedProject = workspaces.find(
+        workspace => workspace.projectKey === SOURCE && workspace.workspacePath === workspacePath
+      )
+      assert.ok(
+        selectedProject?.tasks.some(task => task.taskId === selectedProjectTaskId),
+        'The new task must appear in the selected project'
+      )
+      await control.command('fill', ASSISTANT_COMPOSER, { value: previousDraft })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-overview-role-default"]')
       await openStandInSettings(control)
       await control.command('waitFor', '[data-testid="stand-in-advanced-open"]')
@@ -477,6 +570,8 @@ export function createDesktopScenario({
         'Denied native review evidence must persist in the transcript'
       )
 
+      assert.ok(!JSON.stringify(audit).includes('SYNTHETIC_SOURCE_PRIVATE_DATA'))
+
       const skillDirectory = join(workspacePath, '.agents', 'skills', 'stand-in-catalog')
       await mkdir(skillDirectory, { recursive: true })
       try {
@@ -484,7 +579,9 @@ export function createDesktopScenario({
           join(skillDirectory, 'SKILL.md'),
           '---\nname: stand-in-catalog\ndescription: Verify the stand-in composer catalog.\n---\nInspect the current task.\n'
         )
-        await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+        await control.command('openWeworkScheme', 'body', {
+          value: `wework://boards/local/${encodeURIComponent(project.id)}`,
+        })
         await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
           connect: true,
         })

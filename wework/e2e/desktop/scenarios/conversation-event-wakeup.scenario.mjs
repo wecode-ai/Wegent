@@ -17,6 +17,7 @@ import {
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { setNativeCatalogOverride } from '../modules/model-catalog-recovery.mjs'
+import { readConversationEventReceipt } from '../modules/conversation-event-receipt.mjs'
 import { createEventHumanWait } from '../modules/conversation-event-human-wait.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
@@ -38,6 +39,7 @@ import {
 } from '../modules/response-protocol.mjs'
 
 const MARKER = 'WEWORK_CONVERSATION_EVENT'
+const QUEUED_AFTER_SUBSCRIPTION = `${MARKER}_QUEUED_AFTER_SUBSCRIPTION`
 const CONTROL_MCP_IDLE_TTL_MS = 1000
 
 function latestWaitingSubscriptions(body) {
@@ -167,9 +169,11 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const marker = `${MARKER}_${phase}`
     const subscription = (task, key) =>
       task.runtimeHandle?.connectionEventSubscriptions?.find(item => item.subscription_key === key)
-    const original = subscription((await getTask()).task, `${MARKER}_workflow`)
+    const { taskId } = (await getTask()).task
+    const readReceipt = key => readConversationEventReceipt(executorHome, taskId, key)
+    const original = readReceipt(`${MARKER}_workflow`)
     assert.equal(original?.status, 'delivered')
-    assert.ok(original.operation_id)
+    assert.ok(original.operationId)
 
     await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
       value: `${marker} 通过另一条监听核对同一工作流结果。`,
@@ -182,7 +186,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       'The second workflow subscription must be armed in the idle original thread',
       modelResponseTimeoutMs
     )
-    assert.notEqual(subscription(before, marker).observation_id, original.observation_id)
+    assert.notEqual(subscription(before, marker).observation_id, original.observationId)
     const beforeTurnId = before.executionState.turnId ?? before.executionState.latestTurnId
     assert.ok(beforeTurnId)
     const requestsBefore = modelRequests
@@ -194,7 +198,7 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     })
     await saveEvents()
     const replay = await waitForValue(
-      async () => subscription((await getTask()).task, marker),
+      async () => readReceipt(marker),
       item => ['delivered', 'needs_attention', 'error'].includes(item?.status) && item,
       'The idle conversation must settle the duplicate workflow event',
       30000
@@ -202,12 +206,12 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
     const journal = JSON.parse(
       await readFile(join(executorHome, 'runtime-work/control-operations.json'), 'utf8')
     )
-    const receipt = journal.operations[replay.operation_id]
+    const receipt = journal.operations[replay.operationId]
     assert.equal(replay.status, 'delivered', JSON.stringify(receipt?.error ?? replay))
-    assert.equal(replay.error_code, null)
-    assert.notEqual(replay.operation_id, original.operation_id)
+    assert.equal(replay.errorCode, null)
+    assert.notEqual(replay.operationId, original.operationId)
     assert.equal(receipt?.delivery_status, 'accepted')
-    assert.equal(receipt.result.commandId, original.operation_id)
+    assert.equal(receipt.result.commandId, original.operationId)
     await control.command('waitFor', '[data-testid="connection-event-status"]', { visible: false })
     const { task: after } = await getTask()
     assert.equal(after.threadId, before.threadId)
@@ -278,6 +282,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       'The subscription must suspend the original Goal',
       uiTimeoutMs
     )
+    const getSequence = () => rpc(control, 'runtime.tasks.sequence.get', { taskId })
+    const queued = await rpc(control, 'runtime.tasks.sequence.append', {
+      taskId,
+      batch: {
+        id: `${taskId}-after-subscription`,
+        steps: [{ id: `${taskId}-next`, mode: 'normal', content: QUEUED_AFTER_SUBSCRIPTION }],
+      },
+    })
+    assert.equal(queued.accepted, true)
+    const pending = await getSequence()
+    assert.deepEqual(
+      pending.steps.map(step => step.id),
+      [`${taskId}-next`]
+    )
+    assert.equal(pending.started, false, 'The blocked Goal must hold the queue')
     events.push(event('resumed-goal-event', `${marker}_EVENT_RECEIVED`))
     await saveEvents()
     await waitForValue(
@@ -290,15 +309,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           const { error, result } = journal.operations[wait.operation_id]
           assert.fail(`The event continuation was rejected: ${JSON.stringify(error ?? result)}`)
         }
-        const { goal } = await getGoal()
-        return { wait, goal }
+        const { task } = await getTask()
+        return { wait, goalStatus: task.goalStatus }
       },
-      ({ wait, goal }) => {
+      ({ wait, goalStatus }) => {
         assert.ok(!wait?.error_code, `Event delivery failed: ${JSON.stringify(wait)}`)
-        return completed.has(phase) && goal?.status === 'complete'
+        return completed.has(phase) && goalStatus === 'complete'
       },
       'The event must wake and complete the original Goal',
       30000
+    )
+    await waitForValue(
+      getSequence,
+      snapshot => completed.has(QUEUED_AFTER_SUBSCRIPTION) && snapshot.steps.length === 0,
+      'The queued message must run and leave the queue after the subscription resumes its Goal',
+      modelResponseTimeoutMs
     )
     assert.equal((await getTask()).task.threadId, initial.task.threadId)
   }
@@ -371,8 +396,14 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
       const held = phase === 'human' ? human.intercept(modelRequestTexts(body), response) : null
       if (held) return held
       const id = `conversation-event-${++sequence}`
-      const modelOutput =
-        phase === 'resumed_goal_seed'
+      const queuedAfterSubscription = modelRequestTexts(body).includes(QUEUED_AFTER_SUBSCRIPTION)
+      if (queuedAfterSubscription) {
+        assert.ok(completed.has('resumed_goal'), 'The queued message overtook the Goal')
+        completed.add(QUEUED_AFTER_SUBSCRIPTION)
+      }
+      const modelOutput = queuedAfterSubscription
+        ? [assistantMessage('The queued message ran after the subscribed Goal.')]
+        : phase === 'resumed_goal_seed'
           ? [assistantMessage('Ready to resume a Goal.')]
           : modelEvents(body, phase)
       const goalCompletion =
@@ -438,11 +469,78 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
         await control.command('waitFor', delivery, { text: 'PR 检查结果', timeoutMs: uiTimeoutMs })
         assert.ok(completed.has(phase))
 
+        phase = 'recovery'
+        const recoveryMarker = `${MARKER}_${phase}`
+        const status = '[data-testid="connection-event-status"]'
+        const retry = '[data-testid="connection-event-refresh"]'
+        await source.publishRecovery(
+          { failure: { code: 'request_timeout', retryAfterMs: 15000 } },
+          [failedChecks]
+        )
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+          value: `${recoveryMarker} 等待发布文档变化，然后继续目标。`,
+        })
+        await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        await control.command('waitFor', status, {
+          text: '正在恢复事件监听',
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await control.command('waitFor', retry, { visible: false, timeoutMs: 3000 })
+        const blockedGoal = await rpc(control, 'runtime.tasks.goal.get', {
+          address: originalAddress,
+        })
+        assert.equal(blockedGoal.goal.status, 'blocked')
+
+        await source.publishRecovery({ events: [] }, [failedChecks])
+        await control.command('waitFor', status, {
+          text: '等待事件，到达后自动继续',
+          timeoutMs: 25000,
+        })
+
+        await source.publishRecovery({ failure: { code: 'connector_auth_required' } }, [
+          failedChecks,
+        ])
+        await control.command('waitFor', status, {
+          text: '连接需要重新授权',
+          timeoutMs: 25000,
+        })
+        await control.command('waitFor', retry, { enabled: true, timeoutMs: 3000 })
+        await source.publishRecovery(
+          { failure: { code: 'connector_auth_required' }, requiresRefresh: true, events: [] },
+          [failedChecks]
+        )
+        await control.command('click', retry)
+        await control.command('waitFor', status, {
+          text: '等待事件，到达后自动继续',
+          timeoutMs: 10000,
+        })
+        assert.equal(
+          (await rpc(control, 'runtime.tasks.goal.get', { address: originalAddress })).goal.status,
+          'blocked'
+        )
+        await source.publishRecovery(
+          { events: [event('recovered', `${recoveryMarker}_EVENT_RECEIVED`)] },
+          [failedChecks]
+        )
+        await control.command('waitFor', assistant, {
+          text: `${recoveryMarker}_DONE`,
+          timeoutMs: 30000,
+        })
+        assert.equal((await getTask()).task.threadId, initialThread)
+        await waitForValue(
+          () => rpc(control, 'runtime.tasks.goal.get', { address: originalAddress }),
+          result => result.goal?.status === 'complete',
+          'The recovered event must complete the original Goal',
+          10000
+        )
+
         for (const story of [
           'ordinary',
           'review_feedback',
           'workflow',
           'workflow_conflict',
+          'timeout',
           'goal',
           'human',
           'cancel',
@@ -455,6 +553,21 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           })
           await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
           await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+          if (phase === 'timeout') {
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_RENEWED`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            events.push(event('after-timeout', `${MARKER}_timeout_EVENT_RECEIVED`))
+            await saveEvents()
+            await control.command('waitFor', assistant, {
+              text: `${MARKER}_timeout_DONE`,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+            const resumed = await rpc(control, 'runtime.tasks.get', { address: originalAddress })
+            assert.equal(resumed.task.threadId, initialThread)
+            continue
+          }
           if (phase === 'human') {
             assert.ok(originalAddress)
             await waitForValue(
@@ -810,14 +923,9 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           await saveEvents()
           if (phase === 'workflow') {
             await waitForValue(
-              getTask,
-              result =>
-                result.task.runtimeHandle?.connectionEventSubscriptions?.some(
-                  item =>
-                    item.subscription_key === `${MARKER}_workflow` &&
-                    item.status === 'delivered' &&
-                    item.operation_id
-                ),
+              async () =>
+                readConversationEventReceipt(executorHome, address.taskId, `${MARKER}_workflow`),
+              receipt => receipt?.status === 'delivered' && Boolean(receipt.operationId),
               'The running turn must accept the matching event',
               30000
             )

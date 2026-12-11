@@ -1,4 +1,9 @@
-import type { ConversationItem, DeviceInfo, RuntimeTaskAddress } from '@/types/runtime'
+import type {
+  ConversationItem,
+  DeviceInfo,
+  ModelOptions,
+  RuntimeTaskAddress,
+} from '@/types/runtime'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 
 import type { RunnerModelIdentity } from '../../../packages/collaboration/src/agent-form/runnerRouting'
@@ -8,6 +13,7 @@ export interface AssistantExecutionSettings {
   enabled: boolean
   preferences?: string
   selfLearningEnabled?: boolean
+  selfLearningModel?: { model: RunnerModelIdentity; modelOptions?: ModelOptions }
   prompt: string
   model?: RunnerModelIdentity | null
   workspace?: {

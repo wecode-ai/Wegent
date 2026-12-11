@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn conversation_references_from_two_guidance_messages_keep_their_targets() {
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    let caller = context("caller");
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        use crate::runtime_work::lifecycle::{
+            begin_native_request, native_execution_state, project_native_execution,
+            NativeExecutionPhase,
+        };
+        link.thread_id = Some("thread".into());
+        link.runtime = "codex".into();
+        begin_native_request(link);
+        let mut state = native_execution_state(link).unwrap();
+        state.phase = NativeExecutionPhase::Running;
+        state.turn_id = Some("turn".into());
+        project_native_execution(link, &state);
+    });
+
+    let first = "reference:aaaaaaaaaaaa:1";
+    let second = "reference:bbbbbbbbbbbb:1";
+    for (reference, target) in [(first, "first-task"), (second, "second-task")] {
+        let submitted = json!({"referencedConversations": {
+            "kind": "application",
+            "addresses": {reference: ["source-device", target]},
+        }});
+        handler.record_guidance_references("caller", "thread", "turn", Some(&submitted));
+    }
+
+    // A delayed turn/started notification must preserve guidance admitted by turn/start.
+    handler.begin_active_codex_transcript("caller", "thread", "turn");
+    for (reference, task) in [(first, "first-task"), (second, "second-task")] {
+        assert_eq!(
+            handler
+                .resolve_control_reference(&caller, reference)
+                .unwrap(),
+            workbench_control::conversation_id("source-device", task)
+        );
+    }
+    handler.begin_active_codex_transcript("caller", "thread", "next-turn");
+    assert!(handler.resolve_control_reference(&caller, second).is_err());
+}
+
+#[test]
 fn conversation_view_exposes_persisted_startup_failure_without_the_execution_profile() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
@@ -98,6 +143,7 @@ fn control_context_preserves_personal_authority_and_denies_all_dispatch_aliases(
         "stand_in_coordinator",
         "stand_in_task",
         "project_coordinator",
+        "project_automation",
     ] {
         let mut restricted = original.clone();
         restricted
@@ -914,6 +960,218 @@ fn list_devices_returns_inventory_without_runtime_configuration() {
             assert!(!result.to_string().contains("private-token"));
             server.abort();
         });
+}
+
+#[tokio::test]
+async fn personal_account_credentials_require_the_execution_owner() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "https://backend.invalid".into(),
+        auth_token: "wg-device-key".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let mut caller = context("caller");
+    caller.request.extra.insert("user_id".into(), json!(7));
+    for (task_owner, delegated) in [(7, false), (11, false), (7, true)] {
+        let claims = json!({
+            "type": "task_token",
+            "user_id": task_owner,
+            "project_group_execution": delegated,
+        });
+        // The backend verifies the selected connection key. The local check
+        // ensures an execution can never borrow a different account's key.
+        caller.request.auth_token = Some(format!(
+            "header.{}.signature",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        ));
+        let caller = ControlContext::from_request(&caller.request).unwrap();
+        let result = handler.control_account_connection(&caller).await;
+        if task_owner == 7 && !delegated {
+            assert!(result.unwrap().is_some());
+        } else {
+            assert_eq!(result.unwrap_err().code, "permission_denied");
+        }
+    }
+}
+
+#[tokio::test]
+async fn local_control_inherits_only_its_persisted_cloud_account() {
+    use crate::workbench_control::ControlTaskAuthority;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("runtime.json");
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(path.clone());
+    let connection = |backend: &str| ConnectionConfig {
+        backend_url: backend.into(),
+        auth_token: "wg-device-key".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    };
+    *handler.backend_connection.lock().unwrap() = Some(connection("https://first.example"));
+    let mut caller = context("caller");
+    caller.request.extra.insert("user_id".into(), json!(7));
+    caller.task_authority = Some(ControlTaskAuthority {
+        user_id: Some(7),
+        delegated: false,
+        personal_runtime_control: true,
+    });
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["executionRequest"]["user_id"] = json!(7);
+        link.runtime_handle["personalRuntimeControl"] = json!(true);
+    });
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_none());
+
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
+    });
+    handler.store = RuntimeWorkStore::new(path);
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    // The same account through another HTTP entry point keeps its saved scope.
+    *handler.backend_connection.lock().unwrap() = Some(connection("https://second.example"));
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+    // A different authenticated account never inherits the saved scope.
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        authenticated_user_id: Some(8),
+        ..connection("https://second.example")
+    });
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn desktop_control_uses_the_verified_session_for_its_bound_root() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let router = axum::Router::new().route(
+            "/api/users/me",
+            axum::routing::get(|| async { axum::Json(json!({"id":7})) }),
+        );
+        axum::serve(listener, router).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: backend_url.clone(),
+        auth_token: "desktop-session".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let mut caller = context("caller");
+    caller.task_authority = None;
+    caller.request.extra.insert("user_id".into(), json!(7));
+    seed(&handler, "caller");
+    assert!(handler
+        .control_account_connection(&caller)
+        .await
+        .unwrap()
+        .is_none());
+    handler.store.update_task("caller", |link| {
+        link.runtime_handle["executionRequest"]["user_id"] = json!(7);
+        link.runtime_handle["personalRuntimeControl"] = json!(true);
+        link.runtime_handle["personalRuntimeControlScope"] = json!({"controlUserId":7});
+    });
+    let validated = handler
+        .control_account_connection(&caller)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(validated.backend_url, backend_url);
+    assert!(handler
+        .trusted_control_account_scope(&caller)
+        .await
+        .unwrap()
+        .is_some());
+
+    *handler.backend_connection.lock().unwrap() = None;
+    assert_eq!(
+        handler
+            .control_account_connection(&caller)
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn device_transcript_rechecks_cloud_permissions_and_binds_the_thread() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/api/v1/runtime-tasks/cloud-context",
+            axum::routing::get(|| async { axum::http::StatusCode::FORBIDDEN }),
+        );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "unused");
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url,
+        auth_token: "wg-device-key".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    seed(&handler, "personal");
+    seed(&handler, "project");
+    handler.store.update_task("project", |link| {
+        link.runtime_handle["cloudProjectId"] = json!("project-1");
+    });
+
+    assert!(handler
+        .authorize_device_transcript(7, &json!({"taskId":"personal"}))
+        .await
+        .is_ok());
+    assert_eq!(
+        handler
+            .authorize_device_transcript(
+                7,
+                &json!({"taskId":"personal","threadId":"thread-project"})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "permission_denied"
+    );
+    assert!(handler
+        .authorize_device_transcript(7, &json!({"taskId":"project"}))
+        .await
+        .is_err());
+    for can_view in [false, true] {
+        assert_eq!(
+            authorize_cloud_context_response(&json!({
+                "loop_item_id": "issue-1",
+                "loop_item": {"can_view_detail": can_view}
+            }))
+            .is_ok(),
+            can_view
+        );
+    }
+    server.abort();
 }
 
 #[test]

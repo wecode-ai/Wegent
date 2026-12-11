@@ -37,21 +37,3 @@ NODE
 )"
 cd "$repository/executor"
 WEWORK_GOAL_TEST_CODEX_BINARY="$native_goal_binary" cargo test -p wegent-executor --all-features --lib native_event_goal -- --ignored --nocapture
-
-# The persistent device image currently pins its own CLI version. Verify that
-# delivered version too, until both delivery channels use the same pin.
-device_codex_version="$(node --input-type=module - "$repository/docker/device/Dockerfile" <<'NODE'
-import { readFile } from 'node:fs/promises'
-const source = await readFile(process.argv[2], 'utf8')
-const versions = [...new Set([...source.matchAll(/@openai\/codex@([0-9]+\.[0-9]+\.[0-9]+)/g)].map(match => match[1]))]
-if (versions.length !== 1) throw new Error('Expected one pinned device Codex version')
-console.log(versions[0])
-NODE
-)"
-managed_codex_version="$(node -p 'require(process.argv[1]).codexVersion' "$repository/wework/codex-binaries.lock.json")"
-if [ "$device_codex_version" != "$managed_codex_version" ]; then
-    npm install --prefix "$stage/device" --no-save --package-lock=false --ignore-scripts "@openai/codex@$device_codex_version"
-    device_native_binary="$(find "$stage/device/node_modules" -type f \( -path '*/bin/codex' -o -path '*/bin/codex.exe' \))"
-    test -f "$device_native_binary"
-    WEWORK_GOAL_TEST_CODEX_BINARY="$device_native_binary" cargo test -p wegent-executor --all-features --lib native_event_goal -- --ignored --nocapture
-fi

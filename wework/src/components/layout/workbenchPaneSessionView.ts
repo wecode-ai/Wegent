@@ -1,5 +1,6 @@
 import type { PaneSessionExternal, PaneSessionFrame } from './workbenchPaneSessionFrame'
 import type { PaneCommands } from './workbenchPaneCommandContext'
+import { equalExcept } from './workbenchPaneConversationPresentation'
 import type { createRuntimeConversationSearchSource } from './runtimeConversationSearchSource'
 export function createPaneSessionView(
   frame: PaneSessionFrame,
@@ -52,6 +53,7 @@ export function createPaneSessionView(
     reloadRuntimeTranscript,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     sendContinuation,
     retryFailedMessageInPane,
@@ -90,6 +92,7 @@ export function createPaneSessionView(
     attachments: attachmentState.attachments,
     uploadingFiles: attachmentState.uploadingFiles,
     attachmentErrors: attachmentState.errors,
+    isAttachmentReadyToSend: attachmentState.isAttachmentReadyToSend,
     dismissAttachmentError,
     handleFileSelect,
     removeAttachment,
@@ -131,6 +134,7 @@ export function createPaneSessionView(
     goalDraftActive,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
     searchTranscript: runtimeTaskLoadTarget ? conversationSearch.search : undefined,
     ensureSearchMatch: runtimeTaskLoadTarget ? conversationSearch.ensureMatch : undefined,
@@ -167,4 +171,21 @@ export function createPaneSessionView(
     resumeCurrentGoal,
     clearCurrentGoal,
   }
+}
+
+type PaneSessionView = ReturnType<typeof createPaneSessionView>
+
+export function isSamePaneSessionView(
+  previous: PaneSessionView,
+  next: PaneSessionView,
+  transcriptOnly: boolean
+) {
+  return (
+    (transcriptOnly
+      ? equalExcept(previous, next, 'status', 'messages', 'turns') &&
+        equalExcept(previous.status, next.status, 'taskExecution', 'activeAssistantMessage')
+      : equalExcept(previous, next, 'status') &&
+        equalExcept(previous.status, next.status, 'taskExecution')) &&
+    equalExcept(previous.status.taskExecution, next.status.taskExecution)
+  )
 }

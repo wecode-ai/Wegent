@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   Archive,
@@ -6,7 +7,6 @@ import {
   Edit3,
   FolderOpen,
   GitCompareArrows,
-  Loader2,
   MessageSquarePlus,
   Pin,
   Sparkles,
@@ -15,7 +15,7 @@ import {
 import { useContext, useMemo, useState } from 'react'
 
 import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
-import { CompositedSpinner } from '@/components/common/CompositedSpinner'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
 
 import { TextInputDialog } from '@/components/common/TextInputDialog'
 
@@ -310,24 +310,27 @@ export function ProjectItem({
         source: shortenSidebarHomePath(path),
       })
   )
-  const projectActiveTaskCount = useMemo(
-    () => allRuntimeTaskItems.filter(item => runningTaskKeys.has(lifecycleKeys.get(item)!)).length,
-    [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys]
-  )
-  const projectWaitingTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(
-        item => waitingTaskKeys.has(lifecycleKeys.get(item)!) || isRuntimeTaskWaiting(item.task)
-      ).length,
-    [allRuntimeTaskItems, lifecycleKeys, waitingTaskKeys]
-  )
-  const projectUnreadTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(({ workspace, task }) =>
-        unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ).length,
-    [allRuntimeTaskItems, unreadTaskKeys]
-  )
+  const {
+    activeCount: projectActiveTaskCount,
+    waitingCount: projectWaitingTaskCount,
+    unreadCount: projectUnreadTaskCount,
+  } = useMemo(() => {
+    let activeCount = 0
+    let waitingCount = 0
+    let unreadCount = 0
+    for (const item of allRuntimeTaskItems) {
+      const lifecycleKey = lifecycleKeys.get(item)!
+      if (waitingTaskKeys.has(lifecycleKey) || isRuntimeTaskWaiting(item.task)) {
+        waitingCount += 1
+      } else if (runningTaskKeys.has(lifecycleKey)) {
+        activeCount += 1
+      }
+      if (unreadTaskKeys.has(getRuntimeTaskReminderItemKey(item.workspace, item.task))) {
+        unreadCount += 1
+      }
+    }
+    return { activeCount, waitingCount, unreadCount }
+  }, [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys, waitingTaskKeys, unreadTaskKeys])
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey
@@ -360,7 +363,7 @@ export function ProjectItem({
     } catch (error) {
       console.error('[Wework] Failed to update project appearance', error)
       workbench?.setWorkbenchError(
-        error instanceof Error ? error.message : t('workbench.change_project_appearance')
+        formatOperationError(error, t('operation_errors.project_appearance'))
       )
     }
   }
@@ -490,9 +493,9 @@ export function ProjectItem({
                     role="status"
                     aria-label={projectRunningLabel}
                     title={projectRunningLabel}
-                    className="shrink-0 text-[rgb(var(--color-sidebar-text-muted))]"
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[rgb(var(--color-sidebar-text-muted))]"
                   >
-                    <CompositedSpinner icon={Loader2} className="h-4 w-4" />
+                    <SteppedDotSpinner className="h-4 w-4" />
                   </span>
                 )}
                 <ChevronRight

@@ -139,6 +139,18 @@ fn source_confirmation_fixture() -> (
     Value,
     ExecutionRequest,
 ) {
+    source_confirmation_fixture_for("default")
+}
+
+fn source_confirmation_fixture_for(
+    role_id: &str,
+) -> (
+    tempfile::TempDir,
+    RuntimeWorkRpcHandler,
+    LocalTaskStore,
+    Value,
+    ExecutionRequest,
+) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
@@ -146,15 +158,22 @@ fn source_confirmation_fixture() -> (
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
     let source = |id, ask| json!({"providerId":crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER,"profile":"corp","kind":"group","id":id,"name":id,"policy":{"automatic":true,"askBeforeAct":ask,"immediate":false}});
     let mut settings = store.personal_stand_in(7, "mac").unwrap();
-    settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
-    settings["roles"][0]["enabled"] = json!(true);
-    settings["roles"][0]["connections"] =
-        json!([source("group-a", false), source("group-b", true)]);
+    let role = if role_id == "@primary" {
+        settings["primary"] = json!({
+            "prompt":"", "preferences":"", "dingTalkConnectionMode":"confirmed"
+        });
+        &mut settings["primary"]
+    } else {
+        settings["roles"] = json!([crate::test_env::stand_in_role("mac")]);
+        &mut settings["roles"][0]
+    };
+    role["enabled"] = json!(true);
+    role["connections"] = json!([source("group-a", false), source("group-b", true)]);
     let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     let work = store
         .ingest_stand_in_message(
             7,
-            "default",
+            role_id,
             &source("group-a", false),
             &json!({"id":"a-message","text":"Please reply"}),
             None,
@@ -166,7 +185,7 @@ fn source_confirmation_fixture() -> (
         task_id: id.into(),
         ..Default::default()
     };
-    request.extra.insert("origin".into(), json!({"initiatedBy":"stand_in","type":"connection_work","userId":7,"deviceId":"mac","standInId":"default","workId":id,"askBeforeAct":true}));
+    request.extra.insert("origin".into(), json!({"initiatedBy":"stand_in","type":"connection_work","userId":7,"deviceId":"mac","standInId":role_id,"workId":id,"askBeforeAct":true}));
     request.extra.insert("standInAutomatic".into(), json!(true));
     request.extra.insert(
         "standInDelegation".into(),
@@ -177,6 +196,24 @@ fn source_confirmation_fixture() -> (
         json!([{"recordId":messages[0]["recordId"],"source":messages[0]["source"]}]),
     );
     (root, handler, store, settings, request)
+}
+
+#[test]
+fn primary_source_confirmation_tracks_the_live_scope_policy() {
+    let (_root, handler, store, mut settings, mut request) =
+        source_confirmation_fixture_for("@primary");
+    let task_id = request.task_id.clone();
+    handler
+        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .unwrap();
+    assert_eq!(request.extra["origin"]["askBeforeAct"], false);
+
+    settings["primary"]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    handler
+        .refresh_stand_in_confirmation(&task_id, &mut request)
+        .unwrap();
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
 }
 
 #[test]
@@ -248,6 +285,46 @@ async fn manual_source_followup_restores_host_bindings_before_queueing() {
 }
 
 #[tokio::test]
+async fn manual_source_followup_uses_live_disabled_confirmation_after_original_required_it() {
+    let (root, mut handler, _store, _settings, mut request) = source_confirmation_fixture();
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    // Simulate a DingTalk conversation originally created while askBeforeAct was true,
+    // after the user has turned off per-send confirmation in live settings (group-a has false).
+    assert_eq!(request.extra["origin"]["askBeforeAct"], true);
+    let original = original_source_task(&mut request);
+    let id = original.local_task_id.clone();
+    assert_eq!(original.runtime_handle["origin"]["askBeforeAct"], true);
+    handler.upsert_local_task(original);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    let (_stopped, stopped) = tokio::sync::oneshot::channel();
+    let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+    let response = handler
+        .send_message(json!({
+            "taskId": id,
+            "message": "Continue without per-send confirmation",
+            "queueIfBusy": true,
+            "executionRequest": {"prompt": "Continue without per-send confirmation"}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(response["accepted"], true, "{response}");
+    assert_eq!(response["status"], "queued");
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        let queued = scheduler.queued_turns.front().unwrap();
+        assert_eq!(queued.local_task_id, id);
+        assert_eq!(queued.request.extra["origin"]["askBeforeAct"], false);
+        assert!(!crate::runtime_work::stand_in_requires_confirmation(
+            &queued.request
+        ));
+    }
+    assert!(handler.remove_queued_turn(&id).await.unwrap());
+    assert!(handler.finish_local_task_execution(&id, execution));
+}
+
+#[tokio::test]
 async fn manual_source_followup_cannot_replace_a_missing_host_binding() {
     let (_root, handler, _store, _settings, mut request) = source_confirmation_fixture();
     let supplied_bindings = request.extra.remove("standInSourceBindings").unwrap();
@@ -313,6 +390,18 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         .refresh_stand_in_confirmation(&request_b.task_id.clone(), &mut request_b)
         .unwrap();
     assert_eq!(request_b.extra["origin"]["askBeforeAct"], true);
+
+    let mut foreign_binding = request_b.clone();
+    foreign_binding.extra.get_mut("origin").unwrap()["workId"] =
+        request.extra["origin"]["workId"].clone();
+    assert_eq!(
+        handler
+            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut foreign_binding)
+            .unwrap_err()
+            .code,
+        "source_removed"
+    );
+
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
@@ -359,6 +448,22 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
 fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fields() {
     let (_root, handler, _store, settings, mut request) = source_confirmation_fixture();
     let original = request.extra["standInSourceBindings"].clone();
+    let id = request.task_id.clone();
+    request.extra.insert(
+        "standInSourceBindings".into(),
+        json!([original[0], original[0]]),
+    );
+    assert_eq!(
+        handler
+            .refresh_stand_in_confirmation(&id, &mut request)
+            .unwrap_err()
+            .code,
+        "source_removed"
+    );
+    request
+        .extra
+        .insert("standInSourceBindings".into(), original.clone());
+
     request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"] =
         settings["roles"][0]["connections"][1].clone();
     assert_eq!(
@@ -420,4 +525,83 @@ fn collection_partition_changes_do_not_change_existing_work_authority_or_live_co
             .code,
         "source_removed"
     );
+}
+
+#[tokio::test]
+async fn connection_work_followup_keeps_coordinator_instructions_out_of_visible_message() {
+    let (root, mut handler, store, _settings, mut request) = source_confirmation_fixture();
+    handler.turn_queue_path = Arc::new(root.path().join("turn-queue.json"));
+    handler.worktrees = WorktreeManager::new(root.path().join("worktrees.json"));
+    handler.turn_scheduler.lock().unwrap().queued_turns.clear();
+    let original = original_source_task(&mut request);
+    let id = original.local_task_id.clone();
+    let source = store.stand_in_messages(7, &id).unwrap()[0]["source"].clone();
+    let initial_ids: Vec<String> = store
+        .stand_in_messages(7, &id)
+        .unwrap()
+        .iter()
+        .map(|message| message["recordId"].as_str().unwrap().to_owned())
+        .collect();
+    store
+        .update_stand_in_dispatch(7, &id, &initial_ids, "sent", None)
+        .unwrap();
+    store
+        .ingest_stand_in_message(
+            7,
+            "default",
+            &source,
+            &json!({"id":"followup-msg","senderName":"崔嘉琪","text":"@姚四芳 【另一个无关的消息】"}),
+            Some(&id),
+        )
+        .unwrap();
+    let followup_ids: Vec<String> = store
+        .stand_in_messages(7, &id)
+        .unwrap()
+        .into_iter()
+        .filter(|message| message["dispatchStatus"] == "pending")
+        .map(|message| message["recordId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(followup_ids.len(), 1);
+    handler.upsert_local_task(original);
+    let (cancel, _cancelled) = tokio::sync::oneshot::channel();
+    let (_stopped, stopped) = tokio::sync::oneshot::channel();
+    let execution = handler.start_local_task_execution(id.clone(), cancel, stopped);
+    let coordinator_instruction = "Review the new authorized source event and follow up on this work. Preserve all pending user questions and approvals.";
+    let dispatched = handler
+        .dispatch_connection_work(
+            7,
+            &id,
+            false,
+            Some(coordinator_instruction),
+            Some(&followup_ids),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dispatched["taskId"], id);
+    {
+        let scheduler = handler.turn_scheduler.lock().unwrap();
+        let queued = scheduler.queued_turns.front().unwrap();
+        let prompt = queued.request.prompt.as_str().unwrap();
+        assert!(
+            prompt.contains(coordinator_instruction),
+            "Model prompt must retain internal coordinator instructions"
+        );
+        let visible = queued.request.extra["runtime_generated_user_message"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            visible.contains("@姚四芳 【另一个无关的消息】"),
+            "Visible message must display the incoming source event: {visible}"
+        );
+        assert!(
+            !visible.contains(coordinator_instruction),
+            "Internal coordinator instructions must not leak into user-visible message: {visible}"
+        );
+        assert_eq!(
+            queued.request.extra["runtime_generated_user_message"]["source"],
+            json!({"source": "connection_work"})
+        );
+    }
+    assert!(handler.remove_queued_turn(&id).await.unwrap());
+    assert!(handler.finish_local_task_execution(&id, execution));
 }

@@ -10,6 +10,7 @@ const DEFAULT_TIMEOUT_MS = 10_000
 function usage() {
   console.error(`Usage:
   wework [path]
+  wework connection install --project ABSOLUTE_PATH [--instance ID]
   wework desktop instances
   wework desktop status [--instance ID] [--project PATH]
   wework desktop inspect [--instance ID] [--project PATH] [--interactive true]
@@ -131,8 +132,12 @@ export function selectInstance(instances, options, cwd = process.cwd()) {
   throw new Error('Multiple Wework instances are running; pass --instance or --project')
 }
 
-async function request(instance, path, body) {
-  const timeoutMs = Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS
+async function request(
+  instance,
+  path,
+  body,
+  timeoutMs = Number(body?.timeoutMs) || DEFAULT_TIMEOUT_MS
+) {
   const signal = AbortSignal.timeout(timeoutMs + 1_000)
   const response = await fetch(`http://${instance.address}${path}`, {
     method: body ? 'POST' : 'GET',
@@ -236,18 +241,38 @@ export function summarizeSmartAppResult(result) {
 async function main() {
   const { namespace, command, options } = parseCliArgs(process.argv.slice(2))
   if (
-    ['desktop', 'smart-app'].includes(namespace) &&
+    ['desktop', 'smart-app', 'connection'].includes(namespace) &&
     (['-h', '--help'].includes(command) || options.help === true)
   ) {
     usage()
     return
   }
-  if (!['desktop', 'smart-app'].includes(namespace) || !command) {
+  if (!['desktop', 'smart-app', 'connection'].includes(namespace) || !command) {
     usage()
     process.exitCode = 2
     return
   }
   const instances = await runningInstances()
+  if (namespace === 'connection') {
+    if (
+      command !== 'install' ||
+      !isAbsolute(options.project || '') ||
+      Object.keys(options).some(key => !['project', 'instance'].includes(key))
+    ) {
+      throw new Error('Use wework connection install --project ABSOLUTE_PATH [--instance ID]')
+    }
+    const instance = selectInstance(instances, options)
+    const result = await request(
+      instance,
+      '/connection/install',
+      {
+        projectRoot: resolve(options.project),
+      },
+      15 * 60_000
+    )
+    console.log(JSON.stringify(result))
+    return
+  }
   if (namespace === 'smart-app') {
     const input = smartAppRequest(command, options)
     const instance = selectInstance(instances, options)

@@ -202,7 +202,7 @@ async fn task_projects_join_local_space_once_without_resurrecting_archived_proje
         .unwrap();
 
     // Reproduce a directory imported before it became part of a named project.
-    let state_path = codex_home.path().join(".codex-global-state.json");
+    let state_path = home.path().join("runtime-work/project-state.json");
     std::fs::write(
         &state_path,
         json!({

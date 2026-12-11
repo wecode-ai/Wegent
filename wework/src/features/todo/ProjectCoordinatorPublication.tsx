@@ -9,7 +9,6 @@ import type {
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import { canCommentCollaborationIssue } from '@wegent/collaboration'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
 import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -125,16 +124,10 @@ function ProjectCoordinatorPublicationContent({
   }
 
   return (
-    <DialogSurface
-      onClose={close}
-      active={!discard}
-      render={
-        <div
-          ref={dialogRef}
-          className="min-h-0 flex-1 overflow-y-auto p-5"
-          data-testid="project-coordinator-publication"
-        />
-      }
+    <div
+      ref={dialogRef}
+      className="min-h-0 flex-1 overflow-y-auto p-5"
+      data-testid="project-coordinator-publication"
     >
       <h3 className="heading-sm">{t('standIn.project_coordinator.publish')}</h3>
       <p className="mt-2 text-sm text-text-muted">
@@ -260,6 +253,6 @@ function ProjectCoordinatorPublicationContent({
           navigation.confirmLeave(onClose)
         }}
       />
-    </DialogSurface>
+    </div>
   )
 }

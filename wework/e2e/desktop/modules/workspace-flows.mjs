@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import {
   COLLABORATION_SIDEBAR_SELECTOR,
@@ -245,12 +246,17 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('clickWhenEnabled', firstDevice, { timeoutMs })
   const modelMenu = `[data-testid="${prefix}-model-menu"]`
   const nativeOption = `${modelMenu} [role="option"][data-value='${identity}']`
+  const openModelMenu = async () => {
+    await control.command('waitFor', model, { enabled: true, timeoutMs })
+    await control.command('scrollIntoView', model, { visible: true })
+    await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  }
   const revealNativeOption = async () => {
     await control.command('waitFor', nativeOption, { timeoutMs })
     await control.command('scrollIntoView', nativeOption, { visible: true })
     await control.command('waitFor', nativeOption, { timeoutMs, visible: true })
   }
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: identity, timeoutMs })
   await control.command('waitFor', `${model}[data-value='${identity}']`, { timeoutMs })
@@ -261,7 +267,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
     timeoutMs,
     true
   )
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await control.command('waitFor', modelMenu, { timeoutMs, visible: true })
   assert.equal(
     Number(await control.command('getElementCount', `${nativeOption}:not([aria-disabled="true"])`)),
@@ -271,7 +277,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('press', model, { key: 'Escape' })
   await control.command('waitFor', `${model}[aria-expanded="false"]`, { timeoutMs })
   await selectAgentEnvironment(control, `${prefix}-environment`, environmentId, timeoutMs)
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: 'user_select' })
   await control.command('waitFor', `${model}[data-value="user_select"]`, { timeoutMs })
@@ -308,7 +314,8 @@ export async function selectCloudAgentModel(
   request,
   modelName,
   timeoutMs,
-  environmentId = null
+  environmentId = null,
+  runtime = 'codex'
 ) {
   const dialog = 'wework-agent-resource-creator'
   await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
@@ -339,6 +346,14 @@ export async function selectCloudAgentModel(
     visible: false,
     timeoutMs,
   })
+  if (runtime === 'claude_code') {
+    await selectWhenOptionAvailable(
+      control,
+      '[data-testid="wework-agent-runtime"]',
+      'ClaudeCode',
+      timeoutMs
+    )
+  }
   await selectAgentEnvironment(
     control,
     'wework-agent-environment',
@@ -352,7 +367,7 @@ export async function selectCloudAgentModel(
   const model = models.data.find(item => item.name === modelName && item.type === 'public')
   assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
   const identity = JSON.stringify([
-    'codex',
+    runtime,
     'cloud',
     model.type,
     model.namespace,
@@ -900,6 +915,20 @@ async function verifyWorkspaceDocumentTabs(control) {
     `[data-testid="workspace-tab-content-board-${addedBoardTabSuffix}"]`,
     DEFAULT_STEP_TIMEOUT_MS
   )
+  const primary = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const addedTab = `[data-testid="workspace-tab-select-board-${addedBoardTabSuffix}"]`
+  const firstTab = '[data-testid="workspace-tab-strip"] > :first-child [role="tab"]'
+  for (const [from, key, to] of [
+    [addedTab, '1', firstTab],
+    [firstTab, '[', addedTab],
+    [addedTab, ']', firstTab],
+    [firstTab, '[', addedTab],
+  ]) {
+    await control.command('nativePress', from, { key: `${primary}+Shift+${key}` })
+    await control.command('waitFor', `${to}[aria-selected="true"]`, {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
   await captureVerificationScreenshot(control, 'workspace-tabs-01-project-spaces-active.png')
 
   const initialTaskTabId = workspaceTabIds(initialSnapshot, 'task')[0]?.slice(
@@ -1363,6 +1392,7 @@ async function verifyExplicitlyTrackedTask(control, taskTabTestId) {
     `${activeBoardContentSelector} [data-testid="cloud-task-activity-list"]`,
     { text: comment, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
   )
+  await openIssueLinkedTasks(control, selector => `${activeBoardContentSelector} ${selector}`)
   const activeTaskConversationSelector = `${activeBoardContentSelector} [data-testid^="cloud-todo-open-task-conversation-"]`
   await control.command('waitFor', activeTaskConversationSelector, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1776,10 +1806,16 @@ export async function assertProjectRunningStatus(control, projectId, { expanded,
   const runningStatus = '[data-testid="project-running-status-' + projectId + '"]'
   await control.command('waitFor', runningStatus, { visible: !expanded, timeoutMs })
   if (!expanded) {
+    const spinner = runningStatus + ' [data-stepped-dot-spinner]'
     assert.equal(
-      await control.command('getElementCount', runningStatus + ' svg'),
+      await control.command('getElementCount', spinner),
       '1',
       'The collapsed project should show one running spinner'
+    )
+    assert.equal(
+      await control.command('getElementCount', spinner + ' [data-stepped-dot]'),
+      '4',
+      'The running spinner should contain four dots'
     )
     assert.equal(
       await control.command('getText', runningStatus),

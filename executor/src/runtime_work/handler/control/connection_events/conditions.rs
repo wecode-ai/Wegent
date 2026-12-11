@@ -155,6 +155,7 @@ fn conflict_alternative(alternative: &Value) -> bool {
 
 pub(super) fn same_merge_wait(record: &Value, intent: &Value, session: &Value) -> bool {
     if record["session"] != *session
+        || record["wake_reason"] == "timeout"
         || !matches!(
             record["status"].as_str(),
             Some("preparing" | "armed" | "pending")

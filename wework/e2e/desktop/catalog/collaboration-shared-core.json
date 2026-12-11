@@ -25,5 +25,11 @@
       "position": 1000
     }
   },
-  "paths": ["wework/e2e/desktop/modules/base-board-status-grouping.mjs"]
+  "paths": [
+    "wework/e2e/desktop/modules/base-board-status-grouping.mjs",
+    "wework/e2e/desktop/modules/collaboration-device-cleanup.mjs",
+    "wework/e2e/desktop/modules/issue-description-links.mjs",
+    "wework/src/features/todo/task-description-ui/*",
+    "wework/dsh/ui-cloud-work/src/DeviceSection.tsx"
+  ]
 }

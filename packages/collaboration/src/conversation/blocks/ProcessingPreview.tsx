@@ -1,5 +1,5 @@
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
-import type { ReactNode, TransitionEvent } from 'react'
+import type { ReactElement, ReactNode, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -7,7 +7,7 @@ import { AssistantThinkingIndicator } from '../AssistantThinkingIndicator'
 import type { countProcessingActivityKinds } from './ProcessingActivity'
 import { ContextCompactionIndicator, ToolActivityGroup } from './ProcessingActivity'
 import { SubagentActivityGroup } from './SubagentBlockItem'
-import { ToolBlockItem } from './ToolBlockItem'
+import { ToolBlockItem, type ToolApprovalDisplayState } from './ToolBlockItem'
 import type { FileEditDurationsByBlock } from './ToolFileChanges'
 import { type ToolActivityLabels } from './processingDisplayTypes'
 import { getProcessingDetailStateKey } from './processingExpansionState'
@@ -87,7 +87,10 @@ export function ProcessingSummaryHeader({
       {isRunning || duration ? (
         <span className="ml-auto inline-flex shrink-0 items-center gap-1">
           {isRunning ? (
-            <CompositedSpinner className="h-3 w-3 text-blue-500" strokeWidth={1.8} />
+            <CompositedSpinner
+              className="h-3 w-3 text-blue-500 [contain:paint]"
+              strokeWidth={1.8}
+            />
           ) : null}
           {duration}
         </span>
@@ -140,6 +143,7 @@ function ToolActivityStats({
 
 export function LiveProcessingPreview({
   rows,
+  toolApprovals,
   showThinking,
   thinkingContent,
   onOpenWorkspaceFile,
@@ -149,8 +153,9 @@ export function LiveProcessingPreview({
   onOpenSubagent,
 }: {
   rows: ProcessingDisplayRow[]
+  toolApprovals?: ReadonlyMap<string, ToolApprovalDisplayState>
   showThinking: boolean
-  thinkingContent: string
+  thinkingContent?: string
   onOpenWorkspaceFile?: (path: string) => void
   fileEditDurations: FileEditDurationsByBlock
   detailStateScopeKey?: string
@@ -176,13 +181,48 @@ export function LiveProcessingPreview({
 
   useLayoutEffect(() => {
     if (hasExpandedDetail) return
-    // Coalesce tool updates before reading layout for the preview's scroll position.
+    // Coalesce tool updates before scrolling the preview.
     const frame = requestAnimationFrame(() => {
       const scrollArea = scrollRef.current
-      if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight
+      // The browser clamps the offset to the current scroll range.
+      if (scrollArea) scrollArea.scrollTop = Number.MAX_SAFE_INTEGER
     })
     return () => cancelAnimationFrame(frame)
   }, [rows.length, showThinking, hasExpandedDetail])
+
+  const renderBlock = useMemo(() => {
+    const elements = new WeakMap<
+      ProcessingBlock,
+      { element: ReactElement; approvalState?: ToolApprovalDisplayState }
+    >()
+    return (
+      block: ProcessingBlock,
+      approvalState?: ToolApprovalDisplayState,
+      fileEditDurations?: FileEditDurationsByBlock
+    ) => {
+      const cached = elements.get(block)
+      if (cached && cached.approvalState === approvalState) return cached.element
+      const element = (
+        <LiveProcessingPreviewRow
+          key={block.id}
+          block={block}
+          approvalState={approvalState}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          fileEditDurations={fileEditDurations}
+          onExpandedChange={updateExpandedRow}
+          stateKey={
+            detailStateScopeKey
+              ? getProcessingDetailStateKey(detailStateScopeKey, block.id)
+              : undefined
+          }
+          onOpenSubagent={onOpenSubagent}
+        />
+      )
+      // Historical tools retain their block identity when another tool streams.
+      if (block.type !== 'file_changes') elements.set(block, { element, approvalState })
+      return element
+    }
+  }, [onOpenWorkspaceFile, detailStateScopeKey, updateExpandedRow, onOpenSubagent])
 
   // Reasoning deltas update the footer without reconciling the tool history.
   const toolRows = useMemo(
@@ -197,29 +237,14 @@ export function LiveProcessingPreview({
             />
           </div>
         ) : (
-          <LiveProcessingPreviewRow
-            key={row.id}
-            block={row.block}
-            onOpenWorkspaceFile={onOpenWorkspaceFile}
-            fileEditDurations={row.block.type === 'file_changes' ? fileEditDurations : undefined}
-            onExpandedChange={updateExpandedRow}
-            stateKey={
-              detailStateScopeKey
-                ? getProcessingDetailStateKey(detailStateScopeKey, row.id)
-                : undefined
-            }
-            onOpenSubagent={onOpenSubagent}
-          />
+          renderBlock(
+            row.block,
+            toolApprovals?.get(row.block.id),
+            row.block.type === 'file_changes' ? fileEditDurations : undefined
+          )
         )
       ),
-    [
-      rows,
-      onOpenWorkspaceFile,
-      fileEditDurations,
-      detailStateScopeKey,
-      updateExpandedRow,
-      onOpenSubagent,
-    ]
+    [rows, renderBlock, fileEditDurations, onOpenWorkspaceFile, toolApprovals]
   )
 
   return (
@@ -249,6 +274,7 @@ export function LiveProcessingPreview({
 
 const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   block,
+  approvalState,
   fileEditDurations,
   onOpenWorkspaceFile,
   onExpandedChange,
@@ -256,6 +282,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   onOpenSubagent,
 }: {
   block: ProcessingBlock
+  approvalState?: ToolApprovalDisplayState
   fileEditDurations?: FileEditDurationsByBlock
   onOpenWorkspaceFile?: (path: string) => void
   onExpandedChange: (rowId: string, expanded: boolean) => void
@@ -279,6 +306,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   return (
     <ToolBlockItem
       block={block}
+      approvalState={approvalState}
       compact={isTool}
       fileEditDurations={fileEditDurations}
       onOpenWorkspaceFile={isTool ? onOpenWorkspaceFile : undefined}

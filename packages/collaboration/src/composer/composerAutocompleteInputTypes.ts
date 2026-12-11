@@ -5,12 +5,13 @@ import type { PluginReference } from '@wegent/chat-core/plugin-reference'
 import type { CollaborationTranslate } from '../i18n'
 import type { ComposerTextInputProps } from './ComposerTextInput'
 import type { ComposerEditorHandle } from './ComposerProseMirrorEditor'
-import type { ComposerInputHandle } from './composerInputTypes'
+import type { ComposerInputHandle, ComposerPosition, MapComposerPosition } from './composerInputTypes'
 import type { ComposerCatalogStore, ComposerCatalogEvents } from './useComposerCatalog'
 import type { ComposerMentionCandidate } from './composerMentionCandidates'
 import type { WorkspaceMentionSearchApi, WorkspaceMentionTarget } from './workspaceMentionTypes'
 import type { SlashCommand } from './composerAutocomplete'
 import type { ComposerAutocompleteState } from './composerAutocompleteState'
+import type { ComposerExecutionMentionCatalog } from './composerExecutionMentions'
 import type { ComposerPathTransfer } from './useComposerTransfers'
 
 export type ComposerCatalogCommand = SlashCommand<LocalDeviceApp, LocalDeviceSkill>
@@ -40,8 +41,10 @@ export interface ComposerCommandEditor {
 export interface ComposerAutocompleteInputProps<
   Project = unknown,
   Conversation = unknown,
-> extends Omit<ComposerTextInputProps, 'onSubmit' | 'testId'> {
+> extends Omit<ComposerTextInputProps, 'onSubmit' | 'testId' | 'onChange'> {
   ref?: Ref<ComposerInputHandle>
+  onChange(value: string, mapPosition?: MapComposerPosition): void
+  trackPositions?: boolean
   translate: CollaborationTranslate
   onSubmit(value?: string, options?: import('./composerInputTypes').ComposerSubmitOptions): void
   testId?: string
@@ -49,6 +52,8 @@ export interface ComposerAutocompleteInputProps<
   skillMenuClassName?: string
   slashMenuClassName?: string
   disableAutocomplete?: boolean
+  hidden?: boolean
+  onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, position: ComposerPosition) => void
   onOpenSkillFile?: (path: string) => void
   workspaceTarget?: WorkspaceMentionTarget | null
   workspaceFileApi?: WorkspaceMentionSearchApi
@@ -60,6 +65,7 @@ export interface ComposerAutocompleteInputProps<
     ComposerMentionCandidate<Project, Conversation>,
     { kind: 'conversation' }
   >[]
+  getExecutionMentionCatalog?: () => ComposerExecutionMentionCatalog
   cloudProjectCandidates?: Extract<
     ComposerMentionCandidate<Project, Conversation>,
     { kind: 'cloud' }

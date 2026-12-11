@@ -59,7 +59,8 @@ function setup(
   listDevices = vi.fn().mockResolvedValue(devices),
   workbenchServices = services,
   ownershipKey?: string,
-  canNavigate?: () => boolean
+  canNavigate?: () => boolean,
+  lifecycleEnabled = false
 ) {
   const executorClient = {
     runtime: { listRuntimeWork },
@@ -79,7 +80,7 @@ function setup(
         createWorkbenchSessionState(
           user,
           new RuntimeTaskLifecycleStore('data-refresh-fixture'),
-          false
+          lifecycleEnabled
         )
       )
       const { state } = useSyncExternalStore(stateSource.subscribe, stateSource.getSnapshot)
@@ -92,7 +93,7 @@ function setup(
         stateSource,
         canNavigate,
       })
-      return { state, dispatch, ...actions }
+      return { state, dispatch, lifecycleStore: stateSource.lifecycleStore, ...actions }
     },
     {
       initialProps: { user: LOCAL_USER, client: executorClient, ownershipKey } as {
@@ -149,12 +150,22 @@ describe('useWorkbenchDataRefresh', () => {
     let refresh!: ReturnType<typeof hook.result.current.refreshRuntimeTask>
     act(() => {
       refresh = hook.result.current.refreshRuntimeTask(address)
-      hook.result.current.updateLocalRuntimeTaskTitle(address, 'New title')
+      hook.result.current.updateLocalRuntimeTaskTitle(
+        { ...address, workspacePath: '/moved' },
+        'New title'
+      )
+      hook.result.current.updateLocalRuntimeTaskPinned({
+        deviceId: address.deviceId,
+        threadId: address.taskId,
+        pinned: false,
+      })
       hook.result.current.updateLocalRuntimeTaskSupervisor(address, null)
     })
     await act(async () => {
       pending.resolve({
         ...work.chats[0].tasks[0],
+        pinned: true,
+        pinnedOrder: 7,
         supervisor: {
           mode: 'auto',
           status: 'active',
@@ -166,26 +177,51 @@ describe('useWorkbenchDataRefresh', () => {
       expect(await refresh).toMatchObject({
         title: 'New title',
         supervisor: null,
+        pinned: false,
+        pinnedOrder: undefined,
         optimistic: false,
       })
     })
   })
 
-  test('keeps project sessions on their project-authorized read path', async () => {
-    const hook = setup()
+  test('refreshes a project session from its scoped snapshot without reading the personal inventory', async () => {
+    const readProjectRuntimeTaskSnapshot = vi.fn().mockResolvedValue({
+      taskId: 'canonical-owner-task',
+      running: false,
+      lastTurnId: 'finished-turn',
+      snapshotRevision: '5',
+    })
+    const hook = setup(
+      undefined,
+      undefined,
+      { ...services, readProjectRuntimeTaskSnapshot },
+      undefined,
+      undefined,
+      true
+    )
     await waitFor(() => expect(hook.result.current.state.runtimeWorkLoad.phase).toBe('ready'))
     const getTask = vi.fn()
     hook.executorClient.runtime.getRuntimeTask = getTask
     hook.listRuntimeWork.mockClear()
-    await act(async () => {
-      await hook.result.current.refreshRuntimeTask({
-        deviceId: 'local-device',
-        taskId: 'task-1',
-        projectSession: { projectId: 'project-1', issueId: 'issue-1' },
-      })
+    const address = {
+      deviceId: 'local-device',
+      taskId: 'task-1',
+      projectSession: { projectId: 'project-1', issueId: 'issue-1' },
+    }
+
+    expect(await hook.result.current.refreshRuntimeTask(address)).toMatchObject({
+      ...work.chats[0].tasks[0],
+      running: false,
+      runtimeHandle: { lastTurnId: 'finished-turn' },
+      snapshotRevision: '5',
     })
+    expect(readProjectRuntimeTaskSnapshot).toHaveBeenCalledExactlyOnceWith(address)
+    readProjectRuntimeTaskSnapshot.mockRejectedValue(new Error('Project binding revoked'))
+    await expect(hook.result.current.refreshRuntimeTask(address)).rejects.toThrow(
+      'Project binding revoked'
+    )
     expect(getTask).not.toHaveBeenCalled()
-    expect(hook.listRuntimeWork).toHaveBeenCalledTimes(1)
+    expect(hook.listRuntimeWork).not.toHaveBeenCalled()
   })
 
   test('refreshes changed work without rediscovering unchanged devices', async () => {
@@ -288,6 +324,62 @@ describe('useWorkbenchDataRefresh', () => {
     }
   )
 
+  test('merges accepted point summaries into a pending cloud refresh without replacing local membership', async () => {
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const empty = { projects: [], chats: [], totalTasks: 0 }
+    const cloudApi = {
+      listTeams: vi.fn().mockResolvedValue([]),
+      listDevices: vi
+        .fn()
+        .mockResolvedValue([
+          { ...devices[0], device_id: 'remote-device', device_type: 'remote', is_default: false },
+        ]),
+      listRuntimeWork: vi
+        .fn()
+        .mockResolvedValueOnce(empty)
+        .mockReturnValue(pendingCloudWork.promise),
+    }
+    const task = work.chats[0].tasks[0]
+    const sibling = { ...task, taskId: 'sibling', title: 'Sibling' }
+    const localWork = {
+      ...work,
+      chats: [{ ...work.chats[0], tasks: [task, sibling] }],
+      totalTasks: 2,
+    }
+    const hook = setup(
+      vi.fn().mockResolvedValue(localWork),
+      undefined,
+      { cloudBackgroundApi: cloudApi } as WorkbenchServices,
+      undefined,
+      undefined,
+      true
+    )
+    await waitFor(() => expect(hook.result.current.cloudWorkStatus.availability).toBe('available'))
+    await act(async () => hook.result.current.refreshDevices())
+    await waitFor(() => expect(cloudApi.listRuntimeWork).toHaveBeenCalledTimes(2))
+    act(() => {
+      const address = { deviceId: 'local-device', taskId: task.taskId }
+      const { lifecycleStore } = hook.result.current
+      hook.result.current.updateLocalRuntimeTaskSnapshot(
+        address,
+        { ...task, running: false, status: 'done', pinned: true },
+        lifecycleStore.getTask(address)
+      )
+      expect(lifecycleStore.getTask(address)?.task).toMatchObject({ pinned: true, status: 'done' })
+      hook.result.current.updateLocalRuntimeTaskSnapshot(
+        { ...address, taskId: 'unlisted' },
+        { ...task, taskId: 'unlisted' },
+        null
+      )
+    })
+    await act(async () => pendingCloudWork.resolve(empty))
+    await waitFor(() => expect(hook.result.current.cloudWorkStatus.availability).toBe('available'))
+    expect(hook.result.current.state.runtimeWork?.chats[0].tasks).toEqual([
+      expect.objectContaining({ taskId: task.taskId, status: 'done', pinned: true }),
+      expect.objectContaining({ taskId: sibling.taskId, title: sibling.title }),
+    ])
+  })
+
   test('retains fresh cloud device status while the task inventory is pending', async () => {
     const remoteDevice: DeviceInfo = {
       ...devices[0],
@@ -328,6 +420,138 @@ describe('useWorkbenchDataRefresh', () => {
     })
     await waitFor(() => expect(hook.result.current.cloudWorkStatus.availability).toBe('available'))
     expect(remoteStatus()).toBe('offline')
+  })
+
+  test('retries only cloud device discovery while task inventory is pending', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const pendingLocalWork = deferred<RuntimeWorkListResponse>()
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const pendingDevices = deferred<DeviceInfo[]>()
+    const cloudApi = {
+      listTeams: vi.fn().mockResolvedValue([]),
+      listDevices: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Cloud devices unavailable'))
+        .mockReturnValueOnce(pendingDevices.promise),
+      listRuntimeWork: vi.fn().mockReturnValue(pendingCloudWork.promise),
+    }
+    const hook = setup(vi.fn().mockReturnValue(pendingLocalWork.promise), undefined, {
+      cloudBackgroundApi: cloudApi,
+    } as WorkbenchServices)
+
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(hook.result.current.state.runtimeWorkLoad.phase).toBe('loading')
+    let retry!: Promise<void>
+    act(() => {
+      retry = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('syncing')
+    await act(async () => {
+      pendingDevices.resolve([cloudDevice])
+      await retry
+    })
+    expect(hook.result.current.state.devices).toContainEqual(expect.objectContaining(cloudDevice))
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('available')
+    expect(hook.listDevices).toHaveBeenCalledOnce()
+    expect(cloudApi.listTeams).not.toHaveBeenCalled()
+    expect(cloudApi.listRuntimeWork).not.toHaveBeenCalled()
+
+    await act(async () => {
+      pendingLocalWork.resolve(work)
+      pendingCloudWork.resolve({ projects: [], chats: [], totalTasks: 0 })
+    })
+    expect(cloudApi.listTeams).toHaveBeenCalledOnce()
+    expect(cloudApi.listRuntimeWork).toHaveBeenCalledOnce()
+    expect(hook.result.current.state.devices).toContainEqual(expect.objectContaining(cloudDevice))
+  })
+
+  test('restores the device failure state when a background read replaces a retry and is cancelled', async () => {
+    const pendingRetry = deferred<DeviceInfo[]>()
+    const pendingBackground = deferred<DeviceInfo[]>()
+    const listCloudDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Cloud devices unavailable'))
+      .mockReturnValueOnce(pendingRetry.promise)
+      .mockReturnValueOnce(pendingBackground.promise)
+    const hook = setup(undefined, undefined, {
+      cloudBackgroundApi: { listDevices: listCloudDevices },
+    } as WorkbenchServices)
+    const inventoryStatus = () => hook.result.current.cloudWorkStatus.deviceInventory
+    await waitFor(() => expect(inventoryStatus()).toBe('unavailable'))
+
+    let retry!: Promise<void>
+    act(() => {
+      retry = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    await act(async () => hook.result.current.refreshDevices())
+    await waitFor(() => expect(listCloudDevices).toHaveBeenCalledTimes(3))
+    expect(inventoryStatus()).toBe('syncing')
+
+    act(() => {
+      hook.result.current.markRuntimeProjectRemoved(1, {
+        deviceId: 'local-device',
+        workspacePath: '/workspace',
+      })
+    })
+    await act(async () => {
+      pendingRetry.resolve([])
+      pendingBackground.resolve([])
+      await retry
+    })
+    expect(inventoryStatus()).toBe('unavailable')
+  })
+
+  test('keeps devices read during bootstrap when a later device refresh fails before tasks finish', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const pendingCloudWork = deferred<RuntimeWorkListResponse>()
+    const cloudApi = {
+      listDevices: vi
+        .fn()
+        .mockResolvedValueOnce([cloudDevice])
+        .mockRejectedValueOnce(new Error('Cloud devices unavailable')),
+      listRuntimeWork: vi.fn().mockReturnValue(pendingCloudWork.promise),
+    }
+    const hook = setup(undefined, undefined, { cloudBackgroundApi: cloudApi } as WorkbenchServices)
+    const visibleDevice = () =>
+      hook.result.current.state.devices.find(device => device.device_id === 'cloud-device')
+    await waitFor(() => expect(visibleDevice()).toMatchObject(cloudDevice))
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+
+    await act(async () => pendingCloudWork.resolve({ projects: [], chats: [], totalTasks: 0 }))
+    expect(visibleDevice()).toMatchObject(cloudDevice)
+  })
+
+  test('retries backend device discovery and removes the last device on an authoritative empty response', async () => {
+    const cloudDevice: DeviceInfo = {
+      ...devices[0],
+      device_id: 'cloud-device',
+      device_type: 'cloud',
+    }
+    const listDevices = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Devices unavailable'))
+      .mockResolvedValueOnce([cloudDevice])
+      .mockResolvedValueOnce([])
+    const hook = setup(undefined, listDevices)
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.state.devices).toEqual([expect.objectContaining(cloudDevice)])
+    await act(async () => hook.result.current.refreshDevices({ cloudOnly: true }))
+    expect(hook.result.current.state.devices).toEqual([])
+    expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('empty')
   })
 
   test('keeps cloud navigation while refreshing only the changed work inventory', async () => {

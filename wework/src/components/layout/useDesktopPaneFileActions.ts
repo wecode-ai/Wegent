@@ -1,7 +1,7 @@
 import { resolveWorkspaceFilePath } from './workspace-panels/workspaceFilePaths'
-import { workspaceFileTabId } from './workspace-panels/workspaceFileTabs'
+import { workspaceFileTabId, type OpenWorkspaceFileTab } from './workspace-panels/workspaceFileTabs'
 import { useCallback, useMemo } from 'react'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { LOCAL_WORKBENCH_DEVICE_ALIAS, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { isAbsoluteWorkspacePath, resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
 import {
@@ -34,7 +34,7 @@ import {
 } from './desktopWorkbenchPaneTypes'
 import { useWorkbenchPaneEnvironment } from './useWorkbenchPaneEnvironment'
 import type { RuntimeTaskAddress } from '@/types/api'
-import { getErrorMessage } from '@/lib/error-message'
+import { formatOperationError } from '@/lib/operation-error'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { TFunction } from 'i18next'
 import type {
@@ -123,7 +123,7 @@ export function useDesktopPaneFileActions({
   latestPreviousTurnSubtaskId,
   openRightPanelTab,
 }: Input) {
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const openReviewFromDiffLoader = useCallback(
     async (loadDiff: () => Promise<string>, metadata: DesktopReviewMetadata = {}) => {
       const scope = captureScope()
@@ -236,18 +236,21 @@ export function useDesktopPaneFileActions({
     },
     [setOpenFileRequest, openRightPanelTab, setSelectedFileWorkspaceTargetKey, remindOnUse]
   )
-  const openFileTab = useCallback(
-    (target: WorkspaceTarget, path: string, options?: WorkspaceFileOpenOptions) => {
+  const openFileTab = useCallback<OpenWorkspaceFileTab>(
+    (target, path, options) => {
       const tab = workspaceFileTabId(target, path)
+      const independent = options && 'independent' in options
+      const requestOptions = independent ? undefined : options
       if (
+        !independent &&
         rightPanelTabs.includes('files') &&
         selectedWorkspaceFile &&
         !selectedWorkspaceFile.isDirectory &&
         workspaceFileTabId(selectedWorkspaceFile.target, selectedWorkspaceFile.path) === tab
       ) {
-        if (options) {
+        if (requestOptions) {
           setOpenFileRequest(current => ({
-            ...options,
+            ...requestOptions,
             id: (current?.id ?? 0) + 1,
             path,
             target,
@@ -258,14 +261,14 @@ export function useDesktopPaneFileActions({
       }
       setFileTabs(current => {
         const existing = current[tab]
-        if (existing && !options) return current
+        if (existing && !requestOptions) return current
         return {
           ...current,
           [tab]: {
             target,
             path,
-            openRequest: options
-              ? { ...options, id: (existing?.openRequest?.id ?? 0) + 1, path }
+            openRequest: requestOptions
+              ? { ...requestOptions, id: (existing?.openRequest?.id ?? 0) + 1, path }
               : undefined,
           },
         }
@@ -388,7 +391,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [
@@ -438,7 +441,7 @@ export function useDesktopPaneFileActions({
       } catch (error) {
         if (!scope.isCurrent()) return
 
-        setFileOpenError(getErrorMessage(error, t('workbench.workspace_file_preview_failed')))
+        setFileOpenError(formatOperationError(error, t('workbench.workspace_file_preview_failed')))
       }
     },
     [

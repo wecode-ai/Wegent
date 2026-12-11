@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useTranslation } from '@/hooks/useTranslation'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import type {
@@ -7,7 +8,7 @@ import type {
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Download } from 'lucide-react'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { InlineDesktopImagePreview } from '@/components/chat/image-preview/DesktopImagePreview'
 import { useScopedImageEditor } from '@/components/chat/image-preview/ImageEditContext'
@@ -17,8 +18,10 @@ import { workspaceFilePreviewKind } from './workspaceFileTypes'
 
 export function WorkspaceAttachmentPreview({
   source,
+  showHeader = true,
 }: {
   source: WorkspaceAttachmentPreviewSource
+  showHeader?: boolean
 }) {
   const { t } = useTranslation('common')
   const [revision, setRevision] = useState(0)
@@ -66,11 +69,14 @@ export function WorkspaceAttachmentPreview({
       ? scopedEditor
       : null
   const text = snapshot.data?.text ?? null
+  const binaryFile = useMemo(
+    () => (file && !text ? { file, name: file.name, path: file.name, size: file.size } : null),
+    [file, text]
+  )
+  const retry = useCallback(() => setRevision(value => value + 1), [])
   const error =
     snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : String(snapshot.error)
+      ? formatOperationError(snapshot.error, t('workbench.workspace_file_preview_failed'))
       : file && failedImage === file
         ? t('image_preview.load_failed')
         : (snapshot.data?.downloadError ?? null)
@@ -105,36 +111,36 @@ export function WorkspaceAttachmentPreview({
         />
       ) : (
         <>
-          <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
-            <span className="min-w-0 flex-1 truncate text-sm" title={source.filename}>
-              {source.filename}
-            </span>
-            <ControlButton
-              type="button"
-              data-testid="composer-attachment-preview-download"
-              disabled={!file}
-              aria-label={t('todo.download_file')}
-              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50"
-              onClick={() => {
-                if (file)
-                  void saveBlobToDownloads(file, file.name).catch(cause => {
-                    resource.update(previous =>
-                      previous ? { ...previous, downloadError: String(cause) } : previous
-                    )
-                  })
-              }}
-            >
-              <Download className="h-4 w-4" />
-            </ControlButton>
-          </header>
+          {showHeader ? (
+            <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-3">
+              <span className="min-w-0 flex-1 truncate text-sm" title={source.filename}>
+                {source.filename}
+              </span>
+              <ControlButton
+                type="button"
+                data-testid="composer-attachment-preview-download"
+                disabled={!file}
+                aria-label={t('todo.download_file')}
+                className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted disabled:opacity-50"
+                onClick={() => {
+                  if (file)
+                    void saveBlobToDownloads(file, file.name).catch(cause => {
+                      resource.update(previous =>
+                        previous ? { ...previous, downloadError: String(cause) } : previous
+                      )
+                    })
+                }}
+              >
+                <Download className="h-4 w-4" />
+              </ControlButton>
+            </header>
+          ) : null}
           <WorkspaceFilePreview
             file={text}
-            binaryFile={
-              file && !text ? { file, name: file.name, path: file.name, size: file.size } : null
-            }
+            binaryFile={binaryFile}
             loading={!file && !error}
             error={error}
-            onRetry={() => setRevision(value => value + 1)}
+            onRetry={retry}
           />
         </>
       )}

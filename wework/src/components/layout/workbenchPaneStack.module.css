@@ -23,6 +23,11 @@
 }
 
 @container workbench-pane (max-height: 34rem) {
+  .paneContent :global([data-conversation-virtual-messages='false']) {
+    gap: 0.5rem;
+    padding-bottom: 0;
+  }
+
   .paneContent :global([data-testid='desktop-chat-scroll-sticky-footer']) {
     padding-top: 8px;
     padding-bottom: 4px;

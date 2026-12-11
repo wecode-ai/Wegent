@@ -152,7 +152,10 @@ scenarios explicitly establish a wide window rather than exercising the narrow
 window's floating popover.
 
 `.github/workflows/wework-app.yml` creates the signed installer and Electron
-YAML update manifest on `windows-latest`.
+YAML update manifest on `windows-latest`. Before the parallel installer and
+online update builds, the release script checks the staged Windows Executor's
+startup migration lock protocol once. After copying resources into each package,
+the packager checks that its Executor matches the component manifest SHA-256.
 
 ## Troubleshooting
 

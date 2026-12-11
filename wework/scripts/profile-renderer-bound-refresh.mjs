@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { text } from 'node:stream/consumers'
@@ -45,22 +46,49 @@ export async function seedIssueHistory(rpc, executorHome) {
   }
 }
 
-export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, executorLog) {
+export function summarizeTaskStoreSqlite(contents, requestIds) {
+  const profiles = new Map(
+    [
+      ...contents.matchAll(
+        /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
+      ),
+    ].map(([, requestId, statements, vmSteps]) => [
+      requestId,
+      { statements: Number(statements), vmSteps: Number(vmSteps) },
+    ])
+  )
+  const work = requestIds.map(requestId => {
+    assert.ok(profiles.has(requestId), `Missing SQLite profile for ${requestId}`)
+    return profiles.get(requestId)
+  })
+  return {
+    total: work.reduce((sum, request) => sum + request.statements, 0),
+    maxPerRequest: Math.max(...work.map(request => request.statements)),
+    vmSteps: work.reduce((sum, request) => sum + request.vmSteps, 0),
+  }
+}
+
+export async function measureBoundRefresh(rpc, projectId, issueIds, executorLog) {
   const { size: start } = await stat(executorLog)
-  const rows = await rpc('todos.list', { project_id: projectId })
+  const requestId = `desktop-e2e-todos.list-${randomUUID()}`
+  const rows = await rpc('todos.list', { project_id: projectId }, requestId)
   const runningIssues = new Set(rows.filter(row => row.status === 'in_progress').map(row => row.id))
   assert.ok(
     issueIds.every(id => runningIssues.has(id)),
     'Refresh did not return the running bound Issues'
   )
   const events = await text(createReadStream(executorLog, { start }))
-  const pattern =
-    /bound task status lookup task_id=(\S+) execution_status=running sqlite_vm_steps=(\d+)/g
-  const byTask = new Map()
-  for (const [, taskId, steps] of events.matchAll(pattern)) {
-    if (taskIds.includes(taskId))
-      byTask.set(taskId, Math.max(byTask.get(taskId) ?? 0, Number(steps)))
-  }
-  assert.equal(byTask.size, taskIds.length, 'Refresh must reconcile every running task binding')
-  return { runningBindings: byTask.size, maxSqliteVmSteps: Math.max(...byTask.values()) }
+  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } =
+    summarizeTaskStoreSqlite(events, [requestId])
+  assert.ok(taskStoreSqliteVmSteps > 0, 'Refresh must execute SQLite instructions')
+  const observations = [
+    ...events.matchAll(
+      /bound task status (?:observation batch|observation probe|lookup) request_id=(\S*)/g
+    ),
+  ]
+  assert.ok(
+    observations.every(([, observedRequest]) => observedRequest !== requestId),
+    'Board refresh must read the projected statuses without running binding reconciliation'
+  )
+  return { taskStoreSqliteStatements, taskStoreSqliteVmSteps, runningBindings: issueIds.length }
 }

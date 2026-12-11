@@ -1,24 +1,39 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { ActionMenu, type ActionMenuItem, type MenuPosition } from '@/components/common/ActionMenu'
 import { useLocalWorkspaceOpeners } from '@/hooks/useLocalWorkspaceOpeners'
 import { useTranslation } from '@/hooks/useTranslation'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { fileManagerRevealLabel } from '@/lib/file-manager'
-import { isLocalTerminalAvailable, openLocalFile, revealLocalFile } from '@/lib/local-terminal'
 import {
-  prioritizeWorkspaceOpener,
+  isLocalTerminalAvailable,
+  listLocalFileOpeners,
+  openLocalFile,
+  openLocalFileWithApplication,
+  revealLocalFile,
+} from '@/lib/local-terminal'
+import { getPlatform } from '@/lib/platform'
+import {
+  localWorkspaceOpenerLabel,
   type LocalWorkspaceOpenerId,
 } from '@/lib/local-workspace-openers'
 import { normalizeWorkspaceSeparators } from '@/lib/workspace-file-contract'
 import {
+  workspaceOpenerErrorMessage,
+  workspaceOpenerShortcutErrorMessage,
+} from '@/lib/workspace-opener-errors'
+import {
   resolveWorkspaceOpener,
   setPreferredWorkspaceOpener,
   usePreferredWorkspaceOpener,
+  useWorkspaceOpenerDisplayPreferences,
+  visibleWorkspaceOpeners,
 } from '@/lib/workspace-opener-preferences'
 import type { WorkspaceFileApi, WorkspaceFileEntry, WorkspaceTarget } from '@/types/workspace-files'
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ChevronDown, FileOutput, Folder, Loader2, X } from 'lucide-react'
+import { AppWindow, ChevronDown, FileOutput, Folder, Loader2, RefreshCw, X } from 'lucide-react'
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { LocalWorkspaceOpenerIcon } from './LocalWorkspaceOpenerMenu'
 import { WorkspaceFileBreadcrumbs } from './WorkspaceFileBreadcrumbs'
@@ -107,8 +122,13 @@ export function WorkspaceFileToolbar({
   const { t } = useTranslation('common')
   const preferred = usePreferredWorkspaceOpener(target.path)
   const [opening, setOpening] = useState(false)
+  const [openerPickerOpen, setOpenerPickerOpen] = useState(false)
   const [operationError, setActionError] = useState<string | null>(null)
   const [dismissedReadFailure, setDismissedReadFailure] = useState<unknown>()
+  const [dismissedShortcutError, setDismissedShortcutError] = useState<{
+    data: unknown
+    error: string
+  }>()
   const local = target.workspaceSource !== 'remote' && isLocalTerminalAvailable()
   const scope = useMemo(
     () => ({ deviceId: target.deviceId, root: target.path, path, local }),
@@ -123,11 +143,92 @@ export function WorkspaceFileToolbar({
   const context = contextState?.scope === scope ? contextState : null
   const contextPath = context?.path ?? path
   const contextIsDirectory = context?.isDirectory ?? isDirectory
-  const openerSnapshot = useLocalWorkspaceOpeners(local)
-  const openers =
-    openerSnapshot.status === 'error'
+  const useSystemFileOpeners = local && getPlatform() === 'mac'
+  const openSystemFile = useSystemFileOpeners && !isDirectory
+  const openSystemContextFile = useSystemFileOpeners && !contextIsDirectory
+  const defaultIconResource = useMemo(
+    () =>
+      createAsyncResource(
+        path,
+        signal =>
+          invokeDesktopHost<string | null>('workspace.getDefaultFileOpenerIcon', { path }, signal),
+        { delayMs: 100 }
+      ),
+    [path]
+  )
+  const defaultIcon = useSyncExternalStore(
+    openSystemFile ? defaultIconResource.subscribe : subscribeIdleResource,
+    defaultIconResource.getSnapshot,
+    defaultIconResource.getSnapshot
+  ).data
+  useWindowEvent('focus', () => {
+    if (openSystemFile) void defaultIconResource.reload()
+  })
+  const systemOpenersResource = useMemo(
+    () =>
+      createAsyncResource(contextPath, () => listLocalFileOpeners(contextPath), {
+        refreshOnSubscribe: true,
+      }),
+    [contextPath]
+  )
+  const showSystemOpeners = openSystemContextFile && (context !== null || openerPickerOpen)
+  const systemOpeners = useSyncExternalStore(
+    showSystemOpeners ? systemOpenersResource.subscribe : subscribeIdleResource,
+    systemOpenersResource.getSnapshot,
+    systemOpenersResource.getSnapshot
+  )
+  const systemApplications = systemOpeners.data?.applications
+  const systemApplicationPaths = useMemo(
+    () => systemApplications?.map(app => app.path).join('\0'),
+    [systemApplications]
+  )
+  const systemIconsResource = useMemo(
+    () =>
+      createAsyncResource(systemApplicationPaths ?? '', async () => {
+        const { applications } = await listLocalFileOpeners(contextPath, true)
+        return new Map(applications.map(application => [application.path, application.iconDataUrl]))
+      }),
+    [contextPath, systemApplicationPaths]
+  )
+  const systemIcons = useSyncExternalStore(
+    showSystemOpeners && systemApplications?.length
+      ? systemIconsResource.subscribe
+      : subscribeIdleResource,
+    systemIconsResource.getSnapshot,
+    systemIconsResource.getSnapshot
+  ).data
+  const openerSnapshot = useLocalWorkspaceOpeners(local && (!openSystemFile || contextIsDirectory))
+  const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
+  const openers = openerSnapshot.data
+    ? visibleWorkspaceOpeners(
+        openerSnapshot.data.filter(item => item.available && item.id !== 'file-manager'),
+        openerDisplayPreferences
+      )
+    : openerSnapshot.settled
       ? []
-      : (openerSnapshot.data?.filter(item => item.available && item.id !== 'file-manager') ?? null)
+      : null
+  const shortcutError = local
+    ? workspaceOpenerShortcutErrorMessage(
+        openerSnapshot.data?.find(opener => opener.shortcutError)?.shortcutError,
+        t
+      )
+    : undefined
+  const visibleShortcutError =
+    dismissedShortcutError &&
+    dismissedShortcutError.data === openerSnapshot.data &&
+    dismissedShortcutError.error === shortcutError
+      ? undefined
+      : shortcutError
+  const openerRetryItem: ActionMenuItem | null =
+    openerSnapshot.failure || shortcutError
+      ? {
+          testId: 'workspace-file-opener-retry',
+          icon: RefreshCw,
+          label: t('workbench.workspace_openers_refresh'),
+          description: shortcutError ?? t('workbench.workspace_openers_load_failed'),
+          onSelect: () => openerSnapshot.refresh(),
+        }
+      : null
   const hostedResource = useMemo(
     () =>
       createAsyncResource(
@@ -155,9 +256,11 @@ export function WorkspaceFileToolbar({
         ? hostedSnapshot
         : undefined))
     : undefined
-  const actionError =
-    operationError ??
-    (readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null)
+  const readFailureMessage =
+    readFailure && readFailure !== dismissedReadFailure ? String(readFailure.error) : null
+  const actionError = operationError ?? readFailureMessage ?? visibleShortcutError ?? null
+  const displayedShortcutError =
+    operationError || readFailureMessage ? undefined : visibleShortcutError
   const normalizedPath = normalizeWorkspaceSeparators(path)
   const separator = normalizedPath.lastIndexOf('/')
   const name = normalizedPath.slice(separator + 1) || path
@@ -173,66 +276,142 @@ export function WorkspaceFileToolbar({
     try {
       await action()
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error))
+      setActionError(formatOperationError(error, t('operation_errors.workspace_file_action')))
     }
   }
   const open = async (filePath: string, opener?: LocalWorkspaceOpenerId) => {
     if (opening) return
     setOpening(true)
-    await run(async () => {
-      if (opener) {
+    setActionError(null)
+    setDismissedReadFailure(readFailure)
+    if (opener) {
+      try {
         await invokeDesktopHost('workspace.openFile', { path: filePath, opener })
         setPreferredWorkspaceOpener(target.path, opener)
-      } else {
-        await openLocalFile(filePath)
+      } catch (error) {
+        const failedOpener = openers?.find(item => item.id === opener)
+        const label = failedOpener ? localWorkspaceOpenerLabel(failedOpener, t) : opener
+        setActionError(workspaceOpenerErrorMessage(error, label, t))
+        const detail = error instanceof Error ? error.message : String(error)
+        if (!/workspace target not found/i.test(detail)) void openerSnapshot.refresh()
       }
-    })
+    } else {
+      try {
+        await openLocalFile(filePath)
+      } catch (error) {
+        setActionError(workspaceOpenerErrorMessage(error, t('workbench.workspace_file_open'), t))
+      }
+    }
     setOpening(false)
   }
   const openContextMenu = (filePath: string, directory: boolean, position: MenuPosition) => {
     if (local && !directory && filePath === contextPath && hostedSnapshot.status !== 'loading') {
       void hostedResource.reload()
     }
+    setOpenerPickerOpen(false)
     setContext({ scope, isDirectory: directory, path: filePath, position })
   }
 
   const applicationItems = (filePath: string): ActionMenuItem[] =>
-    prioritizeWorkspaceOpener(openers ?? [], preferred).map(opener => ({
-      testId: `workspace-file-open-file-option-${opener.label ?? opener.id}`,
-      label: (
-        <>
-          <LocalWorkspaceOpenerIcon opener={opener.id} className="h-4 w-4 shrink-0" />
-          {opener.label ?? opener.id}
-        </>
-      ),
-      disabled: opening,
-      onSelect: () => open(filePath, opener.id),
-    }))
+    (openers ?? []).map(opener => {
+      const label = localWorkspaceOpenerLabel(opener, t)
+      return {
+        testId: `workspace-file-open-file-option-${opener.label ?? opener.id}`,
+        label: (
+          <>
+            <LocalWorkspaceOpenerIcon
+              opener={opener.id}
+              iconDataUrl={opener.iconDataUrl}
+              className="h-4 w-4 shrink-0"
+            />
+            {label}
+          </>
+        ),
+        disabled: opening,
+        onSelect: () => open(filePath, opener.id),
+      }
+    })
+  const systemApplicationItems = (): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = (systemApplications ?? []).map(application => {
+      const icon = systemIcons?.get(application.path)
+      return {
+        id: application.path,
+        testId: 'workspace-file-open-file-option-' + application.path,
+        label: (
+          <span className="flex items-center gap-2">
+            {icon ? (
+              <img
+                src={icon}
+                alt=""
+                className="h-4 w-4 shrink-0 object-contain"
+                draggable={false}
+              />
+            ) : (
+              <AppWindow className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
+            <span className="min-w-0 truncate">{application.name}</span>
+          </span>
+        ),
+        checked: application.path === systemOpeners.data?.default_path,
+        onSelect: () => run(() => openLocalFileWithApplication(application.path, contextPath)),
+      }
+    })
+    if (systemOpeners.status === 'error') {
+      items.push({
+        testId: 'workspace-file-opener-retry',
+        icon: RefreshCw,
+        label: t('workbench.workspace_openers_refresh'),
+        description: t('workbench.workspace_openers_load_failed'),
+        onSelect: () => systemOpenersResource.reload(),
+      })
+    } else if (systemOpeners.status !== 'ready' || items.length === 0) {
+      items.push({
+        testId: 'workspace-file-system-openers-status',
+        label: t(
+          systemOpeners.status === 'ready'
+            ? 'workbench.workspace_file_no_openers'
+            : 'workbench.workspace_file_loading_openers'
+        ),
+        disabled: true,
+      })
+    }
+    return items
+  }
   const contextItems: ActionMenuItem[] = [
-    ...(local && activeOpener
+    ...(context && (openSystemContextFile || (local && activeOpener))
       ? [
           {
             testId: 'workspace-file-open-preferred',
-            label: (
-              <>
-                <LocalWorkspaceOpenerIcon opener={activeOpener.id} className="h-4 w-4 shrink-0" />
-                {t('workbench.workspace_file_open_in', {
-                  app: activeOpener.label ?? activeOpener.id,
-                })}
-              </>
-            ),
+            label:
+              !openSystemContextFile && activeOpener ? (
+                <>
+                  <LocalWorkspaceOpenerIcon
+                    opener={activeOpener.id}
+                    iconDataUrl={activeOpener.iconDataUrl}
+                    className="h-4 w-4 shrink-0"
+                  />
+                  {t('workbench.workspace_file_open_in', {
+                    app: localWorkspaceOpenerLabel(activeOpener, t),
+                  })}
+                </>
+              ) : (
+                t('workbench.workspace_file_open')
+              ),
             disabled: opening,
-            onSelect: () => open(contextPath, activeOpener.id),
+            onSelect: () => open(contextPath, openSystemContextFile ? undefined : activeOpener?.id),
           },
           {
             testId: 'workspace-file-open-with',
             label: t('workbench.workspace_file_open_with'),
-            children: applicationItems(contextPath),
+            children: openSystemContextFile
+              ? systemApplicationItems()
+              : applicationItems(contextPath),
           },
         ]
       : []),
     ...(local
       ? [
+          ...(openerRetryItem ? [openerRetryItem] : []),
           ...(contextHostedFileTarget
             ? [
                 {
@@ -340,14 +519,25 @@ export function WorkspaceFileToolbar({
                 variant="unstyled"
                 type="button"
                 data-testid="workspace-file-open-file-button"
-                disabled={opening || openers === null}
-                onClick={() => void open(path, activeOpener?.id)}
+                disabled={opening || (!openSystemFile && openers === null)}
+                onClick={() => void open(path, openSystemFile ? undefined : activeOpener?.id)}
                 className="flex h-7 items-center gap-1.5 rounded-l-lg px-2 text-sm text-text-primary hover:bg-muted disabled:opacity-60"
               >
-                {opening || openers === null ? (
+                {opening || (!openSystemFile && openers === null) ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
-                ) : activeOpener ? (
-                  <LocalWorkspaceOpenerIcon opener={activeOpener.id} className="h-4 w-4" />
+                ) : openSystemFile && defaultIcon ? (
+                  <img
+                    src={defaultIcon}
+                    alt=""
+                    className="h-4 w-4 shrink-0 object-contain"
+                    draggable={false}
+                  />
+                ) : !openSystemFile && activeOpener ? (
+                  <LocalWorkspaceOpenerIcon
+                    opener={activeOpener.id}
+                    iconDataUrl={activeOpener.iconDataUrl}
+                    className="h-4 w-4"
+                  />
                 ) : (
                   <FileOutput className="h-4 w-4" />
                 )}
@@ -357,13 +547,23 @@ export function WorkspaceFileToolbar({
                 <ActionMenu
                   testId="workspace-file-open-file-picker-button"
                   menuTestId="workspace-file-open-file-picker-menu"
+                  open={openerPickerOpen}
+                  onOpenChange={next => {
+                    if (next) setContext(null)
+                    setOpenerPickerOpen(next)
+                  }}
                   ariaLabel={t('workbench.workspace_file_choose_opener')}
                   icon={ChevronDown}
                   placement="bottom-end"
                   density="dense"
                   triggerClassName="flex items-center justify-center rounded-r-lg text-text-secondary hover:bg-muted"
                   items={[
-                    ...applicationItems(path),
+                    ...(openerPickerOpen
+                      ? openSystemFile
+                        ? systemApplicationItems()
+                        : applicationItems(path)
+                      : []),
+                    ...(openerRetryItem ? [openerRetryItem] : []),
                     { testId: 'workspace-file-opener-separator', label: '', separator: true },
                     {
                       testId: 'workspace-file-reveal-location-button',
@@ -405,6 +605,12 @@ export function WorkspaceFileToolbar({
             onClick={() => {
               setActionError(null)
               setDismissedReadFailure(readFailure)
+              if (displayedShortcutError) {
+                setDismissedShortcutError({
+                  data: openerSnapshot.data,
+                  error: displayedShortcutError,
+                })
+              }
             }}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md hover:bg-muted"
           >

@@ -318,6 +318,7 @@ export function createDesktopScenario({
         text: accounts[0].email,
       })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-back"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-scope-discard"]')
       await control.command('waitFor', mailboxScope)
       await control.command('waitFor', `[data-testid="stand-in-email-open-scope-${accountId}"]`, {
         visible: false,
@@ -343,6 +344,23 @@ export function createDesktopScenario({
         'clickWhenEnabled',
         `[data-testid="stand-in-email-policy-${accountId}-immediate"]`
       )
+      const emailConfirmSwitch = `[data-testid="stand-in-email-policy-${accountId}-confirm-replies"]`
+      const emailAuthDialog = `[data-testid="stand-in-email-policy-${accountId}-authorization-dialog"]`
+      const emailKeepConfirm = `[data-testid="stand-in-email-policy-${accountId}-keep-confirmation"]`
+      const emailAllowReplies = `[data-testid="stand-in-email-policy-${accountId}-allow-replies"]`
+      await control.command('clickWhenEnabled', emailConfirmSwitch)
+      await control.command('waitFor', emailAuthDialog)
+      const emailDialogText = await control.command('getText', emailAuthDialog)
+      assert.ok(emailDialogText.includes('关闭发送前逐次确认？'), emailDialogText)
+      assert.ok(
+        emailDialogText.includes('直接回复原发件人') && emailDialogText.includes('新收件人'),
+        emailDialogText
+      )
+      assert.equal(await control.command('getText', emailKeepConfirm), '取消')
+      assert.equal(await control.command('getText', emailAllowReplies), '关闭逐次确认')
+      await control.command('clickWhenEnabled', emailKeepConfirm)
+      await control.command('waitFor', emailAuthDialog, { visible: false })
+      await control.command('waitFor', `${emailConfirmSwitch}[aria-checked="true"]`)
       await captureScreenshot(control, '03-account-verified-connection-pending-save.png')
       await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-save"]')
       await control.command('waitFor', `[data-testid="stand-in-email-open-scope-${accountId}"]`)

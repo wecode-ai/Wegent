@@ -19,7 +19,8 @@ from app.mcp_server.server import (
     register_mcp_apps,
 )
 from app.mcp_server.tools import wework_space
-from app.models.delivery import CloudProject
+from app.models.delivery import CloudProject, LoopItem
+from app.models.kind import Kind
 from app.models.user import User
 from tests.utils.collaboration import authorize_project
 
@@ -37,9 +38,10 @@ def _rpc(
     method: str,
     params: dict[str, object],
     token: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, object]:
     """Send one MCP JSON-RPC request and require a successful HTTP response."""
-    headers = dict(MCP_HEADERS)
+    headers = {**MCP_HEADERS, **(extra_headers or {})}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     response = client.post(
@@ -196,6 +198,58 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
             },
             token=test_task_token,
         )
+        issue = LoopItem(
+            id=f"{project.project_key}-1",
+            cloud_project_id=str(project.id),
+            sequence_number=1,
+            title="Automation comment",
+            created_by_user_id=test_user.id,
+            status="pending",
+            priority="medium",
+        )
+        device = Kind(
+            kind="Device",
+            name="lifecycle-automation-device",
+            namespace="default",
+            user_id=test_user.id,
+            is_active=True,
+            json={"spec": {"deviceType": "local"}},
+        )
+        test_db.add_all([issue, device])
+        test_db.commit()
+        marked_comment = _rpc(
+            client,
+            request_id=23,
+            path="/mcp/wework-space/sse",
+            method="tools/call",
+            params={
+                "name": "batch_add_board_item_comments",
+                "arguments": {
+                    "operation_key": "lifecycle-automation-comment",
+                    "items": [
+                        {
+                            "request_id": "comment",
+                            "target": {
+                                "space": {
+                                    "project_store": "backend",
+                                    "space_id": str(project.id),
+                                },
+                                "item_id": issue.id,
+                            },
+                            "body": "Feedback",
+                        }
+                    ],
+                },
+            },
+            token=test_task_token,
+            extra_headers={
+                "X-Wework-Automation-Device": device.name,
+                "X-Wework-Automation-Task": "unbound-runtime-conversation",
+            },
+        )
+        result = json.loads(marked_comment["result"]["content"][0]["text"])
+        assert result["counts"]["succeeded"] == 1, result
+        assert result["results"][0]["result"]["generation_source"] == "ai"
 
     assert {tool["name"] for tool in listed["result"]["tools"]} == {
         "get_current_context",
@@ -203,6 +257,11 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
         "update_issue_status",
         "send_notification",
         "list_spaces",
+        "list_space_members",
+        "search_space_member_candidates",
+        "add_space_member",
+        "update_space_member",
+        "remove_space_member",
         "create_space",
         "update_space",
         "list_board_items",

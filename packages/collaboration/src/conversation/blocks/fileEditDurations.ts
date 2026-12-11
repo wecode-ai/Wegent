@@ -6,10 +6,12 @@ import type {
 import type { ProcessingDisplayRow } from "./toolBlockActivity";
 import { getFileInputPaths, isFileEditToolName } from "./toolBlockKinds";
 
+const EMPTY_DURATIONS: FileEditDurationsByBlock = new Map();
+
 export function getFileEditDurationsBySourceBlock(
   blocks: ProcessingBlock[],
 ): FileEditDurationsByBlock {
-  if (!blocks.some((block) => block.type === "file_changes")) return new Map();
+  if (!blocks.some((block) => block.type === "file_changes")) return EMPTY_DURATIONS;
 
   type FileEditActivity = FileEditDuration & {
     path: string;
@@ -70,6 +72,7 @@ export function getFileEditDurationsForRows(
   sourceDurations: FileEditDurationsByBlock,
   rows: ProcessingDisplayRow[],
 ): FileEditDurationsByBlock {
+  if (!sourceDurations.size) return EMPTY_DURATIONS;
   const durations = new Map<string, ReadonlyMap<string, FileEditDuration>>();
 
   rows.forEach((row) => {

@@ -5,6 +5,7 @@ import { chmod, cp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createDesktopScenario as createBridgeScenario } from './stand-in-plugin-bridge.scenario.mjs'
 import { createConversationEventDocker } from '../modules/conversation-event-docker.mjs'
+import { createRemoteDockerDingTalkCheck } from '../modules/conversation-event-docker-dingtalk.mjs'
 import { createConversationEventModel } from '../modules/conversation-event-model.mjs'
 import { modelRequestTexts } from '../modules/model-tool-output.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
@@ -30,6 +31,7 @@ export function createDesktopScenario(options) {
   const { resultDir, workspacePath, uiTimeoutMs, workbenchReadyTimeoutMs, captureScreenshot } =
     options
   const model = createConversationEventModel({ markerPrefix: MARKER, providerId: PROVIDER })
+  const dockerDingTalk = createRemoteDockerDingTalkCheck(options)
   const deviceId = `wework-event-docker-${randomUUID()}`
   let cloud
   let docker
@@ -260,12 +262,14 @@ export function createDesktopScenario(options) {
       declaration.dependencies['source-copy'] = structuredClone(declaration.dependencies.source)
       declaration.providers[0].uses.push('source-copy')
       await writeFile(adapterPath, JSON.stringify(adapter))
+      await dockerDingTalk.prepareApp(context)
     },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (dockerDingTalk.handleHttp(body, response)) return true
       if (!modelRequestTexts(body).includes(MARKER)) return false
       modelRequests++
       const id = `remote-docker-event-${modelRequests}`
@@ -289,6 +293,7 @@ export function createDesktopScenario(options) {
         workspacePath,
         timeoutMs: workbenchReadyTimeoutMs,
         deviceId,
+        extraEnvironment: dockerDingTalk.dockerEnvironment,
       })
       const pluginPath = join(resultDir, 'connection-marketplace/source/.codex-plugin/plugin.json')
       const plugin = JSON.parse(await readFile(pluginPath, 'utf8'))
@@ -312,6 +317,14 @@ export function createDesktopScenario(options) {
       const catalog = await rpc('runtime.runner.catalog', {})
       const selectedModel = catalog.models.find(item => item.runtime === 'codex' && item.is_default)
       assert.ok(selectedModel)
+      const owner = await backend('/api/users/me')
+      await dockerDingTalk.verify({
+        rpc,
+        deviceId,
+        selectedModel,
+        userId: owner.id,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       for (const story of ['ordinary', 'goal', 'pause', 'cancel']) {
         phase = story
         const taskId = `remote-event-${phase}-${randomUUID()}`
@@ -501,14 +514,12 @@ export function createDesktopScenario(options) {
           await captureScreenshot(control, 'remote-event-paused-after-recreation.png')
         } else {
           const after = await waitForValue(
-            readTask,
-            value =>
-              !value.task.running &&
-              model.completed.has(phase) &&
-              value.task.runtimeHandle?.connectionEventSubscriptions?.some(
-                item =>
-                  item.subscription_key === `${MARKER}_${phase}` && item.status === 'delivered'
-              ),
+            async () => {
+              const value = await readTask()
+              if (value.task.running || !model.completed.has(phase)) return value
+              return { ...value, receipt: await docker.readReceipt(taskId, `${MARKER}_${phase}`) }
+            },
+            value => value.receipt?.status === 'delivered',
             'The replacement container must resume the original conversation once',
             workbenchReadyTimeoutMs
           )

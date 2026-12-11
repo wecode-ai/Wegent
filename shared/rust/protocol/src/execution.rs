@@ -48,6 +48,20 @@ impl StandInTaskPermissions {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInChannelTaskPolicy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<StandInChannelTaskRestriction>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StandInChannelTaskRestriction {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cross_device: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentKind {
     ClaudeCode,
@@ -115,9 +129,24 @@ pub struct ExecutionRequest {
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
+    /// Set at launch from the task's locally owned Claude session binding.
+    #[serde(skip)]
+    pub bound_claude_session_id: Option<String>,
+    /// The verified project directory for that locally owned session.
+    #[serde(skip)]
+    pub bound_claude_journal_project: Option<String>,
+    /// An edit prepared by the owning Runtime from its local journal receipt.
+    #[serde(skip)]
+    pub claude_edit: Option<ClaudeEditFork>,
+    /// Identifies the original user input in an owned Claude turn.
+    #[serde(skip)]
+    pub claude_input_id: Option<String>,
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
+    /// Derived from verified settings without granting filesystem permissions.
+    #[serde(skip)]
+    pub stand_in_command_approval: Option<StandInCommandApproval>,
     /// Set at launch for a trusted owner turn in a private assistant chat.
     #[serde(skip)]
     pub owner_stand_in_chat: bool,
@@ -140,6 +169,19 @@ where
             "expected string or number id, got {other}"
         ))),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeEditFork {
+    pub target_session_id: String,
+    pub replaced_user_id: String,
+    pub boundary: ClaudeEditBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaudeEditBoundary {
+    First { user_offset: u64, journal_end: u64 },
+    After { parent_id: String },
 }
 
 impl Default for ExecutionRequest {
@@ -179,7 +221,12 @@ impl Default for ExecutionRequest {
             runtime_auth_token: None,
             skill_identity_token: None,
             agent_home_runtime_task_id: None,
+            bound_claude_session_id: None,
+            bound_claude_journal_project: None,
+            claude_input_id: None,
+            claude_edit: None,
             stand_in_task_permissions: None,
+            stand_in_command_approval: None,
             owner_stand_in_chat: false,
             stand_in_private_conversation: false,
             extra: Map::new(),
@@ -366,6 +413,19 @@ fn value_string(value: Option<&Value>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Native Runtime RPC methods that inspect an owned device without changing it.
+pub fn is_runtime_read_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.tasks.list"
+            | "runtime.tasks.get"
+            | "runtime.runner.catalog"
+            | "runtime.tasks.transcript"
+            | "runtime.tasks.transcript.search"
+            | "runtime.archived_conversations.list"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ExecutionRequest, StandInTaskPermissions};
@@ -432,21 +492,25 @@ mod tests {
     fn submitted_request_cannot_set_trusted_stand_in_task_permissions() {
         let request: ExecutionRequest = serde_json::from_value(json!({
             "stand_in_task_permissions": {"permissionMode": "full-access"},
+            "stand_in_command_approval": "manual",
             "owner_stand_in_chat": true,
             "stand_in_private_conversation": true
         }))
         .unwrap();
         assert_eq!(request.stand_in_task_permissions, None);
+        assert_eq!(request.stand_in_command_approval, None);
         assert!(!request.owner_stand_in_chat);
         assert!(!request.stand_in_private_conversation);
         let trusted = ExecutionRequest {
             stand_in_task_permissions: Some(StandInTaskPermissions::default()),
+            stand_in_command_approval: Some(super::StandInCommandApproval::Manual),
             owner_stand_in_chat: true,
             stand_in_private_conversation: true,
             ..Default::default()
         };
         let serialized = serde_json::to_value(trusted).unwrap();
         assert!(serialized["stand_in_task_permissions"].is_null());
+        assert!(serialized["stand_in_command_approval"].is_null());
         assert!(serialized["owner_stand_in_chat"].is_null());
         assert!(serialized["stand_in_private_conversation"].is_null());
     }

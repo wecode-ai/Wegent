@@ -1,6 +1,7 @@
 import { loadedCompactionModelUrl } from './loaded-compaction-profile.mjs'
 import { conversationReferenceReadEvents } from '../modules/conversation-reference-model.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
+import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readRequestBody as readJson } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -27,6 +28,35 @@ const SOURCE_PROMPT = 'WEWORK_CONVERSATION_REFERENCE_SOURCE: remember the launch
 const SOURCE_COMPLETION = 'SOURCE_CONVERSATION_COMPLETE: the launch code is ORBIT-42.'
 const TARGET_COMPLETION = 'REFERENCED_CONVERSATION_CONTEXT_RECEIVED'
 const CLOUD_ISSUE_TITLE = 'Conversation mention Issue fixture'
+const CLOUD_ISSUE_PANEL = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"][aria-hidden="false"] [data-testid="work-item-context-panel"]`
+
+function cloudIssueHref({ project, issue }) {
+  return `cloud://projects/${encodeURIComponent(project.id)}/todos/${encodeURIComponent(issue.id)}`
+}
+
+async function verifyCloudIssueLinks(control, href, taskTabTestId, timeoutMs) {
+  const links = [
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid^="sent-cloud-token-"][href="${href}"]`,
+    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-markdown-link"][href="${href}"]`,
+  ]
+  for (const link of links) {
+    await control.command('clickWhenEnabled', link, { timeoutMs })
+    await control.command('waitFor', CLOUD_ISSUE_PANEL, {
+      text: CLOUD_ISSUE_TITLE,
+      timeoutMs,
+    })
+    await control.command('waitFor', `[data-testid="${taskTabTestId}"][aria-selected="true"]`, {
+      timeoutMs,
+    })
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="right-workspace-work-item-tab-close-button"]',
+      { timeoutMs }
+    )
+    await control.command('waitFor', CLOUD_ISSUE_PANEL, { visible: false, timeoutMs })
+  }
+}
+
 const LARGE_SOURCE_PROMPT =
   'WEWORK_CONVERSATION_REFERENCE_LARGE_SOURCE: preserve only this visible conversation.'
 const LARGE_SOURCE_COMPLETION = 'LARGE_SOURCE_CONVERSATION_COMPLETE'
@@ -288,7 +318,9 @@ export function createDesktopScenario({
         requestContainsToolOutput(body, 'read-reference')
       ) {
         targetRequest = body
-        completion = TARGET_COMPLETION
+        completion = issueFixture
+          ? `${TARGET_COMPLETION}\n\n[Open referenced cloud Issue](${cloudIssueHref(issueFixture)})`
+          : TARGET_COMPLETION
       } else if (serialized.includes('wework-conversation://')) {
         const isLarge = largeSourceToolRequested
         assert.equal(
@@ -301,10 +333,20 @@ export function createDesktopScenario({
           false,
           'Large referenced text must not be embedded before the tool read'
         )
-        output = conversationReferenceReadEvents(
-          body,
-          isLarge ? 'read-large-reference' : 'read-reference'
-        )
+        if (CLOUD_ONLY && !isLarge) {
+          const failedCall = 'read-mistyped-reference'
+          if (requestContainsToolOutput(body, failedCall)) {
+            assert.match(readMcpToolOutput(body, failedCall), /device_not_found/)
+            output = conversationReferenceReadEvents(body, 'read-reference')
+          } else {
+            output = conversationReferenceReadEvents(body, failedCall, { mistypeDevice: true })
+          }
+        } else {
+          output = conversationReferenceReadEvents(
+            body,
+            isLarge ? 'read-large-reference' : 'read-reference'
+          )
+        }
       } else if (requestContainsToolOutput(body, LARGE_TOOL_CALL_ID)) {
         completion = LARGE_SOURCE_COMPLETION
       } else if (serialized.includes(LARGE_SOURCE_PROMPT) && requestAdvertisesShellTool(body)) {
@@ -345,8 +387,10 @@ export function createDesktopScenario({
     async verify(control) {
       active = true
       let issueReference = null
+      let cloudIssueReference = null
       if (CLOUD_ONLY) {
         assert.ok(issueFixture, 'The conversation mention Issue fixture is missing')
+        cloudIssueReference = `[$任务:${issueFixture.issue.id}](${cloudIssueHref(issueFixture)})`
         issueReference = `[$#${issueFixture.issue.sequence_number ?? issueFixture.issue.id} ${CLOUD_ISSUE_TITLE}](wework-issue://${encodeURIComponent(issueFixture.project.id)}/${encodeURIComponent(issueFixture.issue.id)})`
       }
       await control.command('waitFor', ACTIVE_WORKBENCH_SELECTOR, { timeoutMs: uiTimeoutMs })
@@ -389,7 +433,7 @@ export function createDesktopScenario({
         control,
         '@WEWORK_CONVERSATION_REFERENCE_SOURCE',
         uiTimeoutMs,
-        issueReference ? `${issueReference} ` : ''
+        issueReference ? `${issueReference} ${cloudIssueReference} ` : ''
       )
       await control.command('waitFor', '[data-testid^="conversation-chip-"]', {
         timeoutMs: uiTimeoutMs,
@@ -491,6 +535,12 @@ export function createDesktopScenario({
 
       if (CLOUD_ONLY) {
         assert.ok(issueReference, 'The cloud conversation mention Issue reference is missing')
+        await verifyCloudIssueLinks(
+          control,
+          cloudIssueHref(issueFixture),
+          targetTaskTabTestId,
+          Math.min(uiTimeoutMs, 15_000)
+        )
         await verifyComposerIssueReference(control, issueReference, targetTaskRoute, {
           issueFixture,
           issueTitle: CLOUD_ISSUE_TITLE,

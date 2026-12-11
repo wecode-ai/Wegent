@@ -1242,19 +1242,21 @@ def test_runtime_task_im_notification_unsubscribe_endpoint_dispatches_address(
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
-@pytest.mark.parametrize("inference_only", [False, True])
+@pytest.mark.parametrize("credential", ["session", "inference", "device"])
 def test_llm_responses_proxy_endpoint_streams_from_provider(
     test_client,
     test_token,
     monkeypatch,
     endpoint,
-    inference_only,
+    credential,
     test_user,
+    test_db,
 ):
     from app.core.security import create_access_token
     from app.services import llm_proxy_service
+    from app.services.api_key_service import create_api_key_for_remote_device
 
-    if inference_only:
+    if credential == "inference":
         test_token = create_access_token(
             {"sub": test_user.user_name, "scope": "model:inference", "model_kind_id": 7}
         )
@@ -1262,6 +1264,10 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
             "/api/plugin-connections", headers=_auth_headers(test_token)
         )
         assert connections.status_code == 401
+    elif credential == "device":
+        _, test_token = create_api_key_for_remote_device(
+            test_db, test_user.id, test_user.user_name
+        )
 
     async def stream():
         yield b"data: ok\n\n"
@@ -1290,17 +1296,23 @@ def test_llm_responses_proxy_endpoint_streams_from_provider(
     proxy_mock.assert_awaited_once()
     call_args = proxy_mock.await_args
     assert call_args.args[0].headers["authorization"] == f"Bearer {test_token}"
-    assert call_args.args[2].id > 0
-    assert call_args.kwargs["model_kind_id"] == (7 if inference_only else None)
+    assert call_args.args[2].id == test_user.id
+    assert call_args.kwargs["model_kind_id"] == (
+        7 if credential == "inference" else None
+    )
 
 
 @pytest.mark.parametrize("endpoint", ["chat/completions", "messages", "v1/messages"])
-def test_llm_responses_proxy_endpoint_rejects_missing_authorization(
-    test_client, endpoint
+@pytest.mark.parametrize("token", [None, "wg-unregistered-model-device-key"])
+def test_llm_responses_proxy_endpoint_rejects_invalid_authorization(
+    test_client, endpoint, token
 ):
+    headers = {"content-type": "application/json", "accept": "text/event-stream"}
+    if token is not None:
+        headers.update(_auth_headers(token))
     response = test_client.post(
         f"/api/runtime-work/llm-responses-proxy/{endpoint}",
-        headers={"content-type": "application/json", "accept": "text/event-stream"},
+        headers=headers,
         json={"model": "gpt-4-turbo", "input": "hello"},
     )
 
@@ -1420,6 +1432,50 @@ def test_runtime_send_device_key_requires_im_question_answer_and_rejects_invalid
         service.await_args.kwargs["request"].im_question_answer.reply_token == "tok-1"
     )
     assert service.await_args.kwargs["request"].im_question_answer.question_id == "q-1"
+
+
+def test_runtime_send_requires_a_same_owner_personal_control_task(
+    test_client, test_db, test_user, monkeypatch
+):
+    from app.api.endpoints import runtime_work
+    from app.services.api_key_service import create_api_key_for_remote_device
+    from app.services.auth.task_token import create_task_token
+
+    _, device_key = create_api_key_for_remote_device(
+        test_db, test_user.id, test_user.user_name
+    )
+    service = AsyncMock(return_value={"accepted": True, "taskId": "task-1"})
+    monkeypatch.setattr(
+        runtime_work.runtime_work_service, "send_runtime_message", service
+    )
+    payload = {
+        "address": {"deviceId": "device-1", "taskId": "task-1"},
+        "message": "Continue",
+    }
+    for owner, delegated, control, task_id, expected in [
+        (test_user.id, False, True, 0, 200),
+        (test_user.id + 1, False, True, 0, 403),
+        (test_user.id, True, True, 0, 403),
+        (test_user.id, False, True, 123, 403),
+        (test_user.id, False, False, 0, 403),
+    ]:
+        proof = create_task_token(
+            task_id,
+            0,
+            owner,
+            test_user.user_name,
+            project_group_execution=delegated,
+            personal_runtime_control=control,
+        )
+        response = test_client.post(
+            "/api/runtime-work/send",
+            headers={**_auth_headers(device_key), "X-Wework-Control-Task": proof},
+            json=payload,
+        )
+        assert response.status_code == expected
+    service.assert_awaited_once()
+    assert service.await_args.kwargs["user_id"] == test_user.id
+    assert service.await_args.kwargs["via_control_task"] is True
 
 
 def test_devices_online_accepts_valid_device_key_and_rejects_invalid_key(

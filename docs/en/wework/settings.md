@@ -219,6 +219,26 @@ the update action again reopens the confirmation without downloading it again. W
 updates have already finished the download in the background, selecting the update action enters
 the same restart-confirmation flow immediately.
 
+If extraction, verification, or preparation fails, Wework opens **Application update failed**.
+Use **Retry** or **Copy diagnostics**, or close the dialog and continue using the current version.
+
+On Windows, the first startup after an in-app update has up to three minutes to complete.
+After automatic rollback, the previous version shows **The new version failed to start. The previous version is running.**
+You can copy diagnostics from the notice. If local data needs recovery, follow the recovery
+window instructions before continuing. After installing over an existing copy, check **About**
+on the first launch, after reopening via a shortcut, and after restarting Windows.
+
+If Wework cannot read local settings at startup, it opens with defaults and preserves the
+original file. Choose **Copy diagnostics** in the startup notice, follow its instructions, and
+then reopen Wework.
+
+On the startup recovery screen, **Repair startup** shows a confirmation for the detected failure.
+For runtime failures, the confirmation offers to clear and rebuild the runtime and caches.
+If `renderer-local-storage.json` is damaged, **Back up and restart** saves its original contents
+in a sibling file with a `.corrupt-…` suffix and writes default local state. Interface settings
+and layouts may reset, and you may need to sign in again. For permissions, unsupported file
+versions, or other critical files, follow the recovery instructions and then choose **Restart**.
+
 <!-- ui-source: dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx -->
 
 In **Settings → Personal → Shortcuts**, search for an action and click its binding or unset value. Press a new combination to save automatically; Esc cancels recording. Clear removes the binding; Reset restores its default. A duplicate combination may replace another action's binding, so inspect related actions after editing.
@@ -237,7 +257,25 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
+<a id="local-coding-harnesses"></a>
+
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
+
+Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
+are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
+not on your PATH, select **Configure**, choose the installed executable, and sign in from
+the form. Wework opens your system browser. After you sign in, paste the displayed authorization
+code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
+conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
+saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+
+If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
+
+For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
+default argument per line, then save. The executable receives those arguments directly. If the tool
+requires sign-in, complete it with the tool and save the configuration again to recheck availability.
+Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
+Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -247,7 +285,9 @@ Common macOS shortcuts include:
 | Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
 
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. Under **Settings → Coding → Coding tools** (experimental), you can:
+harness. These switches apply to terminal sessions. For example, turning off Claude Code here
+still allows you to use a configured Claude Code instance in the conversation model picker.
+Under **Settings → Coding → Coding tools → Terminal coding tools** (experimental), you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.

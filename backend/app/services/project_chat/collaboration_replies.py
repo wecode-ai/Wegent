@@ -26,9 +26,6 @@ from app.services.device.identity import same_owned_device
 from app.services.loop_item_executions.runtime_identity import (
     execution_conversation_task_id,
 )
-from app.services.project_chat.mention_notification import (
-    notify_project_chat_mentions,
-)
 from app.services.project_chat.public_replies import (
     existing_public_reply,
     public_reply_key,
@@ -429,19 +426,13 @@ def publish_collaboration_reply(
                 **guided_response.metadata_json,
                 "run_status": "completed",
             }
-    if mentions:
-        notify_project_chat_mentions(
-            db,
-            project=project,
-            task_id=item_id,
-            item=item,
-            comment_id=message_id,
-            actor_user_id=user_id,
-            actor_name=row.sender_name,
-            content=body,
-            mentions=mentions,
-            reply_preview=reply.preview,
-        )
     return save_public_reply(
-        db, item=item, row=row, item_metadata=item.metadata_json or {}
+        db,
+        item=item,
+        row=row,
+        item_metadata=item.metadata_json or {},
+        project=project,
+        actor_user_id=user_id,
+        mentions=mentions,
+        reply_preview=reply.preview,
     )

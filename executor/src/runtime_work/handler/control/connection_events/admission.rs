@@ -5,7 +5,7 @@ struct GoalClaim {
     id: String,
     record: Value,
     operation: String,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::runtime_work::handler::collection::TaskSendGuard,
 }
 
 impl RuntimeWorkRpcHandler {
@@ -308,6 +308,23 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
+    pub(in crate::runtime_work::handler) fn fail_event_goal_admissions(
+        &self,
+        task: &str,
+        operations: &[&str],
+    ) -> Result<bool, AppIpcError> {
+        let Some(projected) = event_store::fail_resuming_goal_operations(
+            &self.event_subscription_path(),
+            task,
+            operations,
+        )?
+        else {
+            return Ok(false);
+        };
+        self.project_task_connection_subscriptions(task, projected);
+        Ok(true)
+    }
+
     pub(in crate::runtime_work::handler) fn event_goal_admission_failed(
         &self,
         task: &str,
@@ -321,32 +338,7 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
-        let result = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Task(task),
-            |state| {
-                Ok(state["operations"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|records| records.iter())
-                    .filter(|(_, record)| {
-                        record["task_id"] == task
-                            && record["operation_id"] == operation
-                            && record["status"] == "resuming_goal"
-                    })
-                    .map(|(id, record)| (id.clone(), record.clone()))
-                    .collect::<Vec<_>>())
-            },
-        )
-        .and_then(|records| {
-            for (id, mut record) in records {
-                record["status"] = json!("needs_attention");
-                record["error_code"] = json!("event_admission_failed");
-                self.save_event_subscription(&id, &record)?;
-            }
-            Ok(())
-        });
-        if let Err(error) = result {
+        if let Err(error) = self.fail_event_goal_admissions(task, &[operation]) {
             log_executor_event(
                 "connection event admission failure persistence failed",
                 &[("task_id", task.into()), ("error_code", error.code)],

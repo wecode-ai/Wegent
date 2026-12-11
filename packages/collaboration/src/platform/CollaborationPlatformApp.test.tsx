@@ -3869,7 +3869,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(portalByTestId('collaboration-project-name-input').getAttribute('value')).toBe(
       'Pending project'
     )
-    expect(document.body.textContent).toContain('creation failed')
+    expect(document.body.textContent).toContain('项目未能创建，请检查项目列表后再试')
   })
 
   it('uses the host importer for local projects and opens existing projects from the add menu', async () => {
@@ -3971,6 +3971,38 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(byTestId('test-location').textContent).toContain(
       '"workspaceId":"wework-local-workspace"'
     )
+  })
+
+  it.each([
+    ['collaboration-workspace-project-create', 'collaboration-workspace-starter-create-project'],
+    ['collaboration-workspace-starter-create-project', 'collaboration-workspace-project-create'],
+  ])('restores focus to the project creation button used to open it (%s)', async (triggerId, otherId) => {
+    const { api } = createApi({
+      initialWorkspaces: [{ ...workspace, project_count: 0 }],
+      initialProjects: [],
+      initialIssues: [],
+    })
+    await render(
+      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
+    )
+
+    const trigger = byTestId(triggerId)
+    const other = byTestId(otherId)
+    other.focus()
+    expect(document.activeElement).toBe(other)
+
+    // Activating a button need not move document.activeElement before its click handler.
+    await click(trigger)
+    const name = portalByTestId('collaboration-project-name-input')
+    expect(document.activeElement).toBe(name)
+    await act(async () => {
+      name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await flush()
+    expect(
+      document.body.querySelector('[data-testid="collaboration-project-create-dialog"]')
+    ).toBeNull()
+    expect(document.activeElement).toBe(trigger)
   })
 
   it('uses the unified project creation menu when the local workspace is empty', async () => {
@@ -4767,7 +4799,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-project-create-confirm'))
     expect(api.projects.create).toHaveBeenCalledTimes(1)
     expect(container.textContent).toContain('项目已创建')
-    expect(container.textContent).toContain('Configuration unavailable')
+    expect(container.textContent).toContain('检查项目设置和当前账号的配置权限')
     expect(
       container.querySelector('[role="alert"]')!.closest('.collaboration-project-create-footer')
     ).not.toBeNull()
@@ -5109,9 +5141,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(
       container.querySelector(`[data-testid="collaboration-devices-row-${environment.id}"]`)
     ).toBeNull()
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain(
-      'Cloud connection lost'
-    )
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     cloud.mockResolvedValue([])
     await click(byTestId('collaboration-devices-retry-cloud'))
     expect(
@@ -5127,7 +5157,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     const { api } = createApi()
     api.resources!.devices.cloud = vi.fn().mockRejectedValue(new Error('Access denied'))
     await render(<PlatformHarness api={api} start={{ ...initialLocation, rootView: 'devices' }} />)
-    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('Access denied')
+    expect(byTestId('collaboration-devices-error-cloud').textContent).toContain('云端设备加载失败')
     expect(container.textContent).not.toContain('尚未添加设备')
     expect(
       container.querySelector('.collaboration-resource-collection-header')?.textContent
@@ -6412,14 +6442,17 @@ describe('CollaborationPlatformApp real component flow', () => {
         }}
       />
     )
-    await sdkSelectValue(byTestId('cloud-todo-detail-priority'), 'urgent')
+    const priorityPicker = byTestId('cloud-todo-detail-priority')
+    expect(byTestId('issue-property-grid').contains(priorityPicker)).toBe(true)
+    expect(priorityPicker.closest('[hidden]')).toBeNull()
+    await sdkSelectValue(priorityPicker, 'urgent')
     await flush()
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Field save failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('保存任务失败')
     expect(byTestId('cloud-todo-field-retry')).toBeTruthy()
 
     await click(byTestId('cloud-todo-detail-assignee'))
     await click(portalByTestId('cloud-todo-detail-assignee-redeliver'))
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Redelivery failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
     await click(byTestId('cloud-todo-field-retry'))
 
     expect(api.issues.update).toHaveBeenCalledTimes(3)
@@ -6427,7 +6460,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       version: assigned.version,
       priority: 'urgent',
     })
-    expect(byTestId('cloud-todo-save-error').textContent).toContain('Redelivery failed')
+    expect(byTestId('cloud-todo-save-error').textContent).toContain('重新投递未完成')
     expect(container.querySelector('[data-testid="cloud-todo-field-retry"]')).toBeNull()
   })
 
@@ -6889,7 +6922,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(api.projects.addExecutionEnvironment).not.toHaveBeenCalled()
     expect(api.agents.create).not.toHaveBeenCalled()
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'Insufficient permission'
+      '检查项目设置和当前账号的配置权限'
     )
   })
 
@@ -7216,5 +7249,39 @@ describe('Issue permission separation in the real shared editor', () => {
     expect((byTestId('host-home-draft') as HTMLInputElement).value).toBe(
       'Keep the unfinished issue'
     )
+  })
+
+  it('keeps the Issue drawer open when the same board card is clicked during dismissal', async () => {
+    const { api } = createApi()
+    await render(
+      <PlatformHarness
+        api={api}
+        start={{
+          ...initialLocation,
+          platformView: 'spaces',
+          projectId: project.id,
+          projectView: 'board',
+          issueId: issue.id,
+        }}
+      />
+    )
+    expect(byTestId('collaboration-issue-detail')).not.toBeNull()
+
+    const exit = Promise.withResolvers<void>()
+    const animation = { playState: 'running', finished: exit.promise }
+    Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
+
+    await click(byTestId('cloud-todo-detail-close'))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('true')
+
+    await click(byTestId(`cloud-todo-card-${issue.id}`))
+    expect(byTestId('issue-conversation-drawers').getAttribute('data-dismissing')).toBe('false')
+
+    await act(async () => {
+      animation.playState = 'finished'
+      exit.resolve()
+      await Promise.resolve()
+    })
+    expect(container.querySelector('[data-testid="collaboration-issue-detail"]')).not.toBeNull()
   })
 })

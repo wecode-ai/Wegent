@@ -31,6 +31,7 @@ export function BrowserIssueBoardCard({
   taskBindings,
   item,
   focused,
+  summary,
   ...props
 }: Omit<
   IssueBoardCardProps<BrowserBoardTask>,
@@ -65,14 +66,13 @@ export function BrowserIssueBoardCard({
     runtime,
     progress.map(binding => binding.deviceId)
   )
+  const accessibleProgress = progress.filter(binding => access.get(binding.deviceId) === 'allowed')
   const goals = useBoardRuntimeGoals(
     runtime.work,
-    progress
-      .filter(binding => access.get(binding.deviceId) === 'allowed')
-      .map(binding => ({
-        deviceId: binding.deviceId,
-        taskId: binding.taskId,
-      })),
+    accessibleProgress.map(binding => ({
+      deviceId: binding.deviceId,
+      taskId: binding.taskId,
+    })),
     props.translate('todo.current_conversation_goal_load_failed')
   )
   const goal = current
@@ -96,33 +96,42 @@ export function BrowserIssueBoardCard({
           ) ?? item.processing_actor,
       }}
       goal={current && goal ? { bindingId: current.id, objective: goal.objective } : null}
-      progressTaskBindings={progress}
-      renderTaskSummary={(binding, compact) =>
-        access.get(binding.deviceId) !== 'allowed' ? (
-          <RuntimeDeviceAccessNotice
-            access={access.get(binding.deviceId)}
-            error={access.error}
-            retry={access.retry}
-            translate={props.translate}
-          />
-        ) : (
-          <BrowserRuntimeTaskSummary
-            key={binding.id}
-            runtime={runtime}
-            item={item}
-            binding={binding}
-            compact={compact}
-            goal={goals.get({
-              deviceId: binding.deviceId,
-              taskId: binding.taskId,
+      summary={
+        <>
+          {summary}
+          {item.can_view_detail !== false &&
+            progress.map(binding => {
+              const status = access.get(binding.deviceId)
+              return status === 'allowed' ? null : (
+                <RuntimeDeviceAccessNotice
+                  key={binding.id}
+                  access={status}
+                  error={access.error}
+                  retry={access.retry}
+                  translate={props.translate}
+                />
+              )
             })}
-            onRetryGoal={goals.retry}
-            active={binding.running || (binding.id === bindings[0]?.id && active)}
-            focused={focused}
-            translate={props.translate}
-          />
-        )
+        </>
       }
+      progressTaskBindings={accessibleProgress}
+      renderTaskSummary={(binding, compact) => (
+        <BrowserRuntimeTaskSummary
+          key={binding.id}
+          runtime={runtime}
+          item={item}
+          binding={binding}
+          compact={compact}
+          goal={goals.get({
+            deviceId: binding.deviceId,
+            taskId: binding.taskId,
+          })}
+          onRetryGoal={goals.retry}
+          active={binding.running || (binding.id === bindings[0]?.id && active)}
+          focused={focused}
+          translate={props.translate}
+        />
+      )}
     />
   )
 }

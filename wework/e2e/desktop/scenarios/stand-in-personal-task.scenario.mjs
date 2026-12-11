@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { openProjectStandIn } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
@@ -11,6 +12,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
   readRequestBody,
@@ -216,6 +218,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `personal-stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const kind = codexRequestKind(body)
       const input = JSON.stringify(body.input ?? [])
       const collaborationIssue = ['prewarm', 'compaction'].includes(kind)
@@ -269,6 +280,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       await control.command('click', scoped(`collaboration-workspace-project-${project.id}`))
       await selectCollaborationProjectView(control, CONTENT, 'board')
       await control.command('clickWhenEnabled', scoped(`cloud-todo-card-${manualIssue.id}`))
+      await openIssueLinkedTasks(control)
       await control.command('clickWhenEnabled', scoped('cloud-todo-create-task'))
       const composer = `${scoped('work-item-new-task-chat-panel')} [data-testid="chat-message-input"]`
       await control.command('waitFor', composer)

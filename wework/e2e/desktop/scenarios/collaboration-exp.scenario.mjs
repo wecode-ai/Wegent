@@ -5,6 +5,8 @@ import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
   CLOUD_DEVICE_ID,
+  CLOUD_MULTIMODAL_VISION_CASE,
+  DEFAULT_STEP_TIMEOUT_MS,
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_WORKBENCH_SELECTOR,
   createSingleRootLocalProject,
@@ -29,9 +31,17 @@ import {
 } from '../modules/collaboration-exp-assistant-entry.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { finishStandInOnboarding } from '../modules/stand-in-instance-flows.mjs'
-import { createSse, readRequestBody, streamingTextEvents } from '../modules/response-protocol.mjs'
+import {
+  createSse,
+  delegatedTaskResultEvents,
+  readRequestBody,
+  responseCompleted,
+  responseCreated,
+  streamingTextEvents,
+} from '../modules/response-protocol.mjs'
 import {
   COLLABORATION_EXP_RHYTHM_MARKER,
+  COLLABORATION_EXP_RHYTHM_ROLE,
   createCollaborationExpRhythmFixture,
 } from '../modules/collaboration-exp-rhythm.mjs'
 
@@ -214,6 +224,15 @@ export function createDesktopScenario({
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `collaboration-exp-result-${Date.now()}`
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const marker = [
         COLLABORATION_EXP_RHYTHM_MARKER,
         PRIVATE_MESSAGE,
@@ -249,11 +268,10 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      await initializeFixtureAssistant(
-        cloud.backendUrl,
-        cloud.authToken,
-        JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+      const { deviceId: localDeviceId } = JSON.parse(
+        await control.command('getLocalExecutorStatus', 'body')
       )
+      await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, localDeviceId)
       const initialPreferences = JSON.parse(await control.command('getAppPreferences', 'body'))
       let previousSize
       const rpc = (method, params) => requestExecutor(control, method, params, uiTimeoutMs)
@@ -731,7 +749,13 @@ export function createDesktopScenario({
         await control.command('waitFor', onboardingModel, { visible: true })
         const redirected = JSON.parse(await control.command('snapshot', 'body')).location
         assert.ok(new URL(redirected).pathname.endsWith('/stand-in'))
-        await selectE2EModel(control, undefined, undefined, onboardingModel)
+        await control.command(
+          'waitFor',
+          `${onboardingModel} [data-testid="model-selector-button"]`,
+          {
+            text: CLOUD_MULTIMODAL_VISION_CASE.mainLabel,
+          }
+        )
         await finishStandInOnboarding(control)
         await verifyAssistantEntrySingleton(control, () =>
           rpc('runtime.stand_in.binding', { operation: 'get' })
@@ -781,6 +805,24 @@ export function createDesktopScenario({
           localProject,
           secondIssue,
           cloudUser.id
+        )
+        assert.equal(
+          runningAddress.deviceId,
+          localDeviceId,
+          'The local Issue must keep its owning desktop when a remote Executor is available'
+        )
+        const profile = await rpc('runtime.stand_in.personal.get', { userId: cloudUser.id })
+        assert.equal(profile.userId, cloudUser.id, 'The rhythm role must keep its account owner')
+        const role = profile.roles.find(role => role.id === COLLABORATION_EXP_RHYTHM_ROLE)
+        assert.ok(role, 'The running role must persist in the owning desktop profile')
+        assert.deepEqual(
+          { name: role.name, prompt: role.prompt, deviceId: role.executionDeviceId },
+          {
+            name: 'Integration assistant',
+            prompt: COLLABORATION_EXP_RHYTHM_MARKER,
+            deviceId: runningAddress.deviceId,
+          },
+          'Dispatch must preserve the saved native role definition and execution device'
         )
 
         const logPath = join(resultDir, 'app.log')
@@ -933,10 +975,13 @@ export function createDesktopScenario({
         })
         const legacyDetail = `${ACTIVE} [data-testid="collaboration-issue-detail"]`
         const legacyActivity = `${legacyDetail} [data-testid="cloud-task-activity-${localIssue.id}"]`
-        // The activity mounts below the fold after the restored board route commits.
-        await control.command('waitFor', legacyActivity)
-        await control.command('scrollIntoView', legacyActivity, { visible: true })
-        await control.command('waitFor', legacyActivity, {
+        const legacyConclusion = `${legacyActivity} [data-testid="task-activity-content-${conclusion.message_id}"]`
+        await control.command('scrollIntoView', legacyConclusion, {
+          visible: true,
+          text: PUBLIC,
+          timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        })
+        await control.command('waitFor', legacyConclusion, {
           visible: true,
           text: PUBLIC,
         })

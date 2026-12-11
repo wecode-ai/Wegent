@@ -587,7 +587,9 @@ describe('SmartAppsMarketplacePage', () => {
       expect(selector).toHaveAttribute('data-value', modelKey)
       expect(screen.getByTestId('harness-app-start-research-desk')).toBeEnabled()
       if (cloudState === 'failed') {
-        expect(await screen.findByRole('alert')).toHaveTextContent('云目录不可用')
+        expect(await screen.findByRole('alert')).toHaveTextContent(
+          '无法加载智能工作台，请检查连接后重试。'
+        )
         vi.mocked(smartAppsApi.listOwned).mockResolvedValueOnce({
           items: [item({ displayName: '恢复后的工作台' })],
         })
@@ -607,6 +609,27 @@ describe('SmartAppsMarketplacePage', () => {
       }
     }
   )
+
+  test('shows the model network region in Smart app model controls', async () => {
+    const intranetModel: UnifiedModel = {
+      name: 'deepseek-v4',
+      type: 'public',
+      displayName: 'DeepSeek-V4',
+      namespace: 'default',
+      resourceUserId: 1,
+      config: { ui: { region: 'intranet' } },
+    }
+    workbenchModels.current = [intranetModel]
+    const modelKey = localHarnessModelOptionKey(intranetModel)
+    listInstalled.mockResolvedValue([{ ...importedInstallation, modelKey }])
+
+    render(<SmartAppsMarketplacePage api={api()} mode="owned" />)
+
+    const selector = await screen.findByTestId('harness-app-model-research-desk')
+    expect(selector).toHaveTextContent('内网:DeepSeek-V4')
+    fireEvent.click(selector)
+    expect(await screen.findByRole('option', { name: '内网:DeepSeek-V4' })).toBeInTheDocument()
+  })
 
   test.each(['pending', 'failed'])(
     'keeps marketplace discovery visible but blocks installation until %s local discovery recovers',
@@ -696,7 +719,9 @@ describe('SmartAppsMarketplacePage', () => {
       await waitFor(() => expect(listInstalled).toHaveBeenCalledTimes(2))
       if (discoveryState === 'failed') {
         await waitFor(() =>
-          expect(screen.getByTestId('harness-app-error')).toHaveTextContent('本机列表不可用')
+          expect(screen.getByTestId('harness-app-error')).toHaveTextContent(
+            '无法加载智能工作台，请检查连接后重试。'
+          )
         )
       }
       expect(submit).toBeDisabled()
@@ -771,10 +796,12 @@ describe('SmartAppsMarketplacePage', () => {
       await waitFor(() => expect(listInstalled).toHaveBeenCalledTimes(2))
       if (discoveryState === 'failed') {
         await waitFor(() =>
-          expect(within(dialog).getByRole('alert')).toHaveTextContent('本机列表不可用')
+          expect(within(dialog).getByRole('alert')).toHaveTextContent(
+            '无法加载智能工作台，请检查连接后重试。'
+          )
         )
         expect(within(dialog).getByRole('alert')).toHaveTextContent(/取消.*重试/)
-        await waitFor(() => expect(dialog).toHaveAccessibleDescription(/本机列表不可用/))
+        await waitFor(() => expect(dialog).toHaveAccessibleDescription(/无法加载智能工作台/))
         expect(dialog).toHaveAccessibleDescription(/取消.*重试/)
       } else {
         expect(within(dialog).getByRole('status')).toHaveTextContent('正在重新确认本机安装状态')
@@ -794,7 +821,9 @@ describe('SmartAppsMarketplacePage', () => {
       if (discoveryState === 'failed') {
         fireEvent.click(within(dialog).getByRole('button', { name: '取消', exact: true }))
         expect(screen.queryByRole('alertdialog')).toBeNull()
-        expect(screen.getByRole('alert')).toHaveTextContent('本机列表不可用')
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          '无法加载智能工作台，请检查连接后重试。'
+        )
         fireEvent.click(screen.getByTestId('smart-apps-load-retry'))
         await waitFor(() => expect(model).toBeEnabled())
         fireEvent.click(screen.getByTestId(`smart-app-actions-${installation.id}`))
@@ -828,7 +857,7 @@ describe('SmartAppsMarketplacePage', () => {
       await act(async () => window.dispatchEvent(new PopStateEvent('popstate')))
       await act(async () => rejectRefresh(new Error('刷新失败')))
 
-      expect(screen.getByRole('alert')).toHaveTextContent('刷新失败')
+      expect(screen.getByRole('alert')).toHaveTextContent('无法加载智能工作台，请检查连接后重试。')
       expect(screen.getByTestId('harness-app-model-research-desk')).toBe(selector)
       expect(selector).toHaveAttribute('data-value', 'original-model')
 

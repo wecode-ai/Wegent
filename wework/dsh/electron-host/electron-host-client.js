@@ -10,6 +10,7 @@ const RUNTIME_PREPARATION_CAPABILITIES = new Set([
   'smartApps.start',
   'smartApps.verify',
   'runtime.installCoreDshPlugin',
+  'runtime.approveTemporaryConnection',
   'runtime.updateCoreDshPlugin',
   'runtime.setCoreDshPluginEnabled',
   'runtime.uninstallCoreDshPlugin',

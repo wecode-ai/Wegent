@@ -21,9 +21,12 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return Ok(());
         };
-        let user = Self::connected_runtime_user(&connection).await?;
+        let user = self.connected_runtime_user(&connection).await?;
         let backend = connection.backend_url.as_str();
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         for receipt in store
             .pending_assistant_share_copy_receipts(user, backend)
             .map_err(settings_error)?
@@ -81,7 +84,8 @@ impl RuntimeWorkRpcHandler {
             let assistants = if source.roster_only {
                 Vec::new()
             } else {
-                published_team_members(&connection, user, &settings, &root, &published).await?
+                self.published_team_members(&connection, user, &settings, &root, &published)
+                    .await?
             };
             Self::runtime_http_on(
                 &connection,
@@ -97,39 +101,47 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-async fn published_team_members(
-    connection: &ConnectionConfig,
-    user: i64,
-    settings: &Value,
-    root: &AssistantShareDefinition,
-    published: &HashSet<String>,
-) -> Result<Vec<AssistantShareDefinition>, AppIpcError> {
-    let AssistantShareDefinition::Team(team) = root else {
-        return Ok(Vec::new());
-    };
-    let routes = crate::task_runtime::personal_stand_in::stand_in_team(settings, &team.id)
-        .map(|team| team.member_routes)
-        .unwrap_or_default();
-    let mut definitions = Vec::new();
-    let mut remote = Vec::new();
-    for id in team.members.keys().filter(|id| !published.contains(*id)) {
-        if let Some(route) = routes.get(id) {
-            remote.push((id, route.execution_device_id.as_str()));
-        } else if let Some(definition) = assistant_share_definition(settings, "assistant", id) {
-            definitions.push(definition);
+impl RuntimeWorkRpcHandler {
+    async fn published_team_members(
+        &self,
+        connection: &ConnectionConfig,
+        user: i64,
+        settings: &Value,
+        root: &AssistantShareDefinition,
+        published: &HashSet<String>,
+    ) -> Result<Vec<AssistantShareDefinition>, AppIpcError> {
+        let AssistantShareDefinition::Team(team) = root else {
+            return Ok(Vec::new());
+        };
+        let routes = crate::task_runtime::personal_stand_in::stand_in_team(settings, &team.id)
+            .map(|team| team.member_routes)
+            .unwrap_or_default();
+        let mut definitions = Vec::new();
+        let mut remote = Vec::new();
+        for id in team.members.keys().filter(|id| !published.contains(*id)) {
+            if let Some(route) = routes.get(id) {
+                remote.push((id, route.execution_device_id.as_str()));
+            } else if let Some(definition) = assistant_share_definition(settings, "assistant", id) {
+                definitions.push(definition);
+            }
         }
-    }
-    if remote.is_empty() {
-        return Ok(definitions);
-    }
-    let relay = super::stand_in_role_delegation::connect_role_relay(connection).await?;
-    let result = async {
-        for (id, device) in remote {
-            definitions.push(relay.assistant_share_definition(device, user, id).await?);
+        if remote.is_empty() {
+            return Ok(definitions);
         }
-        Ok(definitions)
+        let relay = self
+            .open_role_relay(
+                connection,
+                super::stand_in_role_delegation::role_issue_budget(None),
+            )
+            .await?;
+        let result = async {
+            for (id, device) in remote {
+                definitions.push(relay.assistant_share_definition(device, user, id).await?);
+            }
+            Ok(definitions)
+        }
+        .await;
+        relay.close().await;
+        result
     }
-    .await;
-    relay.close().await;
-    result
 }

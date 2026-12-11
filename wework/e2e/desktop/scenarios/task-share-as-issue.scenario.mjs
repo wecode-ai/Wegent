@@ -1,18 +1,24 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import { writeStoppedRunningHistoryFixtures } from '../modules/running-history-fixtures.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
 import { selectE2EModel } from '../modules/shared.mjs'
 import { verifyIssueCreationColumns } from '../modules/independent-issue-draft.mjs'
 import { switchPersonalPluginAccount } from '../modules/plugin-personal-uninstall-flow.mjs'
+import {
+  initializeFixtureAssistant,
+  prepareStandInOnboardingFixture,
+} from '../modules/stand-in-onboarding-fixture.mjs'
 import {
   seedNativeTerminalHistory,
   TERMINAL_HISTORY_TURN_COUNT,
@@ -859,14 +865,10 @@ export function createDesktopScenario({
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const sourceTaskId = snapshot.workbench.currentRuntimeTask.taskId
       await restartDesktopApp(async () => {
-        const indexPath = join(executorHome, 'runtime-work', 'index.json')
-        const index = JSON.parse(await readFile(indexPath, 'utf8'))
-        const task = Object.values(index.tasks).find(item => item.local_task_id === sourceTaskId)
+        const task = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
         assert.ok(task?.thread_id, 'The completed source conversation must have native history')
         seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        delete task.runtime_handle?.completedTranscriptMessages
-        delete task.runtime_handle?.completedTranscriptThreadId
-        await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
+        writeStoppedRunningHistoryFixtures(executorHome, [task])
       })
       const sourceRow = selector(`runtime-local-task-row-${sourceTaskId}`)
       await wait(control, sourceRow, { visible: true })
@@ -953,7 +955,10 @@ export function createDesktopScenario({
       await click(control, selector('conversation-find-close-button'))
 
       await verifyRemoteShare(control)
+      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+      await initializeFixtureAssistant(cloud.backendUrl, colleagueToken, deviceId)
       await switchPersonalPluginAccount(control, { ...cloud, authToken: colleagueToken })
+      await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs, colleagueToken)
       const badge = selector('workspace-tab-issue-assignment-count')
       await wait(control, badge, { text: '0' })
       const userId = colleague.id
@@ -997,6 +1002,10 @@ export function createDesktopScenario({
         saved.roles[0].independentIssuesEnabledAfter,
         'Enable the assistant rule before assigning'
       )
+      await click(control, selector('workspace-tab-select-fixed-board'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home-empty'), { visible: true })
+
       await request(`/v1/personal-issues/${issue.id}`, {
         method: 'PATCH',
         body: {
@@ -1011,6 +1020,10 @@ export function createDesktopScenario({
         },
       })
       await wait(control, badge, { text: '1' })
+      await wait(control, selector('personal-home-items-region'), {
+        text: revoked.title,
+        visible: true,
+      })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
       await click(control, selector('workspace-tab-select-fixed-board'))
       await click(control, selector('collaboration-primary-issues-assigned'))
@@ -1039,8 +1052,17 @@ export function createDesktopScenario({
       await wait(control, `${reviewArticle} [role="img"][aria-label]`, { visible: true })
       await captureScreenshot(control, '12-assigned-independent-issue-assistant-reply.png')
 
-      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('independent-issue-close'))
+      await click(control, selector('collaboration-primary-home'))
+      await wait(control, selector('personal-home'), { visible: true })
+      await click(control, selector('personal-home-tab-stand-in'))
+      await click(control, selector('personal-home-assistant-view-toggle'))
+      await wait(control, selector(`personal-home-role-${reviewer.id}`), {
+        text: revoked.title,
+        visible: true,
+      })
+
+      // A selected fragment in a middle message retains context, order and explicit scope.
       await click(control, selector('workspace-tab-select-fixed-task'))
       await click(control, selector('runtime-chat-section-new-chat-button'))
       await wait(control, composer, { visible: true })

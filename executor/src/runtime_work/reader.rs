@@ -1,8 +1,9 @@
 //! Authenticated Runtime IPC with explicit operation allowlists.
-use std::{io::Read, time::Duration};
+use std::{io::Read, sync::Weak, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
+use wegent_execution_contracts::ipc::DeviceRoleRelay;
 
 use crate::{
     config::device::ConnectionConfig,
@@ -14,12 +15,32 @@ use crate::{
     workbench_control::read_budget::ReadBudget,
 };
 
+#[derive(Clone)]
+pub(super) struct DeviceRoleConnection {
+    pub(super) backend: String,
+    pub(super) relay: Weak<DeviceRoleRelay>,
+}
+
+enum RelayTransport {
+    Session(SocketIoTransport),
+    Device(Weak<DeviceRoleRelay>),
+}
+
 pub(super) struct RuntimeReader {
-    transport: SocketIoTransport,
+    transport: RelayTransport,
     budget: ReadBudget,
+    personal_device_read: bool,
 }
 
 impl RuntimeReader {
+    pub(super) fn on_device(connection: DeviceRoleConnection, budget: ReadBudget) -> Self {
+        Self {
+            transport: RelayTransport::Device(connection.relay),
+            budget,
+            personal_device_read: false,
+        }
+    }
+
     pub(super) async fn connect(
         request: &ExecutionRequest,
         connection: &ConnectionConfig,
@@ -34,8 +55,37 @@ impl RuntimeReader {
             .ok_or_else(|| {
                 AppIpcError::new("cloud_unavailable", "Cloud authorization is required")
             })?;
-        let socket_url = configured_socket_url(&backend, connection)?;
-        let transport = SocketIoTransport::for_namespace("/wework-runtime");
+        Self::connect_with(&backend, token, connection, false, budget).await
+    }
+
+    pub(super) async fn connect_account(
+        connection: &ConnectionConfig,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        Self::connect_with(
+            &connection.backend_url,
+            &connection.auth_token,
+            connection,
+            connection.auth_token.starts_with("wg-"),
+            budget,
+        )
+        .await
+    }
+
+    async fn connect_with(
+        backend: &str,
+        token: &str,
+        connection: &ConnectionConfig,
+        device_read: bool,
+        budget: ReadBudget,
+    ) -> Result<Self, AppIpcError> {
+        let socket_url = configured_socket_url(backend, connection)?;
+        let namespace = if device_read {
+            "/wework-runtime-read"
+        } else {
+            "/wework-runtime"
+        };
+        let transport = SocketIoTransport::for_namespace(namespace);
         budget
             .read("devices", "runtime.connect", async {
                 transport
@@ -46,7 +96,15 @@ impl RuntimeReader {
                     })
             })
             .await?;
-        Ok(Self { transport, budget })
+        Ok(Self {
+            transport: RelayTransport::Session(transport),
+            budget,
+            personal_device_read: device_read,
+        })
+    }
+
+    pub(super) fn enforces_transcript_access(&self) -> bool {
+        self.personal_device_read
     }
 
     pub(super) fn remaining(&self) -> Duration {
@@ -56,9 +114,12 @@ impl RuntimeReader {
     pub(super) async fn close(self) {
         let cleanup_limit = Duration::from_secs(10);
         let remaining = self.budget.remaining().min(cleanup_limit);
+        let RelayTransport::Session(transport) = self.transport else {
+            return;
+        };
         // Finish disconnecting even if the caller has no time left to wait.
         let cleanup = tokio::spawn(async move {
-            let _ = tokio::time::timeout(cleanup_limit, self.transport.disconnect()).await;
+            let _ = tokio::time::timeout(cleanup_limit, transport.disconnect()).await;
         });
         let _ = tokio::time::timeout(remaining, cleanup).await;
     }
@@ -69,21 +130,27 @@ impl RuntimeReader {
         method: &str,
         params: Value,
     ) -> Result<Value, AppIpcError> {
-        if !matches!(
-            method,
-            "runtime.tasks.list"
-                | "runtime.tasks.get"
-                | "runtime.runner.catalog"
-                | "runtime.tasks.transcript"
-                | "runtime.tasks.transcript.search"
-                | "runtime.archived_conversations.list"
-        ) {
+        if !wegent_protocol::is_runtime_read_method(method) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Only existing Runtime read operations are allowed",
             ));
         }
         self.relay(device, method, params).await
+    }
+
+    pub(super) async fn record_assistant_placement(
+        &self,
+        device: &str,
+        user: i64,
+        role: &str,
+    ) -> Result<Value, AppIpcError> {
+        self.relay(
+            device,
+            "runtime.stand_in.execution_placement",
+            json!({"userId":user,"roleId":role}),
+        )
+        .await
     }
 
     pub(super) async fn start_role_task(
@@ -143,7 +210,12 @@ impl RuntimeReader {
             .await
     }
 
-    async fn relay(&self, device: &str, method: &str, params: Value) -> Result<Value, AppIpcError> {
+    async fn relay(
+        &self,
+        device: &str,
+        method: &str,
+        mut params: Value,
+    ) -> Result<Value, AppIpcError> {
         let id = format!("runtime-relay-{}", uuid::Uuid::new_v4());
         // Match the desktop's operation budgets, bounded by this read's deadline.
         let timeout = Duration::from_secs(match method {
@@ -152,31 +224,48 @@ impl RuntimeReader {
             _ => 75,
         })
         .min(self.remaining());
-        let grace_seconds = if timeout.as_secs() > 10 { 10 } else { 1 };
+        let role_verification = method == "runtime.stand_in.role_task.verify";
+        let grace_seconds = if !role_verification && timeout.as_secs() > 10 {
+            10
+        } else {
+            1
+        };
         let relay_seconds = timeout.as_secs().saturating_sub(grace_seconds).max(1);
+        if role_verification {
+            let relay_ms = Duration::from_secs(relay_seconds).min(timeout).as_millis() as u64;
+            let remaining = params["issueGrantTimeoutMs"].as_u64().unwrap_or(relay_ms);
+            params["issueGrantTimeoutMs"] = json!(remaining.min(relay_ms));
+        }
         self.budget
             .read(device, method, async {
-                let ack = self
-                    .transport
-                    .call(
-                        "runtime:request",
-                        json!({"type":"request","id":id,
-            "method":method,"params":params,"device_id":device,"timeout_seconds":relay_seconds}),
-                        timeout,
+                let request = json!({"type":"request","id":id,"method":method,
+                    "params":params,"device_id":device,"timeout_seconds":relay_seconds});
+                let reply = match &self.transport {
+                    RelayTransport::Session(transport) => {
+                        transport.call("runtime:request", request, timeout).await
+                    }
+                    RelayTransport::Device(relay) => {
+                        let relay = relay.upgrade().ok_or_else(|| {
+                            AppIpcError::new(
+                                "cloud_unavailable",
+                                "The device relay connection is closed",
+                            )
+                        })?;
+                        relay(request, timeout).await
+                    }
+                };
+                let ack = reply.map_err(|error| {
+                    AppIpcError::new(
+                        if self.budget.remaining().is_zero() {
+                            "query_timeout"
+                        } else if error.ends_with("timed out") {
+                            "device_timeout"
+                        } else {
+                            "device_query_failed"
+                        },
+                        "Runtime relay request failed",
                     )
-                    .await
-                    .map_err(|error| {
-                        AppIpcError::new(
-                            if self.budget.remaining().is_zero() {
-                                "query_timeout"
-                            } else if error.ends_with("timed out") {
-                                "device_timeout"
-                            } else {
-                                "device_query_failed"
-                            },
-                            "Runtime relay request failed",
-                        )
-                    })?;
+                })?;
                 // Socket.IO callbacks pass positional arguments as an array.
                 let ack = ack.as_array().and_then(|args| args.first()).unwrap_or(&ack);
                 if ack["id"] != id {

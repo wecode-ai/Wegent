@@ -34,6 +34,7 @@ import {
 } from "./response-api-decoder";
 export {
   createResponseApiStreamState,
+  handlesResponseApiEvent,
   RESPONSE_API_STREAM_EVENTS,
 } from "./response-api-decoder";
 export type { ResponseApiStreamState } from "./response-api-decoder";
@@ -42,6 +43,7 @@ const chunkEvents = new Set([
   "response.output_text.delta",
   "response.refusal.delta",
   "response.output_text.done",
+  "response.output_text.discarded",
   "response.refusal.done",
   "response.reasoning_summary_text.delta",
   "thread/tokenUsage/updated",
@@ -56,9 +58,29 @@ export function emitResponseApiEvent(
   diagnostics?: { isDevelopment?: boolean },
 ): void {
   if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
+  emitDecodedResponseApiEvent(
+    handlers,
+    eventName,
+    decodeResponseApiPayload(rawPayload),
+    state,
+    diagnostics,
+  );
+}
+
+export function decodeResponseApiPayload(rawPayload: unknown) {
   const payload = asRecord(rawPayload);
   const data = eventResult(payload);
-  const base = eventBase(payload, data);
+  return { payload, data, base: eventBase(payload, data) };
+}
+
+export function emitDecodedResponseApiEvent(
+  handlers: ChatStreamHandlers,
+  eventName: string,
+  { payload, data, base }: ReturnType<typeof decodeResponseApiPayload>,
+  state: ResponseApiStreamState,
+  diagnostics?: { isDevelopment?: boolean },
+): void {
+  if (!handlers.onChatChunk && chunkEvents.has(eventName)) return;
 
   if (
     eventName === "response.created" ||
@@ -142,6 +164,22 @@ export function emitResponseApiEvent(
       contentMode: "snapshot",
       result: data,
     });
+    return;
+  }
+
+  if (eventName === "response.output_text.discarded") {
+    const itemIds = Array.isArray(data.item_ids)
+      ? data.item_ids.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : [];
+    if (itemIds.length > 0) {
+      handlers.onChatChunk?.({
+        ...base,
+        content: "",
+        discardedItemIds: itemIds,
+      });
+    }
     return;
   }
 
@@ -229,6 +267,14 @@ export function emitResponseApiEvent(
             },
           }
         : {}),
+    });
+    return;
+  }
+
+  if (eventName === "runtime.sequence.updated") {
+    handlers.onRuntimeMessageSequenceChanged?.({
+      ...base,
+      deliveredAttempt: stringField(data, "deliveredAttempt"),
     });
     return;
   }

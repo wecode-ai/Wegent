@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::store::segment_retention::ClosedHistoryChange;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
@@ -35,6 +37,8 @@ impl RuntimeWorkRpcHandler {
                 active,
                 nested: true,
                 generation,
+                stand_in_final_turn: None,
+                stand_in_child_events: BTreeMap::new(),
             },
         );
         let replay = begin_pending_codex_notification_replays(&mut routing, &[child.to_owned()]);
@@ -43,6 +47,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn ensure_notification_router(&self) {
+        if !self.codex_app_server.binary_available().await {
+            return;
+        }
         if let Err(error) = self.try_ensure_notification_router().await {
             log_executor_event(
                 "runtime work notification router subscribe failed",
@@ -62,6 +69,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
 
+        if !self.codex_app_server.binary_available().await {
+            return Err("Codex is not installed on this device".to_owned());
+        }
         let notification_rx = self
             .codex_app_server
             .subscribe_runtime_notifications()
@@ -96,10 +106,17 @@ impl RuntimeWorkRpcHandler {
             };
 
             if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
+                let generation = message.process_generation();
+                // A later thread binding must not replay work from a stopped process.
+                self.thread_event_routing
+                    .lock()
+                    .expect("thread event routing lock should not be poisoned")
+                    .pending_notifications
+                    .retain(|pending| pending.message.process_generation() != generation);
                 log_executor_event("runtime work notification router app-server exited", &[]);
                 self.publish_codex_account_event("runtime.codex.app_server.exited", &message);
-                if !self.codex_app_server.executor_shutdown_requested().await {
-                    self.settle_native_transport_exit(message.process_generation());
+                if !self.codex_app_server.executor_shutdown_requested() {
+                    self.settle_native_transport_exit(generation);
                 }
                 continue;
             }
@@ -196,19 +213,48 @@ impl RuntimeWorkRpcHandler {
         let event_mapper = route.event_mapper.clone();
         let route_active = route.active;
         let route_nested = route.nested;
-        let closed_session = self
+        let stand_in = route_request
+            .extra
+            .get("origin")
+            .is_some_and(crate::runtime_work::is_stand_in_origin);
+        let stand_in_completion = (!route_nested && stand_in)
+            .then(|| super::stand_in_subagents::observe(route, &message))
+            .flatten();
+        let nested_command_approval =
+            route_nested && message["method"] == "item/commandExecution/requestApproval";
+        let (closed_session, parent_allows_command_approval) = self
             .store
             .read_loaded_task(&local_task_id, |link| {
-                super::super::conversation_sessions::is_closed_thread(link, &thread_id)
-                    || (route_nested
-                        && super::super::conversation_sessions::is_identity_conversation(link)
-                        && link.thread_id.as_ref().is_some_and(|current| {
-                            routing.routes.get(current).is_none_or(|current| {
-                                !Arc::ptr_eq(&current.event_mapper, &event_mapper)
-                            })
-                        }))
+                let closed_session = !route_nested
+                    && link
+                        .thread_id
+                        .as_deref()
+                        .is_some_and(|active| active != thread_id)
+                    && super::super::conversation_sessions::is_identity_conversation(link);
+                let nested_identity = route_nested
+                    && super::super::conversation_sessions::is_identity_conversation(link);
+                if closed_session || (!nested_identity && !nested_command_approval) {
+                    return (closed_session, false);
+                }
+                let parent_route = link
+                    .thread_id
+                    .as_ref()
+                    .and_then(|id| routing.routes.get(id));
+                let same_parent = parent_route.filter(|parent| {
+                    !parent.nested
+                        && parent.local_task_id == local_task_id
+                        && Arc::ptr_eq(&parent.event_mapper, &event_mapper)
+                });
+                let parent_allows_command_approval = nested_command_approval
+                    && same_parent.is_some_and(|parent| {
+                        crate::agents::codex_auto_approve_commands(&parent.request)
+                    });
+                (
+                    nested_identity && link.thread_id.is_some() && same_parent.is_none(),
+                    parent_allows_command_approval,
+                )
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
         if closed_session {
             return;
         }
@@ -256,10 +302,34 @@ impl RuntimeWorkRpcHandler {
                         active: route_active,
                         nested: true,
                         generation,
+                        stand_in_final_turn: None,
+                        stand_in_child_events: BTreeMap::new(),
                     },
                 );
             }
         }
+        use super::stand_in_subagents::ChildEvent;
+        let stand_in_result = if let Some(completion) = stand_in_completion {
+            routing
+                .routes
+                .get_mut(&completion.child_thread)
+                .filter(|child| {
+                    child.nested
+                        && child.local_task_id == local_task_id
+                        && Arc::ptr_eq(&child.event_mapper, &event_mapper)
+                })
+                .and_then(|child| {
+                    let key = (message.process_generation(), completion.child_turn.clone());
+                    ChildEvent::pair(child, key, ChildEvent::ParentCompletion(completion))
+                })
+        } else if route_nested && stand_in {
+            ChildEvent::from_child_completion(&message).and_then(|(key, evidence)| {
+                let child = routing.routes.get_mut(&thread_id)?;
+                ChildEvent::pair(child, key, ChildEvent::Evidence(evidence))
+            })
+        } else {
+            None
+        };
         let pending_replays =
             begin_pending_codex_notification_replays(&mut routing, &child_thread_ids);
         let notification = codex_notification(&message);
@@ -280,15 +350,31 @@ impl RuntimeWorkRpcHandler {
                     poisoned.into_inner()
                 });
             if message.claim_runtime_delivery() {
+                if stand_in && !route_nested && !child_thread_ids.is_empty() {
+                    let item = notification_item(notification.params);
+                    let terminal = notification.method == "item/completed"
+                        && matches!(
+                            item["kind"].as_str(),
+                            Some("interrupted" | "cancelled" | "closed")
+                        );
+                    if item["kind"] != "completed" {
+                        self.observe_pending_native_children(
+                            &local_task_id,
+                            &thread_id,
+                            &child_thread_ids,
+                            terminal,
+                        );
+                    }
+                }
                 let mut message = message;
-                let stop_requested = self
+                let active_execution = self
                     .active_local_executions
                     .lock()
                     .expect("active local execution map lock should not be poisoned")
                     .get(&local_task_id)
-                    .map(|execution| execution.stop_requested);
+                    .map(|execution| (execution.execution_id, execution.stop_requested));
                 let method = codex_notification(&message).method;
-                if stop_requested == Some(true)
+                if active_execution.is_some_and(|(_, stopped)| stopped)
                     && !command_notification
                     && method.starts_with("item/")
                     && method != super::super::mcp_elicitation::SETTLED_METHOD
@@ -303,14 +389,59 @@ impl RuntimeWorkRpcHandler {
                 }
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
-                // Native Goal turns and their children may outlive the local execution listener.
-                if stop_requested.is_none()
-                    && (root_turn || route_nested)
-                    && self
-                        .codex_app_server
-                        .answer_detached_command_approval(&route_request, &message)
+                if codex_notification_requires_user_input(&message)
+                    || method == "mcpServer/elicitation/request"
                 {
-                    return;
+                    let turn = notification_turn_id.as_deref().filter(|_| root_turn);
+                    if let Err(error) =
+                        self.invalidate_portable_codex_provenance(&local_task_id, turn)
+                    {
+                        log_executor_event(
+                            "could not preserve native input provenance",
+                            &[("error", error.code)],
+                        );
+                        return;
+                    }
+                }
+                if method == "item/commandExecution/requestApproval"
+                    && (parent_allows_command_approval
+                        || (root_turn
+                            && notification_turn_id.as_deref().is_some_and(|turn_id| {
+                                self.store.read_loaded_task(&local_task_id, |link| {
+                                    link.thread_id.as_deref() == Some(thread_id.as_str())
+                                        && crate::runtime_work::lifecycle::native_execution_state(
+                                            link,
+                                        )
+                                        .is_some_and(
+                                            |state| {
+                                                state.turn_id.as_deref() == Some(turn_id)
+                                                    && state.process_generation
+                                                        == Some(message.process_generation())
+                                            },
+                                        )
+                                }) == Some(true)
+                            })))
+                {
+                    let executions = Arc::clone(&self.active_local_executions);
+                    let task_id = local_task_id.clone();
+                    if self.codex_app_server.answer_routed_command_approval(
+                        &route_request,
+                        &message,
+                        move || {
+                            active_execution.is_some_and(|(id, stopped)| {
+                                stopped
+                                    || executions
+                                        .lock()
+                                        .expect("active local execution map lock should not be poisoned")
+                                        .get(&task_id)
+                                        .is_none_or(|current| {
+                                            current.execution_id != id || current.stop_requested
+                                        })
+                            })
+                        },
+                    ) {
+                        return;
+                    }
                 }
                 if root_turn {
                     if !crate::agents::prepare_codex_runtime_notification(
@@ -356,6 +487,23 @@ impl RuntimeWorkRpcHandler {
                         return;
                     }
                     self.persist_async_question_interaction(&local_task_id, &message);
+                    let native = codex_notification(&message);
+                    if native.method == "item/completed" {
+                        let item = &native.params["item"];
+                        if item["type"] == "agentMessage"
+                            && item["text"]
+                                .as_str()
+                                .is_some_and(|text| !text.trim().is_empty())
+                        {
+                            if let Some(id) = item["id"].as_str() {
+                                self.record_conversation_output(
+                                    &route_request,
+                                    &local_task_id,
+                                    json!([thread_id, native.params["turnId"], id]),
+                                );
+                            }
+                        }
+                    }
                     self.persist_public_issue_reply_for_request(
                         &local_task_id,
                         &message,
@@ -437,6 +585,9 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        if let Some((completion, evidence)) = stand_in_result {
+            self.schedule_stand_in_subagent_completion(&local_task_id, completion, evidence);
+        }
         self.replay_codex_notifications(pending_replays);
     }
 
@@ -487,12 +638,9 @@ impl RuntimeWorkRpcHandler {
         local_task_id: String,
         request: ExecutionRequest,
         active: bool,
-    ) {
-        if thread_id.trim().is_empty() {
-            return;
-        }
-        if !self.bind_runtime_thread(&local_task_id, thread_id) {
-            return;
+    ) -> bool {
+        if !self.bind_local_task_thread(&local_task_id, thread_id, Some(&request)) {
+            return false;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
         let mut routing = self
@@ -535,6 +683,26 @@ impl RuntimeWorkRpcHandler {
             begin_pending_codex_notification_replays(&mut routing, &[thread_id.to_owned()]);
         drop(routing);
         self.replay_codex_notifications(pending_replay);
+        true
+    }
+
+    pub(super) fn update_thread_event_route_request(
+        &self,
+        thread_id: &str,
+        local_task_id: &str,
+        request: ExecutionRequest,
+    ) {
+        let mut routing = self
+            .thread_event_routing
+            .lock()
+            .expect("thread event routing lock should not be poisoned");
+        if let Some(route) = routing
+            .routes
+            .get_mut(thread_id)
+            .filter(|route| route.local_task_id == local_task_id)
+        {
+            route.request = request;
+        }
     }
 
     pub(super) fn repair_legacy_task_activity_time(&self, local_task_id: &str, thread: &Value) {
@@ -579,27 +747,74 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
-    pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) {
-        if thread_id.trim().is_empty() {
-            return;
-        }
-        self.bind_runtime_thread(local_task_id, thread_id);
+    #[cfg(test)]
+    pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        self.bind_local_task_thread(local_task_id, thread_id, None)
     }
 
-    fn bind_runtime_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+    fn bind_local_task_thread(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        request: Option<&ExecutionRequest>,
+    ) -> bool {
+        if thread_id.trim().is_empty() {
+            return false;
+        }
         let mut accepted = true;
         let durable_switch = self
             .store
             .read_task(local_task_id, |link| {
                 super::super::conversation_sessions::is_identity_conversation(link)
-                    && link.thread_id.as_deref() != Some(thread_id)
+                    && (link.thread_id.as_deref() != Some(thread_id)
+                        || link.runtime_handle[PENDING_ISSUE_START].is_string()
+                        || (request.is_some()
+                            && !link.runtime_handle
+                                [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
+                                .is_string()))
             })
             .unwrap_or(false);
+        let home = request.filter(|_| durable_switch).map(|request| {
+            crate::agents::instance_home::request_home(request)
+                .unwrap_or_else(crate::agents::wework_codex_home)
+        });
+        let previous_size = durable_switch
+            .then(|| {
+                let previous = self
+                    .store
+                    .read_loaded_task(local_task_id, |link| link.thread_id.clone())
+                    .flatten()?;
+                let bytes = self.store.active_segment_bytes(local_task_id, &previous)?;
+                Some((previous, bytes))
+            })
+            .flatten();
         let update = |link: &mut RuntimeTaskLink| {
             let changed = link.thread_id.as_deref() != Some(thread_id);
-            accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
+            if changed && super::stand_in_subagents::has_pending_native_children(link) {
+                accepted = false;
+                return;
+            }
+            let measured_bytes = previous_size
+                .as_ref()
+                .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
+                .map(|(_, bytes)| *bytes);
+            accepted = super::super::conversation_sessions::bind_thread(
+                link,
+                thread_id,
+                now_ms(),
+                measured_bytes,
+            );
             if !accepted {
                 return;
+            }
+            if let Some(handle) = link.runtime_handle.as_object_mut() {
+                handle.remove(PENDING_ISSUE_START);
+                if let Some(home) = home.as_deref() {
+                    handle.insert(
+                        super::super::conversation_sessions::SEGMENT_NATIVE_HOME.into(),
+                        json!(home),
+                    );
+                }
             }
             if changed {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
@@ -611,18 +826,31 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if durable_switch {
-            if let Err(error) = self.store.try_update_task(local_task_id, update) {
-                log_executor_event(
-                    "conversation session binding failed",
-                    &[
-                        ("local_task_id", local_task_id.into()),
-                        ("error", error.to_string()),
-                    ],
-                );
-                return false;
+            match self.store.try_update_task_segments(
+                local_task_id,
+                ClosedHistoryChange::Bind,
+                |_| true,
+                update,
+            ) {
+                Ok(Some(_)) => {}
+                Ok(None) => return false,
+                Err(error) => {
+                    log_executor_event(
+                        "conversation session binding failed",
+                        &[
+                            ("local_task_id", local_task_id.into()),
+                            ("error", error.to_string()),
+                        ],
+                    );
+                    return false;
+                }
             }
-        } else {
-            self.store.update_task(local_task_id, update);
+        } else if self
+            .store
+            .update_task_thread(local_task_id, update)
+            .is_none()
+        {
+            return false;
         }
         accepted
     }

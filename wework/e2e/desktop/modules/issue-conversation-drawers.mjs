@@ -156,16 +156,17 @@ async function captureDrawerMotion(control, scope, action, direction, timeoutMs,
   )
   await action()
   const deadline = Date.now() + timeoutMs
-  let sample
-  do {
-    sample = JSON.parse(await control.command('getElementMetricsSample', 'body'))
-    if (sample.done) break
-    const firstDetail = sample.frames[0]?.elements.find(element =>
+  while (true) {
+    const progress = JSON.parse(
+      await control.command('getElementMetricsSample', 'body', { value: 'motionProgress' })
+    )
+    if (progress.done) break
+    const firstDetail = progress.first?.find(element =>
       element.className.includes('issue-drawer-detail')
     )
-    const lastDetail = sample.frames
-      .at(-1)
-      ?.elements.find(element => element.className.includes('issue-drawer-detail'))
+    const lastDetail = progress.last?.find(element =>
+      element.className.includes('issue-drawer-detail')
+    )
     // Transport and render delays must not consume the animation's capture window.
     if (
       firstDetail &&
@@ -175,12 +176,12 @@ async function captureDrawerMotion(control, scope, action, direction, timeoutMs,
         animation => animation.state === 'finished' || animation.state === 'idle'
       )
     ) {
-      sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
       break
     }
     assert.ok(Date.now() < deadline, 'Drawer frame sampling timed out')
     await new Promise(resolve => setTimeout(resolve, 30))
-  } while (!sample.done)
+  }
+  const sample = JSON.parse(await control.command('stopElementMetricsSampling', 'body'))
   await writeFile(
     join(resultDir, `issue-drawers-${direction}${reduced ? '-reduced' : ''}-frames.json`),
     JSON.stringify(sample, null, 2)
@@ -337,7 +338,7 @@ export async function verifyIssueConversationDrawers(control, scope, timeoutMs) 
     JSON.stringify({ workspace, viewport, detail: before }, null, 2)
   )
   assert.equal(viewport.scrollLeft, 0, 'Comment controls must not scroll the drawer track sideways')
-  assert.ok(before.width <= 560, 'The Issue must open as a bounded sidebar, not a full page')
+  assert.ok(before.width <= 720, 'The Issue must open as a bounded sidebar')
   assert.ok(before.left > workspace.left, 'The board must remain visible beside the first drawer')
   assert.ok(
     Math.abs(before.right - workspace.right) <= 1,

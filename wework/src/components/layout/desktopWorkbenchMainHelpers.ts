@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import type { createDesktopWorkbenchWorkspaceSource } from './desktopWorkbenchWorkspaceSource'
 import type { EmbeddedBrowserOpenRequest } from '@/lib/embedded-browser'
@@ -19,7 +20,7 @@ import {
   type RightWorkspaceExtensionTabState,
 } from './workspace-panels/rightWorkspaceDshSidebar'
 import { getPlatform } from '@/lib/platform'
-import { type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
+import { getWorkbenchPaneKey, type WorkbenchPaneIdentity } from './workbenchPaneIdentity'
 import type { WorkbenchSplitGroupsController } from './useWorkbenchSplitGroups'
 import { type DesktopReviewState } from './desktopWorkbenchPaneTypes'
 import type { RuntimeTaskAddress, RuntimeTaskForkRequest } from '@/types/api'
@@ -39,7 +40,10 @@ export const DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS =
   'pointer-events-none absolute inset-x-0 bottom-0 h-full bg-gradient-to-t to-transparent'
 export const DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS = 'bottom-4 z-popover bg-background/95 shadow-md'
 export const RIGHT_PANEL_SHELL_TRANSITION_CLASS =
-  'transition-opacity duration-[240ms] ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none will-change-[opacity]'
+  'transition-[width] duration-[360ms] ease-[cubic-bezier(0.2,0.72,0.25,1)] motion-reduce:transition-none'
+export const RIGHT_PANEL_FLOW_TRANSITION_CLASS =
+  'transition-[width] duration-[360ms] ease-[cubic-bezier(0.2,0.72,0.25,1)] motion-reduce:transition-none'
+export const RIGHT_PANEL_VAR_TRANSITION_CLASS = 'right-panel-var-transition'
 export const DOCKED_ENVIRONMENT_INFO_WIDTH = 320
 export const MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO = 680
 export function runtimeTaskForkModelOptions(
@@ -154,6 +158,26 @@ export function findSelectedAssistantPlanContent(
 
   return null
 }
+type ConversationBlocks = NonNullable<WorkbenchMessage['blocks']>
+
+const subagentConversationBlocks = new WeakMap<ConversationBlocks, ConversationBlocks>()
+const noSubagentConversationBlocks: ConversationBlocks = []
+
+function readSubagentConversationBlocks(blocks: WorkbenchMessage['blocks']): ConversationBlocks {
+  if (!blocks?.length) return noSubagentConversationBlocks
+  const cached = subagentConversationBlocks.get(blocks)
+  if (cached) return cached
+
+  const projected = projectWorkbenchSubagentActivity(blocks)
+  // Only subagent nodes are consumed by the sidebar. Ordinary tool blocks
+  // do not need to be deduplicated or assembled into a tree.
+  const result = projected.some(block => block.type === 'subagent')
+    ? nestWorkbenchProcessingBlocks(projected)
+    : noSubagentConversationBlocks
+  subagentConversationBlocks.set(blocks, result)
+  return result
+}
+
 export function findSelectedSubagentConversation(
   messages: WorkbenchMessage[],
   conversationId: string | null
@@ -173,9 +197,7 @@ export function findSelectedSubagentConversation(
   }
 
   for (const message of messages) {
-    const found = findInBlocks(
-      nestWorkbenchProcessingBlocks(projectWorkbenchSubagentActivity(message.blocks ?? []))
-    )
+    const found = findInBlocks(readSubagentConversationBlocks(message.blocks))
     if (found) return found
   }
   return null
@@ -192,7 +214,7 @@ export function collectSubagentConversations(messages: WorkbenchMessage[]): Suba
   }
 
   for (const message of messages) {
-    collect(nestWorkbenchProcessingBlocks(projectWorkbenchSubagentActivity(message.blocks ?? [])))
+    collect(readSubagentConversationBlocks(message.blocks))
   }
   return Array.from(conversations.values())
 }
@@ -339,10 +361,12 @@ export function createInitialBrowserWorkspaceState({
 }
 export interface DesktopWorkbenchMainProps {
   activePane: WorkbenchPaneIdentity
+  assistantSurface?: { active: boolean; render(rightWorkspaceAction: ReactNode): ReactNode }
   splitGroups?: WorkbenchSplitGroupsController
   localHarnessSessions?: LocalHarnessWorkbenchSession[]
   activeLocalHarnessSessionId?: string | null
   visible?: boolean
+  retainTaskPanes?: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
   presentation?: 'workbench' | 'popout'
@@ -354,7 +378,7 @@ export interface DesktopWorkbenchMainProps {
   onLocalHarnessSessionClose?: (sessionId: string) => void | Promise<void>
   onLocalHarnessSessionExit?: (sessionId: string) => void
 }
-export function sanitizeEmbeddedBrowserLabelSegment(value: string) {
+function sanitizeEmbeddedBrowserLabelSegment(value: string) {
   return value
     .trim()
     .split('')
@@ -362,9 +386,18 @@ export function sanitizeEmbeddedBrowserLabelSegment(value: string) {
     .join('')
 }
 
+export function getWorkbenchPaneBrowserLabel(
+  pane: WorkbenchPaneIdentity,
+  paneKey = getWorkbenchPaneKey(pane)
+): string {
+  const segment = pane.currentRuntimeTask?.taskId ?? paneKey
+  return `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(segment)}`
+}
+
 export interface DesktopWorkbenchPaneProps {
   workspaceSource: ReturnType<typeof createDesktopWorkbenchWorkspaceSource>
   pane: WorkbenchPaneIdentity
+  renderAssistantContent?: (rightWorkspaceAction: ReactNode) => ReactNode
   workbenchVisible: boolean
   sidebarCollapsed: boolean
   sidebarResizing?: boolean
@@ -372,6 +405,7 @@ export interface DesktopWorkbenchPaneProps {
   workspaceSessionApi?: WorkspaceSessionApi
   environmentInfoVisibilityByPane: Record<string, EnvironmentInfoVisibilityState>
   onSidebarCollapsedChange: (collapsed: boolean) => void
+  onFocusPane?: (paneId: string, pane: WorkbenchPaneIdentity) => void
   onEnvironmentInfoVisibilityChange: (
     paneId: string,
     patch: Partial<EnvironmentInfoVisibilityState>
@@ -381,6 +415,7 @@ export interface DesktopWorkbenchPaneProps {
   onBrowserOpenRequestHandled: (paneKey: string, requestId: string) => void
   initialWorkspaceState?: WorkbenchPaneWorkspaceState
   onWorkspaceStateChange: (paneKey: string, state: WorkbenchPaneWorkspaceState) => void
+  onParallelTasksReady?: (paneKey: string, addresses: readonly RuntimeTaskAddress[]) => void
   onRuntimeTaskCreated: (paneKey: string, address: RuntimeTaskAddress) => void | (() => void)
   onLocalHarnessSessionStarted: (
     session: LocalHarnessWorkbenchSession,

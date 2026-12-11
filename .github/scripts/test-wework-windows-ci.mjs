@@ -10,14 +10,22 @@ const expression = workflow.match(
   /^      windows_desktop_core_e2e: \$\{\{ (.+) \}\}$/m,
 )?.[1];
 assert.ok(expression, "Windows scheduling must have a shared output");
+const jsExpression = expression
+  .replaceAll("labels.*.name", "labels")
+  .replace("steps.windows-matrix", 'steps["windows-matrix"]');
 const evaluate = new Function(
   "github",
+  "inputs",
   "steps",
   "contains",
-  `return ${expression.replaceAll("labels.*.name", "labels")}`,
+  `return ${jsExpression}`,
 );
-const steps = { classify: { outputs: { wework_desktop_core_e2e: "true" } } };
-for (const [name, eventName, action, labels, draft, label, expected] of [
+const contains = (values, value) => values.includes(value);
+const steps = {
+  classify: { outputs: { wework_desktop_core_e2e: "true" } },
+  "windows-matrix": { outputs: { matrix: "" } },
+};
+for (const [name, eventName, action, labels, draft, label, expected, matrix] of [
   [
     "label applied",
     "pull_request",
@@ -67,17 +75,40 @@ for (const [name, eventName, action, labels, draft, label, expected] of [
   ["schedule", "schedule", undefined, [], false, undefined, true],
   ["manual run", "workflow_dispatch", undefined, [], false, undefined, true],
   ["merge queue", "merge_group", undefined, [], false, undefined, false],
+  [
+    "empty matrix",
+    "workflow_dispatch",
+    undefined,
+    [],
+    false,
+    undefined,
+    false,
+    { include: [] },
+  ],
 ]) {
   const github = {
     event_name: eventName,
     event: { action, label: { name: label }, pull_request: { labels, draft } },
   };
+  steps["windows-matrix"].outputs.matrix = JSON.stringify(matrix ?? { include: [{}] });
   assert.equal(
-    evaluate(github, steps, (values, value) => values.includes(value)),
+    evaluate(github, {}, steps, contains),
     expected,
     name,
   );
 }
+
+steps["windows-matrix"].outputs.matrix = JSON.stringify({ include: [{}] });
+assert.equal(
+  evaluate(
+    { event_name: "workflow_dispatch" },
+    { opencode_without_codex_only: true },
+    steps,
+    contains,
+  ),
+  false,
+  "OpenCode-only manual runs must omit Windows even with a populated matrix",
+);
 
 const gate = "needs.changes.outputs.windows_desktop_core_e2e == 'true'";
 const cloudBlock = workflow
@@ -145,19 +176,22 @@ const script = execFileSync(
   ],
   { input: workflow, encoding: "utf8" },
 );
-for (const [buildResult, shardResult, expected] of [
+for (const [buildResult, shardResult, expected, scheduled = "true"] of [
   ["success", "success", 0],
   ["skipped", "success", 1],
   ["success", "skipped", 1],
   ["failure", "success", 1],
   ["success", "failure", 1],
   ["success", "cancelled", 1],
+  ["failure", "skipped", 1],
+  ["failure", "skipped", 0, "false"],
 ]) {
-  const result = spawnSync("bash", ["-c", script], {
+  const result = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
     env: {
       ...process.env,
       CHANGES_RESULT: "success",
-      RUN_WINDOWS_DESKTOP_CORE_E2E: "true",
+      GITHUB_STEP_SUMMARY: "/dev/null",
+      RUN_WINDOWS_DESKTOP_CORE_E2E: scheduled,
       WINDOWS_DESKTOP_CORE_BUILD_RESULT: buildResult,
       WINDOWS_DESKTOP_CORE_E2E_RESULT: shardResult,
     },
@@ -167,6 +201,17 @@ for (const [buildResult, shardResult, expected] of [
     result.status,
     expected,
     `${buildResult}/${shardResult}: ${result.stdout}${result.stderr}`,
+  );
+  const unsuccessful = [];
+  if (scheduled === "true" && buildResult !== "success") {
+    unsuccessful.push(`- Windows Wework desktop Core E2E build completed with: ${buildResult}`);
+  }
+  if (scheduled === "true" && shardResult !== "success") {
+    unsuccessful.push(`- Windows Wework desktop Core E2E completed with: ${shardResult}`);
+  }
+  assert.deepEqual(
+    result.stdout.split("\n").filter((line) => line.startsWith("- ")),
+    unsuccessful,
   );
 }
 assert.ok(

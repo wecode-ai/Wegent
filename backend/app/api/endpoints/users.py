@@ -816,21 +816,7 @@ async def search_users(
     Search users by username or email.
     Used for adding members to group chats.
     """
-    # Search users by username or email (case-insensitive)
-    query = db.query(User).filter(
-        User.is_active == True,
-        User.id != account.user.id,  # Exclude current user
-    )
-
-    # Search in username and email
-    search_pattern = f"%{q}%"
-    query = query.filter(
-        (User.user_name.ilike(search_pattern)) | (User.email.ilike(search_pattern))
-    )
-
-    # Get results with limit
-    users = query.limit(limit).all()
-
+    users = user_service.search_active_users(db, account.user.id, q, limit)
     return SearchUsersResponse(
         users=[
             UserSearchItem(id=user.id, user_name=user.user_name, email=user.email)

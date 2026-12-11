@@ -19,9 +19,10 @@ import { useCollaborationTemplateStore } from './templates/context'
 import { bulkIssueStatus } from './platform/bulkIssueStatus'
 import { runnerEnvironmentError } from './execution-environment/runnerEnvironmentError'
 import { BrowserTaskDrafts } from './issue-detail/BrowserTaskDrafts'
+import { issuePriorityLabels } from './issue-detail/issueEditorSupport'
 import { saveProjectBoardViews } from './project-board/saveProjectBoardViews'
 import { RuntimeConfigurationProvider } from './runtime-profile/RuntimeConfigurationProvider'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { InvitedIssuePanel } from './issue-detail/InvitedIssuePanel'
 
 import { collaborationMessages, createCollaborationTranslator } from './i18n'
@@ -198,6 +199,19 @@ export function CollaborationApp({
     project?.project_store === 'local' ||
     project?.access_role === 'Owner' ||
     project?.access_role === 'Maintainer'
+  const [issueOpenRequest, setIssueOpenRequest] = useState<{
+    issueId: string
+    sequence: number
+  } | null>(null)
+  const openIssue = (
+    next: Parameters<typeof host.navigate>[0] & { issueId: string }
+  ) => {
+    setIssueOpenRequest(current => ({
+      issueId: next.issueId,
+      sequence: (current?.sequence ?? 0) + 1,
+    }))
+    host.navigate(next)
+  }
   const requestIssueCreate = () => {
     if (!project) return
     setCreateIssueDefaults(undefined)
@@ -294,6 +308,7 @@ export function CollaborationApp({
         emptyLabel={options.emptyLabel ?? messages.noIssues}
         issueLabel={messages.issueTitle}
         statusLabel={messages.issueStatus}
+        priorityColumn={{ label: messages.issuePriority, values: issuePriorityLabels(translate) }}
         assignmentsLabel={messages.assignments}
         executionLabel={messages.executionStatus}
         updatedLabel={messages.updatedAt}
@@ -315,23 +330,8 @@ export function CollaborationApp({
         batchApplyLabel={locale === 'zh-CN' ? '应用' : 'Apply'}
         batchDeleteLabel={locale === 'zh-CN' ? '批量归档' : 'Archive selected'}
         availableStatuses={projectStatuses(project, messages, translate).map(status => status.id)}
-        canDelete={issue => issue.status === 'completed'}
-        onDelete={
-          issueArchiveAvailable
-            ? issue => {
-                if (issue.status === 'completed') requestIssueArchive(issue)
-              }
-            : undefined
-        }
-        onBulkDelete={
-          issueArchiveAvailable
-            ? selectedIssues => {
-                const completedIssues = selectedIssues.filter(issue => issue.status === 'completed')
-                if (completedIssues.length === 0) return
-                appState.requestIssueArchive(completedIssues)
-              }
-            : undefined
-        }
+        onDelete={issueArchiveAvailable ? requestIssueArchive : undefined}
+        onBulkDelete={issueArchiveAvailable ? appState.requestIssueArchive : undefined}
         batchFailedLabel={translate(
           'todo.batch_status_failed',
           '部分任务更新失败，请查看以下原因并重试。'
@@ -346,8 +346,7 @@ export function CollaborationApp({
                 { throwOnError: true }
               ),
             error =>
-              runnerEnvironmentError(error, translate) ??
-              (error instanceof Error ? error.message : messages.saveFailed)
+              runnerEnvironmentError(error, translate) ?? messages.saveFailed
           )
         }
         statusName={status =>
@@ -369,7 +368,7 @@ export function CollaborationApp({
             : requestIssueCreate
         }
         onOpen={issue =>
-          host.navigate({
+          openIssue({
             projectId: project.id,
             issueId: issue.id,
             view,
@@ -472,7 +471,7 @@ export function CollaborationApp({
                 })
               }
               onSelectItem={item =>
-                host.navigate({
+                openIssue({
                   projectId: item.cloud_project_id,
                   issueId: item.id,
                   view: 'board',
@@ -555,7 +554,7 @@ export function CollaborationApp({
                       onResetViewOptions={scheduleView.resetOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'calendar',
@@ -585,7 +584,7 @@ export function CollaborationApp({
                       onResetViewOptions={scheduleView.resetOptions}
                       onSaveProjectViewOptions={canSaveScheduleView ? saveScheduleView : undefined}
                       onOpen={issue =>
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'gantt',
@@ -769,7 +768,7 @@ export function CollaborationApp({
                               }
                             : null
                         )
-                        host.navigate({
+                        openIssue({
                           projectId: project.id,
                           issueId: issue.id,
                           view: 'board',
@@ -842,12 +841,7 @@ export function CollaborationApp({
                       }}
                       onDeleteIssue={issueArchiveAvailable ? requestIssueArchive : undefined}
                       onArchiveCompleted={
-                        issueArchiveAvailable
-                          ? completedIssues => {
-                              if (completedIssues.length === 0) return
-                              appState.requestIssueArchive(completedIssues)
-                            }
-                          : undefined
+                        issueArchiveAvailable ? appState.requestIssueArchive : undefined
                       }
                       onOpenArchive={issueArchiveAvailable ? openArchiveDrawer : undefined}
                       onSaveViews={async (boardViews, settings) => {
@@ -949,7 +943,7 @@ export function CollaborationApp({
                   onOpenRelatedIssue: related => {
                     if (related.can_view_detail === false || related.cloud_project_id !== project.id)
                       return
-                    host.navigate({
+                    openIssue({
                       projectId: project.id,
                       issueId: related.id,
                       view: host.location.view,
@@ -974,6 +968,11 @@ export function CollaborationApp({
                 })
               ) : (
                 <IssueDetail
+                  openRequestKey={
+                    issueOpenRequest?.issueId === selectedIssue.id
+                      ? String(issueOpenRequest.sequence)
+                      : undefined
+                  }
                   commentBoard={
                     issueBoard?.issueId === selectedIssue.id && issueBoard.projectId === project.id
                       ? issueBoard.board

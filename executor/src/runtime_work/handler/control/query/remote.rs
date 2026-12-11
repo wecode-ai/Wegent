@@ -147,7 +147,9 @@ impl RuntimeWorkRpcHandler {
             if !matches_filters(&task, args)? { return Ok(None); }
             if let Some(query) = args["query"].as_str() {
                 if args["match_by"] == "content" {
-                    self.authorize_remote_view(context, device, &task).await?;
+                    if !reader.enforces_transcript_access() {
+                        self.authorize_remote_view(context, device, &task).await?;
+                    }
                     let result = reader.request(device, "runtime.tasks.transcript.search",
                         json!({"taskId":task["taskId"],"workspacePath":task["workspacePath"],"query":query,"limit":1})).await?;
                     let Some(locator) = transcript_match(&result) else { return Ok(None) };

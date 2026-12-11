@@ -3,6 +3,28 @@ use super::*;
 use crate::agents::backend_url::backend_identity_path;
 use sha2::{Digest, Sha256};
 
+pub(super) type ConnectionOwnerCache = Arc<Mutex<Option<([u8; 32], Option<i64>)>>>;
+
+pub(super) fn cached_connection_owner(
+    cache: &ConnectionOwnerCache,
+    connection: &ConnectionConfig,
+) -> Option<Option<i64>> {
+    let key = connection_owner_key(connection);
+    cache.lock().ok().and_then(|cache| {
+        cache
+            .filter(|(current, _)| *current == key)
+            .map(|(_, owner)| owner)
+    })
+}
+
+pub(super) fn usable_owner_credential(connection: &ConnectionConfig) -> bool {
+    !connection.backend_url.is_empty()
+        && !connection.auth_token.is_empty()
+        && crate::plugin_account_auth::local_http::token_claims(&connection.auth_token)
+            .and_then(|claims| claims["exp"].as_i64())
+            .is_none_or(|expiry| expiry > chrono::Utc::now().timestamp())
+}
+
 pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(connection.backend_url.as_bytes());
@@ -18,6 +40,112 @@ pub(super) fn connection_owner_key(connection: &ConnectionConfig) -> [u8; 32] {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn managed_connection_scope(&self) -> Option<Value> {
+        let connection = self.backend_connection_snapshot().ok()??;
+        let scope = crate::local::plugin_import::PluginAccountScope::new(
+            connection.backend_url,
+            connection.authenticated_user_id?,
+        )
+        .ok()?;
+        Some(json!(scope))
+    }
+
+    pub(super) async fn verified_desktop_session(
+        &self,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        self.verify_connection_owner(false).await
+    }
+
+    pub(super) async fn verified_grant_connection(
+        &self,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        self.verify_connection_owner(true).await
+    }
+
+    async fn verify_connection_owner(
+        &self,
+        allow_device: bool,
+    ) -> Result<Option<ConnectionConfig>, AppIpcError> {
+        let eligible_connection = || {
+            self.backend_connection_snapshot().map(|connection| {
+                connection.filter(|connection| {
+                    usable_owner_credential(connection)
+                        && (allow_device || !connection.auth_token.starts_with("wg-"))
+                })
+            })
+        };
+        let denied = || {
+            AppIpcError::new(
+                "permission_denied",
+                "Connected account does not match its authenticated credential",
+            )
+        };
+        let Some(mut connection) = eligible_connection()? else {
+            return Ok(None);
+        };
+        if let Some(owner) = cached_connection_owner(&self.verified_connection_owner, &connection) {
+            connection.authenticated_user_id = Some(owner.ok_or_else(denied)?);
+            return Ok(Some(connection));
+        }
+        let _validation = self.connection_owner_initialization.lock().await;
+        let Some(mut connection) = eligible_connection()? else {
+            return Ok(None);
+        };
+        let key = connection_owner_key(&connection);
+        let owner = if let Some(owner) =
+            cached_connection_owner(&self.verified_connection_owner, &connection)
+        {
+            owner.ok_or_else(denied)?
+        } else {
+            let identity = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.resolve_connection_owner(&connection, true),
+            )
+            .await
+            .map_err(|_| {
+                AppIpcError::new(
+                    "cloud_unavailable",
+                    "Connected account verification timed out",
+                )
+            })??
+            .ok_or_else(denied)?;
+            let owner = identity["id"].as_i64().filter(|owner| {
+                *owner > 0
+                    && connection
+                        .authenticated_user_id
+                        .is_none_or(|claimed| claimed == *owner)
+            });
+            {
+                let mut snapshot = self.backend_connection.lock().map_err(|_| {
+                    AppIpcError::new(
+                        "cloud_unavailable",
+                        "Runtime connection state is unavailable",
+                    )
+                })?;
+                let current = snapshot
+                    .as_mut()
+                    .filter(|current| connection_owner_key(current) == key)
+                    .ok_or_else(|| {
+                        AppIpcError::new("cloud_unavailable", "Runtime connection changed")
+                    })?;
+                if let Some(owner) = owner {
+                    current.authenticated_user_id = Some(owner);
+                    if let Some(name) = connection_user_name(&identity) {
+                        current.authenticated_user_name = Some(name);
+                    }
+                }
+                connection = current.clone();
+                if let Ok(mut cache) = self.verified_connection_owner.lock() {
+                    *cache = Some((connection_owner_key(&connection), owner));
+                }
+            }
+            self.backend_connection_changed();
+            owner.ok_or_else(denied)?
+        };
+        connection.authenticated_user_id = Some(owner);
+        Ok(Some(connection))
+    }
+
     pub(super) fn require_runtime_connection(&self) -> Result<ConnectionConfig, AppIpcError> {
         self.backend_connection_snapshot()?
             .filter(|value| !value.backend_url.is_empty() && !value.auth_token.is_empty())
@@ -184,18 +312,50 @@ impl RuntimeWorkRpcHandler {
             })
     }
 
+    async fn resolve_connection_owner(
+        &self,
+        connection: &ConnectionConfig,
+        denial_as_missing: bool,
+    ) -> Result<Option<Value>, AppIpcError> {
+        let method = reqwest::Method::GET;
+        let path = backend_identity_path(&connection.auth_token);
+        let response = Self::runtime_request_on(connection, method.clone(), path, None).await?;
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            let key = connection_owner_key(connection);
+            let updated = self.backend_connection.lock().ok().and_then(|snapshot| {
+                snapshot
+                    .as_ref()
+                    .filter(|current| connection_owner_key(current) == key)?;
+                let mut cache = self.verified_connection_owner.lock().ok()?;
+                if *cache == Some((key, None)) {
+                    return None;
+                }
+                *cache = Some((key, None));
+                Some(())
+            });
+            if updated.is_some() {
+                self.backend_connection_changed();
+            }
+            if denial_as_missing {
+                return Ok(None);
+            }
+        }
+        Self::read_runtime_response(method, path, response)
+            .await
+            .map(Some)
+    }
+
     pub(super) async fn connected_runtime_user(
+        &self,
         connection: &ConnectionConfig,
     ) -> Result<i64, AppIpcError> {
         let user = if connection.auth_token.starts_with("wg-") {
-            Self::runtime_http_on(
-                connection,
-                reqwest::Method::GET,
-                backend_identity_path(&connection.auth_token),
-                None,
-            )
-            .await?["id"]
-                .as_i64()
+            self.resolve_connection_owner(connection, false)
+                .await?
+                .and_then(|identity| identity["id"].as_i64())
         } else {
             return Self::local_connection_user(connection);
         };
@@ -207,43 +367,34 @@ impl RuntimeWorkRpcHandler {
         })
     }
 
+    pub(super) async fn resolve_or_initialize_runtime_owner(&self) -> Result<i64, AppIpcError> {
+        let connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_some() {
+            return self.connected_runtime_user(&connection).await;
+        }
+        let initializing = self.connection_owner_initialization.lock().await;
+        let connection = self.require_runtime_connection()?;
+        if connection.authenticated_user_id.is_none() {
+            self.initialize_connection_service_owner().await
+        } else {
+            drop(initializing);
+            self.connected_runtime_user(&connection).await
+        }
+    }
+
     /// Standalone Runtimes resolve their account at service startup. Desktop
     /// Runtimes receive an authenticated identity in the connection snapshot.
     pub(super) async fn initialize_connection_service_owner(&self) -> Result<i64, AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        let needs_identity = connection.authenticated_user_id.is_none()
+        let needs_identity = connection.auth_token.starts_with("wg-")
+            || connection.authenticated_user_id.is_none()
             || connection.authenticated_user_name.is_none();
         let mut discovered_name = None;
-        let owner = if connection.auth_token.starts_with("wg-") {
-            let identity = Self::runtime_http_on(
-                &connection,
-                reqwest::Method::GET,
-                backend_identity_path(&connection.auth_token),
-                None,
-            )
-            .await?;
-            discovered_name = connection_user_name(&identity);
-            identity["id"]
-                .as_i64()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
-                        "Connected account identity is unavailable",
-                    )
-                })?
-        } else if needs_identity {
-            let identity = Self::runtime_http_on(
-                &connection,
-                reqwest::Method::GET,
-                backend_identity_path(&connection.auth_token),
-                None,
-            )
-            .await?;
-            discovered_name = connection_user_name(&identity);
-            connection
-                .authenticated_user_id
-                .or_else(|| identity["id"].as_i64())
+        let owner = if needs_identity {
+            let identity = self.resolve_connection_owner(&connection, false).await?;
+            discovered_name = identity.as_ref().and_then(connection_user_name);
+            identity
+                .and_then(|identity| identity["id"].as_i64())
                 .filter(|id| *id > 0)
                 .ok_or_else(|| {
                     AppIpcError::new(
@@ -252,7 +403,7 @@ impl RuntimeWorkRpcHandler {
                     )
                 })?
         } else {
-            Self::connected_runtime_user(&connection).await?
+            self.connected_runtime_user(&connection).await?
         };
         let mut snapshot = self.backend_connection.lock().map_err(|_| {
             AppIpcError::new(
@@ -262,11 +413,27 @@ impl RuntimeWorkRpcHandler {
         })?;
         let current = snapshot
             .as_mut()
-            .filter(|current| **current == connection)
+            .filter(|current| {
+                current.backend_url == connection.backend_url
+                    && current.auth_token == connection.auth_token
+                    && (current.authenticated_user_id == connection.authenticated_user_id
+                        || current.authenticated_user_id == Some(owner))
+            })
             .ok_or_else(|| AppIpcError::new("cloud_unavailable", "Runtime connection changed"))?;
+        let owner_changed = current.authenticated_user_id != Some(owner);
         current.authenticated_user_id = Some(owner);
         if let Some(name) = discovered_name {
             current.authenticated_user_name = Some(name);
+        }
+        // A configured owner only becomes grant authority after a Backend lookup.
+        if needs_identity {
+            if let Ok(mut cache) = self.verified_connection_owner.lock() {
+                *cache = Some((connection_owner_key(current), Some(owner)));
+            }
+        }
+        drop(snapshot);
+        if owner_changed || needs_identity {
+            self.backend_connection_changed();
         }
         Ok(owner)
     }
@@ -296,7 +463,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn verify_runtime_user(&self, config: &Value) -> Result<(), AppIpcError> {
         let connection = self.require_runtime_connection()?;
-        let user = Self::connected_runtime_user(&connection).await?;
+        let user = self.connected_runtime_user(&connection).await?;
         if config["userId"].as_i64() != Some(user) {
             return Err(AppIpcError::new(
                 "permission_denied",

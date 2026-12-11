@@ -12,7 +12,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from app.schemas.plugin_config import validate_non_secret_plugin_configs
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptTransferRequest
 
-RuntimeName = Literal["codex", "claude_code"]
+RuntimeName = Literal["codex", "claude_code", "acp"]
 RuntimeWorkspaceKind = Literal["workspace", "worktree", "chat"]
 RuntimeWorkspaceSource = Literal["local", "remote"]
 RuntimeGoalStatus = Literal[
@@ -165,6 +165,9 @@ class RuntimeTranscriptRequest(RuntimeSessionReadRequest):
     )
     refresh: Optional[bool] = None
     navigation_only: Optional[bool] = Field(default=None, alias="navigationOnly")
+    interaction_history_only: Optional[bool] = Field(
+        default=None, alias="interactionHistoryOnly"
+    )
     reconcile_client_user_message_ids: Optional[list[str]] = Field(
         default=None, alias="reconcileClientUserMessageIds"
     )
@@ -224,7 +227,33 @@ class RuntimeMessageSource(BaseModel):
 class RuntimeConnectionEventSource(BaseModel):
     """Attribution for a host-delivered connection event."""
 
+    model_config = ConfigDict(populate_by_name=True)
+
     source: Literal["connection_event"]
+    source_name: Optional[str] = Field(
+        default=None,
+        alias="sourceName",
+        exclude_if=lambda value: value is None,
+    )
+
+
+class RuntimeConnectionWorkSource(BaseModel):
+    """Attribution for an automated stand-in connection work source event."""
+
+    source: Literal["connection_work"]
+
+
+class RuntimeStandInActivitySource(BaseModel):
+    """Attribution for an automated stand-in activity update."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source: Literal["stand_in_activity"]
+    task_id: Optional[str] = Field(
+        default=None,
+        alias="taskId",
+        exclude_if=lambda value: value is None,
+    )
 
 
 class NormalizedRuntimeMessage(BaseModel):
@@ -248,7 +277,12 @@ class NormalizedRuntimeMessage(BaseModel):
     subtask_id: Optional[str | int] = Field(default=None, alias="subtaskId")
     status: Optional[str] = None
     created_at: Optional[str | int] = Field(default=None, alias="createdAt")
-    source: Optional[RuntimeMessageSource | RuntimeConnectionEventSource] = None
+    source: Optional[
+        RuntimeMessageSource
+        | RuntimeConnectionEventSource
+        | RuntimeConnectionWorkSource
+        | RuntimeStandInActivitySource
+    ] = None
     attachments: list[dict[str, Any]] = Field(default_factory=list)
     blocks: list[dict[str, Any]] = Field(default_factory=list)
     file_changes: Optional[dict[str, Any]] = Field(default=None, alias="fileChanges")
@@ -391,6 +425,11 @@ class RuntimeProjectRef(BaseModel):
     name: str
     description: str = ""
     color: Optional[str] = None
+    owner_project_key: Optional[str] = Field(
+        default=None,
+        alias="ownerProjectKey",
+        exclude_if=lambda key: key is None,
+    )
 
 
 class RuntimeDeviceWorkspace(BaseModel):
@@ -484,6 +523,8 @@ class ArchivedConversationItem(BaseModel):
     )
     thread_id: Optional[str] = Field(default=None, alias="threadId")
     title: str
+    model_name: Optional[str] = Field(default=None, alias="modelName")
+    model_provider: Optional[str] = Field(default=None, alias="modelProvider")
     project_id: Optional[int] = Field(default=None, alias="projectId")
     project_key: Optional[str] = Field(default=None, alias="projectKey")
     project_name: Optional[str] = Field(default=None, alias="projectName")
@@ -582,6 +623,9 @@ class RuntimeTranscriptResponse(BaseModel):
     )
     running: Optional[bool] = None
     origin: Optional[dict[str, Any]] = None
+    personal_runtime_control: bool = Field(
+        default=False, alias="personalRuntimeControl", exclude=True
+    )
     accepted_client_user_message_ids: Optional[list[str]] = Field(
         default=None,
         alias="acceptedClientUserMessageIds",
@@ -718,6 +762,8 @@ class RuntimeSendResponse(BaseModel):
     queue_position: Optional[int] = Field(default=None, alias="queuePosition")
     turn_id: Optional[str] = Field(default=None, alias="turnId")
     guidance_id: Optional[str] = Field(default=None, alias="guidanceId")
+    sequence_queued: Optional[bool] = Field(default=None, alias="sequenceQueued")
+    sequence_revision: Optional[int] = Field(default=None, alias="sequenceRevision")
     code: Optional[str] = None
     error: Optional[str] = None
 
@@ -772,7 +818,7 @@ class RuntimeWorkspaceOpenRequest(BaseModel):
 
     device_id: str = Field(..., alias="deviceId", min_length=1)
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
     label: Optional[str] = None
     action: Optional[Literal["create", "select"]] = None
 
@@ -784,7 +830,8 @@ class RuntimeWorkspaceRenameRequest(BaseModel):
 
     device_id: str = Field(..., alias="deviceId", min_length=1)
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
+    project_key: Optional[str] = Field(default=None, alias="projectKey")
     name: str = Field(..., min_length=1)
 
 
@@ -796,7 +843,7 @@ class RuntimeWorkspaceRemoveRequest(BaseModel):
     device_id: str = Field(..., alias="deviceId", min_length=1)
     project_key: Optional[str] = Field(default=None, alias="projectKey")
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
 
 
 class RuntimeWorkspaceOpenResponse(BaseModel):
@@ -807,7 +854,7 @@ class RuntimeWorkspaceOpenResponse(BaseModel):
     accepted: bool
     device_id: str = Field(..., alias="deviceId")
     workspace_path: str = Field(..., alias="workspacePath")
-    runtime: RuntimeName
+    runtime: Optional[RuntimeName] = None
     thread_id: Optional[str] = Field(default=None, alias="threadId")
     error: Optional[str] = None
 
@@ -970,6 +1017,23 @@ class RuntimeProjectSpaceBinding(BaseModel):
     store: Literal["backend"] = "backend"
 
 
+class RuntimeMessageSequenceStep(BaseModel):
+    """One pending message in a device-owned conversation."""
+
+    id: str = Field(min_length=1, max_length=256)
+    mode: Literal["normal", "plan", "goal"]
+    content: str
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    attachment_ids: list[int] = Field(default_factory=list, alias="attachmentIds")
+
+
+class RuntimeMessageSequenceBatch(BaseModel):
+    """A single idempotent submission containing ordered messages."""
+
+    id: str = Field(min_length=1, max_length=256)
+    steps: list[RuntimeMessageSequenceStep] = Field(min_length=1)
+
+
 class RuntimeTaskCreateRequest(BaseModel):
     """Producer-facing task intent before target and CRD materialization."""
 
@@ -1018,6 +1082,9 @@ class RuntimeTaskCreateRequest(BaseModel):
         validation_alias=AliasChoices("taskId", "localTaskId", "local_task_id"),
     )
     runtime: RuntimeName
+    provider_instance_id: Optional[str] = Field(
+        default=None, alias="providerInstanceId", pattern=r"^[a-zA-Z0-9-]{1,64}$"
+    )
     runtime_executable_path: Optional[str] = Field(
         default=None,
         alias="runtimeExecutablePath",
@@ -1060,6 +1127,10 @@ class RuntimeTaskCreateRequest(BaseModel):
     initial_goal: Optional[RuntimeGoalCreateInput] = Field(
         default=None,
         alias="initialGoal",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     initial_supervisor: Optional[RuntimeSupervisorCreateInput] = Field(
         default=None,
@@ -1128,6 +1199,9 @@ class RuntimeTaskCreatePayload(BaseModel):
     schema_version: Literal[1, 2] = Field(default=1, alias="schemaVersion")
     force_start: Optional[bool] = Field(default=None, alias="forceStart")
     runtime: RuntimeName
+    provider_instance_id: Optional[str] = Field(
+        default=None, alias="providerInstanceId", pattern=r"^[a-zA-Z0-9-]{1,64}$"
+    )
     message: str = Field(..., min_length=1)
     title: str = Field(..., min_length=1)
     execution_request: dict[str, Any] = Field(..., alias="executionRequest")
@@ -1194,6 +1268,10 @@ class RuntimeTaskCreatePayload(BaseModel):
     initial_supervisor: Optional[dict[str, Any]] = Field(
         default=None,
         alias="initialSupervisor",
+    )
+    initial_message_sequence: Optional[RuntimeMessageSequenceBatch] = Field(
+        default=None,
+        alias="initialMessageSequence",
     )
     ephemeral: Optional[bool] = None
     side_source: Optional[RuntimeTaskAddress] = Field(

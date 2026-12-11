@@ -53,6 +53,7 @@ export function IssueProjectChatThread({
   executions,
   platformTaskBindings,
   onOpenExecution,
+  requireNativeHistoryGrant = false,
   onStopExecution,
   stoppingMessageId,
   onOpenAttachment,
@@ -61,6 +62,7 @@ export function IssueProjectChatThread({
   upload,
   remove,
   members,
+  memberNames,
   agents,
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>
@@ -71,6 +73,7 @@ export function IssueProjectChatThread({
   onChildComment?(text: string, requestId: string, sourceMessageId: string): Promise<void>
   send(text: string, replyToMessageId: string, mentions?: ProjectChatMention[]): Promise<unknown>
   members?: CollaborationMember[]
+  memberNames?: ReadonlyMap<string, string>
   agents?: CollaborationAgent[]
   translate(key: string, fallback?: string, options?: Record<string, string | number>): string
   platformTaskBindings?: ComponentProps<typeof IssueChatMessage>['platformTaskBindings']
@@ -79,6 +82,7 @@ export function IssueProjectChatThread({
   singleExecutionForMessage?(message: ProjectChatMessage): boolean
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
+  requireNativeHistoryGrant?: boolean
   onStopExecution?(messageId: string, address: RuntimeTaskAddress): Promise<void>
   stoppingMessageId?: string | null
 }) {
@@ -90,7 +94,11 @@ export function IssueProjectChatThread({
   const runs = [thread.root, ...displayReplies].filter(isExecutionMessage)
   function renderMessage(message: ProjectChatMessage, eventOnly = false) {
     const execution = executions.find(run => run.id === Number(message.metadata.execution_id))
-    const target = messageRuntimeExecutionTarget(message, execution)
+    const canReadNativeHistory = !requireNativeHistoryGrant || message.traceState === 'available'
+    const target = canReadNativeHistory ? messageRuntimeExecutionTarget(message, execution) : null
+    const displayedMessage =
+      target?.activityMessage ??
+      (!canReadNativeHistory && message.runtimeAddress ? { ...message, runtimeAddress: null } : message)
     const singleExecution = singleExecutionForMessage?.(target?.activityMessage ?? message) ?? false
     const dispatchRole =
       message.metadata.dispatch_role === 'manager' &&
@@ -103,8 +111,8 @@ export function IssueProjectChatThread({
       <div key={message.messageId}>
         <ActivityMessage
           key={message.messageId}
-          message={target?.activityMessage ?? message}
-          members={members}
+          message={displayedMessage}
+          memberNames={memberNames}
           singleExecution={singleExecution}
           platformTaskBindings={platformTaskBindings}
           persistedStatus={execution?.display_state}
@@ -114,7 +122,7 @@ export function IssueProjectChatThread({
           showInlineExecutionStatus={!eventOnly && isExecutionMessage(message)}
           agentRole={dispatchRole}
           eventOnly={eventOnly}
-          taskSummary={taskSummaryForMessage?.(message)}
+          taskSummary={taskSummaryForMessage?.(displayedMessage)}
           translate={translate}
           testId={`collaboration-chat-message-${message.messageId}`}
           executionTestId={

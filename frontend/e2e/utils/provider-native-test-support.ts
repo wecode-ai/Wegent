@@ -216,7 +216,8 @@ export async function configureDingTalkService(
   request: APIRequestContext,
   token: string,
   serviceId: 'docs' | 'wikispace' | 'ai_table' | 'table',
-  enabled: boolean
+  enabled: boolean,
+  endpoint = `/mcp?service=${serviceId}`
 ): Promise<void> {
   const response = await request.put(
     `${PROVIDER_NATIVE_API_URL}/api/users/me/mcps/providers/dingtalk/services/${serviceId}`,
@@ -225,7 +226,7 @@ export async function configureDingTalkService(
       data: {
         enabled,
         url: enabled
-          ? `${executorRequestMockUrl(request, PROVIDER_NATIVE_MCP_URL)}/mcp?service=${serviceId}`
+          ? `${executorRequestMockUrl(request, PROVIDER_NATIVE_MCP_URL)}${endpoint}`
           : '',
       },
     }
@@ -406,6 +407,14 @@ export async function getMcpCalls(request: APIRequestContext): Promise<RecordedP
   )
   expect(response.status(), await response.text()).toBe(200)
   return (await response.json()) as RecordedProviderCall[]
+}
+
+export async function getEmptyMcpToolLists(request: APIRequestContext): Promise<number> {
+  const response = await request.get(
+    `${executorRequestMockUrl(request, PROVIDER_NATIVE_MOCK_URL)}/mcp-control/empty-tool-lists`
+  )
+  expect(response.status(), await response.text()).toBe(200)
+  return (await response.json()) as number
 }
 
 export async function waitForTaskTerminal(

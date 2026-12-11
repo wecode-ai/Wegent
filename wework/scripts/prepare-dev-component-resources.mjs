@@ -112,7 +112,7 @@ export async function prepareDevelopmentComponentResources(options) {
   const linkedComponents = {
     coreDsh: [options.runtimeRoot, 'harness-runtime'],
     executor: [options.executorPath, join('bin', 'wegent-executor')],
-    codex: [options.codexPath, join('codex', 'codex')],
+    ...(options.codexPath ? { codex: [options.codexPath, join('codex', 'codex')] } : {}),
     dws: [options.dwsPath, join('bin', 'dws')],
   }
   for (const [source, target] of Object.values(linkedComponents)) {
@@ -154,7 +154,7 @@ export async function prepareDevelopmentComponentResources(options) {
     },
     bundledPlugins: component('bundled-plugins', bundledPluginsRoot),
     executor: component(join('bin', 'wegent-executor'), options.executorPath),
-    codex: component(join('codex', 'codex'), options.codexPath),
+    ...(options.codexPath ? { codex: component(join('codex', 'codex'), options.codexPath) } : {}),
     dws: {
       ...component(join('bin', 'dws'), options.dwsPath),
       version: weworkPackage.devDependencies['dingtalk-workspace-cli'],
@@ -199,7 +199,8 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
     resourcesRoot: required('WEWORK_COMPONENT_RESOURCES_ROOT'),
     runtimeRoot: required('WEWORK_HARNESS_RUNTIME_ROOT'),
     executorPath: process.env.WEGENT_EXECUTOR_BINARY?.trim() || required('WEWORK_EXECUTOR_PATH'),
-    codexPath: required('CODEX_BINARY_PATH'),
+    codexPath:
+      process.env.WEWORK_PACKAGE_WITHOUT_CODEX === '1' ? undefined : required('CODEX_BINARY_PATH'),
     dwsPath: required('DWS_BINARY_PATH'),
   })
 }

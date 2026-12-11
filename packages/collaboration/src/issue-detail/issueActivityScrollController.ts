@@ -168,6 +168,9 @@ export function createIssueActivityScrollController() {
     followCard(rootId: string) {
       followCard = rootId
     },
+    checkVisibleRead() {
+      schedule(false, false)
+    },
     revealCardBottom,
     scrollTaskCommentsToBottom,
   }

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { materializeBundledRuntimes } from './bundled-runtime-materializer.js'
 import { ComponentUpdateManager } from './component-update-manager.js'
 import { prepareCoreDshRuntime } from './core-dsh-runtime.js'
+import { bundledPluginsCacheDirectory } from './desktop-components.js'
 import { cloneReleaseProfile, profileRevision } from './release-profile.js'
 import {
   atomicReleaseWrite,
@@ -119,6 +120,8 @@ export async function prepareReleaseEnvironment(
     throw new Error('The complete release package is missing preparation assets')
   }
   const manager = new ComponentUpdateManager({
+    // Codex's plugin cache can retain executable paths after a rollback.
+    bundledPluginsCache: bundledPluginsCacheDirectory(dirname(store.root)),
     resourcesRoot: resources,
     dataDirectory: store.slot(release.id),
     currentAppVersion: version,

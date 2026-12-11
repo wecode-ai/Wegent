@@ -78,7 +78,7 @@ impl Fixture {
         (source, key)
     }
 
-    async fn send(&self, source: &Value, name: &str, data: Value) {
+    async fn send(&self, source: &Value, name: &str, data: Value) -> bool {
         let event = local_execution_event(name, &data, 17, None)
             .unwrap()
             .unwrap();
@@ -90,7 +90,7 @@ impl Fixture {
             &event,
             &self.cards,
         )
-        .await;
+        .await
     }
 
     async fn callback_exists(&self, key: &str) -> bool {
@@ -146,12 +146,12 @@ async fn stand_in_replies_update_and_finish_their_own_message_cards() {
         fixture.send(&private, "response.output_text.delta", json!({"delta":"private"})).await;
         assert!(fixture.cards.0.lock().unwrap().is_empty());
         for (source, key, message) in [(&second, &second_key, "second"), (&first, &first_key, "first")] {
-            fixture.send(source, "response.output_text.delta", json!({"delta":format!("{message} progress")})).await;
+            assert!(!fixture.send(source, "response.output_text.delta", json!({"delta":format!("{message} progress")})).await);
             assert_eq!(fixture.cards.0.lock().unwrap().last().unwrap(),
                 &("update".into(),format!("test-card-{message}"),format!("{message} progress")));
-            fixture.send(source, "response.completed", json!({"response":{"output":[{
+            assert!(fixture.send(source, "response.completed", json!({"response":{"output":[{
                 "type":"message", "content":[{"type":"output_text","text":format!("{message} final")}]
-            }]}})).await;
+            }]}})).await);
             assert!(!fixture.callback_exists(key).await);
             assert_eq!(fixture.cards.0.lock().unwrap().last().unwrap(),
                 &("finish".into(),format!("test-card-{message}"),format!("{message} final")));

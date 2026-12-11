@@ -1011,6 +1011,51 @@ def test_manual_release_update_preserves_manual_policy(test_db, test_user):
     assert updated.spec.updatePolicy == "manual"
 
 
+def test_account_release_confirmation_pins_version_and_digest(test_db, test_user):
+    from app.schemas.installed_plugin import PluginReleaseConfirmation
+
+    service = PluginMarketplaceService()
+    installed, plugin, current, latest = _create_marketplace_update_install(
+        test_db, user_id=test_user.id, index=1
+    )
+    test_db.commit()
+
+    def update(release, confirmation=None):
+        return service.update_release(
+            test_db,
+            user_id=test_user.id,
+            installed_id=installed.id,
+            release_id=release.id,
+            confirmed_release=confirmation,
+        )
+
+    accepted = PluginReleaseConfirmation(version=current.version, sha256=current.sha256)
+    assert update(current, accepted).spec.updatePolicy == "manual"
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_REQUIRED"):
+        update(latest)
+    test_db.rollback()
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_REQUIRED"):
+        service.install(test_db, user_id=test_user.id, plugin_id=plugin.id)
+    test_db.rollback()
+    with pytest.raises(HTTPException, match="PLUGIN_RELEASE_CONFIRMATION_CHANGED"):
+        update(latest, accepted)
+    test_db.rollback()
+    assert (
+        installed.json["spec"]["packageRef"]["checksum"] == f"sha256:{current.sha256}"
+    )
+
+    new_confirmation = PluginReleaseConfirmation(
+        version=latest.version, sha256=latest.sha256
+    )
+    assert (
+        update(latest, new_confirmation).spec.packageRef.checksum
+        == f"sha256:{latest.sha256}"
+    )
+    assert installed.json["spec"]["sourcePayload"]["confirmedRelease"] == (
+        new_confirmation.model_dump()
+    )
+
+
 def test_marketplace_update_rejects_stale_confirmation(test_db, test_user):
     service = PluginMarketplaceService()
     installed, _, current, latest = _create_marketplace_update_install(

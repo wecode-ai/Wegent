@@ -149,6 +149,40 @@ fn lifecycle_snapshot_carries_the_selected_model_without_client_enrichment() {
 }
 
 #[test]
+fn shell_execution_snapshot_keeps_the_native_binding_and_execution_context() {
+    let context = json!({
+        "providerInstanceId": "acp-device",
+        "providerRevision": "installed-revision",
+        "executorSession": {"sessionId": "acp-session", "modelId": "native-model"},
+        "origin": {"type": "stand_in_identity", "userId": 7},
+        "executionRequest": {"runtime_permission_profile": "read-only"},
+    });
+    let mut task = RuntimeTaskLink::new_pending_with_runtime(
+        "task-acp".into(),
+        "/tmp/project".into(),
+        "Task".into(),
+        "acp",
+    );
+    task.runtime_handle = context.clone();
+    for field in [
+        "messages",
+        "completedTranscriptMessages",
+        "transcriptSnapshotMessages",
+        "userMessagePresentations",
+    ] {
+        task.runtime_handle[field] = json!([{"content": "previous turn"}]);
+    }
+
+    let snapshot = task.shell_execution_snapshot();
+    assert_eq!(snapshot.runtime_handle, context);
+    assert_eq!(snapshot.runtime, "acp");
+    assert_eq!(
+        task.runtime_handle["messages"][0]["content"],
+        "previous turn"
+    );
+}
+
+#[test]
 fn runtime_task_link_does_not_persist_running_state() {
     let link = RuntimeTaskLink::new_pending(
         "task-1".to_owned(),
@@ -620,4 +654,52 @@ fn local_cancellation_uses_runtime_summary_status_vocabulary() {
     assert_eq!(link.status, "cancelled");
     assert_eq!(link.thread_status, "idle");
     assert_eq!(link.turn_status.as_deref(), Some("interrupted"));
+}
+
+#[test]
+fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() {
+    let armed = json!({"status":"armed","resource_events":[{"id":"active"}]});
+    let source = json!({
+        "providerId":"@wegent/dsh-connection-git/github",
+        "profile":"[\"https://github.com\",\"1\"]",
+        "kind":"repository",
+        "name":"owner/repo",
+        "monitoredObjects":[{"entityKind":"change_request","number":1}],
+    });
+    let failure = json!({
+        "topicId":"https://github.com/owner/repo/pull/1",
+        "external":{"objectKind":"check_run","headSha":"failed-head","conclusion":"failure"}
+    });
+    let link = RuntimeTaskLink {
+        runtime_handle: json!({"connectionEventSubscriptions":[
+            armed,
+            {"subscription_key":"done","status":"delivered","source":source,
+             "handled_events":[failure],"resource_events":[{"id":"historical-only"}]},
+            {"subscription_key":"unused","status":"delivered"}
+        ]}),
+        ..Default::default()
+    };
+    let expected = json!([armed, {
+        "subscription_key":"done","status":"delivered","source":source,
+        "handled_events":[failure]
+    }]);
+    let direct = local_task_json(link.clone());
+    let ordinary = local_task_json(link.list_summary());
+    let mut ipc = link.task_list_summary();
+    assert_eq!(
+        direct["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert_eq!(
+        ordinary["runtimeHandle"][CONNECTION_EVENT_SUBSCRIPTIONS],
+        expected
+    );
+    assert!(ipc
+        .runtime_handle
+        .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+        .is_none());
+    assert_eq!(
+        ipc.task_list_connection_events.take_projection().as_deref(),
+        Some(&expected)
+    );
 }

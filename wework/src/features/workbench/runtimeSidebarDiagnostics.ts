@@ -5,18 +5,17 @@ export function debugRuntimeSidebarState(
   event: string,
   details: Record<string, unknown> | (() => Record<string, unknown> | null)
 ): void {
-  if (
-    !getDesktopE2EInjectedConfig().controlUrl &&
-    globalThis.localStorage?.getItem('wework:debug-runtime') !== '1'
-  )
-    return
+  const captureInElectron = Boolean(getDesktopE2EInjectedConfig().controlUrl)
+  if (!captureInElectron && globalThis.localStorage?.getItem('wework:debug-runtime') !== '1') return
 
   const entry = typeof details === 'function' ? details() : details
   if (!entry) return
-  console.debug('[Wework] Runtime sidebar state', {
-    event,
-    ...entry,
-  })
+  const payload = { event, ...entry }
+  // Electron's captured console output renders object arguments as [object Object].
+  console.debug(
+    '[Wework] Runtime sidebar state',
+    captureInElectron ? JSON.stringify(payload) : payload
+  )
 }
 
 function diagnosticRect(element: Element) {

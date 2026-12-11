@@ -4,9 +4,31 @@ import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import { describe, expect, test, vi } from 'vitest'
 import type { HttpClient } from './http'
-import { createRuntimeWorkApi } from './runtimeWork'
+import { createRuntimeWorkApi, createProjectRuntimeTaskSnapshotReader } from './runtimeWork'
 
 describe('createRuntimeWorkApi', () => {
+  test('sends only the bound project identity when reading the task lifecycle', async () => {
+    const task = { taskId: 'owner-task', running: false, lastTurnId: 'closed' }
+    const post = vi.fn().mockResolvedValue({ task })
+    const read = createProjectRuntimeTaskSnapshotReader({ post } as unknown as HttpClient)
+    const binding = {
+      taskId: 'project-task',
+      deviceId: 'relay-device',
+      projectSession: { projectId: 'project-1', issueId: 'issue-1' },
+    }
+    const signal = new AbortController().signal
+
+    expect(
+      await read(
+        { ...binding, workspacePath: '/local-only', threadId: 'raw-runtime-id' },
+        { signal }
+      )
+    ).toBe(task)
+    expect(post).toHaveBeenCalledExactlyOnceWith('/runtime-work/project-task-snapshot', binding, {
+      signal,
+    })
+  })
+
   test('lists only the explicitly addressed computer and preserves cancellation', async () => {
     const get = vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 })
     const api = createRuntimeWorkApi({ get } as unknown as HttpClient)
@@ -239,7 +261,6 @@ describe('createRuntimeWorkApi', () => {
       accepted: true,
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
     })
     const api = createRuntimeWorkApi({ post } as unknown as HttpClient)
 
@@ -247,20 +268,17 @@ describe('createRuntimeWorkApi', () => {
       api.openRuntimeWorkspace({
         deviceId: 'device-1',
         workspacePath: '/Users/crystal/Documents/hello-0',
-        runtime: 'codex',
         label: 'Hello project',
       })
     ).resolves.toEqual({
       accepted: true,
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
     })
 
     expect(post).toHaveBeenCalledWith('/runtime-work/workspaces/open', {
       deviceId: 'device-1',
       workspacePath: '/Users/crystal/Documents/hello-0',
-      runtime: 'codex',
       label: 'Hello project',
     })
   })

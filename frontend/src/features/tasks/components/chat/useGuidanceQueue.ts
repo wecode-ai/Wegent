@@ -1,32 +1,38 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { generateMessageId, type UnifiedMessage } from '@wegent/chat-core'
 
 export type GuidanceStatus = 'pending' | 'queued' | 'sending' | 'failed' | 'applied' | 'expired'
 
 export interface GuidanceQueueItem {
   taskId: number
+  subtaskId: number
   guidanceId: string
   content: string
   status: GuidanceStatus
   createdAt: number
   error?: string
+  requiresManualSend?: boolean
 }
 
 export interface EnqueueGuidanceInput {
   taskId: number
+  subtaskId: number
   guidanceId: string
   content: string
 }
 
 interface UseGuidanceQueueOptions {
   taskId?: number | null
-  isGuidanceAllowed?: boolean
-  expirationMessage?: string
+  activeSubtaskId?: number | null
+  turnSettled?: boolean
+  messages?: ReadonlyMap<string, UnifiedMessage>
 }
 
 export function useGuidanceQueue({
   taskId,
-  isGuidanceAllowed,
-  expirationMessage,
+  activeSubtaskId,
+  turnSettled,
+  messages,
 }: UseGuidanceQueueOptions) {
   const [guidanceQueue, setGuidanceQueue] = useState<GuidanceQueueItem[]>([])
 
@@ -59,14 +65,18 @@ export function useGuidanceQueue({
 
   const markGuidanceQueued = useCallback(
     (guidanceId: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'queued', error: undefined }))
+      updateGuidance(guidanceId, item =>
+        item.status === 'sending' ? { ...item, status: 'queued', error: undefined } : item
+      )
     },
     [updateGuidance]
   )
 
   const markGuidanceFailed = useCallback(
     (guidanceId: string, error?: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'failed', error }))
+      updateGuidance(guidanceId, item =>
+        item.status === 'sending' ? { ...item, status: 'failed', error } : item
+      )
     },
     [updateGuidance]
   )
@@ -76,8 +86,13 @@ export function useGuidanceQueue({
   }, [])
 
   const markGuidanceExpired = useCallback(
-    (guidanceId: string, error?: string) => {
-      updateGuidance(guidanceId, item => ({ ...item, status: 'expired', error }))
+    (guidanceId: string, error?: string, requiresManualSend?: boolean) => {
+      updateGuidance(guidanceId, item => ({
+        ...item,
+        status: 'expired',
+        error,
+        requiresManualSend: item.requiresManualSend || requiresManualSend,
+      }))
     },
     [updateGuidance]
   )
@@ -90,34 +105,56 @@ export function useGuidanceQueue({
 
   const removeExpiredGuidance = useCallback((guidanceId?: string) => {
     setGuidanceQueue(current =>
-      current.filter(item => {
-        if (item.status !== 'expired') return true
-        return guidanceId ? item.guidanceId !== guidanceId : false
-      })
+      current.filter(item =>
+        guidanceId ? item.guidanceId !== guidanceId : item.status !== 'expired'
+      )
     )
   }, [])
 
-  const activeGuidanceQueue = useMemo(() => {
-    if (!taskId) return []
-    return guidanceQueue.filter(item => item.taskId === taskId && item.status !== 'applied')
-  }, [guidanceQueue, taskId])
+  const selectedGuidance = useMemo(
+    () => guidanceQueue.filter(item => item.taskId === taskId && item.status !== 'applied'),
+    [guidanceQueue, taskId]
+  )
+  const appliedIds = useMemo(() => {
+    if (!selectedGuidance.length || !messages) return null
+    const ids = new Set<string>()
+    for (const item of selectedGuidance) {
+      const blocks = messages.get(generateMessageId('ai', item.subtaskId))?.result?.blocks
+      if (
+        blocks?.some(block => block.type === 'guidance' && block.guidance_id === item.guidanceId)
+      ) {
+        ids.add(item.guidanceId)
+      }
+    }
+    return ids
+  }, [messages, selectedGuidance])
+
+  useEffect(() => {
+    if (appliedIds?.size) {
+      setGuidanceQueue(current => current.filter(item => !appliedIds.has(item.guidanceId)))
+    }
+  }, [appliedIds])
+
+  const activeGuidanceQueue = useMemo(
+    () =>
+      selectedGuidance
+        .filter(item => !appliedIds?.has(item.guidanceId))
+        .map(item => {
+          const leftTurn = turnSettled || (activeSubtaskId && item.subtaskId !== activeSubtaskId)
+          if (leftTurn && (item.status === 'queued' || item.status === 'sending')) {
+            // A terminal snapshot can omit the live receipt. Only an explicit
+            // expiration can authorize automatic forwarding.
+            return { ...item, status: 'expired' as const, requiresManualSend: true }
+          }
+          return item
+        }),
+    [selectedGuidance, appliedIds, activeSubtaskId, turnSettled]
+  )
 
   const expiredGuidance = useMemo(
     () => activeGuidanceQueue.filter(item => item.status === 'expired'),
     [activeGuidanceQueue]
   )
-
-  useEffect(() => {
-    if (!taskId || isGuidanceAllowed !== false) return
-
-    setGuidanceQueue(current =>
-      current.map(item => {
-        if (item.taskId !== taskId) return item
-        if (item.status !== 'queued' && item.status !== 'sending') return item
-        return { ...item, status: 'expired', error: expirationMessage }
-      })
-    )
-  }, [expirationMessage, isGuidanceAllowed, taskId])
 
   return {
     guidanceQueue,

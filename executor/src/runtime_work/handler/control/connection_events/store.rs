@@ -7,6 +7,20 @@ use std::sync::{Mutex, MutexGuard};
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
 
+const TASK_PROJECTION_SQL: &str = "SELECT section,id,metadata FROM records
+    WHERE section='operations' AND task=?1
+      AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')
+      AND metadata<>'null'";
+
+// Keep receipts without public metadata outside the projection index.
+const TASK_OPERATION_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS records_task_operation
+        ON records(section,task,status,json_extract(value,'$.operation_id'))
+        WHERE section='operations';
+    CREATE INDEX IF NOT EXISTS records_task_projection
+        ON records(section,task,status)
+        WHERE section='operations' AND metadata<>'null';";
+
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
@@ -14,11 +28,16 @@ pub(super) enum Scope<'a> {
     Waiting(&'a str),
     TaskProjection(&'a str),
     TaskEvents(&'a str),
+    InquiryTask(&'a str),
+    InquiryUser(&'a str),
+    InquiryIntake(&'a str),
+    InquirySource(&'a str),
     Source(&'a str),
     SourceConsumers(&'a str),
     Activation(&'a str, &'a str),
     Cloud(&'a str),
-    Active,
+    ActiveOperations,
+    InquiryPolling(bool),
     Observers,
     PendingStops,
     #[cfg(test)]
@@ -96,6 +115,9 @@ fn open(path: &Path) -> Result<Connection, AppIpcError> {
         )
         .map_err(storage)?;
     transaction
+        .execute_batch(TASK_OPERATION_INDEXES)
+        .map_err(storage)?;
+    transaction
         .pragma_update(None, "user_version", 1)
         .map_err(storage)?;
     transaction.commit().map_err(storage)?;
@@ -129,6 +151,7 @@ fn save(
     let consuming = match section {
         "operations" => !matches!(record["status"].as_str(), Some("cancelled" | "delivered")),
         "observers" => record["status"] != "stopped",
+        "inquiries" => inquiries::is_collecting(record),
         _ => false,
     };
     let waiting = !record["waiting_goal"].is_null()
@@ -145,6 +168,7 @@ fn save(
                 || record["cloud_refresh_pending"] == true
         }
         "observers" => record["status"] != "stopped",
+        "inquiries" => inquiries::is_active(record),
         _ => false,
     };
     let metadata = if section == "observations" {
@@ -156,6 +180,9 @@ fn save(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         serde_json::to_string(&fields).map_err(storage)?
+    } else if section == "operations" && record["status"] == "delivered" {
+        let projection = crate::runtime_work::response::task_connection_subscriptions([record]);
+        serde_json::to_string(&projection.first()).map_err(storage)?
     } else if section == "operations" {
         serde_json::to_string(&public_subscription(record)).map_err(storage)?
     } else {
@@ -163,7 +190,12 @@ fn save(
     };
     let cloud = record["cloud_subscription"]["id"]
         .as_str()
-        .or_else(|| record["cloud_registration"]["subscription_id"].as_str());
+        .or_else(|| record["cloud_registration"]["subscription_id"].as_str())
+        .or_else(|| {
+            (section == "inquiries")
+                .then(|| record["owner_key"].as_str())
+                .flatten()
+        });
     transaction.execute("INSERT INTO records(section,id,value,task,source,status,expires,cloud,active,metadata,waiting,consuming,consumers,stop_pending,stop_attempt)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14) ON CONFLICT(section,id) DO UPDATE SET
         value=excluded.value,task=excluded.task,source=excluded.source,status=excluded.status,expires=excluded.expires,cloud=excluded.cloud,active=excluded.active,metadata=excluded.metadata,waiting=excluded.waiting,consuming=excluded.consuming,stop_pending=excluded.stop_pending,stop_attempt=excluded.stop_attempt",
@@ -172,20 +204,27 @@ fn save(
 }
 
 fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError> {
-    let mut state = json!({"version":1,"operations":{},"observations":{},"observers":{}});
+    let mut state =
+        json!({"version":1,"operations":{},"observations":{},"observers":{},"inquiries":{}});
     let now = now_ms();
     let (sql, args): (&str, Vec<&dyn rusqlite::ToSql>) = match &scope {
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
-        Scope::TaskProjection(task) => ("SELECT section,id,metadata FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')", vec![task]),
+        Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
-        Scope::Source(id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
+        Scope::InquiryTask(task) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND task=?1", vec![task]),
+        Scope::InquiryUser(user) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND cloud=?1", vec![user]),
+        Scope::InquiryIntake(user) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND cloud=?1 AND expires>?2 AND (active=1 OR status IN ('closed','revoked'))",vec![user,&now]),
+        Scope::InquirySource(source) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND source=?1 AND active=1",vec![source]),
+        Scope::Source(id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND source=?1 AND consuming=1", vec![id]),
         Scope::SourceConsumers(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
         Scope::Activation(source, id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND id=?2 AND status IS NOT 'armed'", vec![source,id]),
         Scope::Cloud(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND cloud=?1", vec![id]),
-        Scope::Active => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,value FROM records WHERE section='observers' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section IN ('operations','observers') AND active=1)", vec![]),
+        Scope::ActiveOperations => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND active=1)", vec![]),
+        Scope::InquiryPolling(true) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('submitting','receipting','waiting','archived','recovered') AND expires>?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires<=?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires IS NULL", vec![&now]),
+        Scope::InquiryPolling(false) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('waiting','recovered')", vec![]),
         Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
         Scope::PendingStops => ("SELECT section,id,value FROM records WHERE section='observers' AND stop_pending=1 ORDER BY stop_attempt LIMIT 1", vec![]),
         #[cfg(test)]
@@ -217,6 +256,67 @@ pub(super) fn read<T>(
     query(&load(&connection, scope)?)
 }
 
+pub(super) fn due_local_observations(
+    path: &Path,
+    now: i64,
+    authorized_inquiry_owner: impl Fn(i64) -> bool,
+) -> Result<std::collections::BTreeSet<(String, Option<String>)>, AppIpcError> {
+    let connection = open(path)?;
+    let mut statement = connection
+        .prepare(
+            "WITH local_sources(id, task, inquiry_owner) AS (
+                SELECT source, task, NULL FROM records
+                 WHERE section='observers' AND active=1 AND status='observing' AND expires>?1
+                   AND json_extract(value,'$.cloud_registration') IS NULL
+                UNION
+                SELECT source, task, NULL FROM records
+                 WHERE section='operations' AND active=1 AND status IN ('armed','pending')
+                   AND json_extract(value,'$.operation_id') IS NULL
+                   AND json_extract(value,'$.cloud_subscription') IS NULL
+                   AND json_extract(value,'$.cloud_registration') IS NULL
+                UNION
+                SELECT source, task, json_extract(value,'$.user_id') FROM records INDEXED BY records_status
+                 WHERE section='inquiries' AND status IN ('submitting','receipting','waiting','archived')
+                   AND active=1 AND consuming=1 AND expires>?1
+                   AND json_type(value,'$.user_id')='integer'
+                   AND typeof(json_extract(value,'$.user_id'))='integer'
+             )
+             SELECT local_sources.id, local_sources.task, local_sources.inquiry_owner,
+                    CASE WHEN json_type(observation.metadata,'$.source.providerId')='text'
+                         THEN json_extract(observation.metadata,'$.source.providerId') END
+             FROM local_sources
+             LEFT JOIN records AS observation ON observation.section='observations'
+              AND observation.id=local_sources.id
+             WHERE local_sources.id IS NOT NULL
+               AND CASE WHEN json_type(observation.metadata,'$.next_poll_at')='integer'
+                        THEN json_extract(observation.metadata,'$.next_poll_at')
+                        ELSE 0 END <= ?1",
+        )
+        .map_err(storage)?;
+    let rows = statement
+        .query_map([now], |row| {
+            let owner: Option<i64> = row.get(2)?;
+            if owner.is_some_and(|user| !authorized_inquiry_owner(user)) {
+                return Ok(None);
+            }
+            let provider: Option<String> = row.get(3)?;
+            let task = if provider.as_deref().is_some_and(is_temporary_provider) {
+                row.get(1)?
+            } else {
+                None
+            };
+            Ok(Some((row.get(0)?, task)))
+        })
+        .map_err(storage)?;
+    let mut sources = std::collections::BTreeSet::new();
+    for row in rows {
+        if let Some(source) = row.map_err(storage)? {
+            sources.insert(source);
+        }
+    }
+    Ok(sources)
+}
+
 fn edit<T>(
     transaction: &Transaction<'_>,
     scope: Scope<'_>,
@@ -225,7 +325,7 @@ fn edit<T>(
     let mut state = load(transaction, scope)?;
     let original = state.clone();
     let result = update(&mut state)?;
-    for section in ["operations", "observations", "observers"] {
+    for section in ["operations", "observations", "observers", "inquiries"] {
         let rows = state[section]
             .as_object()
             .ok_or_else(|| storage("Invalid connection event section"))?;
@@ -317,6 +417,109 @@ pub(super) fn remove_unreferenced(path: &Path, id: &str) -> Result<(), AppIpcErr
     let mut rows = statement.query([]).map_err(storage)?;
     while rows.next().map_err(storage)?.is_some() {}
     Ok(())
+}
+
+fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcError> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+               AND name IN ('records_task_operation', 'records_task_projection')",
+            [],
+            |row| row.get::<_, i64>(0).map(|count| count == 2),
+        )
+        .map_err(storage)
+}
+
+fn ensure_task_operation_indexes_locked(connection: &mut Connection) -> Result<(), AppIpcError> {
+    if has_task_operation_indexes(connection)? {
+        return Ok(());
+    }
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(storage)?;
+    transaction
+        .execute_batch(TASK_OPERATION_INDEXES)
+        .map_err(storage)?;
+    transaction.commit().map_err(storage)?;
+    Ok(())
+}
+
+pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<(), AppIpcError> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(());
+    }
+    let _writer = lock_writer();
+    ensure_task_operation_indexes_locked(&mut open(path)?)
+}
+
+fn query_resuming_goal_operations(
+    connection: &Connection,
+    task: &str,
+    operations: &[&str],
+) -> Result<Vec<(String, Value)>, AppIpcError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, value FROM records INDEXED BY records_task_operation \
+             WHERE section='operations' AND task=?1 AND status='resuming_goal' \
+               AND json_extract(value,'$.operation_id')=?2",
+        )
+        .map_err(storage)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut matches = Vec::new();
+    for operation in operations {
+        let rows = statement
+            .query_map(params![task, *operation], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage)?;
+        for row in rows {
+            let (id, raw) = row.map_err(storage)?;
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let record: Value = serde_json::from_str(&raw).map_err(storage)?;
+            if record["native_guidance"] != "accepted" && !record["reused_operation_id"].is_string()
+            {
+                matches.push((id, record));
+            }
+        }
+    }
+    Ok(matches)
+}
+
+pub(super) fn fail_resuming_goal_operations(
+    path: &Path,
+    task: &str,
+    operations: &[&str],
+) -> Result<Option<Value>, AppIpcError> {
+    if operations.is_empty() || !path.exists() {
+        return Ok(None);
+    }
+    let connection = open(path)?;
+    if query_resuming_goal_operations(&connection, task, operations)?.is_empty() {
+        return Ok(None);
+    }
+    drop(connection);
+
+    let _writer = lock_writer();
+    let mut connection = open(path)?;
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(storage)?;
+    let matches = query_resuming_goal_operations(&transaction, task, operations)?;
+    if matches.is_empty() {
+        transaction.commit().map_err(storage)?;
+        return Ok(None);
+    }
+    for (id, mut record) in matches {
+        record["status"] = json!("needs_attention");
+        record["error_code"] = json!("event_admission_failed");
+        mark_cloud_cancellation(&mut record);
+        save(&transaction, "operations", &id, &record)?;
+    }
+    let projected = load(&transaction, Scope::TaskProjection(task))?;
+    transaction.commit().map_err(storage)?;
+    Ok(Some(projected))
 }
 
 #[cfg(test)]

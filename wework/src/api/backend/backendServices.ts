@@ -1,3 +1,4 @@
+import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
 import {
@@ -17,7 +18,7 @@ import { createImSessionApi } from '@/api/imSessions'
 import { createModelApi } from '@/api/models'
 import { createPersonalAssistantAccountApi } from '@/api/personalAssistantAccount'
 import { createProjectApi } from '@/api/projects'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import { createRuntimeWorkApi, createProjectRuntimeTaskSnapshotReader } from '@/api/runtimeWork'
 import { createRuntimeWorkApiFromIpc } from '@/api/local/localServices'
 import { createRuntimeProfileApi } from '@/api/runtimeProfiles'
 import { createSkillApi } from '@/api/skills'
@@ -226,6 +227,21 @@ export function createBackendWorkbenchServices(
     },
     imSessionApi: createImSessionApi(client),
     runtimeWorkApi,
+    temporaryConnectionApprovalApi: {
+      async list(deviceId, taskId) {
+        const { items } = await composerRuntimeIpc.request<{
+          items: TemporaryConnectionApproval[]
+        }>('runtime.connections.temporary.approval.list', { taskId }, deviceId)
+        return items
+      },
+      resolve: (deviceId, taskId, { approvalId, version, sha256, scope }, approved) =>
+        composerRuntimeIpc.request(
+          'runtime.connections.temporary.approval.resolve',
+          { taskId, approvalId, version, sha256, scope, approved },
+          deviceId
+        ),
+    },
+    readProjectRuntimeTaskSnapshot: createProjectRuntimeTaskSnapshotReader(client),
     personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
       (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),

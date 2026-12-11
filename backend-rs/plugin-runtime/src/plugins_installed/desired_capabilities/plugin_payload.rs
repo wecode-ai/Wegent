@@ -35,7 +35,22 @@ pub(super) fn prepare(
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let has_package = !package_ref.is_empty();
+    let source_payload = spec.get("sourcePayload");
+    let connection_bundle = source_payload.is_some_and(|source| {
+        source.get("connectionBundle").and_then(Value::as_bool) == Some(true)
+    });
+    let release_id_override = release_id_override.filter(|_| !connection_bundle);
     let mut payload = base_payload(installed, json, spec, local_http);
+    if connection_bundle {
+        payload.insert("connection_bundle".into(), Value::Bool(true));
+        payload.insert(
+            "confirmed_release".into(),
+            source_payload
+                .and_then(|source| source.get("confirmedRelease"))
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+    }
     if has_package {
         payload.insert(
             "checksum".into(),

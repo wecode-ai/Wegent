@@ -11,6 +11,7 @@ import { waitForValue } from '../modules/workspace-agent-setup.mjs'
 import { waitForClosedStartupSplash } from '../modules/native-window-state.mjs'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { createStartupLiveWriter } from '../modules/startup-live-writer.mjs'
+import { inspectRunningApp, readInspectorEndpoint } from '../modules/inspect-before-start.mjs'
 
 async function reloadWorkbench(control, timeoutMs) {
   const before = control.readyCount
@@ -76,6 +77,117 @@ async function verifyInitialStorageWriteFailure({ control, data, pid, resultDir,
   }
 }
 
+async function readStartupRecoveryState({ inspectorPort, appPid, expectedFile }) {
+  const rendererScript = `(() => {
+    const recovery = document.querySelector('#startup-recovery')
+    const detail = document.querySelector('#startup-failure-detail')?.textContent ?? ''
+    const title = document.querySelector('#startup-failure-title')?.textContent ?? ''
+    const retry = document.querySelector('[data-testid="startup-retry-button"]')
+    const copy = document.querySelector('[data-testid="startup-copy-diagnostics-button"]')
+    const recover = document.querySelector('[data-testid="startup-recover-button"]')
+    return {
+      recoveryVisible: Boolean(recovery && !recovery.hidden),
+      title,
+      detail,
+      detailIncludesFile: detail.includes(${JSON.stringify(expectedFile)}),
+      retryOperable: Boolean(retry && !retry.hidden && !retry.disabled),
+      copyOperable: Boolean(copy && !copy.hidden && !copy.disabled),
+      recoverVisible: Boolean(recover && !recover.hidden && !recover.disabled),
+    }
+  })()`
+  return inspectRunningApp(
+    inspectorPort,
+    appPid,
+    `
+      (async () => {
+        const require = process.getBuiltinModule('module').createRequire(process.execPath)
+        const { BrowserWindow } = require('electron')
+        if (!BrowserWindow) {
+          return { windowFound: false, visible: false, recoveryVisible: false }
+        }
+        const splash = BrowserWindow.getAllWindows().find(window =>
+          !window.isDestroyed() && window.webContents.getURL().includes('startup-splash/index.html')
+        )
+        if (!splash || splash.webContents.isLoading()) {
+          return { windowFound: Boolean(splash), visible: false, recoveryVisible: false }
+        }
+        const state = await splash.webContents.executeJavaScript(${JSON.stringify(rendererScript)})
+        return { windowFound: true, visible: splash.isVisible(), ...state }
+      })()
+    `
+  )
+}
+
+export async function verifyStartupRecoveryWindow({
+  inspectorPort,
+  appPid,
+  expectedFile,
+  canRepairData,
+  timeoutMs,
+}) {
+  assert.ok(Number.isInteger(inspectorPort) && inspectorPort > 0, 'Missing app inspector port')
+  assert.ok(Number.isInteger(appPid) && appPid > 0, 'Missing app process id')
+  const state = await waitForValue(
+    () => readStartupRecoveryState({ inspectorPort, appPid, expectedFile }),
+    snapshot =>
+      Boolean(snapshot?.visible) &&
+      snapshot.recoveryVisible === true &&
+      snapshot.detailIncludesFile === true &&
+      snapshot.retryOperable === true &&
+      snapshot.copyOperable === true,
+    `The startup recovery window did not become visible and operable for ${expectedFile}`,
+    timeoutMs
+  )
+  const interactionScript = canRepairData
+    ? `(() => {
+        const recover = document.querySelector('[data-testid="startup-recover-button"]')
+        recover.click()
+        const dialog = document.querySelector('#startup-confirmation')
+        const description = document.querySelector('#startup-confirmation-description')?.textContent ?? ''
+        const submit = document.querySelector('[data-testid="startup-confirmation-submit-button"]')
+        const cancel = document.querySelector('[data-testid="startup-confirmation-cancel-button"]')
+        const opened = Boolean(
+          dialog &&
+          !dialog.hidden &&
+          document.documentElement.dataset.confirmationVisible === 'true' &&
+          submit && !submit.hidden && !submit.disabled &&
+          cancel && !cancel.hidden && !cancel.disabled
+        )
+        cancel.click()
+        const closed = Boolean(dialog && dialog.hidden && !document.documentElement.dataset.confirmationVisible)
+        return { kind: 'repair-confirmation', opened, closed, description }
+      })()`
+    : `(async () => {
+        const copy = document.querySelector('[data-testid="startup-copy-diagnostics-button"]')
+        copy.click()
+        const toast = document.querySelector('#startup-toast')
+        const end = Date.now() + 3000
+        while (Date.now() < end && (!toast || toast.hidden || !toast.textContent.trim())) {
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+        return {
+          kind: 'copy-diagnostics',
+          toastVisible: Boolean(toast && !toast.hidden && toast.textContent.trim().length > 0),
+        }
+      })()`
+  const interaction = await inspectRunningApp(
+    inspectorPort,
+    appPid,
+    `
+      (async () => {
+        const require = process.getBuiltinModule('module').createRequire(process.execPath)
+        const { BrowserWindow } = require('electron')
+        const splash = BrowserWindow.getAllWindows().find(window =>
+          !window.isDestroyed() && window.webContents.getURL().includes('startup-splash/index.html')
+        )
+        if (!splash) throw new Error('Startup splash window disappeared before interaction')
+        return splash.webContents.executeJavaScript(${JSON.stringify(interactionScript)})
+      })()
+    `
+  )
+  return { ...state, interaction }
+}
+
 export async function createDesktopScenario({
   resultDir,
   executorHome,
@@ -87,6 +199,7 @@ export async function createDesktopScenario({
   let environment
   let replacement
   let appPid
+  let inspectorPort
   let restartDesktopApp
   const liveWriter = createStartupLiveWriter({ resultDir, timeoutMs: workbenchReadyTimeoutMs })
   const preferences = join(electronUserDataDirectory, 'app-preferences.json')
@@ -95,12 +208,17 @@ export async function createDesktopScenario({
     await readFile(new URL('../../../electron/package.json', import.meta.url), 'utf8')
   )
   return {
-    appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
+    electronLaunchArguments: ['--inspect=127.0.0.1:0'],
+    appEnvironment: {
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+      WEWORK_E2E_SUPPRESS_STARTUP_NOTICES: '1',
+    },
     setRestartDesktopApp(restart) {
       restartDesktopApp = restart
     },
-    appProcessStarted(child) {
+    async appProcessStarted(child) {
       appPid = child.pid
+      inspectorPort = Number(new URL(await readInspectorEndpoint(child)).port)
     },
     async prepareApp(input) {
       appBinary = input.appBinary
@@ -154,18 +272,35 @@ export async function createDesktopScenario({
       const originsBackup = `${origins}.startup-original`
       let originsPreserved
       try {
-        await restartDesktopApp(async () => {
-          originsPreserved = await readFile(origins)
-          await rename(origins, originsBackup)
-          await mkdir(origins)
+        await restartDesktopApp({
+          async afterStop() {
+            originsPreserved = await readFile(origins)
+            await rename(origins, originsBackup)
+            await mkdir(origins)
+          },
+          expectStartupFailure: origins,
         })
-        await control.command('waitFor', '[data-testid="app-shell"]', {
+        const originRecovery = await verifyStartupRecoveryWindow({
+          inspectorPort,
+          appPid,
+          expectedFile: origins,
+          canRepairData: false,
           timeoutMs: workbenchReadyTimeoutMs,
         })
+        assert.equal(originRecovery.visible, true)
+        assert.equal(originRecovery.recoveryVisible, true)
+        assert.equal(originRecovery.detailIncludesFile, true)
+        assert.equal(originRecovery.retryOperable, true)
+        assert.equal(originRecovery.recoverVisible, false)
+        assert.equal(originRecovery.interaction?.toastVisible, true)
         assert.deepEqual(await readFile(originsBackup), originsPreserved)
         await writeFile(
           join(resultDir, 'startup-origin-history-result.json'),
-          JSON.stringify({ workbenchAvailable: true, originalHistoryPreserved: true })
+          JSON.stringify({
+            startupRecoveryVisible: originRecovery.visible,
+            recoveryEvidence: originRecovery,
+            originalHistoryPreserved: true,
+          })
         )
       } finally {
         if (originsPreserved) {
@@ -180,21 +315,43 @@ export async function createDesktopScenario({
       const damaged = '{damaged-durable-state'
       try {
         // Inject damage only after all host writers stop, as for a damaged file on launch.
-        await restartDesktopApp(async () => {
-          original = await readFile(durableState)
-          await writeFile(durableState, damaged)
+        await restartDesktopApp({
+          async afterStop() {
+            original = await readFile(durableState)
+            await writeFile(durableState, damaged)
+          },
+          expectStartupFailure: durableState,
         })
-        await control.command('waitFor', '[data-testid="app-shell"]', {
+        const durableRecovery = await verifyStartupRecoveryWindow({
+          inspectorPort,
+          appPid,
+          expectedFile: durableState,
+          canRepairData: true,
           timeoutMs: workbenchReadyTimeoutMs,
         })
+        assert.equal(durableRecovery.visible, true)
+        assert.equal(durableRecovery.recoveryVisible, true)
+        assert.equal(durableRecovery.detailIncludesFile, true)
+        assert.equal(durableRecovery.retryOperable, true)
+        assert.equal(durableRecovery.recoverVisible, true)
+        assert.equal(durableRecovery.interaction?.opened, true)
+        assert.equal(durableRecovery.interaction?.closed, true)
+        assert.match(
+          durableRecovery.interaction?.description ?? '',
+          /renderer-local-storage\.json.*\.corrupt-/
+        )
         assert.equal(
           await readFile(durableState, 'utf8'),
           damaged,
-          'Opening the UI replaced damaged user data'
+          'Opening the recovery screen replaced damaged user data'
         )
         await writeFile(
           join(resultDir, 'startup-read-only-result.json'),
-          JSON.stringify({ workbenchAvailable: true, originalDataPreserved: true })
+          JSON.stringify({
+            startupRecoveryVisible: durableRecovery.visible,
+            recoveryEvidence: durableRecovery,
+            originalDataPreserved: true,
+          })
         )
       } finally {
         if (original) {

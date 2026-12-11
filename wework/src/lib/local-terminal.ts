@@ -516,18 +516,24 @@ export interface LocalWorkspaceOpenerAvailability {
   category: string
   available: boolean
   label?: string
+  iconDataUrl?: string
+  shortcutError?: string
 }
 
 let workspaceOpenersRequest: Promise<LocalWorkspaceOpenerAvailability[]> | null = null
 
-export async function listLocalWorkspaceOpeners(): Promise<LocalWorkspaceOpenerAvailability[]> {
+export async function listLocalWorkspaceOpeners(
+  refreshWindowsShortcuts = false
+): Promise<LocalWorkspaceOpenerAvailability[]> {
   if (!isLocalTerminalAvailable()) {
     return []
   }
 
+  if (refreshWindowsShortcuts) workspaceOpenersRequest = null
   if (!workspaceOpenersRequest) {
     const request = invokeDesktopHost<LocalWorkspaceOpenerAvailability[]>(
-      'workspace.listOpeners'
+      'workspace.listOpeners',
+      refreshWindowsShortcuts ? { refreshWindowsShortcuts } : undefined
     ).finally(() => {
       if (workspaceOpenersRequest === request) workspaceOpenersRequest = null
     })
@@ -568,10 +574,14 @@ export async function openLocalFileInWorkspaceApp(
   }
   const trimmedPath = path.trim()
   if (!trimmedPath) throw new Error('Local file path is empty')
-  const { getPreferredWorkspaceOpener, resolveWorkspaceOpener } =
-    await import('./workspace-opener-preferences')
+  const {
+    getPreferredWorkspaceOpener,
+    getWorkspaceOpenerDisplayPreferences,
+    resolveWorkspaceOpener,
+  } = await import('./workspace-opener-preferences')
+  const hidden = new Set(getWorkspaceOpenerDisplayPreferences().hidden)
   const available = (await listLocalWorkspaceOpeners())
-    .filter(item => item.available)
+    .filter(item => item.available && !hidden.has(item.id))
     .map(item => item.id)
   const opener = resolveWorkspaceOpener(available, getPreferredWorkspaceOpener(workspacePath))
   if (!opener) throw new Error('No available file opener')
@@ -594,7 +604,7 @@ export async function revealLocalFile(path?: string): Promise<void> {
 export interface LocalFileOpener {
   name: string
   path: string
-  icon_path: string | null
+  iconDataUrl: string | null
 }
 
 export interface LocalFileOpeners {
@@ -602,7 +612,10 @@ export interface LocalFileOpeners {
   applications: LocalFileOpener[]
 }
 
-export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpeners> {
+export async function listLocalFileOpeners(
+  path?: string,
+  includeIcons = false
+): Promise<LocalFileOpeners> {
   if (!isLocalTerminalAvailable()) {
     throw new Error(i18n.t('localRuntime:local_file_opening_unavailable'))
   }
@@ -612,25 +625,10 @@ export async function listLocalFileOpeners(path?: string): Promise<LocalFileOpen
     throw new Error('Local file path is empty')
   }
 
-  return { default_path: null, applications: [] }
-}
-
-export async function getLocalFileOpenerIcon(iconPath?: string): Promise<string> {
-  if (!isLocalTerminalAvailable()) {
-    throw new Error(i18n.t('localRuntime:local_app_icons_unavailable'))
-  }
-
-  const trimmedIconPath = iconPath?.trim()
-  if (!trimmedIconPath) {
-    throw new Error('Local application icon path is empty')
-  }
-
-  throw new Error('Local application icons are not available in Electron')
-}
-
-export function getCachedLocalFileOpenerIcon(iconPath?: string | null): string | null {
-  void iconPath
-  return null
+  return invokeDesktopHost<LocalFileOpeners>('workspace.listFileOpeners', {
+    path: trimmedPath,
+    includeIcons,
+  })
 }
 
 export async function openLocalFileWithApplication(
@@ -646,7 +644,10 @@ export async function openLocalFileWithApplication(
     throw new Error('Local file path or application path is empty')
   }
 
-  throw new Error('Opening a local file with a selected application is not available in Electron')
+  await invokeDesktopHost('workspace.openFileWithApplication', {
+    path: trimmedPath,
+    applicationPath,
+  })
 }
 
 export async function writeLocalTerminal(sessionId: string, data: string): Promise<void> {

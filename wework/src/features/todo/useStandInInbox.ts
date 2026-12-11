@@ -18,7 +18,7 @@ export function inboxRuntimeItem(
   const task = work.task ?? {
     taskId: work.taskId,
     title: work.title,
-    runtime: 'codex' as const,
+    runtime: 'unassigned',
     workspacePath: '',
     status: work.status === 'sent' ? 'done' : 'pending',
     running: false,
@@ -52,7 +52,8 @@ export function useStandInInbox(
   userId: number,
   deviceId?: string,
   enabled = true,
-  connectionScope = ''
+  connectionScope = '',
+  poll = true
 ) {
   const scope = `${userId}:${deviceId}`
   const resourceScope = JSON.stringify([connectionScope, userId, deviceId])
@@ -69,12 +70,12 @@ export function useStandInInbox(
           }
         },
         {
-          refreshIntervalMs: 3000,
+          refreshIntervalMs: poll ? 3000 : undefined,
           refreshIntervalMode: 'after-settle',
           refreshOnSubscribe: true,
         }
       ),
-    [api, userId, deviceId, resourceScope]
+    [api, userId, deviceId, resourceScope, poll]
   )
   const query = useSyncExternalStore(
     enabled && api && deviceId ? resource.subscribe : subscribeIdleResource,

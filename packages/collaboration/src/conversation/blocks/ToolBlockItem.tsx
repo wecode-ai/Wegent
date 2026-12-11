@@ -40,8 +40,11 @@ function reviewReason(output: unknown): string | undefined {
   }
 }
 
+export type ToolApprovalDisplayState = 'pending' | 'declined' | 'expired' | 'cancelled'
+
 interface ToolBlockItemProps {
   block: Exclude<ProcessingBlock, SubagentBlock>
+  approvalState?: ToolApprovalDisplayState
   compact?: boolean
   durationStartedAt?: number
   durationEndAt?: number
@@ -59,6 +62,7 @@ interface ToolBlockItemProps {
 
 export function ToolBlockItem({
   block,
+  approvalState,
   compact = false,
   durationStartedAt,
   durationEndAt,
@@ -78,7 +82,7 @@ export function ToolBlockItem({
         ? `approval-review:${block.id}`
         : undefined),
   )
-  const isRunning = block.status !== 'done' && block.status !== 'error'
+  const isRunning = !approvalState && block.status !== 'done' && block.status !== 'error'
   const hasDetail = block.type === 'tool' && hasBlockDetail(block)
   const expanded = hasDetail && (forceExpanded || userExpanded)
 
@@ -208,10 +212,9 @@ export function ToolBlockItem({
     )
   }
 
-  const { icon, label } = getBlockLabel(block, translate)
+  const { icon, label: toolLabel } = getBlockLabel(block, translate)
+  const label = approvalState ? t(`tool_activity.approval_${approvalState}`) : toolLabel
   const workspaceFilePath = getWorkspaceFilePath(block)
-  // Keep the header's height available to scrolling while its contents are skipped.
-  const canSkipOffscreenLayout = compact && !isRunning && !expanded
   const labelContent = (
     <>
       {icon}
@@ -230,7 +233,7 @@ export function ToolBlockItem({
 
   return (
     <div
-      className={`min-w-0 overflow-x-clip text-sm ${canSkipOffscreenLayout ? 'min-h-8 [content-visibility:auto]' : ''}`}
+      className="min-w-0 overflow-x-clip text-sm"
       data-processing-block-id={block.id}
     >
       <div

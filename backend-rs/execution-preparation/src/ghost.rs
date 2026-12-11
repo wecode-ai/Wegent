@@ -190,6 +190,7 @@ pub struct GhostNode {
 /// `MergedGhostCapabilities`.
 #[derive(Debug, Default)]
 pub struct MergedGhostCapabilities {
+    pub exclusive_resources: std::collections::BTreeSet<String>,
     /// `mcpServers` keyed by server name; later Ghosts override same names.
     pub mcp_servers: Map<String, Value>,
     /// `skills` in first-seen order, deduplicated.
@@ -214,6 +215,16 @@ pub fn merge_ghost_capabilities(chain: &[GhostNode]) -> MergedGhostCapabilities 
     let mut plugins_by_key: Map<String, Value> = Map::new();
 
     for node in chain {
+        merged.exclusive_resources.extend(
+            node.spec["exclusive_resources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+        );
         if let Some(servers) = node.spec.get("mcpServers").and_then(Value::as_object) {
             for (name, config) in servers {
                 merged.mcp_servers.insert(name.clone(), config.clone());
@@ -372,6 +383,7 @@ mod tests {
                 "default",
                 json!({
                     "mcpServers": {"srv": {"url": "base"}, "base-only": {"url": "b"}},
+                    "exclusive_resources": ["base-only", "protected"],
                     "skills": ["wegent-knowledge", "base-skill"],
                     "skill_refs": {"wegent-knowledge": {"skill_id": 1}},
                     "plugins": [{"id": "p1"}],
@@ -381,6 +393,7 @@ mod tests {
                 "ns-a",
                 json!({
                     "mcpServers": {"srv": {"url": "custom"}},
+                    "exclusive_resources": ["protected", "custom-only"],
                     "skills": ["wegent-knowledge", "subscription-manager"],
                     "skill_refs": {"wegent-knowledge": {"skill_id": 128913}},
                     "plugins": [{"id": "p1"}, {"id": "p2"}],
@@ -391,6 +404,10 @@ mod tests {
         // Same-name mcp server overridden, base-only kept.
         assert_eq!(merged.mcp_servers["srv"], json!({"url": "custom"}));
         assert_eq!(merged.mcp_servers["base-only"], json!({"url": "b"}));
+        assert_eq!(
+            merged.exclusive_resources.into_iter().collect::<Vec<_>>(),
+            ["base-only", "custom-only", "protected"]
+        );
         // Skills deduped in first-seen order; the custom ref wins.
         assert_eq!(
             merged.skills,

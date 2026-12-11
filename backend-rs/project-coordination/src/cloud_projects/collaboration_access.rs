@@ -23,6 +23,8 @@ pub struct CollaborativeProject {
 
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
     let sql = include_str!("collaboration_access.sql")
+        .replace("{parent_filter}", "")
+        .replace("{candidate_filter}", "")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
         .replace("{user_id}", &user_id.to_string())
         .replace(
@@ -38,6 +40,31 @@ pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i6
                 .unwrap_or_default(),
         );
     format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
+}
+
+/// Resolve only the projects referenced by a bounded Issue comment-feed page.
+pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
+    // The caller has parsed every project identifier as a signed integer.
+    let ids = project_ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let quoted = project_ids
+        .iter()
+        .map(|id| format!("'{id}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    include_str!("collaboration_access.sql")
+        .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{user_id}", &user_id.to_string())
+        .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
+        .replace(
+            "{candidate_filter}",
+            &format!(" AND loop_items.id IN ({quoted})"),
+        )
+        .replace("{project_filter}", "")
+        .replace("{workspace_filter}", "")
 }
 
 pub struct AuthorizedProject {

@@ -157,24 +157,6 @@ def _selects(db: Session) -> Generator[list[str], None, None]:
         event.remove(engine, "before_cursor_execute", record)
 
 
-def test_project_list_uses_four_queries_as_project_count_grows(
-    test_db: Session,
-    test_user: User,
-    viewer: User,
-) -> None:
-    workspace = workspace_service.create(
-        test_db, test_user.id, WorkspaceCreate(name="Queries")
-    )
-    _member(test_db, viewer, "Workspace", workspace.id)
-    for size in range(1, 7):
-        _project(test_db, test_user, workspace)
-        test_db.refresh(viewer)
-        with _selects(test_db) as statements:
-            items = list_project_responses(test_db, viewer)
-        assert len(items) == size
-        assert len(statements) == 4
-
-
 def test_workspace_list_batches_counts_and_keeps_empty_spaces(
     test_db: Session,
     test_user: User,

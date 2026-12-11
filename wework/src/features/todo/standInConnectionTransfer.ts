@@ -20,13 +20,22 @@ export async function checkTargetConnectionProviders(
   connections?: StandInSourceConnection[]
 ) {
   if (!connections?.length) return
-  const { items } = await api.connectionProviders(deviceId)
-  const providers = new Map(items.map(provider => [provider.id, provider]))
-  for (const { providerId } of connections) {
-    if (providers.get(providerId)?.availability.status !== 'ready') {
-      throw Object.assign(new Error('Connect this provider on the destination device'), {
-        code: 'stand_in_target_connection_unavailable',
+  const ids = [...new Set(connections.map(connection => connection.providerId))]
+  const batchSize = 4
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    await Promise.all(
+      ids.slice(offset, offset + batchSize).map(async providerId => {
+        const { items } = await api.connectionProviders(deviceId, { providerId })
+        if (
+          items.some(
+            provider => provider.id === providerId && provider.availability.status === 'ready'
+          )
+        )
+          return
+        throw Object.assign(new Error('Connect this provider on the destination device'), {
+          code: 'stand_in_target_connection_unavailable',
+        })
       })
-    }
+    )
   }
 }

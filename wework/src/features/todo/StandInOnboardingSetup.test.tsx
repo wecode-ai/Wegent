@@ -7,12 +7,62 @@ import type { StandInExecutorApi } from '@/api/standIn'
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import { StandInOnboarding } from './StandInOnboarding'
 import { StandInOnboardingSetup } from './StandInOnboardingSetup'
+import { StandInStoppedRecovery } from './StandInStoppedRecovery'
 import type { StandInConnectionSettings } from './StandInConnectionSettings'
 
 const modelState = vi.hoisted(() => ({
   nativeError: null as string | null,
   resolved: null as RunnerModelIdentity | null,
 }))
+
+test('restores the stopped assistant only after explicitly confirming its execution device', async () => {
+  const onBind = vi.fn(async () => {})
+  render(
+    <StandInStoppedRecovery
+      userId={7}
+      deviceId="local"
+      localDeviceId="local"
+      availableDevices={[]}
+      availableDeviceIds={new Set(['local'])}
+      busy={false}
+      onBind={onBind}
+    />
+  )
+
+  expect(screen.queryByTestId('stand-in-instance-recovery-device')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  expect(screen.getByTestId('stand-in-instance-recovery-device')).toBeVisible()
+  expect(onBind).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByTestId('stand-in-instance-recovery-cancel'))
+  expect(onBind).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  fireEvent.click(screen.getByTestId('stand-in-instance-bind-7-local'))
+  await waitFor(() => expect(onBind).toHaveBeenCalledExactlyOnceWith('local'))
+})
+
+test('keeps the unavailable original device selected without allowing it to start', () => {
+  const onBind = vi.fn(async () => {})
+  render(
+    <StandInStoppedRecovery
+      userId={7}
+      deviceId="remote"
+      originalDeviceName="Original computer"
+      localDeviceId="local"
+      availableDevices={[]}
+      availableDeviceIds={new Set(['local'])}
+      busy={false}
+      onBind={onBind}
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-instance-resume'))
+  expect(screen.getByTestId('stand-in-instance-recovery-device')).toHaveTextContent(
+    'Original computer'
+  )
+  expect(screen.getByTestId('stand-in-instance-bind-7-remote')).toBeDisabled()
+  expect(onBind).not.toHaveBeenCalled()
+})
 
 vi.mock('./useStandInModels', () => ({
   useStandInModels: () => ({
@@ -40,6 +90,7 @@ vi.mock('./StandInConnectionSettings', () => ({
     useImperativeHandle(ref, () => ({
       requestLeave: action => action(false),
       back: () => onDetailTitleChange?.(null, null, null),
+      discardScope: () => onDetailTitleChange?.(null, null, null),
       returnToScopeList: () => onDetailTitleChange?.('Projects', 'projects', null),
     }))
     return (

@@ -163,21 +163,22 @@ export function StandInConnectionCatalog({
       const prefix = isDingTalk ? 'dingtalk' : id
       const availability = provider?.availability.status
       const ready = availability === 'ready'
-      const status = loading
-        ? t('standIn.loading')
-        : availability === 'auth_required'
-          ? t('standIn.workspace.connection_needs_auth')
-          : ready
-            ? t(
-                !configured
-                  ? 'standIn.workspace.connection_not_configured'
-                  : 'standIn.workspace.connection_configured'
-              )
-            : provider?.availability.code
-              ? getStandInErrorMessage({ code: provider.availability.code })
-              : t('standIn.workspace.connection_status_' + availability, {
-                  defaultValue: t('standIn.workspace.connection_unavailable'),
-                })
+      const status =
+        loading && !provider
+          ? t('standIn.loading')
+          : availability === 'auth_required'
+            ? t('standIn.workspace.connection_needs_auth')
+            : ready
+              ? t(
+                  !configured
+                    ? 'standIn.workspace.connection_not_configured'
+                    : 'standIn.workspace.connection_configured'
+                )
+              : provider?.availability.code
+                ? getStandInErrorMessage({ code: provider.availability.code })
+                : t('standIn.workspace.connection_status_' + availability, {
+                    defaultValue: t('standIn.workspace.connection_unavailable'),
+                  })
       return {
         id,
         testId: `stand-in-add-${prefix}-connection`,
@@ -196,8 +197,8 @@ export function StandInConnectionCatalog({
           ),
         configured,
         pending: hasConnectionDraft(role, savedConfiguration, id),
-        active: configured && ready && !loading,
-        quietStatus: ready && !loading,
+        active: configured && ready,
+        quietStatus: ready,
         summary: configured ? (
           <>
             {summarySources.map((row, index) => (

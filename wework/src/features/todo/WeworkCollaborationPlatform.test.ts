@@ -65,6 +65,11 @@ const renderedProjectControls = vi.hoisted(
         onProjectChange?: (project: unknown) => void
         renderIssueDetail?: (context: unknown) => unknown
         renderBoardIssueCard?: BoardIssueCardRenderer
+        navigate?: (next: {
+          projectId: string | null
+          issueId: string | null
+          view: string
+        }) => void
       }
     >()
 )
@@ -86,6 +91,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
       api: SharedWorkspaceApi
       host: {
         location: { projectId: string | null }
+        navigate?(next: { projectId: string | null; issueId: string | null; view: string }): void
         manageResource?(kind: 'agents' | 'environments', resourceId?: string): void
       }
       initialProject?: { id: string }
@@ -102,6 +108,7 @@ vi.mock('@wegent/collaboration', async importOriginal => {
           onProjectChange,
           renderIssueDetail,
           renderBoardIssueCard,
+          navigate: host.navigate,
         })
       }
       const renderCount = useRef(0)
@@ -688,6 +695,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async (_projectId: string, input: Record<string, unknown>) => ({
           id: 'LA-default',
           projectId: 'default-work-items',
@@ -1192,6 +1201,23 @@ describe('Wework collaboration workspace API', () => {
         backendTaskId: null,
         linkedAt: '2026-10-20T00:00:00Z',
       }
+      const lifecycle = new RuntimeTaskLifecycleStore()
+      if (status === 'active') {
+        lifecycle.syncRuntimeWork(
+          runtimeWork(
+            [
+              runtimeTask({
+                taskId: binding.taskId,
+                status: 'running',
+                running: true,
+                interactionStatus: 'waitingForUserInput',
+              }),
+              runtimeTask({ taskId: 'unrelated-task', status: 'running', running: true }),
+            ],
+            binding.deviceId
+          )
+        )
+      }
       const pendingRead = deferred<{ success: boolean; code?: string }>()
       const listBindings = vi
         .fn()
@@ -1229,6 +1255,7 @@ describe('Wework collaboration workspace API', () => {
             issueId: issue.id,
           },
           project: project as never,
+          runtimeTaskLifecycle: lifecycle.getSnapshot(),
           runtimePort: { bindTask: vi.fn(), unbindTask: vi.fn() },
           services: {
             standInApi: {
@@ -1250,7 +1277,7 @@ describe('Wework collaboration workspace API', () => {
           issue,
           allIssues: [issue],
           assignments: [],
-          taskBindings: [],
+          taskBindings: status === 'active' ? [binding] : [],
           onChange: vi.fn(),
           onClose: vi.fn(),
           onCreateTask: vi.fn(),
@@ -1264,6 +1291,11 @@ describe('Wework collaboration workspace API', () => {
         }
       const editor = detail().props.children(vi.fn())
       expect(editor.props.existingTaskSource?.port.bindTask).toBeTypeOf('function')
+      if (status === 'active') {
+        expect(editor.props.taskExecutionStates).toEqual({
+          [binding.id]: { status: 'running', waitingForUserInput: true },
+        })
+      }
       if (status === 'activity') {
         expect(editor.props.onOpenRuntimeTask).toBeTypeOf('function')
         await act(async () => {
@@ -1435,6 +1467,79 @@ describe('Wework collaboration workspace API', () => {
     }
   )
 
+  it('advances drawer openRequestKey when reopening the same Issue via navigation without cancelling on focus clear', () => {
+    const project = {
+      id: 'reopen-issue-project',
+      name: 'Reopen issue project',
+      project_store: 'backend',
+    }
+    const issue = { id: 'ISSUE-REOPEN', title: 'Reopen during exit', sequence_number: 1 }
+    const baseProps = {
+      api: { projects: {}, issues: {} } as unknown as SharedWorkspaceApi,
+      localProjects: [],
+      locale: 'zh-CN' as const,
+      location: {
+        platformView: 'project' as const,
+        workspaceId: 'workspace',
+        workspaceView: 'projects' as const,
+        projectId: project.id,
+        projectView: 'board' as const,
+        issueId: issue.id,
+      },
+      project: project as never,
+      services: {} as never,
+      setLocation: vi.fn(),
+      userId: 1,
+      workspace: { id: 'workspace', name: 'Workspace' } as never,
+    }
+    const readOpenRequestKey = () =>
+      (
+        renderedProjectControls.get(project.id)?.renderIssueDetail?.({
+          api: { issues: {} },
+          issue,
+          allIssues: [issue],
+          assignments: [],
+          taskBindings: [],
+          onChange: vi.fn(),
+          onClose: vi.fn(),
+          onCreateTask: vi.fn(),
+          onDelete: vi.fn(),
+        }) as { props: { openRequestKey?: string } }
+      ).props.openRequestKey
+
+    const view = render(
+      createElement(WeworkSharedProject, {
+        ...baseProps,
+        focusedItemId: issue.id,
+        focusedCommentRequestKey: 'deep-link-1',
+      })
+    )
+    const initialKey = readOpenRequestKey()
+    expect(initialKey).toBeTruthy()
+
+    // Clearing the deep-link focus props during dismissal must not look like a new open request.
+    view.rerender(
+      createElement(WeworkSharedProject, {
+        ...baseProps,
+        focusedItemId: undefined,
+        focusedCommentRequestKey: undefined,
+      })
+    )
+    expect(readOpenRequestKey()).toBe(initialKey)
+
+    // Re-selecting the same Issue via board navigation must issue a new openRequestKey.
+    act(() => {
+      renderedProjectControls.get(project.id)?.navigate?.({
+        projectId: project.id,
+        issueId: issue.id,
+        view: 'board',
+      })
+    })
+    const reopenedKey = readOpenRequestKey()
+    expect(reopenedKey).toBeTruthy()
+    expect(reopenedKey).not.toBe(initialKey)
+  })
+
   it('reports assignment lookup errors without creating an unbound task and allows retry', async () => {
     const project = { id: 'dispatch-lookup', name: 'Assignments', project_store: 'local' }
     const issue = { id: 'ISSUE-1', title: 'Inspect CPU', sequence_number: 1 }
@@ -1527,7 +1632,7 @@ describe('Wework collaboration workspace API', () => {
     expect(screen.queryByTestId('transient-notice')).not.toBeInTheDocument()
   })
 
-  it('refreshes only the cloud project bound to a changed Runtime task', async () => {
+  it('refreshes cloud boards on persisted issue changes and reconnect', async () => {
     vi.useFakeTimers()
     const lifecycleStore = new RuntimeTaskLifecycleStore('wework-cloud-status-refresh')
     const projectA = {
@@ -1554,11 +1659,25 @@ describe('Wework collaboration workspace API', () => {
       },
       projectA
     )
+    type IssueChange = { projectId: string; itemId: string; version: number; reason: string }
+    const issueChanges = new Set<(event: IssueChange) => void>()
+    const reconnects = new Set<() => void>()
+    const projectChatClient = {
+      async subscribeLoopItemChanges(receive: (event: IssueChange) => void) {
+        issueChanges.add(receive)
+        return () => issueChanges.delete(receive)
+      },
+      onReconnect(receive: () => void) {
+        reconnects.add(receive)
+        return () => reconnects.delete(receive)
+      },
+    }
     const projectProps = (projectId: string) => ({
       api: {
         projects: {},
         issues: {},
       } as unknown as SharedWorkspaceApi,
+      detailServices: { projectChatClient } as never,
       localProjects: [],
       locale: 'zh-CN' as const,
       location: {
@@ -1598,14 +1717,15 @@ describe('Wework collaboration workspace API', () => {
     const { rerender } = render(projects(lifecycleStore.getSnapshot()))
 
     await act(async () => {
+      await Promise.resolve()
       vi.runAllTimers()
     })
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '3')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
 
     lifecycleStore.syncRuntimeWork(
       runtimeWork([
@@ -1625,10 +1745,35 @@ describe('Wework collaboration workspace API', () => {
 
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '6')
+    ).toHaveAttribute('data-refresh-key', '1')
     expect(
       screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
-    ).toHaveAttribute('data-refresh-key', '0')
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => {
+      issueChanges.forEach(receive =>
+        receive({
+          projectId: projectA.projectId,
+          itemId: 'issue-a',
+          version: 2,
+          reason: 'runtime_execution_status',
+        })
+      )
+    })
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '1')
+
+    act(() => reconnects.forEach(receive => receive()))
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectA.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '3')
+    expect(
+      screen.getByTestId(`collaboration-app-refresh-probe-${projectB.projectId}`)
+    ).toHaveAttribute('data-refresh-key', '2')
   })
 
   it('does not refresh a local board for unrelated tasks or unchanged execution status', async () => {
@@ -1985,6 +2130,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn(async () => []),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault,
         create: vi.fn(),
         update: vi.fn(),
@@ -2013,6 +2160,37 @@ describe('Wework collaboration workspace API', () => {
       expect.any(Error)
     )
     warning.mockRestore()
+  })
+
+  it('advertises the installed runtimes only on the matching local environment', async () => {
+    const details = createLocalDetailServices()
+    const listInventory = vi
+      .fn()
+      .mockResolvedValue([{ device_key: 'local-device', runtimes: ['acp'] }])
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, {
+      ...details,
+      deviceApi: {
+        ...details.deviceApi,
+        listDevices: vi.fn().mockResolvedValue([
+          { id: 7, device_id: 'local-device', device_type: 'local', status: 'online' },
+          { id: 8, device_id: 'other-device', device_type: 'app', status: 'online' },
+          { id: 9, device_id: 'remote-device', device_type: 'remote', status: 'online' },
+        ]),
+      },
+      localProjectChatAgentApi: createLocalProjectChatAgentApi(
+        vi.fn(),
+        1,
+        undefined,
+        undefined,
+        listInventory
+      ),
+    })!
+
+    await expect(api.projects.listExecutionEnvironments!('local-project')).resolves.toMatchObject([
+      { device_key: 'local-device', coding_tools: ['acp'] },
+      { device_key: 'other-device', coding_tools: [] },
+    ])
+    expect(listInventory).toHaveBeenCalledExactlyOnceWith(undefined)
   })
 
   it('initializes the latest persisted local environment when the rendered version is stale', async () => {
@@ -2566,6 +2744,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockRejectedValue(new Error('list unavailable')),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn().mockRejectedValue(new Error('agent unavailable')),
         create: vi.fn(),
       },
@@ -2607,6 +2787,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['acp']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['acp'] }]),
         ensureDefault,
         create: vi.fn(),
       },
@@ -2619,13 +2801,16 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
-      runtime: 'codex',
+      runtime: 'acp',
       status: 'active',
       version: 1,
     })
 
     await expect(Promise.all([resources, workspaceAgents])).resolves.toHaveLength(2)
-    expect(ensureDefault).toHaveBeenCalledOnce()
+    expect(ensureDefault).toHaveBeenCalledExactlyOnceWith(
+      DEFAULT_WORK_ITEM_PROJECT_ID,
+      expect.objectContaining({ runtime: 'acp' })
+    )
   })
 
   it.each(['current-device-agent'])(
@@ -2684,6 +2869,7 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([defaultAgent]),
+        listEnvironments: vi.fn().mockResolvedValue([]),
         ensureDefault: vi.fn(),
         create: vi.fn(),
         archive,
@@ -2724,6 +2910,8 @@ describe('Wework collaboration workspace API', () => {
       ...createLocalDetailServices(),
       localProjectChatAgentApi: {
         list: vi.fn().mockResolvedValue([localAgent]),
+        listAvailableRuntimes: vi.fn().mockResolvedValue(['codex']),
+        listEnvironments: vi.fn().mockResolvedValue([{ runtimes: ['codex'] }]),
         ensureDefault: vi.fn(async () => defaultAgent),
         create: vi.fn(),
       },

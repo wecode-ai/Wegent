@@ -509,4 +509,33 @@ describe('async reply client identity', () => {
       response: { answers: { question_1: { answers: ['Reading'] } } },
     })
   })
+
+  test.each(['connection_work', 'connection_event', 'stand_in_activity'] as const)(
+    'does not treat automated %s messages as human replies to async questions',
+    source => {
+      const question = {
+        ...assistantMessage(ASYNC_PAYLOAD),
+        turnId: 'turn-1',
+      }
+      const automatedFollowUp = {
+        ...userMessage('Unrelated incoming source event'),
+        id: `auto-${source}`,
+        turnId: 'turn-1',
+        runtimeGuidance: true,
+        source: { source },
+      }
+      const messages = [question, automatedFollowUp]
+
+      expect(resolveAsyncRequestUserInputAnswers(messages)).toBe(messages)
+      expect(resolveAsyncRequestUserInputReplies(messages).size).toBe(0)
+
+      const humanReply = { ...userMessage('Proceed with option A'), id: 'human-reply', turnId: 'turn-2' }
+      const resolved = resolveAsyncRequestUserInputAnswers([...messages, humanReply])
+      const block = resolved[0].blocks?.[0]
+      expect(block?.status).toBe('done')
+      expect(block && 'renderPayload' in block && block.renderPayload).toMatchObject({
+        response: { answers: { question_1: { answers: ['Proceed with option A'] } } },
+      })
+    }
+  )
 })

@@ -12,14 +12,13 @@ estimate, never provider usage. Neither field measures relevance or correctness.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TypeVar
 from uuid import uuid4
 
-from app.services.rag.runtime_specs import IndexRuntimeSpec, QueryRuntimeSpec
+from app.services.rag.runtime_specs import QueryRuntimeSpec
 from shared.event_reporting.catalogs.knowledge import (
     error_code_for,
     loaded_scalar,
@@ -32,19 +31,6 @@ from shared.event_reporting.reporter import is_event_reporting_enabled
 from shared.telemetry.context import get_request_id
 
 T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class IndexExecutionContext:
-    trigger: str = "unknown"
-    generation: int | None = None
-    attempt: int | None = None
-    retry_scheduled: bool = False
-
-
-_index_execution_context: ContextVar[IndexExecutionContext] = ContextVar(
-    "index_execution_context", default=IndexExecutionContext()
-)
 
 
 @dataclass(frozen=True)
@@ -98,55 +84,6 @@ def report_document_usage_for_result(records: Iterable[object]) -> None:
         )
     except Exception:
         pass
-
-
-@contextmanager
-def index_execution_context(
-    *,
-    trigger: str,
-    generation: int | None,
-    attempt: int | None,
-    retry_scheduled: bool,
-) -> Iterator[None]:
-    token = _index_execution_context.set(
-        IndexExecutionContext(trigger, generation, attempt, retry_scheduled)
-    )
-    try:
-        yield
-    finally:
-        _index_execution_context.reset(token)
-
-
-async def report_index_execution(
-    *,
-    execution_mode: str,
-    spec: IndexRuntimeSpec,
-    execute: Callable[[], Awaitable[dict]],
-) -> dict:
-    result = None
-    error = None
-    try:
-        result = await execute()
-        return result
-    except (Exception, asyncio.CancelledError) as exc:
-        error = exc
-        raise
-    finally:
-        observe(
-            "knowledge.index.execution.finished",
-            lambda: {
-                "kb_id": spec.knowledge_base_id,
-                "document_id": spec.document_id,
-                "status": _outcome_status(error),
-                "error_code": error_code_for(error) if error is not None else None,
-                "data": {
-                    "execution_mode": execution_mode,
-                    "request_id": get_request_id(),
-                    "chunk_count": loaded_scalar(result, "indexed_count"),
-                    **vars(_index_execution_context.get()),
-                },
-            },
-        )
 
 
 async def report_query_execution(

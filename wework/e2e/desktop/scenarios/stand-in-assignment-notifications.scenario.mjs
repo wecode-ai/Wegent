@@ -10,6 +10,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -80,7 +81,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
     const detail =
       '[data-workspace-tab-content][aria-hidden="false"] [data-testid="collaboration-issue-detail"]'
     const picker = `${detail} [data-testid="cloud-todo-detail-assignee"]`
-    const activity = `${detail} [data-testid="cloud-task-activity-${issue.id}"]`
+    const history = `${detail} [data-testid="issue-history"]`
     await control.command('click', '[data-testid="wework-notifications-button"]')
     await control.command('openWeworkScheme', 'body', {
       value: `wework://boards/${project.id}/issues/${issue.id}`,
@@ -90,7 +91,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       'clickWhenEnabled',
       '[data-testid="cloud-todo-detail-assignee-option-empty"]'
     )
-    await control.command('waitFor', `${activity} [data-testid="cloud-task-assignment-event-1"]`)
+    await control.command('waitFor', `${history} [data-testid="cloud-task-assignment-event-1"]`)
     assert.equal((await request(`/v1/loop-items/${issue.id}`)).assignee_user_id, null)
     assert.deepEqual(
       await request(tasksPath),
@@ -104,7 +105,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       'clickWhenEnabled',
       `[data-testid="cloud-todo-detail-assignee-option-user:${user.id}"]`
     )
-    await control.command('waitFor', `${activity} [data-testid="cloud-task-assignment-event-2"]`)
+    await control.command('waitFor', `${history} [data-testid="cloud-task-assignment-event-2"]`)
     const reassigned = await request(`/v1/loop-items/${issue.id}`)
     assert.equal(String(reassigned.assignee_user_id), String(user.id))
     const rows = await until(
@@ -147,6 +148,15 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs }) {
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `${MARKER}-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (
         JSON.stringify(body).includes(MARKER) &&
         !['prewarm', 'compaction'].includes(codexRequestKind(body))

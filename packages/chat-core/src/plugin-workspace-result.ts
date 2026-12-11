@@ -10,6 +10,7 @@ export interface PluginWorkspaceResult {
   displayName: string;
   description: string;
   version: string;
+  connectionBundle?: boolean;
   listingType: "plugin" | "skill";
   logo: string;
   sha256: string;
@@ -37,6 +38,8 @@ function pluginWorkspaceResult(value: unknown): PluginWorkspaceResult | null {
     typeof candidate.displayName !== "string" ||
     typeof candidate.description !== "string" ||
     typeof candidate.version !== "string" ||
+    (candidate.connectionBundle !== undefined &&
+      typeof candidate.connectionBundle !== "boolean") ||
     (candidate.listingType !== "plugin" && candidate.listingType !== "skill") ||
     typeof candidate.logo !== "string" ||
     typeof candidate.sha256 !== "string" ||
@@ -148,7 +151,8 @@ export function pluginWorkspaceManifestPath(
   result: PluginWorkspaceResult,
 ): string {
   const normalizedWorkspace = workspacePath?.replace(/[\\/]+$/, "") || "";
-  const relativeManifest = `${result.relativePath}/.codex-plugin/plugin.json`;
+  const manifest = result.connectionBundle ? "package.json" : ".codex-plugin/plugin.json";
+  const relativeManifest = `${result.relativePath}/${manifest}`;
   return normalizedWorkspace
     ? `${normalizedWorkspace}/${relativeManifest}`
     : relativeManifest;

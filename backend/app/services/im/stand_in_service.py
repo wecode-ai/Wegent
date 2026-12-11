@@ -111,6 +111,7 @@ async def resolve_current_conversation(user_id: int, target: dict[str, Any]) -> 
 def _message_source(session: IMPrivateSession, context: Any) -> dict[str, Any]:
     return {
         "source": "im",
+        "stand_in": True,
         "external_id": session.session_key,
         "channel_type": session.channel_type,
         "channel_id": session.channel_id,

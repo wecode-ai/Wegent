@@ -1307,7 +1307,8 @@
           "name": "executor_location",
           "type": "enum",
           "values": ["local", "cloud", "remote", "unknown"]
-        }
+        },
+        { "name": "assistant_key", "type": "string", "maxLength": 64 }
       ],
       "title": { "zh-CN": "助理执行开始", "en": "Stand-in execution started" }
     },
@@ -1380,6 +1381,56 @@
         }
       ],
       "title": { "zh-CN": "助理执行结束", "en": "Stand-in execution completed" }
+    },
+    {
+      "description": { "zh-CN": "助理收到消息", "en": "Stand-in received a message" },
+      "eventSchemaVersion": 1,
+      "key": "stand_in.message_received",
+      "kind": "observation",
+      "name": "stand_in_message_received",
+      "properties": [
+        { "name": "domain", "type": "enum", "values": ["stand_in"] },
+        {
+          "name": "channel",
+          "type": "enum",
+          "values": [
+            "conversation",
+            "project_comment",
+            "dingtalk",
+            "email",
+            "github",
+            "gitlab",
+            "telegram",
+            "weibo"
+          ]
+        }
+      ],
+      "title": { "zh-CN": "助理收到消息", "en": "Stand-in received a message" }
+    },
+    {
+      "description": { "zh-CN": "助理发出消息", "en": "Stand-in sent a message" },
+      "eventSchemaVersion": 1,
+      "key": "stand_in.message_sent",
+      "kind": "observation",
+      "name": "stand_in_message_sent",
+      "properties": [
+        { "name": "domain", "type": "enum", "values": ["stand_in"] },
+        {
+          "name": "channel",
+          "type": "enum",
+          "values": [
+            "conversation",
+            "project_comment",
+            "dingtalk",
+            "email",
+            "github",
+            "gitlab",
+            "telegram",
+            "weibo"
+          ]
+        }
+      ],
+      "title": { "zh-CN": "助理发出消息", "en": "Stand-in sent a message" }
     },
     {
       "description": { "zh-CN": "保存助理配置", "en": "Save stand-in configuration" },

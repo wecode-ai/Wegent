@@ -654,8 +654,13 @@ describe('delegated task completion model routing', () => {
         messages: [{ role: 'assistant', content: 'THE_ACTUAL_CHILD_RESULT' }],
       })
     )
-    expect(JSON.stringify(delegatedTaskResultEvents(body))).toContain('THE_ACTUAL_CHILD_RESULT')
-    expect(JSON.stringify(delegatedTaskResultEvents(body))).toContain('child-1')
+    const reads = []
+    const events = delegatedTaskResultEvents(body, { onReadResult: result => reads.push(result) })
+    expect(JSON.stringify(events)).toContain('THE_ACTUAL_CHILD_RESULT')
+    expect(JSON.stringify(events)).toContain('child-1')
+    expect(reads).toEqual([
+      { taskId: 'child-1', status: 'done', answer: 'THE_ACTUAL_CHILD_RESULT' },
+    ])
   })
 
   test('a later completion command cannot reuse an earlier result read', () => {
@@ -683,6 +688,24 @@ describe('delegated task completion model routing', () => {
       body.input.push(output(call.call_id, history))
       expect(() => delegatedTaskResultEvents(body)).toThrow()
     }
+  })
+
+  test('reports raw tool error text clearly when read_task returns non-JSON output', () => {
+    const body = callback('denied')
+    const call = toolCall(delegatedTaskResultEvents(body))
+    body.input.push({
+      type: 'function_call_output',
+      call_id: call.call_id,
+      output: [
+        {
+          type: 'input_text',
+          text: 'permission_denied: Conversation access is no longer authorized',
+        },
+      ],
+    })
+    expect(() => delegatedTaskResultEvents(body)).toThrow(
+      /read_task\(child-1\) for denied returned non-JSON output.*permission_denied/
+    )
   })
 
   test('quoted callback text in tool evidence does not become a new callback', () => {

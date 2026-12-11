@@ -262,13 +262,14 @@ describe('ElectronTrayManager', () => {
         running: [{ id: 'task-1', title: 'Task', projectName: 'Project' }],
       })
     )
+    manager.create()
     manager.setNativeStatus({
       usageTitle: '5h 80%\n7d 60%',
       usageTooltip: '1 个任务运行中',
       runningCount: 1,
       showRunningStatus: true,
     })
-    manager.create()
+    expect(tray.setContextMenu).toHaveBeenCalledTimes(1)
 
     expect(manager.snapshot()).toMatchObject({
       title: '5h 80%\n7d 60%',
@@ -285,6 +286,30 @@ describe('ElectronTrayManager', () => {
     expect(manager.snapshot().menu).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'task:task-1' })])
     )
+  })
+
+  test('only updates tray appearance when native status changes', () => {
+    const applyIcon = vi.fn()
+    const { buildMenu, manager, tray } = setup('darwin', applyIcon)
+    manager.create()
+    const status = {
+      usageTitle: null,
+      usageTooltip: null,
+      runningCount: 0,
+      showRunningStatus: true,
+    }
+    manager.setNativeStatus(status)
+    manager.setNativeStatus({ ...status })
+
+    expect(buildMenu).toHaveBeenCalledTimes(1)
+    expect(applyIcon).toHaveBeenCalledTimes(2)
+    expect(tray.setToolTip).toHaveBeenCalledTimes(2)
+
+    manager.setNativeStatus({ ...status, runningCount: 1 })
+    expect(buildMenu).toHaveBeenCalledTimes(1)
+    expect(applyIcon).toHaveBeenCalledTimes(3)
+    expect(tray.setToolTip).toHaveBeenCalledTimes(3)
+    expect(applyIcon).toHaveBeenLastCalledWith(tray, expect.objectContaining({ runningCount: 1 }))
   })
 
   test('updates the native menu and visual state after creation', () => {

@@ -21,7 +21,7 @@ import type {
   SkillRef,
 } from '@/types/api'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
-import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
+import { gateRuntimeRequest, gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 
 export type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
 
@@ -137,6 +137,7 @@ export interface CloudLoopItem {
   created_by_user_id: number
   created_by_user_name?: string | null
   can_view_detail?: boolean
+  invited_only?: boolean
   can_edit?: boolean
   security_level?: 'open' | 'related'
   detail_loaded?: boolean
@@ -705,6 +706,13 @@ export function createTaskTrackingMutationQueue() {
 
 export const enqueueTaskTrackingMutation = createTaskTrackingMutationQueue()
 
+export function readCloudProject(
+  client: HttpClient,
+  projectId: CloudProjectId
+): Promise<CloudProject> {
+  return client.get(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+}
+
 export function createDeliveryApi(client: HttpClient) {
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const pendingTrackedItems = new Map<string, CloudLoopItem>()
@@ -713,6 +721,9 @@ export function createDeliveryApi(client: HttpClient) {
     ...createIssueTaskBindingApi(client),
     listCloudProjects(): Promise<{ items: CloudProject[] }> {
       return client.get('/v1/cloud-projects')
+    },
+    getCloudProject(projectId: CloudProjectId): Promise<CloudProject> {
+      return readCloudProject(client, projectId)
     },
     createCloudProject(data: {
       project_key?: string
@@ -848,16 +859,36 @@ export function createDeliveryApi(client: HttpClient) {
     },
     getBoardSnapshot(projectId: CloudProjectIdInput): Promise<ProjectBoardSnapshot> {
       // Mutation generations must not wait on the browser cache lock for an older snapshot.
-      return client.get(`/v1/cloud-projects/${projectId}/board-snapshot`, { cache: 'no-store' })
+      const path = `/v1/cloud-projects/${projectId}/board-snapshot`
+      if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
+        return gateRuntimeRequest('deliveries.board_snapshot', {
+          project_id: String(projectId),
+        }).then(async () => {
+          const snapshot = await client.get<ProjectBoardSnapshot>(path, { cache: 'no-store' })
+          await gateRuntimeResponse(
+            'deliveries.board_snapshot',
+            { project_id: String(projectId) },
+            true
+          )
+          return snapshot
+        })
+      }
+      return client.get(path, { cache: 'no-store' })
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: {
+        agent_id?: string
+        status?: string
+        include_terminal?: boolean
+        loop_item_id?: string
+      } = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
       const query = new URLSearchParams()
       if (options.agent_id) query.set('agent_id', options.agent_id)
       if (options.status) query.set('status', options.status)
       if (options.include_terminal) query.set('include_terminal', 'true')
+      if (options.loop_item_id) query.set('loop_item_id', options.loop_item_id)
       const suffix = query.toString() ? `?${query.toString()}` : ''
       return client
         .get<{
@@ -928,8 +959,12 @@ export function createDeliveryApi(client: HttpClient) {
     ): Promise<{ id: number; status: string }> {
       return client.post(`/v1/cloud-projects/${projectId}/executions/${executionId}/stop`)
     },
-    getLoopItem(itemId: string): Promise<CloudLoopItem> {
-      return client.get(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+    async getLoopItem(itemId: string, projectId?: CloudProjectId): Promise<CloudLoopItem> {
+      const item = await client.get<CloudLoopItem>(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+      if (projectId !== undefined && item.cloud_project_id !== projectId) {
+        throw new Error('Issue project does not match the request')
+      }
+      return item
     },
     async getIssueAssignmentReceipts(itemId: string): Promise<IssueAssignmentReceipt[]> {
       const response = await client.get<{ items: IssueAssignmentReceipt[] }>(

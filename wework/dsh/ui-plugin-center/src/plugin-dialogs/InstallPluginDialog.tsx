@@ -11,6 +11,7 @@ export interface InstallPluginDialogTarget {
   name: string
   publisher?: string | null
   version?: string | null
+  connectionReleaseSha256?: string | null
   logoUrl?: string | null
   logoContrastPad?: boolean
   useLogoInitial?: boolean
@@ -97,6 +98,14 @@ export function InstallPluginDialog({
               </span>
             )}
           </p>
+          {plugin.connectionReleaseSha256 && (
+            <p className="break-all">
+              {t('workbench.plugins_connection_release_confirmation', {
+                version: plugin.version,
+                sha256: plugin.connectionReleaseSha256,
+              })}
+            </p>
+          )}
           <ul className="list-disc space-y-1 pl-5">
             {plugin.componentCount > 0 && (
               <li>

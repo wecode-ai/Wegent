@@ -2,9 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::codex_config::optional_proxy_url;
 use super::*;
-use crate::runtime_work::worktrees::same_path;
 use ignore::WalkBuilder;
 
 use crate::server::local_decision_proxy::DECISION_PROXY_PROTOCOL_VERSION;
@@ -28,11 +26,15 @@ const DECISION_PROXY_REGISTER_FORBIDDEN_FIELDS: &[&str] = &[
 ];
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn reconcile_and_resume_persisted_turns(&self) {
-        if self.reconcile_worktrees_once().await {
-            self.resume_persisted_turns().await;
-            self.resume_personal_handoffs().await;
+    pub(super) async fn reconcile_and_resume_persisted_turns(&self) -> bool {
+        if !self.reconcile_worktrees_once().await {
+            return false;
         }
+        self.resume_persisted_turns().await;
+        self.resume_personal_handoffs().await;
+        self.start_native_child_result_delivery();
+        self.spawn_message_sequence_restore();
+        true
     }
 
     pub(super) fn spawn_startup_worktree_reconciliation(&self) {
@@ -41,7 +43,17 @@ impl RuntimeWorkRpcHandler {
         };
         let handler = self.clone();
         runtime.spawn(async move {
-            handler.reconcile_and_resume_persisted_turns().await;
+            let mut delay = WORKTREE_RECONCILIATION_RETRY_INTERVAL;
+            while !handler.reconcile_and_resume_persisted_turns().await
+                && !handler
+                    .store
+                    .deferred_native_child_results(None, 1)
+                    .is_empty()
+            {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(60));
+            }
+            handler.schedule_worktree_prune();
         });
     }
 
@@ -108,7 +120,7 @@ impl RuntimeWorkRpcHandler {
                     .lock()
                     .expect("runtime turn scheduler lock should not be poisoned")
                     .queued_turns
-                    .clone();
+                    .snapshot();
                 if let Err(error) = self
                     .persist_turn_queue(remaining_queued_turns, None, &[])
                     .await
@@ -358,7 +370,8 @@ impl RuntimeWorkRpcHandler {
             .map(|project| project.workspace_path.as_str());
         let task_paths = self
             .store
-            .list_task_summaries(true)
+            .list_public_catalog_task_summaries(|_| true)
+            .unwrap_or_default()
             .into_iter()
             .map(|task| task.workspace_path)
             .collect::<Vec<_>>();
@@ -504,94 +517,106 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn schedule_worktree_prune(&self) {
-        let generation = self
-            .worktree_cleanup_generation
-            .fetch_add(1, Ordering::SeqCst)
-            + 1;
-        let cleanup_generation = self.worktree_cleanup_generation.clone();
-        let worktrees = self.worktrees.clone();
-        let store = self.store.clone();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        runtime.spawn(async move {
-            sleep(WORKTREE_AUTO_CLEANUP_IDLE_DELAY).await;
-            let mut empty_rounds = 0;
-            loop {
-                if cleanup_generation.load(Ordering::SeqCst) != generation {
+        let Ok(wake) = self.worktree_cleanup_wake.lock() else {
+            return;
+        };
+        if wake.receiver_count() == 0 {
+            runtime.spawn(Self::run_worktree_cleanup(
+                self.worktrees.clone(),
+                self.store.clone(),
+                wake.subscribe(),
+            ));
+        }
+        wake.send_replace(());
+    }
+
+    async fn run_worktree_cleanup(
+        worktrees: WorktreeManager,
+        store: RuntimeWorkStore,
+        mut wake: watch::Receiver<()>,
+    ) {
+        let mut next_due = None;
+        loop {
+            let Some(due) = next_due else {
+                if wake.changed().await.is_err() {
                     return;
                 }
-
-                let worktrees = worktrees.clone();
-                let store = store.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let tasks = store.list_task_summaries(true);
-                    let has_running_tasks = tasks.iter().any(|task| task.running);
-                    worktrees
-                        .prune_auto_batch(&tasks)
-                        .map(|batch| (batch, has_running_tasks))
-                })
-                .await;
-                match result {
-                    Ok(Ok((batch, _))) if !batch.removed.is_empty() => {
-                        for error in batch.errors {
-                            log_executor_event(
-                                "automatic worktree cleanup skipped a worktree",
-                                &[("error", error)],
-                            );
-                        }
-                        empty_rounds = 0;
-                        sleep(WORKTREE_AUTO_CLEANUP_BATCH_DELAY).await;
-                    }
-                    Ok(Ok((batch, _))) if !batch.errors.is_empty() => {
-                        for error in batch.errors {
-                            log_executor_event(
-                                "automatic worktree cleanup skipped a worktree",
-                                &[("error", error)],
-                            );
-                        }
-                        sleep(WORKTREE_AUTO_CLEANUP_ERROR_DELAY).await;
-                    }
-                    Ok(Ok((_, has_running_tasks)))
-                        if has_running_tasks
-                            && empty_rounds + 1 < WORKTREE_AUTO_CLEANUP_MAX_EMPTY_ROUNDS =>
-                    {
-                        empty_rounds += 1;
-                        sleep(WORKTREE_AUTO_CLEANUP_BATCH_DELAY).await;
-                    }
-                    Ok(Ok(_)) => return,
-                    Ok(Err(error)) => {
-                        log_executor_event(
-                            "automatic worktree cleanup failed",
-                            &[("error", error)],
-                        );
-                        sleep(WORKTREE_AUTO_CLEANUP_ERROR_DELAY).await;
-                    }
-                    Err(error) => {
-                        log_executor_event(
-                            "automatic worktree cleanup worker failed",
-                            &[("error", error.to_string())],
-                        );
+                next_due = Some(tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY);
+                continue;
+            };
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(due) => {}
+                result = wake.changed() => {
+                    if result.is_err() {
                         return;
                     }
+                    let requested = tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY;
+                    next_due = Some(due.min(requested));
+                    continue;
                 }
             }
-        });
+
+            let worktrees = worktrees.clone();
+            let store = store.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let tasks = store.list_task_summaries(true);
+                worktrees.prune_auto_batch(&tasks, &store)
+            })
+            .await;
+            let delay = match result {
+                Ok(Ok(batch)) => {
+                    let had_errors = !batch.errors.is_empty();
+                    for error in batch.errors {
+                        log_executor_event(
+                            "automatic worktree cleanup could not remove a candidate",
+                            &[("error", error)],
+                        );
+                    }
+                    if !batch.removed.is_empty() {
+                        Some(WORKTREE_AUTO_CLEANUP_BATCH_DELAY)
+                    } else if had_errors {
+                        Some(WORKTREE_AUTO_CLEANUP_ERROR_DELAY)
+                    } else {
+                        batch.next_snapshot_expiration
+                    }
+                }
+                Ok(Err(error)) => {
+                    log_executor_event("automatic worktree cleanup failed", &[("error", error)]);
+                    Some(WORKTREE_AUTO_CLEANUP_ERROR_DELAY)
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "automatic worktree cleanup worker failed",
+                        &[("error", error.to_string())],
+                    );
+                    return;
+                }
+            };
+            next_due = delay.map(|delay| tokio::time::Instant::now() + delay);
+        }
     }
 
     pub(super) async fn list_worktrees(&self) -> Result<Value, AppIpcError> {
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
-        let entries =
-            tokio::task::spawn_blocking(move || worktrees.list(&store.list_task_summaries(true)))
-                .await
-                .map_err(|error| {
-                    AppIpcError::new(
-                        "worktree_list_failed",
-                        format!("Worktree list task failed: {error}"),
-                    )
-                })?
-                .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+        let entries = tokio::task::spawn_blocking(move || {
+            let tasks = store
+                .list_public_catalog_task_summaries(|_| true)
+                .map_err(|error| error.to_string())?;
+            worktrees.list(&tasks)
+        })
+        .await
+        .map_err(|error| {
+            AppIpcError::new(
+                "worktree_list_failed",
+                format!("Worktree list task failed: {error}"),
+            )
+        })?
+        .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
         let items = entries
             .into_iter()
             .map(|(record, tasks)| {
@@ -632,7 +657,7 @@ impl RuntimeWorkRpcHandler {
         let linked_path = normalize_workspace_path(&path);
         let linked = tokio::task::spawn_blocking(move || {
             store.workspace_task_summaries(&linked_path, |task| {
-                normalize_workspace_path(&task.workspace_path) == linked_path
+                task.references_worktree_path(&linked_path)
             })
         })
         .await
@@ -709,40 +734,82 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"success": true, "released": []}));
         }
 
-        let tasks = match archived_workspace {
-            Some(path) => self
-                .store
-                .workspace_task_summaries(path, |task| same_path(&task.workspace_path, path)),
-            None => self.store.list_task_summaries(true),
-        };
-        if tasks
-            .iter()
-            .any(|task| task_ids.contains(&task.local_task_id) && task.running)
-        {
-            return Err(AppIpcError::new(
-                "workspace_cleanup_busy",
-                "A linked Runtime task is still running",
-            ));
-        }
         let worktrees = self.worktrees.clone();
         let include_unlinked_worktrees = archived_workspace.is_none();
-        let archived_workspace = archived_workspace.map(str::to_owned);
-        let entries = tokio::task::spawn_blocking(move || {
-            if let Some(path) = archived_workspace {
-                return worktrees
-                    .worktree_for_cleanup(Path::new(&path))
-                    .map(|record| record.map(|record| (record, tasks)).into_iter().collect());
+        let entries = if let Some(path) = archived_workspace {
+            let mut candidate_paths = Vec::new();
+            let mut seen_candidate_keys = HashSet::new();
+            for task_id in &task_ids {
+                if let Some(link) = self.store.read_task(task_id, Clone::clone) {
+                    if link.running {
+                        return Err(AppIpcError::new(
+                            "workspace_cleanup_busy",
+                            "A linked Runtime task is still running",
+                        ));
+                    }
+                    for associated in link.associated_worktree_paths() {
+                        if seen_candidate_keys.insert(
+                            crate::runtime_work::worktrees::association_path_key(&associated),
+                        ) {
+                            candidate_paths.push(associated);
+                        }
+                    }
+                }
             }
-            worktrees.list(&tasks)
-        })
-        .await
-        .map_err(|error| {
-            AppIpcError::new(
-                "worktree_list_failed",
-                format!("Worktree cleanup lookup failed: {error}"),
-            )
-        })?
-        .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+            if seen_candidate_keys
+                .insert(crate::runtime_work::worktrees::association_path_key(path))
+            {
+                candidate_paths.push(path.to_owned());
+            }
+            let records = tokio::task::spawn_blocking(move || {
+                worktrees.worktrees_for_cleanup(&candidate_paths)
+            })
+            .await
+            .map_err(|error| {
+                AppIpcError::new(
+                    "worktree_list_failed",
+                    format!("Worktree cleanup lookup failed: {error}"),
+                )
+            })?
+            .map_err(|error| AppIpcError::new("worktree_list_failed", error))?;
+            let mut resolved = Vec::with_capacity(records.len());
+            for record in records {
+                let linked = self.store.workspace_task_summaries(&record.path, |task| {
+                    task.references_worktree_path(&record.path)
+                });
+                if linked
+                    .iter()
+                    .any(|task| task_ids.contains(&task.local_task_id) && task.running)
+                {
+                    return Err(AppIpcError::new(
+                        "workspace_cleanup_busy",
+                        "A linked Runtime task is still running",
+                    ));
+                }
+                resolved.push((record, linked));
+            }
+            resolved
+        } else {
+            let tasks = self.store.list_task_summaries(true);
+            if tasks
+                .iter()
+                .any(|task| task_ids.contains(&task.local_task_id) && task.running)
+            {
+                return Err(AppIpcError::new(
+                    "workspace_cleanup_busy",
+                    "A linked Runtime task is still running",
+                ));
+            }
+            tokio::task::spawn_blocking(move || worktrees.list(&tasks))
+                .await
+                .map_err(|error| {
+                    AppIpcError::new(
+                        "worktree_list_failed",
+                        format!("Worktree cleanup lookup failed: {error}"),
+                    )
+                })?
+                .map_err(|error| AppIpcError::new("worktree_list_failed", error))?
+        };
         let mut released = Vec::new();
         let mut shared = Vec::new();
         for (record, linked) in entries.into_iter().filter(|(record, linked)| {
@@ -794,16 +861,16 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn prune_worktrees(&self) -> Result<Value, AppIpcError> {
         let worktrees = self.worktrees.clone();
         let store = self.store.clone();
-        let removed =
-            tokio::task::spawn_blocking(move || worktrees.prune(&store.list_task_summaries(true)))
-                .await
-                .map_err(|error| {
-                    AppIpcError::new(
-                        "worktree_prune_failed",
-                        format!("Worktree prune task failed: {error}"),
-                    )
-                })?
-                .map_err(|error| AppIpcError::new("worktree_prune_failed", error))?;
+        let removed = tokio::task::spawn_blocking(move || worktrees.prune(&store))
+            .await
+            .map_err(|error| {
+                AppIpcError::new(
+                    "worktree_prune_failed",
+                    format!("Worktree prune task failed: {error}"),
+                )
+            })?
+            .map_err(|error| AppIpcError::new("worktree_prune_failed", error))?;
+        self.schedule_worktree_prune();
         Ok(json!({"success": true, "deviceId": self.device_id, "removed": removed}))
     }
 
@@ -948,16 +1015,41 @@ impl RuntimeWorkRpcHandler {
             .get("models")
             .and_then(Value::as_array)
             .ok_or_else(|| AppIpcError::new("invalid_request", "models must be an array"))?;
-        let count = crate::server::codex_model_catalog::write_custom_models(entries)
+        let models = crate::server::codex_model_catalog::write_custom_models(entries)
             .map_err(|error| AppIpcError::new("invalid_model_catalog", error))?;
-        Ok(json!({"saved": true, "modelCount": count}))
+        let already_loaded = if payload["checkLoaded"] == true {
+            match crate::server::codex_model_catalog::catalog_inputs_revision(&models) {
+                Ok(revision) => {
+                    self.codex_app_server
+                        .has_loaded_catalog_inputs_revision(revision)
+                        .await
+                        // An override save may publish while the process state lock is pending.
+                        && crate::server::codex_model_catalog::catalog_inputs_revision(&models)
+                            .is_ok_and(|current| current == revision)
+                }
+                Err(error) => {
+                    log_executor_event(
+                        "codex model catalog revision unavailable",
+                        &[("error", error)],
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        Ok(json!({"saved": true, "modelCount": models.len(), "alreadyLoaded": already_loaded}))
     }
 
     pub(super) async fn restart_codex_app_server(
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let expected_models = crate::server::codex_model_catalog::custom_model_slugs();
+        let mut expected_models = crate::server::codex_model_catalog::custom_model_slugs();
+        // A settings edit can change a built-in model without adding a custom model.
+        if let Some(model) = string_field(&payload, "catalogModelId") {
+            expected_models.push(model);
+        }
         self.restart_codex_app_server_with_expected_models(payload, expected_models)
             .await
     }
@@ -968,13 +1060,7 @@ impl RuntimeWorkRpcHandler {
         expected_models: Vec<String>,
     ) -> Result<Value, AppIpcError> {
         let _restart_guard = codex_app_server_restart_gate().write().await;
-        let active_task_count = self
-            .active_local_executions
-            .lock()
-            .expect("active local execution map lock should not be poisoned")
-            .values()
-            .filter(|execution| execution.codex_turn.is_some())
-            .count();
+        let active_task_count = self.current_codex_turn_count();
         let force = bool_field(&payload, "force").unwrap_or(false);
         let if_idle = bool_field(&payload, "ifIdle").unwrap_or(false);
         let background_terminal_count = self.background_terminal_count();
@@ -1022,11 +1108,13 @@ impl RuntimeWorkRpcHandler {
                     .get("data")
                     .and_then(Value::as_array)
                     .map(|models| {
-                        expected_models.iter().all(|expected| {
-                            models.iter().any(|model| {
-                                model.get("id").and_then(Value::as_str) == Some(expected.as_str())
-                            })
-                        })
+                        let known_ids: HashSet<_> = models
+                            .iter()
+                            .filter_map(|model| model["id"].as_str())
+                            .collect();
+                        expected_models
+                            .iter()
+                            .all(|expected| known_ids.contains(expected.as_str()))
                     })
                     .unwrap_or(false);
                 if available {
@@ -1038,7 +1126,7 @@ impl RuntimeWorkRpcHandler {
             if !loaded {
                 return Err(AppIpcError::new(
                     "codex_catalog_not_loaded",
-                    "Codex restarted but did not load the custom model catalog",
+                    "Codex restarted but did not expose the requested catalog models",
                 ));
             }
         }
@@ -1246,6 +1334,34 @@ fn write_runtime_settings(settings: &RuntimeSettings) -> Result<(), AppIpcError>
             format!("Failed to write {}: {error}", path.display()),
         )
     })
+}
+
+pub(super) fn optional_proxy_url(payload: &Value) -> Result<Option<String>, AppIpcError> {
+    let Some(value) = payload.get("proxyUrl").or_else(|| payload.get("proxy_url")) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let proxy_url = value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppIpcError::new("invalid_proxy_url", "proxyUrl must be a string or null")
+        })?;
+    let parsed = url::Url::parse(proxy_url)
+        .map_err(|_| AppIpcError::new("invalid_proxy_url", "proxyUrl must be a valid URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5")
+        || parsed.host_str().is_none()
+        || parsed.port().is_none()
+    {
+        return Err(AppIpcError::new(
+            "invalid_proxy_url",
+            "proxyUrl must use http, https, or socks5 and include host and port",
+        ));
+    }
+    Ok(Some(proxy_url.to_owned()))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 import { StandInPromptDiff } from './StandInPromptDiff'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeConversationSnapshot'
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowRight, LoaderCircle, RotateCw } from 'lucide-react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { StandInExecutorApi, StandInGhostRevision, StandInLearningReport } from '@/api/standIn'
@@ -259,16 +259,27 @@ export function StandInGhostRevisionPanel({
       ),
     [api, userId, deviceId, roleId]
   )
+  const subscribe = useCallback(
+    (listener: () => void) => resource.subscribe(listener, version),
+    [resource, version]
+  )
   const {
     data: report,
     status,
     error: loadError,
-  } = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
+  } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const revision = report?.revision
+  const evaluatedAt = report?.latest?.evaluatedAt
+  const showHistoryReview =
+    !evaluatedAt ||
+    reviewTurn?.startedAt == null ||
+    reviewTurn.startedAt > Date.parse(evaluatedAt) ||
+    (candidate != null && candidate !== request?.baseline)
   const [busy, setBusy] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
+  const [runNotice, setRunNotice] = useState<string | null>(null)
   const [previousTurn, setPreviousTurn] = useState<string | null | undefined>()
   const awaitingTurn = previousTurn !== undefined && previousTurn === (reviewTurn?.id ?? null)
   const reviewing =
@@ -277,17 +288,19 @@ export function StandInGhostRevisionPanel({
     reviewTurn?.status === 'pending' ||
     reviewTurn?.status === 'streaming'
   const runLearning = async () => {
-    setPreviousTurn(reviewTurn?.id ?? null)
     setStarting(true)
     setRunError(null)
+    setRunNotice(null)
     try {
-      const result = await api.runLearning(userId, deviceId, roleId)
-      if (result.status !== 'disabled') {
+      const { status } = await api.runLearning(userId, deviceId, roleId)
+      if (status === 'insufficient') {
+        setPreviousTurn(reviewTurn?.id ?? null)
         await onReviewHistory(effectivePrompt ?? currentPrompt)
-      } else {
-        setRunError(t('standIn.workspace.learning_report.run_status.disabled'))
-        setPreviousTurn(undefined)
+        return
       }
+      const message = t(`standIn.workspace.learning_report.run_status.${status}`)
+      if (status === 'disabled') setRunError(message)
+      else setRunNotice(message)
     } catch (cause) {
       setPreviousTurn(undefined)
       setRunError(getStandInErrorMessage(cause))
@@ -320,6 +333,15 @@ export function StandInGhostRevisionPanel({
       />
       <StandInSettingsError error={undoError} />
       <StandInSettingsError error={runError} />
+      {runNotice && (
+        <p
+          role="status"
+          className="text-sm text-text-secondary"
+          data-testid="stand-in-learning-run-notice"
+        >
+          {runNotice}
+        </p>
+      )}
       {reviewing && (
         <div
           className="flex items-center gap-2 py-2 text-sm"
@@ -373,7 +395,7 @@ export function StandInGhostRevisionPanel({
       {candidate === null && (
         <StandInSettingsError error={t('standIn.workspace.learning_report.invalid_patch')} />
       )}
-      {!awaitingTurn && review?.content && (
+      {!awaitingTurn && showHistoryReview && review?.content && (
         <section data-testid="stand-in-history-review" className="mt-3">
           <AssistantMarkdown
             content={standInReviewSummary(review.content)}
@@ -415,6 +437,7 @@ export function StandInGhostRevisionPanel({
                 data-testid="stand-in-learning-report-refresh"
                 disabled={busy || status === 'loading'}
                 onClick={() => {
+                  setRunNotice(null)
                   void resource.reload()
                 }}
               >

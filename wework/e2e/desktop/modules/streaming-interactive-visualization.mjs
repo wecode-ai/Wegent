@@ -1,17 +1,21 @@
 import { selectedToolCall } from './model-tool-calls.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createDevtoolsClient, writeDiagnosticFile } from '../../../scripts/ai-verify-devtools.mjs'
+import { createModelResponseGates } from './model-response-gates.mjs'
+import { createZipFixture } from './zip-fixtures.mjs'
 import { fetchLocalRuntimeJson } from './runtime-request.mjs'
 import { createVisualizationFixtureWriteCommand } from './visualization-fixture-command.mjs'
 import { selectWorkbenchTheme } from './appearance-theme.mjs'
 import { withTimeout, WORKBENCH_READY_TIMEOUT_MS } from './shared.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { toolOutputText } from './response-protocol.mjs'
+import { waitForValue } from './workspace-agent-setup.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
+  ASSISTANT_MARKDOWN_LINK_SELECTOR,
   COMPOSER_SELECTOR,
-  assistantMessage,
   functionCall,
   latestModelInputText,
   openNewChatWithE2EModel,
@@ -20,12 +24,18 @@ import {
   responseCreated,
   selectShellTool,
   sse,
+  streamingEvents,
+  textDeltaEvents,
   waitForRuntimePaneReadyToSend,
   waitForVisualizationBlob,
 } from './streaming-text-fixture.mjs'
 
 const PROMPT = 'WEWORK_INTERACTIVE_VISUALIZATION_PROTOCOL'
 const TITLE = 'Interactive interest calculator'
+const MAP_TITLE = 'Window message preview fixture'
+const ADDITIONAL_VISUALIZATIONS = 5
+const LOADED_FRAMES = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="codex-inline-visualization-frame"][src^="blob:"]`
+const MAP_PREVIEW = '[data-testid="workspace-xmind-file-preview"]'
 const CALL_ID = 'wework-interactive-visualization-write'
 const SKILL_CALL_ID = 'wework-interactive-visualization-skill'
 const FILE_WRITTEN = 'WEWORK_INTERACTIVE_VISUALIZATION_FILE_WRITTEN'
@@ -89,11 +99,20 @@ async function detachVisualizationTab(control, uiTimeoutMs) {
 
 export function createInteractiveVisualizationChecks({
   workspacePath,
+  resultDir,
   uiTimeoutMs,
   captureScreenshot,
 }) {
   const directory = join(workspacePath, 'outputs', 'visualizations', 'interactive-e2e')
   const file = join(directory, 'interest-calculator.html')
+  const mapFile = join(directory, 'event-budget.xmind')
+  const modelGates = createModelResponseGates()
+  const additionalFrames = modelGates.pause()
+  const visualization = title =>
+    `visualize${JSON.stringify({ path: file, title, mode: 'wide' })}`
+  const extraVisualizations = Array.from({ length: ADDITIONAL_VISUALIZATIONS }, (_, index) =>
+    visualization(`Window message consumer ${index + 1}`)
+  )
   let stage = 'initial'
   let skillPath
 
@@ -126,6 +145,99 @@ export function createInteractiveVisualizationChecks({
       await new Promise(resolve => setTimeout(resolve, 100))
     } while (Date.now() < deadline)
     assert.equal(actual, expected, 'The calculator did not execute its input handler')
+  }
+
+  async function measureWindowMessageBudget(client, target) {
+    const { result, exceptionDetails } = await client({
+      action: 'command',
+      target,
+      method: 'Runtime.evaluate',
+      params: {
+        includeCommandLineAPI: true,
+        returnByValue: true,
+        awaitPromise: true,
+        expression: `new Promise((resolve, reject) => {
+          const nativeListeners = (getEventListeners(window).message ?? []).length
+          const probe = crypto.randomUUID()
+          const frames = document.querySelectorAll(${JSON.stringify(LOADED_FRAMES)}).length
+          let polyfillPosts = 0
+          const cleanup = () => {
+            clearTimeout(deadline)
+            window.removeEventListener('message', observe, true)
+          }
+          const observe = event => {
+            if (event.source !== window || typeof event.data !== 'string') return
+            if (event.data.startsWith('setImmediate$')) polyfillPosts++
+            if (event.data !== probe) return
+            cleanup()
+            resolve({ nativeListeners, frames, polyfillPosts })
+          }
+          if (typeof window.setImmediate !== 'function') {
+            reject(new Error('The file preview setImmediate transport was not installed'))
+            return
+          }
+          const deadline = setTimeout(() => {
+            cleanup()
+            reject(new Error('The setImmediate task did not deliver an unrelated window message'))
+          }, ${uiTimeoutMs})
+          window.addEventListener('message', observe, true)
+          window.setImmediate(() => window.postMessage(probe, location.origin))
+        })`,
+      },
+    })
+    assert.ok(
+      !exceptionDetails,
+      `The workbench could not dispatch the preview scheduling probe: ${exceptionDetails?.exception?.description ?? ''}`
+    )
+    return result.value
+  }
+
+  async function verifyWindowMessageBudget(control) {
+    await control.command('clickElementWithText', ASSISTANT_MARKDOWN_LINK_SELECTOR, {
+      text: MAP_TITLE,
+      visible: true,
+    })
+    await control.command('waitFor', MAP_PREVIEW, {
+      text: MAP_TITLE,
+      visible: true,
+      timeoutMs: uiTimeoutMs,
+    })
+
+    const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
+    const origin = await control.command('getLocationOrigin', 'body')
+    const target = (await client({ action: 'targets' })).find(
+      entry => entry.type === 'window' && entry.url.startsWith(origin + '/wework/app/')
+    )?.id
+    assert.ok(target, 'The workbench renderer is required for the window message budget')
+
+    try {
+      const single = await measureWindowMessageBudget(client, target)
+      assert.equal(single.frames, 1, 'The comparison requires one mounted visualization first')
+      additionalFrames.resolve()
+      await waitForValue(
+        () => control.command('getElementCount', LOADED_FRAMES),
+        count => Number(count) === ADDITIONAL_VISUALIZATIONS + 1,
+        'All window-message consumers must finish mounting',
+        uiTimeoutMs
+      )
+      await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      await control.command('waitFor', MAP_PREVIEW, { visible: true, timeoutMs: uiTimeoutMs })
+      const multiple = await measureWindowMessageBudget(client, target)
+      await writeDiagnosticFile(join(resultDir, 'window-message-budget.json'), { single, multiple })
+      assert.equal(multiple.frames, ADDITIONAL_VISUALIZATIONS + 1)
+      assert.equal(
+        multiple.nativeListeners,
+        single.nativeListeners,
+        'Unrelated window-message listener count grew with mounted visualization consumers'
+      )
+      assert.deepEqual(
+        [single.polyfillPosts, multiple.polyfillPosts],
+        [0, 0],
+        'setImmediate emitted scheduler traffic on the window message bus'
+      )
+    } finally {
+      await client({ action: 'detach', target })
+    }
   }
 
   return {
@@ -216,12 +328,21 @@ export function createInteractiveVisualizationChecks({
       assert.ok(JSON.stringify(output.output).includes(FILE_WRITTEN))
       assert.equal(await readFile(file, 'utf8'), `${HTML}\n`)
       stage = 'complete'
-      const reply = assistantMessage(
-        `visualize${JSON.stringify({ path: file, title: TITLE, mode: 'wide' })}`,
-        'final_answer'
-      )
+      const initial = `[${MAP_TITLE}](<${mapFile}>)\n\n${visualization(TITLE)}\n\n`
+      const tail = extraVisualizations.join('\n\n')
+      const answer = streamingEvents(id, initial + tail)
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-      response.end(sse([responseCreated(id), reply, responseCompleted(id, [reply.item])]))
+      response.write(sse([...answer.start, ...textDeltaEvents(answer.itemId, initial)]))
+      await additionalFrames.promise
+      const [textDone, itemDone] = answer.finish
+      response.end(
+        sse([
+          ...textDeltaEvents(answer.itemId, tail, Array.from(initial).length),
+          textDone,
+          itemDone,
+          responseCompleted(id, [itemDone.item]),
+        ])
+      )
       return true
     },
 
@@ -242,6 +363,10 @@ export function createInteractiveVisualizationChecks({
         'The native catalog must expose one enabled visualization skill'
       )
       skillPath = skills[0].path
+      await mkdir(directory, { recursive: true })
+      await createZipFixture(mapFile, {
+        'content.json': JSON.stringify([{ rootTopic: { title: MAP_TITLE } }]),
+      })
       await control.command('fill', COMPOSER_SELECTOR, { value: PROMPT })
       await control.command(
         'waitFor',
@@ -253,9 +378,13 @@ export function createInteractiveVisualizationChecks({
         }
       )
       await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
-      await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
-      await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
-      await waitForRuntimePaneReadyToSend(control, uiTimeoutMs)
+      try {
+        await control.command('waitFor', FRAME, { timeoutMs: uiTimeoutMs })
+        await waitForVisualizationBlob(control, FRAME, uiTimeoutMs)
+        await verifyWindowMessageBudget(control)
+      } finally {
+        modelGates.cleanup()
+      }
       // Settings hides the conversation and may unmount virtualized messages.
       // Keep the calculator visible in its real workspace window while changing
       // themes through the main window, so this measures a live palette update.

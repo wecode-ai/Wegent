@@ -96,6 +96,67 @@ def _socketio_with_call(call: AsyncMock, *, connected: bool = True):
 
 
 @pytest.mark.asyncio
+async def test_runtime_envelope_only_carries_verified_personal_control(
+    monkeypatch,
+):
+    from app.services.auth import create_task_token
+    from app.services.device import runtime_rpc_service as module
+
+    monkeypatch.setattr(
+        module.runtime_route_resolver,
+        "resolve",
+        AsyncMock(return_value=_runtime_route()),
+    )
+    sio_call = AsyncMock(return_value={"accepted": True})
+    monkeypatch.setattr(module, "get_sio", lambda: _socketio_with_call(sio_call))
+
+    valid = create_task_token(0, 0, 7, "owner", personal_runtime_control=True)
+    for token, expected in (
+        (valid, True),
+        (valid.rsplit(".", 1)[0] + ".invalid", False),
+        (create_task_token(0, 0, 8, "other", personal_runtime_control=True), False),
+        (create_task_token(0, 0, 7, "owner"), False),
+    ):
+        await module.RuntimeRpcService().call(
+            user_id=7,
+            device_id="device-1",
+            method="runtime.tasks.create",
+            payload={
+                "runtime": "codex",
+                "personalRuntimeControl": True,
+                "executionRequest": {"auth_token": token},
+            },
+        )
+        envelope = sio_call.await_args.args[1]
+        assert (envelope.get("personalRuntimeControl") is True) is expected
+        assert envelope.get("personalRuntimeContinuationUserId") == (
+            7 if expected else None
+        )
+
+    for via_control_task in (False, True):
+        await module.RuntimeRpcService().call(
+            user_id=7,
+            device_id="device-1",
+            method="runtime.tasks.send",
+            payload={
+                "taskId": "task-1",
+                "personalRuntimeControl": True,
+                "personalRuntimeContinuationUserId": 9,
+            },
+            via_control_task=via_control_task,
+            compiled_continuation=via_control_task,
+        )
+        envelope = sio_call.await_args.args[1]
+        assert (envelope.get("personalRuntimeControl") is True) is via_control_task
+        assert envelope.get("personalRuntimeContinuationUserId") == (
+            7 if via_control_task else None
+        )
+        assert envelope.get("compiledContinuation") == (
+            {"actorUserId": 7, "taskId": "task-1"} if via_control_task else None
+        )
+
+
+@pytest.mark.asyncio
 async def test_runtime_rpc_service_applies_account_proxy_to_remote_model_configs(
     monkeypatch,
 ):
@@ -1126,8 +1187,19 @@ async def test_composer_catalog_rpc_respects_disabled_app_remote_control(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "command_id"),
+    [
+        ("runtime.tasks.create", "command-1"),
+        ("runtime.tasks.create", None),
+        ("runtime.tasks.send", "command-1"),
+        ("runtime.tasks.send", None),
+    ],
+)
 async def test_submitted_interface_binding_uses_authenticated_actor_and_runtime_route(
     monkeypatch,
+    method: str,
+    command_id: str | None,
 ):
     from app.services.device import runtime_rpc_service as module
 
@@ -1147,24 +1219,35 @@ async def test_submitted_interface_binding_uses_authenticated_actor_and_runtime_
     }
     payload = {
         "taskId": "task-1",
-        "commandId": "command-1",
-        "modelBinding": {"actorUserId": 99, "deviceId": "foreign"},
+        "modelBinding": {
+            "actorUserId": 99,
+            "deviceId": "foreign",
+            "generatedCommandId": command_id is not None,
+        },
         "executionRequest": {"user_id": 7, "model_config": config},
     }
+    if command_id is not None:
+        payload["commandId"] = command_id
     await module.RuntimeRpcService().call(
         user_id=7,
         device_id="device-1",
-        method="runtime.tasks.create",
+        method=method,
         payload=payload,
     )
     request = sio_call.await_args.args[1]
     binding = request["modelBinding"]
+    submitted_command = request["payload"]["commandId"]
+    if command_id is None:
+        assert submitted_command.startswith("remote-command-")
+    else:
+        assert submitted_command == command_id
     assert binding == {
         "kind": "submitted_interface",
         "actorUserId": 7,
         "deviceId": "runtime-device-1",
         "taskId": "task-1",
-        "commandId": "command-1",
+        "commandId": submitted_command,
+        "generatedCommandId": command_id is None,
         "modelConfig": request["payload"]["executionRequest"]["model_config"],
     }
     assert binding["modelConfig"]["api_key"] == "synthetic-secret"

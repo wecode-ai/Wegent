@@ -30,9 +30,14 @@ import {
   type ReactNode,
 } from 'react'
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
-import { PersonalHome, usePersonalIssueSources } from '@wegent/collaboration/platform'
+import {
+  PersonalHome,
+  usePersonalHomeIssues,
+  usePersonalIssueSources,
+  type PersonalHomeIssueOrder,
+} from '@wegent/collaboration/platform'
 import { useIndependentIssues } from './independentIssuesContext'
-import { usePersonalHomeIssues, type PersonalHomeIssueOrder } from './usePersonalHomeIssues'
+import { subscribePersonalIssueChanges } from './personalIssueChanges'
 
 export interface PersonalHomeIssueDetailContext {
   presentation?: 'drawer'
@@ -195,7 +200,8 @@ export function WeworkPersonalHome({
     localUserIds ?? [userId],
     order,
     undefined,
-    createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined
+    createdIssue ? { key: createdIssue.key, onHandled: onCreatedIssueHandled } : undefined,
+    subscribePersonalIssueChanges
   )
   const openIssue = (
     issue: CollaborationIssue,

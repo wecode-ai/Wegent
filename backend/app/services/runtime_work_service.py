@@ -210,6 +210,11 @@ class RuntimeWorkspaceListing:
     label: Optional[str] = None
     workspace_source: Optional[str] = None
     remote_host_id: Optional[str] = None
+    workspace_kind: Optional[str] = None
+
+
+# A named project owns its tasks even if another project uses the same directory.
+RuntimeWorkspaceListingKey = tuple[str, str, Optional[str]]
 
 
 async def call_runtime_worktree_rpc(
@@ -404,7 +409,7 @@ async def list_runtime_work(
     conversations: list[RuntimeDeviceWorkspace] = []
     total_tasks = 0
 
-    for (device_id, workspace_path), workspace_listing in sorted(
+    for (device_id, workspace_path, owner_project_key), workspace_listing in sorted(
         runtime_workspaces.items(),
         key=lambda item: _runtime_workspace_order_key(item, device_order),
     ):
@@ -414,6 +419,7 @@ async def list_runtime_work(
         workspace_kind_fields = _runtime_workspace_kind_fields_from_tasks(
             workspace_path,
             tasks,
+            workspace_listing.workspace_kind,
         )
         workspace = RuntimeDeviceWorkspace(
             id=None,
@@ -437,6 +443,7 @@ async def list_runtime_work(
             device_id,
             workspace_path,
             label=workspace_listing.label,
+            owner_project_key=owner_project_key,
         )
         projects.append(
             RuntimeProjectWork(
@@ -778,6 +785,7 @@ async def send_runtime_message(
     user_id: int,
     request: RuntimeSendRequest,
     allow_app_device_task_messaging: bool = False,
+    via_control_task: bool = False,
 ) -> RuntimeSendResponse:
     """Continue a LocalTask through the owning local executor."""
 
@@ -819,6 +827,7 @@ async def send_runtime_message(
         request=request,
         rpc_method="runtime.tasks.send",
         allow_app_device_task_messaging=allow_app_device_task_messaging,
+        via_control_task=via_control_task,
     )
 
 
@@ -877,6 +886,7 @@ async def _dispatch_runtime_send(
     request: RuntimeSendRequest,
     rpc_method: str,
     allow_app_device_task_messaging: bool = False,
+    via_control_task: bool = False,
 ) -> RuntimeSendResponse:
     """Send a runtime task message with the required execution request.
 
@@ -945,6 +955,12 @@ async def _dispatch_runtime_send(
             payload=payload,
             timeout_seconds=RUNTIME_SEND_TIMEOUT_SECONDS,
             allow_app_device_task_messaging=allow_app_device_task_messaging,
+            via_control_task=via_control_task,
+            **(
+                {"compiled_continuation": True}
+                if request.request_user_input_response is None
+                else {}
+            ),
         )
     except RuntimeRpcError as exc:
         raise HTTPException(
@@ -1492,6 +1508,7 @@ async def create_runtime_task(
         db=db,
         user_id=user_id,
         request=request,
+        allow_personal_runtime_control=True,
     )
     binding = None
     if request.project_space is not None:
@@ -1559,6 +1576,7 @@ def _runtime_task_binding_request(
         modelSelection=request.model_selection,
         executionContext={
             "runtime": compiled.payload.get("runtime") or request.runtime,
+            "providerInstanceId": compiled.payload.get("providerInstanceId"),
             "workspacePath": compiled.target.workspace_path,
         },
     )
@@ -1653,6 +1671,7 @@ def compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     execution_user_id: int | None = None,
+    allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile a create request for a Backend-owned Executor target."""
 
@@ -1663,6 +1682,7 @@ def compile_runtime_task_create(
         user_id=execution_user_id if execution_user_id is not None else user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
 
@@ -1691,14 +1711,38 @@ def _compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
+
+    if request.project_space is not None:
+        space = request.project_space
+        origin = dict(request.origin or {})
+        for key in ("project_store", "cloud_project_id", "loopItemId", "loop_item_id"):
+            origin.pop(key, None)
+        origin.update(projectStore="backend", cloudProjectId=space.space_id)
+        if space.item_id is not None:
+            origin["loopItemId"] = space.item_id
+        request = request.model_copy(
+            update={"cloud_project_id": space.space_id, "origin": origin}
+        )
+    if request.initial_message_sequence:
+        first = request.initial_message_sequence.steps[0]
+        request = request.model_copy(
+            update={
+                "attachment_ids": list(
+                    dict.fromkeys([*request.attachment_ids, *first.attachment_ids])
+                ),
+                "attachments": [*request.attachments, *first.attachments],
+            }
+        )
 
     identity_request = request
     if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
         # Native model credentials and provider configuration belong to the target device.
         identity_request = request.model_copy(
             update={
+                "provider_instance_id": _runtime_provider_instance(request),
                 "model_id": None,
                 "model_type": None,
                 "model_options": {},
@@ -1710,6 +1754,7 @@ def _compile_runtime_task_create(
         user_id=user_id,
         request=identity_request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
     return CompiledRuntimeTaskCreate(
         target=target,
@@ -1747,6 +1792,7 @@ def _runtime_task_create_payload(
         payload["schemaVersion"] = 2
     optional_values = {
         "taskId": request.local_task_id,
+        "providerInstanceId": _runtime_provider_instance(request),
         "runtimeExecutablePath": request.runtime_executable_path,
         "runtimePermissionMode": request.runtime_permission_mode,
         "clientUserMessageId": request.client_user_message_id,
@@ -1794,6 +1840,29 @@ def _runtime_task_create_payload(
             by_alias=True,
             exclude_none=True,
         )
+    if request.initial_message_sequence:
+        sequence = request.initial_message_sequence.model_dump(by_alias=True)
+        ids = {
+            context_id
+            for step in sequence["steps"]
+            for context_id in step["attachmentIds"]
+        }
+        by_id = {
+            attachment["id"]: attachment
+            for attachment in _runtime_attachment_payloads(db, user_id, sorted(ids))
+        }
+        if ids - by_id.keys():
+            raise HTTPException(
+                status_code=404, detail="Message group attachment is unavailable"
+            )
+        for step in sequence["steps"]:
+            present = {attachment.get("id") for attachment in step["attachments"]}
+            step["attachments"].extend(
+                by_id[context_id]
+                for context_id in dict.fromkeys(step["attachmentIds"])
+                if context_id not in present
+            )
+        payload["initialMessageSequence"] = sequence
     if request.initial_supervisor:
         payload["initialSupervisor"] = (
             request.initial_supervisor.model_dump(by_alias=True, exclude_none=True)
@@ -1843,7 +1912,6 @@ async def _register_prepared_runtime_workspace(
     project_name: str,
 ) -> None:
     payload = {
-        "runtime": "codex",
         "workspacePath": workspace_path,
     }
     normalized_name = project_name.strip() if isinstance(project_name, str) else ""
@@ -1882,7 +1950,6 @@ async def open_runtime_workspace(
     workspace_path = normalize_workspace_path(request.workspace_path)
     _ensure_owned_device(db, user_id, device_id)
     payload = {
-        "runtime": request.runtime,
         "workspacePath": workspace_path,
     }
     if request.label:
@@ -1902,7 +1969,7 @@ async def open_runtime_workspace(
         ) from exc
     return _runtime_workspace_open_response(
         result=result,
-        runtime=request.runtime,
+        legacy_runtime=request.runtime,
         device_id=device_id,
         workspace_path=workspace_path,
     )
@@ -1925,16 +1992,16 @@ async def rename_runtime_workspace(
             detail="name is required",
         )
     _ensure_owned_device(db, user_id, device_id)
+    payload = {"workspacePath": workspace_path, "label": name}
+    project_key = request.project_key.strip() if request.project_key else ""
+    if project_key:
+        payload["projectKey"] = project_key
     try:
         result = await runtime_rpc_service.call(
             user_id=user_id,
             device_id=device_id,
             method="runtime.workspaces.rename",
-            payload={
-                "runtime": request.runtime,
-                "workspacePath": workspace_path,
-                "label": name,
-            },
+            payload=payload,
             timeout_seconds=RUNTIME_WORKSPACE_OPEN_TIMEOUT_SECONDS,
         )
     except RuntimeRpcError as exc:
@@ -1944,7 +2011,7 @@ async def rename_runtime_workspace(
         ) from exc
     return _runtime_workspace_open_response(
         result=result,
-        runtime=request.runtime,
+        legacy_runtime=request.runtime,
         device_id=device_id,
         workspace_path=workspace_path,
     )
@@ -1962,7 +2029,6 @@ async def remove_runtime_workspace(
     workspace_path = normalize_workspace_path(request.workspace_path)
     _ensure_owned_device(db, user_id, device_id)
     payload = {
-        "runtime": request.runtime,
         "workspacePath": workspace_path,
     }
     project_key = request.project_key.strip() if request.project_key else ""
@@ -1983,7 +2049,7 @@ async def remove_runtime_workspace(
         ) from exc
     return _runtime_workspace_open_response(
         result=result,
-        runtime=request.runtime,
+        legacy_runtime=request.runtime,
         device_id=device_id,
         workspace_path=workspace_path,
     )
@@ -2641,6 +2707,8 @@ def _runtime_send_response(
         queuePosition=result.get("queuePosition"),
         turnId=result.get("turnId") or result.get("turn_id"),
         guidanceId=result.get("guidanceId") or result.get("guidance_id"),
+        sequenceQueued=result.get("sequenceQueued"),
+        sequenceRevision=result.get("sequenceRevision"),
         code=result.get("code"),
         error=result.get("error"),
     )
@@ -2842,16 +2910,17 @@ def _runtime_result_error_code(result: dict[str, Any]) -> Optional[str]:
 def _runtime_workspace_open_response(
     *,
     result: dict[str, Any],
-    runtime: str,
+    legacy_runtime: Optional[str],
     device_id: str,
     workspace_path: str,
 ) -> RuntimeWorkspaceOpenResponse:
+    runtime = (result.get("runtime") or legacy_runtime) if legacy_runtime else None
     if result.get("success") is False:
         return RuntimeWorkspaceOpenResponse(
             accepted=False,
             deviceId=str(result.get("deviceId") or device_id),
             workspacePath=str(result.get("workspacePath") or workspace_path),
-            runtime=result.get("runtime") or runtime,
+            runtime=runtime,
             threadId=result.get("threadId"),
             error=str(result.get("error") or "Runtime workspace open failed"),
         )
@@ -2859,7 +2928,7 @@ def _runtime_workspace_open_response(
         accepted=bool(result.get("accepted", True)),
         deviceId=str(result.get("deviceId") or device_id),
         workspacePath=str(result.get("workspacePath") or workspace_path),
-        runtime=result.get("runtime") or runtime,
+        runtime=runtime,
         threadId=result.get("threadId"),
         error=result.get("error"),
     )
@@ -3301,7 +3370,7 @@ async def _list_online_runtime_workspaces(
     user_id: int,
     devices: list[dict[str, Any]],
     pending_only: bool = False,
-) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
+) -> dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     online_devices = [
         device
@@ -3319,7 +3388,9 @@ async def _list_online_runtime_workspaces(
         return_exceptions=True,
     )
 
-    grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
+    grouped: dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing] = {}
+    owner_locations: set[tuple[str, str]] = set()
+    projections: set[RuntimeWorkspaceListingKey] = set()
     for result in results:
         if isinstance(result, Exception):
             if pending_only:
@@ -3334,12 +3405,18 @@ async def _list_online_runtime_workspaces(
             )
             continue
         for key, listing in result.items():
+            owner_device_id, workspace_path, _ = key
             existing = grouped.get(key)
-            if existing is None or _runtime_workspace_listing_rank(
-                key,
-                listing,
-            ) >= _runtime_workspace_listing_rank(key, existing):
+            if listing.reporting_device_id == owner_device_id:
+                owner_locations.add((owner_device_id, workspace_path))
                 grouped[key] = listing
+                projections.discard(key)
+            elif existing is None or existing.reporting_device_id != owner_device_id:
+                grouped[key] = listing
+                projections.add(key)
+    for key in projections:
+        if (key[0], key[1]) in owner_locations:
+            del grouped[key]
 
     logger.info(
         "[RuntimeWork] Listed runtime workspaces: user_id=%s online_devices=%s workspace_count=%s task_count=%s elapsed_ms=%s",
@@ -3358,7 +3435,7 @@ async def _list_runtime_workspaces_for_device(
     user_id: int,
     device: dict[str, Any],
     pending_only: bool = False,
-) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
+) -> dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     device_id = str(device.get("device_id") or "")
     if not device_id:
@@ -3386,7 +3463,7 @@ async def _list_runtime_workspaces_for_device(
 
     if pending_only:
         _raise_runtime_rpc_failure(result)
-    grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
+    grouped: dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing] = {}
     for order_index, workspace in enumerate(_iter_runtime_workspaces(result)):
         workspace_path = normalize_workspace_path(workspace["workspacePath"])
         workspace_source = _runtime_workspace_source(workspace)
@@ -3414,29 +3491,21 @@ async def _list_runtime_workspaces_for_device(
             for task in workspace["tasks"]
             if isinstance(task, dict)
         ]
-        runtime_v2_tasks = [
-            {
-                "task_id": task.local_task_id,
-                "model": task.model_selection.model_name,
-                "model_type": task.model_selection.model_type,
-            }
-            for task in tasks
-            if task.local_task_id.startswith("codex-queue-")
-            and task.model_selection is not None
-        ]
-        if runtime_v2_tasks:
-            logger.info(
-                "[RuntimeV2] Projected cloud task identities: device_id=%s tasks=%s",
-                device_id,
-                runtime_v2_tasks,
+        owner_project_key = (
+            workspace["projectKey"]
+            if owner_device_id == device_id and workspace_source != "remote"
+            else None
+        )
+        grouped[(owner_device_id, workspace_path, owner_project_key)] = (
+            RuntimeWorkspaceListing(
+                reporting_device_id=device_id,
+                local_tasks=tasks,
+                order_index=order_index,
+                label=_runtime_workspace_label(workspace),
+                workspace_source=workspace_source,
+                remote_host_id=remote_host_id,
+                workspace_kind=workspace["workspaceKind"],
             )
-        grouped[(owner_device_id, workspace_path)] = RuntimeWorkspaceListing(
-            reporting_device_id=device_id,
-            local_tasks=tasks,
-            order_index=order_index,
-            label=_runtime_workspace_label(workspace),
-            workspace_source=workspace_source,
-            remote_host_id=remote_host_id,
         )
 
     logger.info(
@@ -3459,14 +3528,6 @@ def _runtime_workspace_owner_device_id(
     if workspace_source == "remote" and remote_host_id:
         return remote_host_id
     return reporting_device_id
-
-
-def _runtime_workspace_listing_rank(
-    key: tuple[str, str],
-    listing: RuntimeWorkspaceListing,
-) -> int:
-    owner_device_id, _ = key
-    return int(listing.reporting_device_id == owner_device_id)
 
 
 def _archived_list_payload(
@@ -3544,11 +3605,15 @@ def _archived_conversation_item(
     )
     runtime = raw_item.get("runtime")
     runtime_handle = raw_item.get("runtimeHandle")
+    model_name = raw_item.get("modelName")
+    model_provider = raw_item.get("modelProvider")
     return ArchivedConversationItem(
         id=f"{device_id}:{local_task_id.strip()}",
         taskId=local_task_id.strip(),
         threadId=raw_item.get("threadId"),
         title=str(raw_item.get("title") or local_task_id).strip(),
+        modelName=model_name if isinstance(model_name, str) else None,
+        modelProvider=model_provider if isinstance(model_provider, str) else None,
         projectId=project.get("projectId"),
         projectKey=project_key,
         projectName=project_name,
@@ -3558,7 +3623,7 @@ def _archived_conversation_item(
         deviceName=device_name,
         deviceAddress=device_address,
         source=source if source == "local" else "cloud",
-        runtime=runtime if runtime in {"codex", "claude_code"} else None,
+        runtime=runtime if runtime in {"codex", "claude_code", "acp"} else None,
         runtimeHandle=runtime_handle if isinstance(runtime_handle, dict) else None,
         createdAt=_normalized_runtime_timestamp(raw_item.get("createdAt")),
         updatedAt=_normalized_runtime_timestamp(raw_item.get("updatedAt")),
@@ -3751,10 +3816,10 @@ def _runtime_device_type_rank(device: dict[str, Any]) -> int:
 
 
 def _runtime_workspace_order_key(
-    item: tuple[tuple[str, str], RuntimeWorkspaceListing],
+    item: tuple[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing],
     device_order: dict[str, int],
 ) -> tuple[int, int, str]:
-    (device_id, workspace_path), listing = item
+    (device_id, workspace_path, _), listing = item
     return (
         device_order.get(device_id, len(device_order)),
         listing.order_index,
@@ -3790,7 +3855,12 @@ def _runtime_search_items_from_result(
         local_task_id = str(raw_item.get("taskId") or "").strip()
         if not workspace_path or not local_task_id:
             continue
-        project = _runtime_search_project_ref(device_id, workspace_path)
+        project = _runtime_search_project_ref(
+            device_id,
+            workspace_path,
+            _runtime_project_key(raw_item),
+            raw_item.get("projectName"),
+        )
         if project_id is not None and (project is None or project.id != project_id):
             continue
         items.append(
@@ -3820,10 +3890,14 @@ def _runtime_search_items_from_result(
 def _runtime_search_project_ref(
     device_id: str,
     workspace_path: str,
+    owner_project_key: Optional[str],
+    label: Optional[str],
 ) -> Optional[RuntimeWorkSearchProjectRef]:
-    if _runtime_workspace_kind_fields(workspace_path)["workspaceKind"] == "chat":
+    if not owner_project_key and _is_runtime_chat_workspace_path(workspace_path):
         return None
-    project = _runtime_project_ref_from_workspace(device_id, workspace_path)
+    project = _runtime_project_ref_from_workspace(
+        device_id, workspace_path, label=label, owner_project_key=owner_project_key
+    )
     return RuntimeWorkSearchProjectRef(
         id=_runtime_project_ui_id(project),
         name=project.name,
@@ -3860,12 +3934,20 @@ def _iter_runtime_workspaces(result: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "workspacePath": path,
                 "tasks": raw_tasks,
+                "workspaceKind": item.get("workspaceKind")
+                or item.get("workspace_kind"),
+                "projectKey": _runtime_project_key(item),
                 "label": _runtime_workspace_label(item),
                 "workspaceSource": _runtime_workspace_source(item),
                 "remoteHostId": _runtime_workspace_remote_host_id(item),
             }
         )
     return normalized
+
+
+def _runtime_project_key(item: dict[str, Any]) -> Optional[str]:
+    key = item.get("projectKey")
+    return key.strip() if isinstance(key, str) and key.strip() else None
 
 
 def _runtime_workspace_label(workspace: dict[str, Any]) -> Optional[str]:
@@ -3935,8 +4017,13 @@ def _runtime_task_kind_fields(
 def _runtime_workspace_kind_fields_from_tasks(
     workspace_path: str,
     local_tasks: list[LocalTaskSummary],
+    workspace_kind: Optional[str],
 ) -> dict[str, Optional[str]]:
-    if any(task.workspace_kind == "chat" for task in local_tasks):
+    if workspace_kind == "workspace":
+        return {"workspaceKind": "workspace", "worktreeId": None}
+    if workspace_kind == "chat" or any(
+        task.workspace_kind == "chat" for task in local_tasks
+    ):
         return {"workspaceKind": "chat", "worktreeId": None}
     worktree_task = next(
         (task for task in local_tasks if task.workspace_kind == "worktree"),
@@ -3979,6 +4066,7 @@ def _runtime_project_ref_from_workspace(
     workspace_path: str,
     *,
     label: Optional[str] = None,
+    owner_project_key: Optional[str] = None,
 ) -> RuntimeProjectRef:
     normalized_path = normalize_workspace_path(workspace_path)
     display_name = (
@@ -3987,10 +4075,15 @@ def _runtime_project_ref_from_workspace(
         else _path_basename(normalized_path) or normalized_path
     )
     return RuntimeProjectRef(
-        key=_runtime_workspace_key(device_id, normalized_path),
+        key=(
+            f"{device_id}:project:{owner_project_key}"
+            if owner_project_key
+            else _runtime_workspace_key(device_id, normalized_path)
+        ),
         name=display_name,
         description=normalized_path,
         color=None,
+        ownerProjectKey=owner_project_key,
     )
 
 
@@ -4149,9 +4242,11 @@ def _resolve_runtime_session_read(
     db: Session, user_id: int, request: RuntimeSessionReadRequest
 ) -> tuple[int, RuntimeTaskAddress]:
     if getattr(request, "project_session", None) is not None:
-        from app.services.project_chat.session_access import resolve_project_transcript
+        from app.services.project_chat.session_access import (
+            resolve_owned_project_transcript,
+        )
 
-        return resolve_project_transcript(db, user_id, request)
+        return resolve_owned_project_transcript(db, user_id, request)
     address = _normalized_address(request)
     _ensure_owned_device(db, user_id, address.device_id)
     _touch_workspace_mapping(db, user_id, address)
@@ -4195,6 +4290,7 @@ def _runtime_transcript_payload(
     for name, alias in (
         ("refresh", "refresh"),
         ("navigation_only", "navigationOnly"),
+        ("interaction_history_only", "interactionHistoryOnly"),
         ("reconcile_client_user_message_ids", "reconcileClientUserMessageIds"),
         ("transcript_protocol_version", "transcriptProtocolVersion"),
     ):
@@ -4431,6 +4527,7 @@ def _build_runtime_execution_request(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool = False,
 ):
     """Compile a Wework task intent without resolving Wegent CRDs."""
     authorize_execution_origin(db, user_id, request.origin, request.cloud_project_id)
@@ -4447,6 +4544,7 @@ def _build_runtime_execution_request(
         user_id=user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
 
@@ -4571,6 +4669,7 @@ def _build_direct_wework_runtime_execution_request(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    allow_personal_runtime_control: bool,
 ) -> ExecutionRequest:
     """Build a direct Wework execution without resolving a Wegent Team."""
 
@@ -4591,6 +4690,9 @@ def _build_direct_wework_runtime_execution_request(
     group_execution = _project_group_execution(request)
     auth_token = create_task_token(
         project_group_execution=group_execution,
+        personal_runtime_control=(
+            allow_personal_runtime_control and _unbound_personal_turn(request)
+        ),
         task_id=0,
         subtask_id=0,
         user_id=user.id,
@@ -4727,12 +4829,38 @@ def _apply_runtime_create_request(
 def _runtime_execution_runtime(
     request: RuntimeTaskCreateRequest, execution_request: Any
 ) -> str:
+    if request.runtime == "acp":
+        return "acp"
     bots = getattr(execution_request, "bot", [])
     if request.wegent_team_id is not None and bots:
         return {"Codex": "codex", "ClaudeCode": "claude_code"}.get(
             bots[0].get("shell_type"), request.runtime
         )
     return request.runtime
+
+
+def _runtime_provider_instance(request: RuntimeTaskCreateRequest) -> str | None:
+    if request.runtime != "acp":
+        return request.provider_instance_id
+    option = request.model_options.get("providerInstanceId")
+    if request.provider_instance_id is not None and option not in (
+        None,
+        request.provider_instance_id,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Conflicting ACP provider instance selections",
+        )
+    instance_id = request.provider_instance_id or option
+    if (
+        not isinstance(instance_id, str)
+        or re.fullmatch(r"[a-zA-Z0-9-]{1,64}", instance_id) is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="ACP provider instance is required",
+        )
+    return instance_id
 
 
 def _runtime_message(request: RuntimeTaskCreateRequest, execution_request: Any) -> str:
@@ -4834,11 +4962,67 @@ def _project_group_execution(request: RuntimeTaskCreateRequest) -> bool:
     )
 
 
+def _unbound_personal_turn(request: RuntimeTaskCreateRequest) -> bool:
+    origin = request.origin or {}
+    return (
+        request.wegent_team_id is None
+        and request.project_space is None
+        and not request.cloud_project_id
+        and not any(
+            origin.get(field) is not None
+            for field in (
+                "cloudProjectId",
+                "cloud_project_id",
+                "projectStore",
+                "project_store",
+                "dispatchId",
+                "dispatch_id",
+                "dispatchRole",
+                "dispatch_role",
+                "managerAgentId",
+                "manager_agent_id",
+                "project_coordination",
+            )
+        )
+        and not _project_group_execution(request)
+        and origin.get("type")
+        not in {
+            "connection_work",
+            "dingtalk_work",
+            "issue_dispatch",
+            "project_coordinator",
+            "stand_in_coordinator",
+            "stand_in_schedule",
+            "stand_in_task",
+        }
+    )
+
+
 def _runtime_model_override(
     db: Session,
     user_id: int,
     request: RuntimeTaskCreateRequest,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
+    if request.runtime == "acp":
+        instance_id = _runtime_provider_instance(request)
+        if request.model_type not in (None, RUNTIME_MODEL_TYPE):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ACP models must be selected from the target device instance",
+            )
+        catalog_provider = request.model_options.get("runnerModelProvider")
+        if catalog_provider not in (None, instance_id):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="ACP model does not belong to the selected instance",
+            )
+        if request.model_id is None:
+            return None, None, False
+        return (
+            {"model_id": request.model_id, "model_provider": instance_id},
+            None,
+            False,
+        )
     return _runtime_model_override_values(
         db=db,
         user_id=user_id,
@@ -5266,6 +5450,7 @@ def _build_runtime_send_execution_request(
         user_id=user_id,
         request=request,
         target=target,
+        allow_personal_runtime_control=handle.get("personalRuntimeControl") is True,
     )
     execution_request.new_session = False
     return execution_request

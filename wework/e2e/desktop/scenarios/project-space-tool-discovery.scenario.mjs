@@ -102,13 +102,16 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
       const target = await prepareIssue()
       project = target.project
       issue = target.issue
+      let space
       steps = [
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
         {
           name: 'list_spaces',
           args: () => ({}),
           verify: value => {
-            assert.ok(value.items.some(item => item.id === project.id))
+            const discovered = value.items.find(item => item.id === project.id)
+            assert.ok(discovered)
+            space = discovered.space
             assert.equal(value.matched_total, value.items.length)
             assert.equal(value.next_cursor, null)
             assert.equal(value.coverage.complete, true)
@@ -130,6 +133,33 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         },
         { name: 'get_current_context', args: () => ({}), verify: assertUnbound },
       ]
+      if (target.member) {
+        let memberId
+        steps.push(
+          {
+            name: 'search_space_member_candidates',
+            args: () => ({ space, query: target.member.user_name }),
+            verify: value => {
+              const matches = value.users.filter(user => user.user_name === target.member.user_name)
+              assert.equal(matches.length, 1)
+              memberId = matches[0].id
+              assert.equal(memberId, target.member.id)
+            },
+          },
+          {
+            name: 'add_space_member',
+            args: () => ({ space, user_id: memberId }),
+            verify: value => assert.equal(value.direct_role, 'Developer'),
+          },
+          {
+            name: 'list_space_members',
+            args: () => ({ space }),
+            verify: value => {
+              assert.equal(value.members.find(user => user.user_id === memberId)?.role, 'Developer')
+            },
+          }
+        )
+      }
       async function sendAndWait(prompt, completion) {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
         await control.command(
@@ -155,10 +185,20 @@ function createDiscoveryStory({ uiTimeoutMs, modelResponseTimeoutMs }) {
         })
       }
       await openProject()
-      await sendAndWait(PROMPT, COMPLETE)
+      const prompt = target.member
+        ? `${PROMPT} Add ${target.member.user_name} to that project and verify their role.`
+        : PROMPT
+      await sendAndWait(prompt, COMPLETE)
       assert.equal(stepIndex, steps.length)
       const comments = await readComments(project, issue)
       assert.equal(comments.filter(comment => comment === COMMENT).length, 1)
+      if (target.member) {
+        const roster = await cloudFollowup.readMembers(project.id)
+        assert.equal(
+          roster.find(user => user.user_id === target.member.id)?.direct_role,
+          'Developer'
+        )
+      }
       if (cloudFollowup) {
         await waitForTranscriptState(
           control,
@@ -257,10 +297,18 @@ export function createDesktopScenario(options) {
             title: 'On-demand cloud Issue',
             description: PRIVATE_DESCRIPTION,
           })
-          return { project: { id: String(project.id) }, issue: { id: String(issue.id) } }
+          const username = `yingeng-${project.id}`
+          const member = await backend('/api/admin/users', {
+            user_name: username,
+            password: `discovery-password-${project.id}`,
+            role: 'user',
+            auth_source: 'password',
+          })
+          return { project: { id: String(project.id) }, issue: { id: String(issue.id) }, member }
         },
         openProject: () => createCloudProjectFixture(control, workspacePath),
         cloudFollowup: {
+          readMembers: projectId => backend(`/api/v1/cloud-projects/${projectId}/members`),
           readTask: () => readCloudProjectTask(control, cloud, workspacePath),
           async duringPendingContext(issue, address, followup) {
             const binding = await backend('/api/v1/loop-items/' + issue.id + '/tasks', {

@@ -11,6 +11,15 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+fn native_runtime(shell: &Value) -> Option<&'static str> {
+    match shell.as_str()? {
+        "Codex" => Some("codex"),
+        "ClaudeCode" => Some("claude_code"),
+        "ACP" => Some("acp"),
+        _ => None,
+    }
+}
+
 fn config_metadata(raw: &Value) -> Value {
     let mut config = json!({});
     for key in [
@@ -130,14 +139,18 @@ pub(crate) async fn readiness(
         .context("Wegent Team member Shell is unavailable")?;
         if !spec["execution_policy"].is_object() && override_model.is_none() {
             let name = resolution::resolve_model_name(spec, false, None).unwrap_or_default();
-            let model = resolution::resolve_model_for_bot(
+            let model = resolution::resolve_execution_model(
                 &state.mysql,
                 &resolvers,
                 state.redis.as_ref(),
                 execution_user,
                 &name,
             )
-            .await?
+            .await
+            .map_err(|error| match error {
+                resolution::ModelResolutionError::Mysql(error) => anyhow::Error::from(error),
+                resolution::ModelResolutionError::Invalid(message) => anyhow::Error::msg(message),
+            })?
             .context("Wegent Team member Model is unavailable")?;
             crate::responses::create::model_config::extract_model_config(&model.json.0["spec"])
                 .context("Wegent Team member Model configuration is unavailable")?;
@@ -187,11 +200,8 @@ async fn private_team_config(
         bail!("Project Agent Team dependency mismatch");
     }
     config["teamRef"] = json!(team_id);
-    config["runtime"] = match shell["shellType"].as_str() {
-        Some("Codex") => json!("codex"),
-        Some("ClaudeCode") => json!("claude_code"),
-        _ => bail!("Project Agent Team Shell unavailable"),
-    };
+    config["runtime"] =
+        json!(native_runtime(&shell["shellType"]).context("Project Agent Team Shell unavailable")?);
     config["system_prompt"] = ghost["systemPrompt"].clone();
     config["mcp_servers"] = ghost["mcpServers"].clone();
     config["plugins"] = ghost["plugins"].clone();
@@ -217,7 +227,7 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
         .execution_directory(state.erp.as_ref());
     let mut config = config_metadata(&agent.metadata.0);
     let runtime = config["runtime"].as_str().unwrap_or("").to_owned();
-    if !matches!(runtime.as_str(), "codex" | "claude_code" | "wegent") {
+    if !matches!(runtime.as_str(), "codex" | "claude_code" | "acp" | "wegent") {
         bail!("Project chat agent '{}' has no valid runtime", agent.id)
     }
     if authority::truthy(&config["routing_configuration_required"]) {
@@ -286,10 +296,8 @@ pub(crate) async fn compile(state: &AppState, agent: &Node, execution_user: i64)
     )
     .await?
     .context("Team Shell is unavailable")?;
-    let native = match shell.json.0["spec"]["shellType"].as_str() {
-        Some("Codex") => "codex",
-        Some("ClaudeCode") => "claude_code",
-        _ => return Ok(config),
+    let Some(native) = native_runtime(&shell.json.0["spec"]["shellType"]) else {
+        return Ok(config);
     };
     let chain = ghost::load_ghost_chain(
         &cache,
@@ -401,5 +409,12 @@ mod tests {
         for invalid in [Value::Null, json!(false), json!("17"), json!(0)] {
             assert!(native_team_binding(&json!({"teamRef":invalid})).is_err());
         }
+    }
+
+    #[test]
+    fn team_shell_resolves_acp_as_a_native_runtime() {
+        assert_eq!(native_runtime(&json!("ACP")), Some("acp"));
+        assert_eq!(native_runtime(&json!("ClaudeCode")), Some("claude_code"));
+        assert_eq!(native_runtime(&json!("Chat")), None);
     }
 }

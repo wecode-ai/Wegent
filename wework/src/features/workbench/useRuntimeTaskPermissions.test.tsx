@@ -94,3 +94,28 @@ test('retains a failed permission save error through a newer task summary', asyn
   act(() => result.current.permissionError?.dismiss())
   expect(result.current.permissionError).toBeUndefined()
 })
+
+test('hides cached permissions when the executor cannot resolve the active task grant', () => {
+  const previous = taskSnapshot('1', 'full-access')
+  const current = {
+    ...taskSnapshot('2', 'read-only'),
+    runtimeHandle: {
+      origin: { type: 'issue_dispatch', initiatedBy: 'stand_in', userId: 7 },
+      taskPermissionsError: { code: 'cloud_unavailable' },
+    },
+  }
+  const api = { setTaskPermissions: vi.fn() } as WorkbenchServices['standInApi']
+  const refresh = vi.fn().mockResolvedValue(undefined)
+  const { result } = renderHook(() =>
+    useRuntimeTaskPermissions(
+      { ...address, runtimeHandle: previous.runtimeHandle },
+      current,
+      7,
+      api,
+      refresh
+    )
+  )
+
+  expect(result.current.permissionControls).toBeNull()
+  expect(api?.setTaskPermissions).not.toHaveBeenCalled()
+})

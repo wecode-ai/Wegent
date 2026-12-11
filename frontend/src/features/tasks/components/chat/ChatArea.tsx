@@ -8,6 +8,7 @@ import React, { useEffect, useCallback, useMemo, useState, useRef } from 'react'
 import { Command, MessageSquareText, ShieldX, X } from 'lucide-react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import MessagesArea from '../message/MessagesArea'
+import { OlderTaskHistoryButton } from './OlderTaskHistoryButton'
 import { QuickAccessCards } from './QuickAccessCards'
 import { SloganDisplay } from './SloganDisplay'
 import { ChatInputCard } from '../input/ChatInputCard'
@@ -23,7 +24,11 @@ import { ScrollbarMarkers } from './ScrollbarMarkers'
 import { GuidedQuestions } from '@/features/knowledge/document/components/GuidedQuestions'
 import type { PipelineStageInfo } from '@/apis/tasks'
 import { useChatAreaState } from './useChatAreaState'
-import { useChatStreamHandlers, type SendMessageOptions } from './useChatStreamHandlers'
+import {
+  useChatStreamHandlers,
+  type SendMessageOptions,
+  type SendWithModelOptions,
+} from './useChatStreamHandlers'
 import { taskMentionName } from './MentionAutocomplete'
 import { allBotsHavePredefinedModel, DEFAULT_MODEL_NAME } from '../selector/ModelSelector'
 import { QuoteProvider, SelectionTooltip, useQuote } from '../text-selection'
@@ -345,6 +350,7 @@ function ChatAreaContent({
     selectTask,
     accessDenied,
     taskState: sessionTaskState,
+    loadOlderHistory,
   } = useTaskSession()
   const continuationUrl = usePlatformTaskContinuation(
     selectedTaskDetail?.id,
@@ -2260,8 +2266,13 @@ function ChatAreaContent({
   // Callback for child components to send messages with a specific model (for regeneration)
   // Accepts optional existingContexts to preserve attachments/knowledge bases from the original message
   const handleSendMessageWithModelFromChild = useCallback(
-    async (content: string, model: Model, existingContexts?: SubtaskContextBrief[]) => {
-      await handleSendMessageWithModelRef.current(content, model, existingContexts)
+    async (
+      content: string,
+      model: Model,
+      existingContexts?: SubtaskContextBrief[],
+      options?: SendWithModelOptions
+    ) => {
+      await handleSendMessageWithModelRef.current(content, model, existingContexts, options)
     },
     []
   )
@@ -2820,6 +2831,16 @@ function ChatAreaContent({
                 : 'w-full max-w-5xl mx-auto px-4 sm:px-6 pt-12'
             }
           >
+            {taskState && !accessDenied && (
+              <OlderTaskHistoryButton
+                key={taskState.taskId}
+                before={taskState.historyBefore}
+                containerRef={scrollContainerRef}
+                load={(before, onBeforeMerge) =>
+                  loadOlderHistory(taskState.taskId, before, onBeforeMerge)
+                }
+              />
+            )}
             <MessagesArea
               selectedTeam={chatState.selectedTeam}
               selectedRepo={chatState.selectedRepo}
@@ -2828,6 +2849,7 @@ function ChatAreaContent({
               onShareButtonRender={onShareButtonRender}
               onSendMessage={handleSendMessageFromChild}
               onSendMessageWithModel={handleSendMessageWithModelFromChild}
+              selectedModel={chatState.selectedModel}
               isGroupChat={selectedTaskDetail?.is_group_chat || false}
               onRetry={handleRetryFromMessagesArea}
               onRetryWithModel={handleRetryWithModelFromMessagesArea}

@@ -1,6 +1,7 @@
-import { useIssueAssigneeController } from './useIssueAssigneeController'
+import { inactiveRecipientError, useIssueAssigneeController } from './useIssueAssigneeController'
 import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActions'
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
+import { IssueDescriptionLoadContext } from './IssueDescriptionLoad'
 import { useIssuePendingFiles } from './issuePendingFiles'
 import { useElementGeometry, useEditorFocusRequest } from '../dom-events'
 import { useIssueDetailCollections } from './useIssueDetailCollections'
@@ -14,6 +15,7 @@ import { runnerEnvironmentError } from '../execution-environment/runnerEnvironme
 import { collectProjectTags } from '../project-board/projectTags'
 import {
   useCallback,
+  useContext,
   useId,
   useMemo,
   useRef,
@@ -319,6 +321,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     description !==
       (extensions?.normalizeDescription ?? ((value: string) => value))(item.description ?? '')
   )
+  const descriptionLoad = useContext(IssueDescriptionLoadContext)
+  const descriptionBodyMissing = descriptionLoad?.issueId === item?.id && descriptionLoad?.bodyMissing
   const savingDescription = fieldSaves.pendingFields.has('description')
   const titleScope = `${isCreate ? 'create' : 'edit'}:${project?.id ?? ''}:${item?.id ?? ''}`
   const [invalidTitleScope, setInvalidTitleScope] = useState<string | null>(null)
@@ -354,7 +358,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const detailScrollRef = useRef<HTMLDivElement>(null)
   const personalTaskActionRef = useRef<HTMLButtonElement>(null)
   const canPinPersonalTaskAction = Boolean(
-    workspacePanel && item && props.onCreateTask && extensions?.renderPersonalTaskAction
+    workspacePanel &&
+    !props.desktopIssueLayout &&
+    item &&
+    props.onCreateTask &&
+    extensions?.renderPersonalTaskAction
   )
 
   const personalTaskGeometry = useElementGeometry(
@@ -397,12 +405,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
 
   const beginContentEditing = useCallback(
     (target: 'title' | 'description') => {
-      if (!readFirst || !editable || editingContent) return
+      if (!readFirst || !editable || editingContent || descriptionBodyMissing) return
       setContentFocusRequest({ target })
       setDescriptionExpanded(true)
       setEditingContent(true)
     },
-    [editable, editingContent, readFirst, setDescriptionExpanded, setEditingContent]
+    [descriptionBodyMissing, editable, editingContent, readFirst]
   )
 
   const contentFocusTarget = useMemo(
@@ -471,20 +479,24 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     ]
   }, [props.initialTaskBindings, tasks])
 
-  const availableCollaborators = projectMembers.filter(
-    member => !collaborators.some(collaborator => collaborator.user_id === member.user_id)
-  )
   const excludedParentIds = item ? descendantIds(allItems, item.id) : new Set<string>()
   if (item) excludedParentIds.add(item.id)
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
-  const childItems = item
-    ? [
-        ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-      ].filter(
-        candidate =>
-          candidate.parent_id === item.id && candidate.cloud_project_id === item.cloud_project_id
-      )
-    : []
+  const childIssueId = item?.id
+  const childIssueProjectId = item?.cloud_project_id
+  const childItems = useMemo(
+    () =>
+      childIssueId
+        ? [
+            ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
+          ].filter(
+            candidate =>
+              candidate.parent_id === childIssueId &&
+              candidate.cloud_project_id === childIssueProjectId
+          )
+        : [],
+    [allItems, commentChildren, childIssueId, childIssueProjectId]
+  )
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -585,13 +597,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const canManageIssueSecurity =
     project !== undefined && canManageCollaborationIssueSecurity(project)
-  const creator =
-    item?.created_by_user_name ||
-    (item && item.created_by_user_id === editProps?.project?.current_user_id
-      ? editProps?.project?.current_user_name
-      : item
-        ? memberNameById(projectMembers, item.created_by_user_id)
-        : null)
+  const creator = item
+    ? item.created_by_user_name ||
+      (item.created_by_user_id === project?.current_user_id ? project.current_user_name : null) ||
+      memberNameById(projectMembers, item.created_by_user_id) ||
+      (item.created_by_user_id > 0 ? `#${item.created_by_user_id}` : '—')
+    : null
   const createTitle = title.trim() || issueDraftFromText(description).title
 
   async function submitCreate(notifyAssignee = true) {
@@ -604,7 +615,10 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
         await props.draftForm.submit(getDraft())
       } catch (cause) {
         if (collections.isActive())
-          setSaveError(cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          setSaveError(
+            inactiveRecipientError(cause, t)?.message ??
+              (cause instanceof Error ? cause.message : t('todo.save_issue_failed'))
+          )
       } finally {
         if (collections.isActive()) setSaving(false)
       }
@@ -689,7 +703,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       })
       if (handled) return
       setSaveError(
-        cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败')
+        inactiveRecipientError(cause, t)?.message ??
+          (cause instanceof Error ? cause.message : t('todo.create_issue_failed', '创建任务失败'))
       )
     } finally {
       setSaving(false)
@@ -697,7 +712,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
 
   async function saveDetails() {
-    if (!item || !editable || !descriptionDirty || savingDescription) return
+    if (!item || !editable || descriptionBodyMissing || !descriptionDirty || savingDescription) return
     const updated = await fieldSaves.save('description', source =>
       persistIssueDetailFields(source, { description }, editorPort.issues)
     )
@@ -769,6 +784,12 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
+      if (props.desktopIssueLayout && editingContent && !savingDescription) {
+        event.preventDefault()
+        setEditingContent(false)
+        setDescriptionExpanded(false)
+        return
+      }
       ;(props.onEscape ?? onClose)()
       return
     }
@@ -785,6 +806,25 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (isCreate) void attachmentActions.stageFiles(event.dataTransfer.files)
     else if (editable) void attachmentActions.addAttachments(event.dataTransfer.files)
   }
+  const resourcePeople = item?.resource_participants
+  const participantDisplay = useMemo(() => {
+    if (!workspacePanel || !props.desktopIssueLayout) return null
+    const faces = collaborators.slice(0, 4).map(person => ({
+      key: 'user:' + person.id,
+      name: person.user_name,
+    }))
+    let teams = 0
+    let people = collaborators.length
+    for (const resource of resourcePeople ?? []) {
+      if (resource.kind === 'group') {
+        teams++
+      } else {
+        people++
+        if (faces.length < 4) faces.push({ key: 'agent:' + resource.id, name: resource.name })
+      }
+    }
+    return { faces, people, teams }
+  }, [collaborators, props.desktopIssueLayout, resourcePeople, workspacePanel])
   return {
     ...assigneeController,
     ...attachmentActions,
@@ -841,6 +881,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     selectedDelivery,
     setSelectedDelivery,
     collaborators,
+    participantDisplay,
     projectMembers,
     projectAgents,
     projectGroups,
@@ -897,7 +938,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     allAttachments,
     visibleAttachments,
     effectiveTasks,
-    availableCollaborators,
     parentOptions,
     childItems,
     displayedTasks,

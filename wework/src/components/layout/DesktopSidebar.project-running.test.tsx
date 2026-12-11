@@ -5,8 +5,10 @@ import {
 import '@/i18n'
 import { preloadDefaultDshUiTestModules } from '@/test/setup.dom'
 import type { DeviceInfo, ProjectWithTasks, RuntimeTaskSummary } from '@/types/api'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { SteppedDotSpinner } from '@/components/common/SteppedDotSpinner'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { StrictMode } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { DesktopSidebar } from './DesktopSidebar'
 
@@ -113,6 +115,73 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
+  test('keeps a shared phase across StrictMode, later mounts and reconstructed animations', () => {
+    const originalGetAnimations = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      'getAnimations'
+    )
+    const animationsByFrame = new WeakMap<Element, Animation>()
+    vi.stubGlobal('IntersectionObserver', undefined)
+    Object.defineProperty(Element.prototype, 'getAnimations', {
+      configurable: true,
+      value(this: Element) {
+        if (!this.hasAttribute('data-stepped-dot-frames')) return []
+        const animation =
+          animationsByFrame.get(this) ??
+          ({
+            animationName: 'wework-stepped-dot-frames',
+            currentTime: 0,
+            startTime: null,
+          } as unknown as Animation)
+        animationsByFrame.set(this, animation)
+        return [animation]
+      },
+    })
+
+    try {
+      const view = render(
+        <StrictMode>
+          <SteppedDotSpinner key="first" data-testid="strict-mode-spinner" />
+        </StrictMode>
+      )
+      const frame = screen
+        .getByTestId('strict-mode-spinner')
+        .querySelector<HTMLElement>('[data-stepped-dot-frames]')!
+      try {
+        const [animation] = frame.getAnimations()
+        expect(frame).toHaveAttribute('data-animation-running', 'true')
+        expect(animation.startTime).toBe(0)
+
+        view.rerender(
+          <StrictMode>
+            <SteppedDotSpinner key="first" data-testid="strict-mode-spinner" />
+            <SteppedDotSpinner key="second" data-testid="later-spinner" />
+          </StrictMode>
+        )
+        const laterFrame = screen
+          .getByTestId('later-spinner')
+          .querySelector<HTMLElement>('[data-stepped-dot-frames]')!
+        expect(laterFrame).toHaveAttribute('data-animation-running', 'true')
+        expect(laterFrame.getAnimations()[0].startTime).toBe(animation.startTime)
+
+        animationsByFrame.delete(laterFrame)
+        // React uses the WebKit event name when JSDOM lacks AnimationEvent.
+        fireEvent(laterFrame, new Event('webkitAnimationStart', { bubbles: true }))
+        expect(laterFrame.getAnimations()[0].startTime).toBe(animation.startTime)
+      } finally {
+        view.unmount()
+      }
+      expect(frame).toHaveAttribute('data-animation-running', 'false')
+    } finally {
+      if (originalGetAnimations) {
+        Object.defineProperty(Element.prototype, 'getAnimations', originalGetAnimations)
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'getAnimations')
+      }
+      vi.unstubAllGlobals()
+    }
+  })
+
   test('shows one spinner only when a project with running tasks is collapsed', async () => {
     localStorage.setItem('wework.desktop.sidebar.expandedProjectIds.1', '[7]')
     const initialRuntimeWork = projectRuntimeWork(new Set())
@@ -147,7 +216,8 @@ describe('DesktopSidebar running projects', () => {
     expect(status).toHaveAccessibleName('有任务运行中')
     expect(status).toHaveAttribute('title', '有任务运行中')
     expect(status).toHaveTextContent(/^$/)
-    expect(status.querySelectorAll('svg')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(status.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
 
     const twoRunning = projectRuntimeWork(new Set(['first', 'second']))
     act(() => lifecycleStore.syncRuntimeWork(twoRunning))
@@ -155,7 +225,8 @@ describe('DesktopSidebar running projects', () => {
     const concurrentStatus = screen.getByTestId('project-running-status-7')
     expect(concurrentStatus).toBeVisible()
     expect(concurrentStatus).toHaveTextContent(/^$/)
-    expect(concurrentStatus.querySelectorAll('svg')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot-spinner]')).toHaveLength(1)
+    expect(concurrentStatus.querySelectorAll('[data-stepped-dot]')).toHaveLength(4)
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
     expect(taskPanel).toHaveAttribute('aria-hidden', 'true')
 
@@ -182,6 +253,30 @@ describe('DesktopSidebar running projects', () => {
       expect(screen.queryByTestId('project-running-status-7')).not.toBeInTheDocument()
     )
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test('counts waiting tasks only once while another task is running', async () => {
+    const runtimeWork = projectRuntimeWork(new Set(['first']), [
+      runtimeTask('approval', true, {
+        runtime: 'acp',
+        interactionStatus: 'waitingForUserInput',
+      }),
+    ])
+    const props = createSidebarProps({ projects: [], runtimeWork })
+    const lifecycleStore = new RuntimeTaskLifecycleStore('desktop-sidebar-waiting-project-test')
+    lifecycleStore.syncRuntimeWork(runtimeWork)
+    render(
+      <RuntimeTaskLifecycleProvider store={lifecycleStore}>
+        <DesktopSidebar {...props} />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    const projectButton = screen.getByTestId('project-item-button')
+    await userEvent.hover(projectButton)
+    const card = await screen.findByTestId('project-hover-card-content-7')
+    expect(card).toHaveTextContent('1 个等待中')
+    expect(card).toHaveTextContent('1 个运行中')
+    expect(card).not.toHaveTextContent('2 个运行中')
   })
 
   test('ignores hidden stand-in memory review tasks in the collapsed project', () => {

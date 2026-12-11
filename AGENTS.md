@@ -115,6 +115,40 @@ Code uses CRD terms. In Chinese UI, `Team` is “智能体” and `Bot` is “�
 - Preserve existing `data-testid` values; if one changes, update its E2E coverage in the same change. All new interactive elements need descriptive `data-testid` values.
 - Run a package-owned binary through that package, for example `pnpm --filter wework exec prettier`; do not use root-level `pnpm exec` for tools declared only in a workspace package.
 
+## Performance review
+
+Performance optimizations must preserve existing user interactions and UI effects,
+including status feedback and animations. Change those behaviors only when the
+user explicitly requests or approves the change.
+
+When implementing or reviewing a change that affects a performance-sensitive path,
+delegate to the project subagent `performance-review` before completing the task.
+This includes startup and first paint, task or Harness provider initialization,
+message streaming, repeated UI updates, synchronization, and request, IPC, or
+storage work that scales with data size or concurrency. Supply the current diff
+as review input, the affected user flows, and any available performance evidence.
+Wait for its findings and verify actionable findings before completing the task.
+If the runtime cannot start the subagent, report that the delegated review could
+not run.
+
+Review the change along the affected operation's normal entry point:
+
+- Trace the critical path and identify added waits, repeated work, and work moved
+  onto startup, the UI thread, or another latency-sensitive path.
+- Require `O(log n)` or better per operation as the backing collection grows.
+  Flag `O(n)` or worse work, including scanning every conversation to service a
+  request, rendering update, or event. Follow called helpers and storage
+  queries for hidden scans.
+- Check scaling with event rate and concurrency. Review request and database
+  fan-out, MySQL statements and rows examined, payload size and serialization,
+  resource lifetimes, and bounds on queues and caches where relevant.
+- Use existing budgets, traces, logs, or focused before-and-after measurements.
+  Cite the changed file and line, affected flow, condition that triggers the cost,
+  evidence, and a targeted fix for each finding. Identify missing measurements
+  separately from demonstrated regressions.
+- For Wework, use the existing [performance diagnostics and budgets](docs/en/wework/developer-guide/wework-performance-diagnostics.md)
+  and follow the repository's verification policy below.
+
 ## Testing and verification
 
 Prioritize fast, iterative development. Run E2E tests and `ai:verify` only when the user explicitly requests them, except for changes to desktop updating, rollback, upgrade data migration, or their packaging and release gates: those changes require focused real packaged-Electron upgrade and rollback E2E verification. This execution policy overrides other automatic E2E and real-Electron verification requirements in scoped guides; those guides still define how to verify when requested.
@@ -139,6 +173,8 @@ Long desktop E2E flows must expose registered checkpoints through the shared run
 DingTalk group chats and message delivery do not require real external E2E tests. Cover these behaviors with protocol-level integration tests and test doubles; do not require production or test-tenant group IDs, staff IDs, robot credentials, or real message delivery for this coverage.
 
 DingTalk document testing exception: CI may simulate external OAuth, MCP, and file downloads for document import and refresh without real accounts. Keep Wegent internals real except model services, and reuse existing suites and CI jobs. Reports and PR descriptions must label these as protocol integration tests and state that real DingTalk compatibility remains unverified.
+
+Bundled web-search protocol testing exception: the `builtin-web-search` desktop checkpoint may simulate the external search HTTP API through the shared desktop E2E server. Keep Electron, Codex, MCP, plugin configuration, HTTP transport, model-context delivery, and assistant/source-link rendering real. Preserve configuration-failure and same-task/thread continuation coverage. Label this as a protocol integration test and state that compatibility with real SearXNG deployments remains unverified. Reuse the existing checkpoint and CI jobs without adding a search-engine download or service process.
 
 ```bash
 cd backend && uv run pytest

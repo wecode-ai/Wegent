@@ -273,7 +273,7 @@ async function verifyAuthorCloudInstall({ cloud, control, request, recipient, ro
       await control.command('waitFor', testId('plugins-search-input'))
       await control.command('click', testId('plugins-distribution-tab-personal'))
       await control.command('fill', testId('plugins-search-input'), { value: name })
-      await startChat(name)
+      await control.command('clickWhenEnabled', detailRow(name))
       await control.command('clickWhenEnabled', 'button[data-testid^="plugin-detail-actions-"]')
       await control.command(
         'clickWhenEnabled',

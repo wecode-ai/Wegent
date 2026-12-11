@@ -62,6 +62,10 @@ const PYTHON_RUNTIME_STARTUP_PEERS = [
   'claude-runtime-personal-team',
   'project-automation',
   'collaboration-personal-issues',
+  // These workloads overlapped a descriptor header timeout.
+  'workbench-control',
+  'collaboration-issue-assignment-activity',
+  'codex-cloud-config-recovery',
 ]
 
 export function linuxCoreCheckpointResources(checkpoint) {

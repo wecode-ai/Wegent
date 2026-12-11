@@ -1,5 +1,5 @@
 import { useDialogRequests } from '@/components/common/useDialogRequests'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useDesktopPaneBrowserActions } from './useDesktopPaneBrowserActions'
@@ -171,7 +171,7 @@ export function useDesktopPanePanelActions({
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const terminalDeviceId = workspacePanelPrefersLocalTerminal
     ? null
     : workspacePanelTarget?.deviceId
@@ -184,8 +184,13 @@ export function useDesktopPanePanelActions({
     [setRightPanelOpen, setRightPanelTabs, setRightPanelView]
   )
   const backgroundTerminals = useMemo(
-    () => conversationTerminals(paneMessages, currentRuntimeTask?.taskId ?? paneKey),
-    [paneMessages, currentRuntimeTask?.taskId, paneKey]
+    () =>
+      conversationTerminals(
+        paneMessages,
+        currentRuntimeTask?.taskId ?? paneKey,
+        effectiveRightPanelTabs
+      ),
+    [paneMessages, currentRuntimeTask?.taskId, paneKey, effectiveRightPanelTabs]
   )
   const runningBackgroundTerminals = backgroundTerminals.filter(terminal => terminal.background)
   const openBackgroundTerminal = useCallback(
@@ -556,9 +561,6 @@ export function useDesktopPanePanelActions({
       return { ...current, [bottomPanelWorkspaceKey]: !open }
     })
   }
-  const openTerminalPanel = () => {
-    toggleBottomPanel()
-  }
   const closeBottomPanelContext = useCallback(
     (key: string) => {
       setBottomPanelOpenByKey(current => ({ ...current, [key]: false }))
@@ -594,7 +596,6 @@ export function useDesktopPanePanelActions({
     toggleRightPanel,
     toggleRightPanelExpanded,
     toggleBottomPanel,
-    openTerminalPanel,
     closeBottomPanelContext,
     handleTerminalTabsEmpty,
   }

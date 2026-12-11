@@ -29,6 +29,7 @@ from app.schemas.connector import (
 from app.services.connector_connections import (
     CONNECTOR_CONNECTION_KIND,
     CONNECTOR_CONNECTION_NAMESPACE,
+    ConnectorConnection,
     connector_connection_service,
 )
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
@@ -347,12 +348,17 @@ class ConnectorAppService:
         return [ConnectorAppService._row_to_app(row) for row in rows]
 
     @staticmethod
+    def is_visible_to_user(app: ConnectorApp, user: User) -> bool:
+        return app.enabled and (
+            app.visibility == "all" or user.role in (app.allowed_roles or [])
+        )
+
+    @staticmethod
     def list_visible_apps(db: Session, user: User) -> list[ConnectorApp]:
-        apps = [app for app in ConnectorAppService.list_all_apps(db) if app.enabled]
         return [
             app
-            for app in apps
-            if app.visibility == "all" or user.role in (app.allowed_roles or [])
+            for app in ConnectorAppService.list_all_apps(db)
+            if ConnectorAppService.is_visible_to_user(app, user)
         ]
 
     @staticmethod
@@ -365,9 +371,7 @@ class ConnectorAppService:
         request builder's MCP injection and the conversation guidance.
         """
         visible_apps = ConnectorAppService.list_visible_apps(db, user)
-        if not visible_apps:
-            return [], []
-        connections = connector_connection_service.list_for_user(db, user_id=user.id)
+        connections = ConnectorAppService._read_app_connections(db, user, visible_apps)
         available: list[ConnectorApp] = []
         pending: list[ConnectorApp] = []
         for app in visible_apps:
@@ -391,10 +395,39 @@ class ConnectorAppService:
         return static, lazy
 
     @staticmethod
+    def _read_app_connections(
+        db: Session, user: User, apps: list[ConnectorApp]
+    ) -> dict[str, ConnectorConnection]:
+        return connector_connection_service.list_for_apps(
+            db,
+            user_id=user.id,
+            slugs=(app.slug for app in apps if app.auth_type != "none"),
+        )
+
+    @staticmethod
+    def list_user_responses(db: Session, user: User) -> list[ConnectorAppResponse]:
+        apps = ConnectorAppService.list_visible_apps(db, user)
+        connections = ConnectorAppService._read_app_connections(db, user, apps)
+        return [
+            ConnectorAppService._user_response(app, connections.get(app.slug))
+            for app in apps
+        ]
+
+    @staticmethod
     def user_response(
         db: Session, app: ConnectorApp, user: User
     ) -> ConnectorAppResponse:
         stored_connection = None
+        if app.auth_type != "none":
+            stored_connection = connector_connection_service.get(
+                db, slug=app.slug, user_id=user.id
+            )
+        return ConnectorAppService._user_response(app, stored_connection)
+
+    @staticmethod
+    def _user_response(
+        app: ConnectorApp, stored_connection: ConnectorConnection | None
+    ) -> ConnectorAppResponse:
         if app.auth_type == "none":
             connection = ConnectorConnectionResponse(
                 status="connected",
@@ -403,9 +436,6 @@ class ConnectorAppService:
                 expires_at=None,
             )
         else:
-            stored_connection = connector_connection_service.get(
-                db, slug=app.slug, user_id=user.id
-            )
             connection = connector_connection_service.response(stored_connection)
         return ConnectorAppResponse(
             id=app.id,

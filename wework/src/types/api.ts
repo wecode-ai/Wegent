@@ -502,7 +502,6 @@ export interface RuntimeSupervisorResponse {
 export interface RuntimeWorkspaceOpenRequest {
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
   label?: string | null
 }
 
@@ -510,7 +509,7 @@ export interface RuntimeWorkspaceOpenResponse {
   accepted: boolean
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
+  runtime?: RuntimeName | null
   threadId?: string | null
   error?: string | null
 }
@@ -821,6 +820,7 @@ export interface RuntimeTaskMaterializeResponse {
 
 export interface RuntimeModelPrepareRequest {
   deviceId: string
+  runtime?: RuntimeName
   modelId?: string
 }
 
@@ -1450,6 +1450,7 @@ export interface PluginMarketplaceItem {
   grantUserCount?: number
   grantNamespaceCount?: number
   latestReleaseId?: number | null
+  connectionReleaseSha256?: string | null
   listingType?: 'plugin' | 'skill'
   origin?: 'market'
   sourceProvider?: 'wegent' | 'codex' | 'user'
@@ -1557,12 +1558,18 @@ export interface PluginAutoUpdateBatchResponse {
   remainingCount: number
 }
 
+export interface PluginReleaseConfirmation {
+  version: string
+  sha256: string
+}
+
 export interface InstalledPluginUpdateRequest {
   enabled?: boolean
   componentStates?: Record<string, boolean>
   displayName?: string
   description?: string
   releaseId?: number
+  confirmedRelease?: PluginReleaseConfirmation
   expectedCurrentReleaseId?: number
   updatePolicy?: 'manual' | 'auto'
 }

@@ -234,12 +234,8 @@ export function scheduleTemporaryImageCleanup(
   timer.unref()
 }
 
-export async function cleanupStaleTemporaryImages(
-  minimumAgeMs = STALE_TEMPORARY_IMAGE_AGE_MS,
-  nowMs = Date.now()
-): Promise<void> {
-  const cutoff = nowMs - minimumAgeMs
-  const root = tmpdir()
+export async function cleanupStaleTemporaryImages(root = tmpdir()): Promise<void> {
+  const cutoff = Date.now() - STALE_TEMPORARY_IMAGE_AGE_MS
   const entries = await readdir(root, { withFileTypes: true })
   let cleanupError: unknown
   for (const entry of entries) {

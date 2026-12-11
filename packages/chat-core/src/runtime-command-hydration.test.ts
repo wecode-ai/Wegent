@@ -99,6 +99,31 @@ describe("command completion during an active turn", () => {
     },
   );
 
+  test.each(["persisted", "empty", "missing"] as const)(
+    "keeps recovered command output once (history: %s)",
+    (history) => {
+      const snapshot = runningCommand();
+      const item = snapshot.items[0];
+      if (item.type !== "block" || item.block.type !== "tool") {
+        throw new Error("Expected command fixture");
+      }
+      const output = "tick\n";
+      const actions: RuntimePaneMessageAction[] = [
+        { type: "block_created", subtaskId: "turn", block: item.block },
+        {
+          type: "block_updated",
+          subtaskId: "turn",
+          blockId: item.id,
+          updates: { toolOutputDelta: output, status: "streaming" },
+        },
+      ];
+      if (history === "missing") snapshot.items = [];
+      else item.block = { ...item.block, toolOutput: history === "persisted" ? output : "" };
+      const [turn] = hydrateRuntimeConversationTurns([], [snapshot], actions, true);
+      expect(turn.items[0]).toMatchObject({ block: { toolOutput: output } });
+    },
+  );
+
   test("keeps completion over a later block-created copy of the same command", () => {
     const snapshot = runningCommand();
     const local = reduceRuntimeConversationTurns([snapshot], completed("done"));

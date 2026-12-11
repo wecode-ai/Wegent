@@ -3423,7 +3423,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (setupError) {
         expect(forkMessages).toEqual([])
         expect(screen.getByTestId('fork-setup-error')).toHaveTextContent(
-          i18n.t('workbench.task_fork_setup_failed', { taskId: 'runtime-fork', error: setupError })
+          i18n.t('workbench.task_fork_setup_failed')
         )
       } else {
         expect(forkMessages).toContain('Forked transcript is ready')
@@ -8137,10 +8137,10 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-task-titles')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('runtime-task-statuses')).toHaveTextContent('failed')
     expect(screen.getByTestId('runtime-task-errors')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
     expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
-      'executor-not-found:device-1'
+      i18n.t('operation_errors.device_missing')
     )
 
     await userEvent.click(screen.getByText('start new chat'))
@@ -10353,7 +10353,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('restores a rejected standalone draft to the blank chat scope', async () => {
@@ -10392,7 +10394,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('standalone-chat-key')).toHaveTextContent(blankChatKey ?? '')
     expect(screen.getByTestId('composer-input')).toHaveTextContent('修复 CI')
     expect(screen.getByTestId('project-attachment-count')).toHaveTextContent('1')
-    expect(screen.getByTestId('pane-session-error')).toHaveTextContent('standalone create rejected')
+    expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+      i18n.t('workbench.project_chat_send_failed')
+    )
   })
 
   test('uploads local image attachments before creating a cloud runtime task', async () => {
@@ -10476,7 +10480,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(`${window.location.pathname}${window.location.search}`).toBe('/')
     await userEvent.click(screen.getByText('set input'))
@@ -10698,7 +10701,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'web',
       roots: ['/workspace/web', '/workspace/api'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
@@ -10795,7 +10797,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'Product',
       roots: ['/workspace/product'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -10855,7 +10856,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'local-device',
       workspacePath: '/workspace/cli-codex',
-      runtime: 'codex',
       label: 'CLI Project',
     })
     await waitFor(() =>
@@ -11056,7 +11056,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: '/workspace/direct-codex',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -11171,7 +11170,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: 'product',
       workspacePath: '/workspace/web',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11294,7 +11292,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(services.projectApi.updateProject).not.toHaveBeenCalled()
@@ -11304,7 +11301,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
   })
@@ -11612,7 +11608,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11697,7 +11692,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(screen.getByTestId('mutation-project-order')).toHaveTextContent('Offline Remote Project')
   })
@@ -12048,7 +12042,6 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'local-device',
         projectKey: 'remote-project-id',
         workspacePath: '/srv/project-alpha',
-        runtime: 'codex',
       })
       await waitFor(() =>
         expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -12131,7 +12124,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     await act(async () => {
@@ -12142,14 +12134,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
 
@@ -12159,13 +12149,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -12777,7 +12765,9 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await waitFor(() => expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByTestId('archive-result')).toHaveTextContent('archived'))
-    expect(screen.getByTestId('workbench-error')).toHaveTextContent('Snapshot storage unavailable')
+    expect(screen.getByTestId('workbench-error')).toHaveTextContent(
+      i18n.t('workbench.archive_runtime_task_remove_failed')
+    )
     expect(runtimeWorkApi.archiveConversation).toHaveBeenCalledWith({
       deviceId: 'device-1',
       taskId: 'runtime-worktree',
@@ -14021,7 +14011,9 @@ describe('WorkbenchProvider runtime tasks', () => {
     await userEvent.click(screen.getByText('send follow-up'))
 
     await waitFor(() =>
-      expect(screen.getByTestId('pane-session-error')).toHaveTextContent('runtime send failed')
+      expect(screen.getByTestId('pane-session-error')).toHaveTextContent(
+        i18n.t('workbench.project_chat_send_failed')
+      )
     )
     expect(screen.getByTestId('composer-input')).toHaveTextContent('继续修')
     expect(screen.getByTestId('runtime-open-messages')).not.toHaveTextContent('继续修')
@@ -19033,9 +19025,9 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   test.each([
-    ['no active turn to guide', '当前回复已结束，请编辑后重新发送'],
-    ['Turn not found', '当前回复已结束，请编辑后重新发送'],
-    ['provider rejected guidance', 'provider rejected guidance'],
+    ['no active turn to guide', i18n.t('operation_errors.guidance_turn_ended')],
+    ['Turn not found', i18n.t('operation_errors.guidance_turn_ended')],
+    ['provider rejected guidance', i18n.t('operation_errors.guidance')],
   ])('marks queued guidance failed with its reason: %s', async (error, expected) => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
@@ -19612,6 +19604,48 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('assistant-stopped-notice')).toHaveTextContent('已停止')
   })
 
+  test.each([false, true])(
+    'sends a recovering Goal follow-up without a guidance turn (running=%s)',
+    async running => {
+      const work = createRuntimeWork()
+      Object.assign(work.projects[0].deviceWorkspaces[0].tasks[0], {
+        runtime: 'codex',
+        running,
+        goalStatus: 'active',
+        goalExecutionStatus: 'recovering',
+      })
+      const api = createRuntimeWorkApiMock({
+        listRuntimeWork: vi.fn().mockResolvedValue(work),
+        getRuntimeGoal: vi.fn().mockResolvedValue({
+          accepted: true,
+          goal: createRuntimeGoal({ status: 'active' }),
+        }),
+        getRuntimeTranscript: vi.fn().mockResolvedValue({
+          taskId: 'runtime-a',
+          workspacePath: '/workspace/project-alpha',
+          runtime: 'codex',
+          messages: [],
+        }),
+      })
+      renderWorkbench(
+        <>
+          <RuntimeOpenProbe />
+          <FollowUpProbe />
+        </>,
+        createWorkbenchServices({ runtimeWorkApi: api as WorkbenchServices['runtimeWorkApi'] })
+      )
+      await userEvent.click(await screen.findByText('open runtime a'))
+      await waitFor(() =>
+        expect(screen.getByTestId('current-runtime-task-running')).toHaveTextContent('running')
+      )
+      await userEvent.click(screen.getByText('set follow-up'))
+      await userEvent.click(screen.getByTestId('capture-idle-follow-up-send'))
+      await userEvent.click(screen.getByText('send follow-up as guidance'))
+      await waitFor(() => expect(api.sendRuntimeMessage).toHaveBeenCalledTimes(1))
+      expect(api.guideRuntimeTask).not.toHaveBeenCalled()
+    }
+  )
+
   test('sends queued guidance through native runtime guidance without DB task context', async () => {
     let streamHandlers: ChatStreamHandlers = {}
     const subscribe = vi.fn((handlers: ChatStreamHandlers) => {
@@ -20118,5 +20152,195 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('runtime-open-messages')).not.toHaveTextContent(
       'stale runtime a output'
     )
+  })
+
+  test('shows pending message in blank split pane while prepareRuntimeModel is blocked and handles cancellation, failure, and handoff', async () => {
+    let prepareDeferred = deferred<boolean>()
+    const prepareRuntimeModel = vi.fn(() => prepareDeferred.promise)
+    const createRuntimeTask = vi.fn(async request => ({
+      accepted: true,
+      deviceId: 'device-1',
+      taskId: request.taskId,
+      workspacePath: '/workspace/project-alpha',
+      runtime: 'codex' as const,
+    }))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      prepareRuntimeModel,
+      createRuntimeTask,
+      getRuntimeTranscript: vi.fn().mockResolvedValue({
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+        messages: [],
+      }),
+      listRuntimeWork: vi.fn().mockResolvedValue(
+        createRuntimeWork({
+          projects: [
+            {
+              project: { id: 7, name: 'Wegent' },
+              deviceWorkspaces: [
+                {
+                  id: 22,
+                  projectId: 7,
+                  deviceId: 'device-1',
+                  deviceName: 'Project Device',
+                  deviceStatus: 'online',
+                  workspacePath: '/workspace/project-alpha',
+                  mapped: true,
+                  available: true,
+                  tasks: [
+                    {
+                      taskId: 'runtime-left',
+                      workspacePath: '/workspace/project-alpha',
+                      title: 'Left active task',
+                      runtime: 'codex',
+                      running: false,
+                      continuable: true,
+                    },
+                  ],
+                },
+              ],
+              totalTasks: 1,
+            },
+          ],
+        })
+      ),
+    })
+    const services = createWorkbenchServices({
+      deviceApi: {
+        listDevices: vi.fn().mockResolvedValue([createDevice({ device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+
+    function SplitBlankPrepareProbe() {
+      const workbench = useWorkbench()
+      const leftTask: RuntimeTaskAddress = {
+        deviceId: 'device-1',
+        taskId: 'runtime-left',
+        workspacePath: '/workspace/project-alpha',
+        runtime: 'codex',
+      }
+      const leftPane = useWorkbenchPaneSession({
+        currentRuntimeTask: leftTask,
+        scopeKey: 'runtime:device-1:runtime-left',
+        debugSnapshotEnabled: false,
+      })
+      const blankPane = useWorkbenchPaneSession({
+        currentRuntimeTask: null,
+        scopeKey: 'blank:1',
+        debugSnapshotEnabled: false,
+      })
+      return (
+        <div>
+          <span data-testid="left-messages">
+            {leftPane.messages.map(m => `${m.id}:${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="left-error">{leftPane.error ?? ''}</span>
+          <span data-testid="blank-messages">
+            {blankPane.messages.map(m => `${m.status}:${m.content}`).join('|')}
+          </span>
+          <span data-testid="blank-message-ids">{blankPane.messages.map(m => m.id).join('|')}</span>
+          <span data-testid="blank-sending">{blankPane.sending ? 'sending' : 'idle'}</span>
+          <span data-testid="blank-waiting">
+            {blankPane.waitingForAssistant ? 'waiting' : 'idle'}
+          </span>
+          <span data-testid="blank-input">{blankPane.getInput()}</span>
+          <span data-testid="blank-error">{blankPane.error ?? ''}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void workbench.openRuntimeTask(leftTask)
+            }}
+          >
+            open left task
+          </button>
+          <button type="button" onClick={() => workbench.selectStandaloneDevice('device-1')}>
+            select device
+          </button>
+          <button type="button" onClick={() => blankPane.setInput('Blank prompt during prepare')}>
+            set blank input
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              blankPane.setInput('Newer blank draft while blocked')
+              blankPane.onDraftEdit()
+            }}
+          >
+            edit newer blank draft
+          </button>
+          <button type="button" onClick={() => void blankPane.send()}>
+            send blank
+          </button>
+        </div>
+      )
+    }
+
+    renderWorkbench(<SplitBlankPrepareProbe />, services)
+    await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByText('select device'))
+    await userEvent.click(screen.getByText('open left task'))
+    await waitFor(() => expect(runtimeWorkApi.getRuntimeTranscript).toHaveBeenCalled())
+
+    // 1. Blocked prepareRuntimeModel: draft clears, pending message is immediately visible in blank pane.
+    await userEvent.click(screen.getByText('set blank input'))
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-sending')).toHaveTextContent('sending')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('waiting')
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    expect(screen.getByTestId('left-messages')).toHaveTextContent('')
+
+    // 2. Cancelled prepareRuntimeModel (false): pending message clears, draft restores, error scopes to blank pane.
+    await act(async () => {
+      prepareDeferred.resolve(false)
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(createRuntimeTask).not.toHaveBeenCalled()
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-waiting')).toHaveTextContent('idle')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Blank prompt during prepare')
+    expect(screen.getByTestId('blank-error').textContent).not.toBe('')
+    expect(screen.getByTestId('left-error')).toHaveTextContent('')
+
+    // 3. Rejected prepareRuntimeModel while user edited a newer draft: pending message clears, newer draft preserved.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Blank prompt during prepare'
+    )
+    await userEvent.click(screen.getByText('edit newer blank draft'))
+    await act(async () => {
+      prepareDeferred.reject(new Error('Model catalog sync failed'))
+    })
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
+    expect(screen.getByTestId('blank-input')).toHaveTextContent('Newer blank draft while blocked')
+    expect(screen.getByTestId('blank-error')).toHaveTextContent(
+      i18n.t('operation_errors.prepare_model')
+    )
+
+    // 4. Successful prepareRuntimeModel: hands off same optimistic message id to created task and clears draftMessages.
+    prepareDeferred = deferred<boolean>()
+    await userEvent.click(screen.getByText('send blank'))
+    await waitFor(() => expect(prepareRuntimeModel).toHaveBeenCalledTimes(3))
+    const pendingMessageId = screen.getByTestId('blank-message-ids').textContent
+    expect(pendingMessageId).toMatch(/^runtime-local-pane-/)
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent(
+      'pending:Newer blank draft while blocked'
+    )
+    await act(async () => {
+      prepareDeferred.resolve(true)
+    })
+    await waitFor(() => expect(createRuntimeTask).toHaveBeenCalledTimes(1))
+    expect(createRuntimeTask.mock.calls[0]?.[0]?.clientUserMessageId).toBe(pendingMessageId)
+    await waitFor(() => expect(screen.getByTestId('blank-sending')).toHaveTextContent('idle'))
+    expect(screen.getByTestId('blank-messages')).toHaveTextContent('')
   })
 })

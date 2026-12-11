@@ -456,6 +456,7 @@ async fn delegated_worker_raw_catalog_is_readonly_and_roles_have_history_tools()
         .map(|tool| tool["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.contains(&"list_tasks".into()) && names.contains(&"read_task".into()));
+    assert!(names.contains(&"list_devices".into()));
     assert!(!names.contains(&"create_task".into()));
 }
 
@@ -549,6 +550,40 @@ async fn stand_in_review_has_only_generic_read_tools_and_other_schedules_have_no
             .as_str()
             .unwrap()
             .contains("Unknown"));
+    }
+}
+
+#[test]
+fn issue_delegation_tool_surface_exposes_role_delegation_and_issue_tools() {
+    let request: ExecutionRequest = serde_json::from_value(json!({"task_id":"issue-chat","origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"userId":7,"deviceId":"mac","standInId":"default","runtimeTaskId":"issue-chat","projectStore":"local","cloudProjectId":"project","loopItemId":"issue"}})).unwrap();
+    let mut context = SpaceMcpRequestContext::new(None, None, None);
+    context.stand_in = stand_in_identity(&request);
+    assert!(context.stand_in.is_some());
+    context.stand_in_role_delegation = true;
+    let catalog = tools(&context);
+    let names = catalog
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    for expected in [
+        "list_delegate_roles",
+        "list_role_tasks",
+        "delegate_role_task",
+        "read_task",
+        "follow_issue",
+    ] {
+        assert!(names.contains(expected), "missing {expected} in {names:?}");
+    }
+    for forbidden in [
+        "delegate_routine_issue",
+        "propose_profile",
+        "remember",
+        "list_tasks",
+    ] {
+        assert!(
+            !names.contains(forbidden),
+            "unexpected {forbidden} in {names:?}"
+        );
     }
 }
 

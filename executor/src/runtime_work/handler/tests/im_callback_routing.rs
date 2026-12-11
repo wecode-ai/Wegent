@@ -16,6 +16,8 @@ fn queued_im_turn(task: &str, callback: &str) -> SpawnTurnRequest {
         json!({"source":"im","channel_type":"telegram","callback_id":callback}),
     );
     SpawnTurnRequest {
+        claude_edit: None,
+        scoped_followup: None,
         platform_command: None,
         task_kind: None,
         local_task_id: task.into(),
@@ -30,22 +32,21 @@ fn queued_im_turn(task: &str, callback: &str) -> SpawnTurnRequest {
     }
 }
 
-#[tokio::test]
-async fn persisted_im_queue_routes_each_native_reply_to_its_own_callback() {
-    let root = tempfile::tempdir().unwrap();
+#[test]
+fn persisted_im_queue_routes_each_native_reply_to_its_own_callback() {
+    crate::test_env::run_with_executor_home(verify_persisted_im_callback_routing());
+}
+
+async fn verify_persisted_im_callback_routing() {
     let (event_tx, mut events) = broadcast::channel(64);
     // Keep both turns on disk while the test drives their native replies manually.
-    let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+    let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
         "mac",
         "/bin/false",
         event_tx,
         None,
         None,
     );
-    handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
-    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
-    handler.turn_queue_path = Arc::new(root.path().join("queue.json"));
-    handler.command_journal = Arc::new(Mutex::new(Default::default()));
     let task = "im-identity";
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: task.into(),

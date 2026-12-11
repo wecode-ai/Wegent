@@ -53,13 +53,27 @@ export async function readLocalSourceMap(
   return readFile(path, 'utf8')
 }
 
-export async function readProtocolStream(command, handle) {
+export async function readProtocolStream(command, handle, { maxBytes = Infinity } = {}) {
   const chunks = []
+  let bytes = 0
   try {
+    if (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 0))
+      throw new RangeError('A protocol stream byte limit must be a nonnegative safe integer')
     for (;;) {
-      const part = await command('IO.read', { handle, size: 1024 * 1024 })
-      chunks.push(Buffer.from(part.data, part.base64Encoded ? 'base64' : 'utf8'))
-      if (part.eof) return Buffer.concat(chunks).toString('utf8')
+      const part = await command('IO.read', {
+        handle,
+        size: Math.min(1024 * 1024, maxBytes - bytes + 1),
+      })
+      const encoding = part.base64Encoded ? 'base64' : 'utf8'
+      if (bytes + Buffer.byteLength(part.data, encoding) > maxBytes) {
+        const error = new Error('The protocol stream exceeded its byte limit')
+        error.code = 'PROTOCOL_STREAM_MAX_BYTES'
+        throw error
+      }
+      const chunk = Buffer.from(part.data, encoding)
+      bytes += chunk.length
+      chunks.push(chunk)
+      if (part.eof) return Buffer.concat(chunks, bytes).toString('utf8')
     }
   } finally {
     await command('IO.close', { handle })
@@ -360,15 +374,7 @@ export async function stopPerformanceRecording(client, directory, target, output
   }
 }
 
-async function finishPerformanceRecording(
-  client,
-  command,
-  target,
-  state,
-  profile,
-  outputPath,
-  formatTrace
-) {
+export async function waitForCompletedPerformanceTrace(client, target, state) {
   const events = [...(state.events ?? [])]
   let cursor = state.after
   let lost = state.lostEvents ?? 0
@@ -385,11 +391,37 @@ async function finishPerformanceRecording(
     if (!complete) await new Promise(resolve => setTimeout(resolve, 50))
   }
   if (!complete.params.stream) throw new Error('Trace did not return a stream')
-  const trace = JSON.parse(await readProtocolStream(command, complete.params.stream))
+  return {
+    stream: complete.params.stream,
+    traceDataLoss: complete.params.dataLossOccurred ?? false,
+    events,
+    cursor,
+    lost,
+  }
+}
+
+export async function readCompletedPerformanceTrace(client, command, target, state, options) {
+  const { stream, ...completed } = await waitForCompletedPerformanceTrace(client, target, state)
+  const trace = JSON.parse(await readProtocolStream(command, stream, options))
+  return { trace, ...completed }
+}
+
+async function finishPerformanceRecording(
+  client,
+  command,
+  target,
+  state,
+  profile,
+  outputPath,
+  formatTrace
+) {
+  const completed = await readCompletedPerformanceTrace(client, command, target, state)
+  const { trace, traceDataLoss, events, cursor } = completed
+  let { lost } = completed
   if (formatTrace) {
     const report = {
-      ...formatTrace(trace, profile),
-      traceDataLoss: complete.params.dataLossOccurred ?? false,
+      ...(await formatTrace(trace, profile)),
+      traceDataLoss,
     }
     await writeDiagnosticFile(outputPath, report)
     return report
@@ -417,7 +449,7 @@ async function finishPerformanceRecording(
     finishedAt: Date.now(),
     evidence: {
       lostEvents: lost,
-      traceDataLoss: complete.params.dataLossOccurred ?? false,
+      traceDataLoss,
       sourceMapErrors: errors,
       metadataLostEvents: state.metadataLostEvents,
     },

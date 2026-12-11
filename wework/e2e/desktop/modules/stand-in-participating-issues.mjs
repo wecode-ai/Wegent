@@ -4,6 +4,7 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
   readRequestBody,
   responseCompleted,
   responseCreated,
@@ -21,6 +22,15 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
       if (req.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(req)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `participating-issues-result-${Date.now()}`
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       if (
         JSON.stringify(body).includes(MARKER) &&
         !['prewarm', 'compaction'].includes(codexRequestKind(body))
@@ -161,13 +171,14 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
           modelResponseTimeoutMs,
           `Assistant task for ${issue.id} must finish`
         )
+        return binding.task_id
       }
 
       await request(`/v1/loop-items/${outsider.id}/collaborators/${user.id}`, 'DELETE')
       await rpc('runtime.stand_in.assignment', await mention(outsider))
       assert.deepEqual(await tasks(outsider), [], 'An issue outside both scopes must be ignored')
       await rpc('runtime.stand_in.assignment', await mention(member))
-      await waitForProcessed(member)
+      const memberResult = await waitForProcessed(member)
       assert.equal(modelTurns, 1, 'A mention in a participating Issue must run once')
 
       await save(role, [{ id: String(project.id), store: 'cloud' }])
@@ -176,7 +187,7 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
         rpc('runtime.stand_in.assignment', event),
         rpc('runtime.stand_in.assignment', event),
       ])
-      await waitForProcessed(overlapping)
+      const overlapResult = await waitForProcessed(overlapping)
       assert.equal(modelTurns, 2, 'The two scopes and repeated delivery must share one execution')
 
       const assignmentPath = `/v1/loop-items/${assigned.id}`
@@ -197,8 +208,34 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
         recipientUserId: user.id,
         assignmentId: current.human_task_binding.assignmentId,
       })
-      await waitForProcessed(assigned)
+      const assignedResult = await waitForProcessed(assigned)
       assert.equal(modelTurns, 3, 'An assignment matching both scopes must run once')
+      const reportIdentity = `stand-in-chat-${user.id}-role-${ROLE}`
+      const completedTasks = [memberResult, overlapResult, assignedResult]
+      await storyUntil(
+        async () => {
+          const { task } = await rpc('runtime.tasks.get', {
+            taskId: reportIdentity,
+            resolveIdentityConversation: true,
+          })
+          if (!task || task.running || task.status !== 'done') return false
+          const { messages } = await rpc('runtime.tasks.transcript', {
+            taskId: task.taskId,
+            limit: 30,
+          })
+          return completedTasks.every(taskId =>
+            messages?.some(
+              message =>
+                message.role === 'assistant' &&
+                typeof message.content === 'string' &&
+                message.content.includes(taskId)
+            )
+          )
+        },
+        Boolean,
+        modelResponseTimeoutMs,
+        'The participating role must report all completed tasks before it is removed'
+      )
       await rpc('runtime.stand_in.personal.save', {
         userId: user.id,
         settings: {

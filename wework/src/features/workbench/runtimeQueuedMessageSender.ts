@@ -37,6 +37,8 @@ export interface SendRuntimeQueuedMessageOptions {
 export interface RuntimeQueuedMessageSendResult {
   accepted: boolean
   queued: boolean
+  sequenceQueued?: boolean
+  sequenceRevision?: number
   queuePosition?: number | null
   guidanceTurnId?: string
 }
@@ -71,6 +73,8 @@ export async function sendRuntimeQueuedMessage(
     const turnIdsBeforeSend =
       appendAcceptedMessage === false ? null : getRuntimeConversationTurnIds(address)
     let queued = false
+    let sequenceQueued = false
+    let sequenceRevision: number | undefined
     let queuePosition: number | null | undefined
     let guidanceTurnId: string | undefined
     const accepted = await sendRuntimePaneMessage(
@@ -105,6 +109,10 @@ export async function sendRuntimeQueuedMessage(
         onQueued: response => {
           if (!isCurrent()) return
           queued = true
+          sequenceQueued = response.sequenceQueued === true
+          if (typeof response.sequenceRevision === 'number') {
+            sequenceRevision = response.sequenceRevision
+          }
           queuePosition = response.queuePosition
         },
         onAccepted: response => {
@@ -135,6 +143,7 @@ export async function sendRuntimeQueuedMessage(
     return {
       accepted,
       queued,
+      ...(sequenceQueued ? { sequenceQueued, sequenceRevision } : {}),
       ...(queued ? { queuePosition } : {}),
       ...(guidanceTurnId ? { guidanceTurnId } : {}),
     }

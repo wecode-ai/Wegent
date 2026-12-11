@@ -42,7 +42,7 @@ import type {
   CollaborationMember,
   CollaborationProject,
 } from '../types'
-import { executionStatusLabel } from './executionStatusLabel'
+import { taskExecutionStatusLabel } from './taskBindingPresentation'
 
 import { activityDisplayBody } from './activityDisplayBody'
 import { issueActivityEntries } from './issueActivityEntries'
@@ -93,6 +93,13 @@ export function IssueActivityPanel({
   onOpenAttachment?(id: string, filename: string): void
   onOpenExecution?(target: RuntimeExecutionTarget): void
 }) {
+  const memberNames = useMemo(
+    () =>
+      project?.project_store === 'local'
+        ? new Map(members.map(member => [String(member.user_id), member.user_name]))
+        : undefined,
+    [members, project?.project_store]
+  )
   const platformTaskBindings = useMemo(
     () => {
       const bindings = new Map<number, SharedIssueDetailTaskBinding>()
@@ -299,6 +306,7 @@ export function IssueActivityPanel({
                     }
                     send={chat.send}
                     members={members}
+                    memberNames={memberNames}
                     agents={agents}
                     upload={
                       canAttach && api.attachments
@@ -321,6 +329,7 @@ export function IssueActivityPanel({
                       )
                     }
                     onOpenExecution={onOpenExecution}
+                    requireNativeHistoryGrant={project?.project_store === 'backend'}
                     onStopExecution={api.runtime ? cancellation.stop : undefined}
                     stoppingMessageId={cancellation.stoppingMessageId}
                     onOpenAttachment={onOpenAttachment}
@@ -357,6 +366,9 @@ export function IssueActivityPanel({
                         binding.task_id === entry.run.runtime_task_id
                     )
                   : undefined
+              const canOpenBoundTask =
+                project?.project_store !== 'backend' ||
+                (boundTask && boundTask.task_user_id > 0 && boundTask.task_user_id === project.current_user_id)
               return (
                 <IssueActivityCard key={`${entry.kind}:${id}`}>
                   <IssueActivityMessage
@@ -380,9 +392,9 @@ export function IssueActivityPanel({
                             className="task-detail-ai-run-open-task"
                             data-testid={`collaboration-open-task-${entry.run.id}`}
                             onClick={() => {
-                              if (boundTask) onOpenTaskConversation?.(boundTask)
+                              if (boundTask && canOpenBoundTask) onOpenTaskConversation?.(boundTask)
                             }}
-                            disabled={!boundTask || !onOpenTaskConversation}
+                            disabled={!canOpenBoundTask || !boundTask || !onOpenTaskConversation}
                           >
                             {entry.run.task_title}
                           </ControlButton>
@@ -391,10 +403,10 @@ export function IssueActivityPanel({
                             type="button"
                             className="task-detail-ai-run-open-task"
                             data-testid={`collaboration-open-execution-${entry.run.id}`}
-                            disabled={!onOpenExecution || !executionRuntimeAddress(entry.run)}
+                            disabled={!canOpenBoundTask || !onOpenExecution || !executionRuntimeAddress(entry.run)}
                             onClick={() => {
                               const address = executionRuntimeAddress(entry.run)
-                              if (address)
+                              if (address && canOpenBoundTask)
                                 onOpenExecution?.({
                                   address,
                                   taskTitle: entry.run.task_title,
@@ -404,7 +416,7 @@ export function IssueActivityPanel({
                                 })
                             }}
                           >
-                            {executionStatusLabel(entry.run.display_state, translate)}
+                            {taskExecutionStatusLabel(entry.run.display_state, translate)}
                           </ControlButton>
                         </div>
                         {entry.run.error_message ? (

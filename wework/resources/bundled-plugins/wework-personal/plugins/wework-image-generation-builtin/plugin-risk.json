@@ -14,7 +14,7 @@
     ],
     "executesCommands": true,
     "commandExamples": [
-      "node mcp/server.mjs",
+      "node mcp/wework-image-generation.mjs",
       "node scripts/settings.mjs start",
       "sh scripts/settings.sh",
       "powershell -File scripts/settings.ps1",

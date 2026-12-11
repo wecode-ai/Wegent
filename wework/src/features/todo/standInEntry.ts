@@ -1,4 +1,5 @@
 import type { StandInBindingTarget, StandInExecutorApi } from '@/api/standIn'
+import type { PersonalStandInSettings } from '@/api/personalStandIn'
 
 export type StandInEntryError =
   | 'missing_identity'
@@ -19,14 +20,14 @@ type StandInIdentityEntry = {
 }
 
 export type StandInEntry =
-  | { kind: 'home'; scheduled: boolean }
+  | { kind: 'home'; scheduled: boolean; create?: boolean }
   | { kind: 'conversation'; deviceId: string; taskId: string; userId?: string }
   | StandInIdentityEntry
   | { kind: 'error'; error: StandInEntryError }
 
 export type StandInEntryResult =
   | { kind: 'ready'; deviceId: string; profileId: string }
-  | { kind: 'error'; error: StandInEntryError }
+  | { kind: 'error'; error: StandInEntryError; cause?: unknown }
 
 type BindingIdentity = Pick<StandInBindingTarget, 'userId' | 'deviceId'>
 const ambiguous = Symbol('ambiguous')
@@ -45,6 +46,15 @@ async function readDeviceMatch(
       code: 'permission_denied',
     })
   if (requireActive && profile.lifecycle?.status) return undefined
+  return matchDeviceProfile(profile, binding, deviceId, profileId)
+}
+
+function matchDeviceProfile(
+  profile: PersonalStandInSettings,
+  binding: BindingIdentity,
+  deviceId: string,
+  profileId: string | undefined
+): DeviceMatch {
   let match =
     (!profileId || profileId === '@primary') && deviceId === binding.deviceId
       ? '@primary'
@@ -72,6 +82,8 @@ export function parseStandInEntry(route: string): StandInEntry {
   const view = read('view')
   if (view === 'messages' && !identityKeys.some(read) && !conversationKeys.some(read))
     return { kind: 'home', scheduled: false }
+  if (view === 'create' && !identityKeys.some(read) && !conversationKeys.some(read))
+    return { kind: 'home', scheduled: false, create: true }
   if (view && view !== 'scheduled') return { kind: 'error', error: 'unsupported' }
   const scheduled = view === 'scheduled'
   if (conversationDeviceId || taskId) {
@@ -94,9 +106,11 @@ export async function resolveStandInEntry(
   {
     unbound = false,
     verifyIndependentDevice,
+    stoppedProfile,
   }: {
     unbound?: boolean
     verifyIndependentDevice?: (deviceId: string, profileId: string) => Promise<boolean>
+    stoppedProfile?: PersonalStandInSettings
   } = {}
 ): Promise<StandInEntryResult> {
   const { userId, deviceId, profileId } = entry
@@ -110,6 +124,16 @@ export async function resolveStandInEntry(
   if (profileId === '@primary' && deviceId && deviceId !== binding.deviceId) return fail('conflict')
 
   try {
+    if (
+      stoppedProfile?.lifecycle?.status === 'stopped' &&
+      stoppedProfile.userId === binding.userId &&
+      stoppedProfile.executionDeviceId === binding.deviceId &&
+      (deviceId === binding.deviceId || (!deviceId && profileId === '@primary'))
+    ) {
+      const match = matchDeviceProfile(stoppedProfile, binding, binding.deviceId, profileId)
+      if (match === ambiguous) return fail('ambiguous')
+      return match ? ready(match.deviceId, match.profileId) : fail('not_found')
+    }
     // A stopped primary does not prevent work on a separate, verified active device.
     // Such a route must identify exactly one secondary role and must never discover a fallback.
     if (verifyIndependentDevice) {
@@ -150,6 +174,6 @@ export async function resolveStandInEntry(
       ['permission_denied', 'forbidden', 'unauthorized', 'http_401', 'http_403'].includes(
         error?.code ?? ''
       ) || [401, 403].includes(error?.status ?? error?.statusCode ?? 0)
-    return fail(forbidden ? 'forbidden' : 'lookup_failed')
+    return forbidden ? fail('forbidden') : { ...fail('lookup_failed'), cause }
   }
 }

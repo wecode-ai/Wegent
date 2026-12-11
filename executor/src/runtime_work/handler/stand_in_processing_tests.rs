@@ -762,6 +762,91 @@ fn coordinator_is_persistent_but_absent_from_normal_task_lists() {
     assert!(status.get("snapshot").is_none());
 }
 
+#[test]
+fn feedback_attention_reports_partial_read_failures_and_recovers() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, _) = fixture(root.path());
+    let follow = store
+        .register_issue_comment_subscription(&json!({
+            "userId":7,"deviceId":"mac","roleId":"default","taskId":"deleted",
+            "scope":"explicit","source":{"kind":"issue","id":"issue","store":"cloud","projectId":"p"},
+            "activation":"now","cursor":1,"orphanedAt":1
+        }))
+        .unwrap();
+    let delivery = json!({
+        "taskId":"deleted","roleId":"default",
+        "event":{"commentId":"comment","body":"feedback","issueId":"issue","projectStore":"cloud","projectId":"p"},
+        "reason":"following","priority":2,"aggregate":true,"notBefore":100
+    });
+    assert!(store
+        .commit_issue_comment_page(
+            &follow,
+            2,
+            &[delivery],
+            Some(&json!({"throughCursor":2,"throughCreatedAt":"2026-01-01T00:00:00Z"})),
+        )
+        .unwrap());
+    let feedback = store.pending_issue_feedback(7, "mac").unwrap().remove(0);
+    let follow = store
+        .issue_comment_subscription(follow["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let attention = || {
+        handler
+            .stand_in_processing_status(json!({"userId":7}))
+            .unwrap()["feedbackAttention"]
+            .clone()
+    };
+    let healthy = attention();
+    assert_eq!(healthy["issueDeletedByRole"]["default"], 1);
+    assert_eq!(healthy["issueRetentionGapsByRole"]["default"], 1);
+    assert_eq!(healthy["dingTalkAmbiguousCount"], 0);
+    assert!(healthy["errors"].is_null());
+
+    let db = rusqlite::Connection::open(handler.task_store_path.as_ref()).unwrap();
+    let write_metadata = |record: &Value, metadata: Option<String>| {
+        db.execute(
+            "UPDATE loop_items SET metadata=?1 WHERE id=?2",
+            rusqlite::params![metadata, record["id"].as_str().unwrap()],
+        )
+        .unwrap();
+    };
+    write_metadata(&feedback, None);
+    let partial = attention();
+    assert_eq!(partial["errors"]["issueDeleted"], "stand_in_settings");
+    assert!(partial.get("issueDeletedByRole").is_none());
+    assert_eq!(partial["issueRetentionGapsByRole"]["default"], 1);
+    assert_eq!(partial["dingTalkAmbiguousCount"], 0);
+    write_metadata(&feedback, Some(feedback.to_string()));
+    assert_eq!(attention(), healthy);
+
+    write_metadata(&follow, None);
+    let partial = attention();
+    assert_eq!(partial["errors"]["issueDeleted"], "stand_in_settings");
+    assert_eq!(partial["errors"]["issueRetentionGaps"], "stand_in_settings");
+    assert!(partial.get("issueDeletedByRole").is_none());
+    assert!(partial.get("issueRetentionGapsByRole").is_none());
+    assert_eq!(partial["dingTalkDeletedCount"], 0);
+    write_metadata(&follow, Some(follow.to_string()));
+
+    let events = rusqlite::Connection::open(
+        handler
+            .store
+            .index_path()
+            .with_file_name("conversation-event-subscriptions.sqlite"),
+    )
+    .unwrap();
+    events.pragma_update(None, "user_version", 2).unwrap();
+    let partial = attention();
+    assert_eq!(partial["errors"]["dingTalk"], "control_storage_failed");
+    assert!(partial.get("dingTalkAmbiguousCount").is_none());
+    assert!(partial.get("dingTalkDeletedCount").is_none());
+    assert_eq!(partial["issueDeletedByRole"]["default"], 1);
+    assert_eq!(partial["issueRetentionGapsByRole"]["default"], 1);
+    events.pragma_update(None, "user_version", 1).unwrap();
+    assert_eq!(attention(), healthy);
+}
+
 #[tokio::test]
 async fn disconnected_sources_are_cancelled_before_entering_a_new_snapshot() {
     let root = tempfile::tempdir().unwrap();
@@ -924,7 +1009,7 @@ async fn router_migrates_legacy_connection_events_without_crossing_role_timing()
 }
 
 #[tokio::test]
-async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
+async fn verified_reply_is_recorded_in_original_work_and_cannot_be_redirected() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -932,7 +1017,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         .ingest_stand_in_message(7, "default", &event["source"], &event["message"], None)
         .unwrap();
     let work_id = work["id"].as_str().unwrap();
-    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some("waitingForUserInput".into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
+    handler.upsert_local_task(RuntimeTaskLink {local_task_id:work_id.into(),status:"active".into(),interaction_status:Some(INTERACTION_AWAITING_USER_REPLY.into()),runtime_handle:json!({"origin":{"type":"connection_work","initiatedBy":"stand_in","userId":7,"standInId":"default"}}),..Default::default()});
     event["message"]["quotedMessageId"] = event["message"]["id"].clone();
     event["message"]["id"] = json!("reply");
     let event = store
@@ -966,8 +1051,7 @@ async fn verified_reply_waits_in_original_work_and_cannot_be_redirected() {
         receipt
     );
     assert_eq!(store.stand_in_actions(7).unwrap().len(), 1);
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
-    assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(store.stand_in_messages(7, work_id).unwrap().len(), 2);
     assert!(handler.local_task_link(&task_id(7)).is_none());
     assert!(handler
         .stand_in_processing_status(json!({"userId":7}))
@@ -1001,7 +1085,7 @@ async fn a_coordinator_wait_started_after_snapshot_cannot_have_its_batch_rotated
 }
 
 #[tokio::test]
-async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
+async fn a_source_reply_is_recorded_when_approval_starts_after_the_snapshot() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, _) = fixture(root.path());
     let mut event = connection_event();
@@ -1029,8 +1113,20 @@ async fn an_approval_started_after_snapshot_never_receives_a_router_reply() {
     link.interaction_status = Some("waitingForApproval".into());
     handler.upsert_local_task(link);
     handler.coordination_rpc("runtime.coordination.commit",json!({"contextId":"personal:7","snapshotId":snapshot["id"],"actions":[{"kind":"continue_work","workId":work_id,"eventIds":[event["id"]]}],"nextWakeAt":null})).await.unwrap();
-    assert_eq!(store.stand_in_actions(7).unwrap()[0]["status"], "sending");
+    let messages = store.stand_in_messages(7, work_id).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages
+        .iter()
+        .any(|message| message["id"] == "late-approval"));
     assert_eq!(store.stand_in_events(7).unwrap()[0]["status"], "pending");
+    assert_eq!(
+        handler
+            .local_task_link(work_id)
+            .unwrap()
+            .interaction_status
+            .as_deref(),
+        Some("waitingForApproval")
+    );
     assert!(handler.local_task_link(&task_id(7)).is_none());
 }
 

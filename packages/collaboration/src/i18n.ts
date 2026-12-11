@@ -436,7 +436,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "打开 {{name}}",
     "todo.open_task_attachment_failed": "打开任务附件失败",
     "todo.close_preview": "关闭预览",
-    "todo.files_load_failed": "加载文件失败",
+    "todo.files_load_failed": "无法加载文件，请检查连接后重试。",
     "todo.file_preview_failed": "预览失败",
     "todo.file_upload_failed": "上传失败，请重试",
     "todo.folder_create_failed": "创建文件夹失败",
@@ -461,6 +461,8 @@ const sharedMessages: Record<
       "第 {{step}} 个初始化步骤超时。请检查命令后重新准备项目目录。",
     "todo.execution_environment_setup_failed":
       "第 {{step}} 个初始化步骤失败。请检查命令和工作目录后重新准备。",
+    "todo.execution_environment_prepare_failed":
+      "无法准备执行环境，请检查设备连接、仓库访问权限和初始化配置后重试。",
     "todo.event_sources_empty":
       "当前项目尚未接入事件来源。请由项目管理员完成来源接入，再刷新列表。",
     "todo.event_sources_setup_help": "查看接入说明",
@@ -649,7 +651,8 @@ const sharedMessages: Record<
     "todo.delivery_user": "用户",
     "todo.delivery_assistant": "助手",
     "todo.priority_none": "无",
-    "todo.issue_status": "状态",
+    "todo.issue_status": "事项状态",
+    "todo.execution_status": "执行状态",
     "todo.issue_priority": "优先级",
     "todo.priority_low": "低",
     "todo.priority_medium": "普通",
@@ -730,6 +733,22 @@ const sharedMessages: Record<
     "todo.title_required": "请输入事项标题",
     "todo.issue_title_placeholder": "目标或事项标题",
     "todo.issue_description": "任务描述",
+    "todo.issue_description_heading": "描述",
+    "todo.issue_all_properties": "全部属性",
+    "todo.issue_created_at": "创建时间",
+    "todo.issue_readonly": "此事项为只读",
+    "todo.participant_team_count": "{{count}} 个团队",
+    "todo.participant_count": "{{count}} 位参与者",
+    "todo.no_one_working": "还没有人处理",
+    "todo.my_tasks": "我的任务",
+    "todo.issue_view_round": "查看轮次",
+    "todo.issue_open_conversation": "打开会话",
+    "todo.issue_review_approval": "前往批准",
+    "todo.issue_view_approval": "查看",
+    "todo.issue_active_duration": "已 {{duration}}",
+    "todo.issue_status_duration": "已停留 {{duration}}",
+    "todo.issue_continue_conversation": "在当前会话中继续",
+    "todo.issue_approval_count": "{{count}} 个任务等你批准",
     "todo.issue_description_loading": "正在加载描述…",
     "todo.issue_description_load_failed": "描述加载失败",
     "todo.issue_description_placeholder": "添加描述，说明背景、目标或处理要求…",
@@ -738,6 +757,7 @@ const sharedMessages: Record<
     "todo.edit_description": "编辑描述",
     "todo.current_conversation": "当前会话",
     "todo.expand_conversation": "点击展开会话",
+    "todo.open_conversation_to_reply": "打开会话回复",
     "todo.assignment": "指派",
     "todo.create_sub_issue": "新建子任务",
     "todo.no_sub_issues": "暂无子任务",
@@ -788,6 +808,7 @@ const sharedMessages: Record<
     "todo.execution_skipped": "已跳过",
     "todo.execution_unknown": "状态待同步",
     "todo.execution_waiting_approval": "等待审批",
+    "todo.execution_waiting_user_input": "等待人工回复",
     "todo.execution_waiting_runtime": "等待设备或模型配置",
     "todo.execution_manager_run": "AI 调度",
     "todo.execution_manager_completed":
@@ -840,9 +861,8 @@ const sharedMessages: Record<
     "todo.archive_issue_restore_hint": "归档后可从当前项目的归档箱恢复。",
     "todo.archive_issue_failed_count": "{{count}} 个任务归档失败，请重试。",
     "todo.archive_completed_tasks": "归档已完成任务",
-    "todo.archive_completed_tasks_title": "归档已完成任务？",
-    "todo.archive_completed_tasks_description":
-      "将从看板中归档 {{count}} 个已完成任务。",
+    "todo.archive_selected_issues_title": "归档所选任务？",
+    "todo.archive_selected_issues_description": "将归档 {{count}} 个任务及其子任务。",
     "todo.archiving": "归档中…",
     "todo.confirm_archive": "确认归档",
     "todo.archive_box": "已归档",
@@ -1094,7 +1114,7 @@ const sharedMessages: Record<
     "todo.open_task_attachment": "Open {{name}}",
     "todo.open_task_attachment_failed": "Could not open task attachment",
     "todo.close_preview": "Close preview",
-    "todo.files_load_failed": "Failed to load files",
+    "todo.files_load_failed": "Files could not be loaded. Check your connection and try again.",
     "todo.file_preview_failed": "Failed to preview file",
     "todo.file_upload_failed": "Upload failed. Try again.",
     "todo.folder_create_failed": "Failed to create folder",
@@ -1124,6 +1144,8 @@ const sharedMessages: Record<
       "Setup step {{step}} timed out. Check the command, then prepare the project directory again.",
     "todo.execution_environment_setup_failed":
       "Setup step {{step}} failed. Check its command and working directory, then prepare again.",
+    "todo.execution_environment_prepare_failed":
+      "The execution environment could not be prepared. Check the device connection, repository access, and setup configuration before trying again.",
     "todo.event_sources_empty":
       "No event sources are connected to this project. Ask a project administrator to connect a source, then refresh the list.",
     "todo.event_sources_setup_help": "Setup instructions",
@@ -1323,7 +1345,8 @@ const sharedMessages: Record<
     "todo.delivery_user": "User",
     "todo.delivery_assistant": "Assistant",
     "todo.priority_none": "None",
-    "todo.issue_status": "Status",
+    "todo.issue_status": "Issue status",
+    "todo.execution_status": "Execution status",
     "todo.issue_priority": "Priority",
     "todo.priority_low": "Low",
     "todo.priority_medium": "Normal",
@@ -1409,6 +1432,24 @@ const sharedMessages: Record<
     "todo.title_required": "Enter an issue title",
     "todo.issue_title_placeholder": "Goal or issue title",
     "todo.issue_description": "Issue description",
+    "todo.issue_description_heading": "Description",
+    "todo.issue_all_properties": "All properties",
+    "todo.issue_created_at": "Created at",
+    "todo.issue_readonly": "This issue is read-only",
+    "todo.participant_team_count": "{{count}} teams",
+    "todo.participant_team_count_one": "{{count}} team",
+    "todo.participant_count": "{{count}} participants",
+    "todo.participant_count_one": "{{count}} participant",
+    "todo.no_one_working": "No one is working on this yet",
+    "todo.my_tasks": "My tasks",
+    "todo.issue_view_round": "View round",
+    "todo.issue_open_conversation": "Open conversation",
+    "todo.issue_review_approval": "Review approval",
+    "todo.issue_view_approval": "View",
+    "todo.issue_active_duration": "For {{duration}}",
+    "todo.issue_status_duration": "For {{duration}}",
+    "todo.issue_continue_conversation": "Continue in current conversation",
+    "todo.issue_approval_count": "{{count}} tasks awaiting your approval",
     "todo.issue_description_loading": "Loading description…",
     "todo.issue_description_load_failed": "Failed to load description",
     "todo.issue_description_placeholder":
@@ -1418,6 +1459,7 @@ const sharedMessages: Record<
     "todo.edit_description": "Edit description",
     "todo.current_conversation": "Current conversation",
     "todo.expand_conversation": "Expand conversation",
+    "todo.open_conversation_to_reply": "Open conversation to reply",
     "todo.assignment": "Assignment",
     "todo.create_sub_issue": "New sub-issue",
     "todo.no_sub_issues": "No sub-issues",
@@ -1469,6 +1511,7 @@ const sharedMessages: Record<
     "todo.execution_skipped": "Skipped",
     "todo.execution_unknown": "Status pending sync",
     "todo.execution_waiting_approval": "Waiting for approval",
+    "todo.execution_waiting_user_input": "Waiting for a reply",
     "todo.execution_waiting_runtime":
       "Waiting for device or model configuration",
     "todo.execution_manager_run": "AI coordination",
@@ -1530,9 +1573,9 @@ const sharedMessages: Record<
     "todo.archive_issue_failed_count":
       "{{count}} issues could not be archived. Try again.",
     "todo.archive_completed_tasks": "Archive completed issues",
-    "todo.archive_completed_tasks_title": "Archive completed issues?",
-    "todo.archive_completed_tasks_description":
-      "Archive {{count}} completed issues from the board.",
+    "todo.archive_selected_issues_title": "Archive selected issues?",
+    "todo.archive_selected_issues_description":
+      "Archive {{count}} issues and their child issues.",
     "todo.archiving": "Archiving…",
     "todo.confirm_archive": "Archive",
     "todo.archive_box": "Archived",
@@ -1644,6 +1687,7 @@ export function createCollaborationTranslator(
       runtimeProfileMessages[locale][key] ??
       executionEnvironmentMessages[locale][key] ??
       settingsMessages[locale][key] ??
+      messages[conversationKey] ??
       messages[key] ??
       fallback ??
       key;

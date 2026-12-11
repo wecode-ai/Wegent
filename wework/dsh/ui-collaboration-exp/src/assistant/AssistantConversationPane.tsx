@@ -1,3 +1,4 @@
+import type { AssistantMessageMotion } from '@/components/layout/workspace-panels/assistantMessageMotion'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -6,7 +7,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ExperiencePrivateConversation } from '../model'
 import { useExperienceDraftInput } from '../useExperienceDraftInput'
 import { acceptedAssistantConversation } from './acceptedAssistantConversations'
@@ -15,6 +16,8 @@ import { useAssistantSources } from './useAssistantSources'
 
 export interface AssistantConversationPaneProps {
   active: boolean
+  stoppedRoleIds?: readonly string[]
+  stoppedContent?: ReactNode
   address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
 }
 
@@ -35,6 +38,8 @@ function AssistantConversationContent({
   active,
   address,
   accountKey,
+  stoppedRoleIds,
+  stoppedContent,
 }: AssistantConversationPaneProps & { accountKey: string }) {
   const { t } = useTranslation('collaborationExp')
   const { state, refreshWorkLists } = useWorkbench()
@@ -50,41 +55,44 @@ function AssistantConversationContent({
             inboxDeviceId: source.deviceId,
             inbox: source.inbox.items,
             runtimeWork: state.runtimeWork,
-            accepted,
+            accepted: accepted?.conversation ?? null,
           },
           address
         )
       : null
   if (!conversation)
     return (
-      <div
-        role={source.error ? 'alert' : 'status'}
-        className="p-4 text-sm text-text-secondary"
-        data-testid="collaboration-exp-assistant-conversation-unavailable"
-      >
-        {source.loading || state.runtimeWork === null
-          ? t('assistant.loading')
-          : t('assistant.conversationUnavailable')}
-        {source.error ? <p className="mt-2">{getStandInErrorMessage(source.error)}</p> : null}
-        {refreshError && (
-          <p role="alert" className="mt-2">
-            {refreshError}
-          </p>
-        )}
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="collaboration-exp-assistant-conversation-retry"
-          onClick={() => {
-            setRefreshError(null)
-            source.refresh()
-            source.inbox.refresh()
-            void refreshWorkLists().catch(cause => setRefreshError(getStandInErrorMessage(cause)))
-          }}
-          className="mt-2 min-h-11 underline md:min-h-8"
+      <div className="flex h-full min-h-0 flex-col">
+        <div
+          role={source.error ? 'alert' : 'status'}
+          className="p-4 text-sm text-text-secondary"
+          data-testid="collaboration-exp-assistant-conversation-unavailable"
         >
-          {t('assistant.retry')}
-        </ControlButton>
+          {source.loading || state.runtimeWork === null
+            ? t('assistant.loading')
+            : t('assistant.conversationUnavailable')}
+          {source.error ? <p className="mt-2">{getStandInErrorMessage(source.error)}</p> : null}
+          {refreshError && (
+            <p role="alert" className="mt-2">
+              {refreshError}
+            </p>
+          )}
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="collaboration-exp-assistant-conversation-retry"
+            onClick={() => {
+              setRefreshError(null)
+              source.refresh()
+              source.inbox.refresh()
+              void refreshWorkLists().catch(cause => setRefreshError(getStandInErrorMessage(cause)))
+            }}
+            className="mt-2 min-h-11 underline md:min-h-8"
+          >
+            {t('assistant.retry')}
+          </ControlButton>
+        </div>
+        {stoppedContent}
       </div>
     )
   return (
@@ -92,6 +100,11 @@ function AssistantConversationContent({
       active={active}
       accountKey={accountKey}
       conversation={conversation}
+      initialMessageMotion={accepted?.motion}
+      stoppedContent={stoppedContent}
+      roleStopped={Boolean(
+        conversation.assistantRoleId && stoppedRoleIds?.includes(conversation.assistantRoleId)
+      )}
     />
   )
 }
@@ -100,12 +113,19 @@ function VerifiedAssistantConversation({
   active,
   accountKey,
   conversation,
+  roleStopped,
+  initialMessageMotion,
+  stoppedContent,
 }: {
   active: boolean
   accountKey: string
   conversation: ExperiencePrivateConversation
+  roleStopped: boolean
+  initialMessageMotion?: AssistantMessageMotion
+  stoppedContent?: ReactNode
 }) {
   const { t } = useTranslation('collaborationExp')
+  const { t: common } = useTranslation('common')
   const scopeKey = JSON.stringify([
     'collaboration-exp-assistant-conversation',
     conversation.ownerUserId,
@@ -138,10 +158,18 @@ function VerifiedAssistantConversation({
         sendEphemeral={false}
         nativeConversation
         isAssistantView
+        readOnly={roleStopped || Boolean(stoppedContent)}
+        initialAssistantMessageMotion={initialMessageMotion}
         active={active}
         emptyStateText={t('assistant.conversationEmpty')}
         placeholder={t('assistant.placeholder')}
       />
+      {roleStopped && !stoppedContent && (
+        <p role="status" className="px-4 py-3 text-sm text-text-secondary">
+          {common('standIn.errors.stand_in_role_stopped')}
+        </p>
+      )}
+      {stoppedContent}
     </div>
   )
 }

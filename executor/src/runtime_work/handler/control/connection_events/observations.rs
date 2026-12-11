@@ -23,12 +23,20 @@ pub(super) fn capture_consumers(state: &mut Value, id: &str, observation: &Value
             .is_some_and(|first| after.saturating_add(1) < first)
         {
             record["error_code"] = json!("observation_history_gap");
+            record["retry_pending"] = json!(false);
             continue;
         }
+        let deadline = subscription_deadline(record);
         let matching: Vec<_> = retained
             .iter()
             .filter(|entry| entry["sequence"].as_u64().unwrap_or_default() > after)
             .filter(|entry| resource_delivery::active_observed_event(record, entry))
+            .filter(|entry| {
+                deadline.is_none_or(|end| {
+                    super::super::super::stand_in_ingress::message_time(&entry["event"]["at"])
+                        .is_ok_and(|at| at < end)
+                })
+            })
             .filter(|entry| matches_event(&record["match"], &entry["event"]))
             .take(1000)
             .collect();
@@ -67,26 +75,29 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn attach_event_observation(
         &self,
         source: &mut Value,
+        scope: Option<&str>,
     ) -> Result<(String, u64, Value), AppIpcError> {
         source
             .as_object_mut()
             .ok_or_else(|| invalid("Invalid observation source"))?
             .remove("boundary");
-        let initialized = self
-            .connection_call(
-                "initializeObservation",
-                source["providerId"].as_str(),
-                source.clone(),
-            )
-            .await?;
+        let initialized = call_scoped(
+            "initializeObservation",
+            source["providerId"].as_str(),
+            source.clone(),
+            scope,
+        )
+        .await?;
         let checkpoint = &initialized["checkpoint"];
         let expected = wegent_protocol::connection_events::initialized_source(source, &initialized)
             .map_err(|_| invalid("Provider returned an invalid observation activation"))?;
         *source = expected;
-        let id = format!(
-            "{:x}",
-            Sha256::digest(canonical_json(&observation_identity(source)))
-        );
+        let identity = observation_identity(source);
+        let identity = match scope {
+            Some(scope) => json!([scope, identity]),
+            None => identity,
+        };
+        let id = format!("{:x}", Sha256::digest(canonical_json(&identity)));
         let gate = self.task_send_gate(&format!("connection-observation:{id}"));
         let _guard = gate.lock().await;
         let existing = event_store::read(
@@ -107,9 +118,7 @@ impl RuntimeWorkRpcHandler {
                     source,
                     &existing,
                     |value| {
-                        chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-                            .ok()
-                            .map(|time| time.timestamp_millis())
+                        wegent_local_task_store::store::connection_message_millis(value.as_str()?)
                     },
                 ),
                 checkpoint.clone(),
@@ -133,49 +142,22 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn poll_connection_observation_sources(
         &self,
     ) -> Result<(), AppIpcError> {
-        let sources = event_store::read(
+        let sources = event_store::due_local_observations(
             &self.event_subscription_path(),
-            event_store::Scope::Active,
-            |state| {
-                let now = now_ms();
-                let sidebar = state["observers"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        row["status"] == "observing"
-                            && row["cloud_registration"].is_null()
-                            && row["expires_at"].as_i64().unwrap_or_default() > now
-                    });
-                let conversations = state["operations"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|rows| rows.values())
-                    .filter(|row| {
-                        matches!(row["status"].as_str(), Some("armed" | "pending"))
-                            && row["operation_id"].is_null()
-                            && row["cloud_subscription"].is_null()
-                            && row["cloud_registration"].is_null()
-                    });
-                Ok(sidebar
-                    .chain(conversations)
-                    .filter_map(|row| row["observation_id"].as_str().map(str::to_owned))
-                    .filter(|id| {
-                        state["observations"][id]["next_poll_at"]
-                            .as_i64()
-                            .unwrap_or_default()
-                            <= now
-                    })
-                    .collect::<std::collections::BTreeSet<_>>())
-            },
+            now_ms(),
+            |user| self.verify_local_stand_in_owner(user).is_ok(),
         )?;
         let cycle = uuid::Uuid::new_v4().to_string();
         let mut collection = stream::iter(sources)
-            .map(|source| {
+            .map(|(source, task)| {
                 let cycle = cycle.clone();
                 async move {
-                    self.read_event_observation(&json!({"observation_id":source}), &cycle, false)
-                        .await
+                    self.read_event_observation(
+                        &json!({"observation_id":source,"task_id":task}),
+                        &cycle,
+                        false,
+                    )
+                    .await
                 }
             })
             .buffer_unordered(4);
@@ -255,8 +237,12 @@ impl RuntimeWorkRpcHandler {
                     None
                 };
             let previous_error = observation["error_code"].as_str().map(str::to_owned);
-            let result = self
-                .connection_call(
+            let scope = source["providerId"]
+                .as_str()
+                .filter(|id| is_temporary_provider(id))
+                .and_then(|_| record["task_id"].as_str())
+                .map(task_scope);
+            let result = call_scoped(
                     "collectObservation",
                     source["providerId"].as_str(),
                     {
@@ -264,6 +250,7 @@ impl RuntimeWorkRpcHandler {
                         if let Some(since) = review_feedback_since { input["includeReviewFeedback"] = json!(true); input["reviewFeedbackSince"] = json!(since); }
                         input
                     },
+                    scope.as_deref(),
                 )
                 .await
                 .and_then(|page| {
@@ -277,6 +264,19 @@ impl RuntimeWorkRpcHandler {
             observation["attempted_at"] = json!(attempted_at);
             observation["next_poll_at"] = json!(default_poll_at);
             observation["collection_cycle"] = json!(tick);
+            let retry_after_ms = match &result {
+                Ok(page) => page["retryAfterMs"].as_u64(),
+                Err(error) => error.retry_after_ms.or_else(|| {
+                    crate::runtime_work::connection_host::collection_runtime_retry_after_ms(
+                        &error.code,
+                    )
+                }),
+            };
+            let retry_after_ms = retry_after_ms.filter(|delay| (1..=3_600_000).contains(delay));
+            if let Some(delay) = retry_after_ms {
+                observation["next_poll_at"] =
+                    json!(default_poll_at.max(attempted_at + delay as i64));
+            }
             let collected = result.is_ok();
             match result {
                 Ok(page) => {
@@ -314,20 +314,25 @@ impl RuntimeWorkRpcHandler {
                     if page["resourceStates"].is_array() {
                         observation["resource_states"] = page["resourceStates"].clone();
                     }
+                    // A partial page can contain fresh resource states and matched events.
                     observation["last_collected_at"] = json!(now_ms());
                     observation["error_code"] =
                         page.get("errorCode").cloned().unwrap_or(Value::Null);
                 }
                 Err(error) => observation["error_code"] = json!(error.code),
             }
+            observation["retry_pending"] =
+                json!(observation["error_code"].is_string() && retry_after_ms.is_some());
             let wakeup = event_store::update(
                 &self.event_subscription_path(),
                 event_store::Scope::Source(id),
                 |state| {
                     let mut wakeup = false;
+                    inquiries::update_collection_health(state, id, &observation["error_code"]);
                     if collected {
                         // Capture every consumer before compacting shared history in this commit.
                         wakeup = capture_consumers(state, id, &observation);
+                        wakeup |= inquiries::capture_inquiries(state, id, &observation);
                         let retained = observation["events"].as_array_mut().unwrap();
                         if retained.len() > 1000 {
                             retained.drain(..retained.len() - 1000);

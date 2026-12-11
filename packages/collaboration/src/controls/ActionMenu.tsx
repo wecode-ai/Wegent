@@ -18,7 +18,7 @@ import {
   MenuTrigger,
 } from './MenuParts'
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react'
-import { useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { useRef, useState, type ComponentType, type ReactNode, type Ref } from 'react'
 import { Tooltip } from './Tooltip'
 import { formatShortcut } from '@ui-sdk/core'
 import { useFocusRequest } from '../dom-events'
@@ -35,6 +35,7 @@ interface ActionMenuEntry {
   disabled?: boolean
   checked?: boolean
   shortcut?: string
+  className?: string
   children?: ActionMenuItem[]
   /** Renders a static separator row instead of an interactive item. */
   separator?: boolean
@@ -56,6 +57,7 @@ interface ActionMenuProps {
   variant?: 'horizontal' | 'vertical'
   density?: ControlDensity
   triggerClassName?: string
+  triggerRef?: Ref<HTMLButtonElement>
   placement?: 'side' | 'bottom-end' | 'top-start' | 'bottom-start' | 'top-end'
   contextMenuPosition?: MenuPosition | null
   width?: number
@@ -121,7 +123,12 @@ function MenuEntries({
         {item.checked && <Check className="h-4 w-4" />}
       </>
     )
-    const className = [itemStyle, itemClassName, item.danger ? 'text-destructive' : '']
+    const className = [
+      itemStyle,
+      itemClassName,
+      item.className,
+      item.danger ? 'text-destructive' : '',
+    ]
       .filter(Boolean)
       .join(' ')
     if (item.children?.length)
@@ -190,6 +197,7 @@ export function ActionMenu({
   variant = 'horizontal',
   density = 'compact',
   triggerClassName,
+  triggerRef,
   placement = 'side',
   contextMenuPosition,
   width,
@@ -213,6 +221,7 @@ export function ActionMenu({
   })
   const trigger = (
     <MenuTrigger
+      ref={triggerRef}
       data-testid={testId}
       aria-label={ariaLabel}
       disabled={disabled}

@@ -38,6 +38,56 @@ async fn request(
     Ok(Reply::payload(ack))
 }
 
+/// A device key can relay owned-device reads without admitting a user session.
+#[brz_socket_io::event("runtime:request", namespace = "/wework-runtime-read")]
+async fn device_read(
+    #[payload] data: (Box<RawValue>,),
+    #[auth] user: &super::AuthenticatedUser,
+    #[session] ownership: &wegent_runtime_work::Ownership,
+    #[inject(app)] app: &Arc<AppState>,
+) -> Result<Reply<Value>, ClientError> {
+    let data: Value = serde_json::from_str(data.0.get())
+        .map_err(|_| ClientError::new("INVALID_PAYLOAD", "Invalid event payload"))?;
+    if !is_device_read(user.identity().auth_type, &data) {
+        return Err(ClientError::new(
+            "PERMISSION_DENIED",
+            "A personal device key can only relay Runtime reads",
+        ));
+    }
+    let ack = runtime_request::handle(app, user.identity(), None, ownership, data).await?;
+    Ok(Reply::payload(ack))
+}
+
+fn is_device_read(auth_type: &str, data: &Value) -> bool {
+    auth_type == "api_key"
+        && data["method"]
+            .as_str()
+            .is_some_and(wegent_protocol::is_runtime_read_method)
+}
+
+#[cfg(test)]
+#[test]
+fn device_key_relay_refuses_mutations_and_non_device_identities() {
+    use serde_json::json;
+
+    assert!(is_device_read(
+        "api_key",
+        &json!({"method":"runtime.tasks.list"})
+    ));
+    assert!(!is_device_read(
+        "api_key",
+        &json!({"method":"runtime.tasks.send"})
+    ));
+    assert!(!is_device_read(
+        "api_key",
+        &json!({"method":"device.execute_command"})
+    ));
+    assert!(!is_device_read(
+        "jwt",
+        &json!({"method":"runtime.tasks.list"})
+    ));
+}
+
 /// `on_project_chat_subscribe`.
 #[brz_socket_io::event("wework:project_chat:subscribe", namespace = "/wework-runtime")]
 async fn subscribe(

@@ -157,17 +157,28 @@ export function createLocalDevicePluginApi(
         })),
       }
     },
-    async installMarketplacePlugin(id, deviceId) {
-      return installOnDevice(deviceId, scope => api.installMarketplacePlugin(id, scope.requestId))
+    async installMarketplacePlugin(id, deviceId, reportProgress, release) {
+      return installOnDevice(deviceId, scope =>
+        api.installMarketplacePlugin(id, scope.requestId, reportProgress, release)
+      )
     },
     async ensureBuiltinPluginInstalled(pluginKey, options = {}) {
       return installOnDevice(options.deviceId, scope =>
         api.ensureBuiltinPluginInstalled(pluginKey, { ...options, deviceId: scope.requestId })
       )
     },
-    async updateMarketplacePlugin(id, releaseId, deviceId) {
+    async updateMarketplacePlugin(id, releaseId, deviceId, reportProgress, confirmedRelease) {
       const scope = await deviceScope(deviceId)
-      return localPlugin(await api.updateMarketplacePlugin(id, releaseId, scope.requestId), scope)
+      return localPlugin(
+        await api.updateMarketplacePlugin(
+          id,
+          releaseId,
+          scope.requestId,
+          reportProgress,
+          confirmedRelease
+        ),
+        scope
+      )
     },
     async updateInstalledPlugin(id, request, deviceId) {
       const scope = await deviceScope(

@@ -40,8 +40,13 @@ impl RuntimeWorkRpcHandler {
         }
         let dispatch = method == "runtime.project_coordinator.command.dispatch";
         let mut input = payload["input"].clone();
-        if input.is_object() {
-            input["deviceId"] = json!(self.device_id);
+        if dispatch && input.is_object() {
+            let device = if storage == "cloud" {
+                self.cloud_device_id()?
+            } else {
+                self.device_id.clone()
+            };
+            input["deviceId"] = json!(device);
         }
         if storage == "cloud" {
             return self.project_coordination_http(if dispatch { reqwest::Method::PUT } else { reqwest::Method::GET },
@@ -96,7 +101,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn reconcile_local_project_coordination(&self) {
-        let revoked = LocalTaskStore::open(self.task_store_path.as_ref())
+        let revoked = self
+            .issue_store_pool
+            .open(&self.task_store_path)
             .and_then(|store| store.reconcile_project_coordination_authority());
         let revoked = match revoked {
             Ok(rows) => rows,

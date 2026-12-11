@@ -19,7 +19,7 @@ import {
 import type { StandInExecutorApi } from '@/api/standIn'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import { ModelSelector } from '@/components/chat/composer/ModelSelector'
+import { StandInModelPicker } from './StandInComposer'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
@@ -127,7 +127,6 @@ export function StandInOnboardingSetup({
       executionDeviceId: baseline?.executionDeviceId ?? '',
       model: role?.model,
     },
-    'codex',
     Boolean(baseline)
   )
   const model = models.resolve(models.selectedModel)
@@ -184,7 +183,12 @@ export function StandInOnboardingSetup({
         const saved = await configuration.onSave(next)
         if (!saved) return
         setBaseline(saved)
-        const savedRole = { ...newStandInPrimaryRole(saved.executionDeviceId), ...saved.primary }
+        const defaults = newStandInPrimaryRole(saved.executionDeviceId)
+        const savedRole = {
+          ...defaults,
+          ...saved.primary,
+          collaboration: saved.primary?.collaboration ?? defaults.collaboration,
+        }
         setInitialRole(savedRole)
         setRole(
           !chatting && detail
@@ -236,7 +240,7 @@ export function StandInOnboardingSetup({
           data-testid="stand-in-onboarding-drop-scope"
           disabled={busy}
           className="min-h-11 md:min-h-10"
-          onClick={() => connections.current?.back()}
+          onClick={() => connections.current?.discardScope()}
         >
           {t('standIn.personal.discard')}
         </Button>
@@ -297,36 +301,15 @@ export function StandInOnboardingSetup({
               {t('standIn.onboarding.execution_device', { name: currentDevice.name })}
             </p>
           )}
-          <ModelSelector
-            models={models.models}
-            getModelOptionId={models.getModelOptionId}
-            selectedModel={models.selectedModel}
-            selectedModelOptions={role.modelOptions ?? {}}
+          <StandInModelPicker
+            models={models}
+            draft={role}
             disabled={busy || loading}
             buttonClassName="min-h-11 rounded-md border border-border md:min-h-8"
             menuPlacement="below"
             menuAlign="start"
             menuClassName="z-critical"
-            onOpenChange={open => {
-              if (open) models.refresh()
-            }}
-            onSelectModel={next =>
-              setRole(
-                current => current && { ...current, model: models.resolve(next), modelOptions: {} }
-              )
-            }
-            onSelectModelAndOptions={(next, options) =>
-              setRole(
-                current =>
-                  current && { ...current, model: models.resolve(next), modelOptions: options }
-              )
-            }
-            onSelectModelOption={(key, value) =>
-              setRole(
-                current =>
-                  current && { ...current, modelOptions: { ...current.modelOptions, [key]: value } }
-              )
-            }
+            onChange={update => setRole(current => current && { ...current, ...update(current) })}
           />
           <p className="text-sm text-text-secondary" data-testid="stand-in-onboarding-model-help">
             {t('standIn.onboarding.model_help')}

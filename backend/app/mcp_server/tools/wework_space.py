@@ -174,6 +174,7 @@ def _project_view(project: CloudProject) -> dict[str, Any]:
         "task_provider": metadata.get("task_provider", "local"),
         "tags": metadata.get("tags", []),
         "version": project.version,
+        "membership_mode": project.membership_mode,
     }
 
 
@@ -434,6 +435,10 @@ def update_space(
 
     with SessionLocal() as db:
         resolved = _space_id(db, token_info, space_id)
+        if "membership_mode" in project:
+            from app.services.board_tools.members import require_personal_context
+
+            require_personal_context(db, token_info)
         updated = cloud_project_service.update(
             db,
             int(resolved),

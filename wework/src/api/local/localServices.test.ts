@@ -98,7 +98,11 @@ describe('createLocalAppServices', () => {
       ])
     ).rejects.toMatchObject({ code: 'dependency_cloud_required' })
     expect(request).toHaveBeenCalledTimes(1)
-    expect(request).toHaveBeenCalledWith('runtime.connections.catalog', {})
+    expect(request).toHaveBeenCalledWith('runtime.connections.catalog', {
+      providerId: 'connection/dingtalk',
+      catalogSource: 'device',
+      checkAccounts: false,
+    })
   })
 
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
@@ -1788,6 +1792,7 @@ describe('createLocalAppServices', () => {
       request.mock.calls.filter(([method]) => method === 'runtime.codex.catalog.custom.write')
     ).toHaveLength(1)
     expect(request).toHaveBeenCalledWith('runtime.codex.catalog.custom.write', {
+      checkLoaded: true,
       models: [expect.objectContaining({ slug: catalogEntry.slug })],
     })
   })
@@ -2265,7 +2270,9 @@ describe('createLocalAppServices', () => {
 
     const models = await services.modelApi.listModels()
 
-    expect(request).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledExactlyOnceWith('runtime.runner.catalog', {
+      includeCodex: false,
+    })
     expect(
       models.data.some(
         model =>
@@ -3984,8 +3991,13 @@ describe('createLocalAppServices', () => {
       'runtime.automations.create',
       {
         automation: expect.objectContaining({
-          taskRequest: expect.objectContaining({ standInOwner: { userId: 7, roleId: '@primary' } }),
-          taskPayload: { runtime: 'codex', standaloneChatWorkspace: true },
+          taskRequest: {
+            schemaVersion: 2,
+            deviceId: 'local-device',
+            message: 'Review progress',
+            standInOwner: { userId: 7, roleId: '@primary' },
+          },
+          taskPayload: {},
           continuationPayload: { taskId: 'original-work' },
         }),
       },
@@ -4090,10 +4102,12 @@ describe('createLocalAppServices', () => {
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-task',
+      runtime: 'codex',
     })
     expect(prepareRuntimeModel).toHaveBeenCalledWith({
       deviceId: 'cloud-device',
       modelId: 'local-model:cloud-automation-continuation',
+      runtime: undefined,
     })
     const methods = request.mock.calls.map(([method]) => method)
     expect(methods.indexOf('runtime.codex.catalog.custom.write')).toBeLessThan(

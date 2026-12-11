@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::protocol::ExecutionRequest;
+use crate::protocol::{ExecutionRequest, StandInCommandApproval, StandInPermissionMode};
 
 pub(crate) fn is_codex_runtime(runtime: &str) -> bool {
     runtime.eq_ignore_ascii_case("codex")
@@ -428,7 +428,7 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
                 .extra
                 .insert("cloudProjectId".into(), project.clone());
         }
-    } else if !request.extra.contains_key("origin") {
+    } else if request.extra.get("origin").is_none_or(Value::is_null) {
         request.extra.insert("origin".into(), stored_origin.clone());
     }
 }
@@ -439,11 +439,15 @@ fn immutable_execution_origin(runtime_handle: &Value) -> bool {
     };
     origin["initiatedBy"] == "stand_in"
         || origin["initiatedBy"] == "stand_in_identity"
-        || origin["type"] == "issue_dispatch"
         || matches!(
             origin["type"].as_str(),
             Some(
-                "stand_in_identity" | "dingtalk_work" | "connection_work" | "stand_in_coordinator"
+                "issue_dispatch"
+                    | "project_automation"
+                    | "stand_in_identity"
+                    | "dingtalk_work"
+                    | "connection_work"
+                    | "stand_in_coordinator"
             )
         )
         || ["dispatchRole", "dispatch_role", "dispatchId", "dispatch_id"]
@@ -458,11 +462,44 @@ pub(crate) enum ExternalWorkKind {
 }
 
 pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalWorkKind> {
-    if request.extra.contains_key("standInDelegation") || scheduled_continuation(request).is_some()
-    {
+    external_work_kind_from_origin(
+        request.extra.get("origin"),
+        request.extra.contains_key("standInDelegation")
+            || scheduled_continuation(request).is_some(),
+    )
+}
+
+pub(crate) fn saved_execution_origin(runtime_handle: &Value) -> (Option<&Value>, bool) {
+    let execution = runtime_handle
+        .get("executionRequest")
+        .or_else(|| runtime_handle.get("execution_request"));
+    let stored = runtime_origin(runtime_handle);
+    let origin = if immutable_execution_origin(runtime_handle) {
+        stored
+    } else {
+        execution
+            .and_then(|value| value.get("origin"))
+            .filter(|origin| !origin.is_null())
+            .or(stored)
+    };
+    let delegated_or_scheduled = runtime_handle
+        .pointer("/executionRequest/standInDelegation")
+        .is_some()
+        || execution.is_some_and(|value| {
+            value.get("standInDelegation").is_some()
+                || value.pointer("/standInSchedule/continuation") == Some(&Value::Bool(true))
+        });
+    (origin, delegated_or_scheduled)
+}
+
+pub(crate) fn external_work_kind_from_origin(
+    origin: Option<&Value>,
+    delegated_or_scheduled: bool,
+) -> Option<ExternalWorkKind> {
+    if delegated_or_scheduled {
         return Some(ExternalWorkKind::Message);
     }
-    let origin = request.extra.get("origin")?;
+    let origin = origin?;
     if matches!(
         origin["type"].as_str(),
         Some("dingtalk_work" | "connection_work" | "stand_in_coordinator" | "stand_in_task")
@@ -474,6 +511,63 @@ pub(crate) fn external_work_kind(request: &ExecutionRequest) -> Option<ExternalW
     } else {
         None
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalWorkPolicy {
+    pub(crate) workspace: StandInPermissionMode,
+    // None preserves the workspace profile's native network setting.
+    pub(crate) network: Option<bool>,
+    pub(crate) review: StandInCommandApproval,
+}
+
+pub(crate) fn external_work_policy(request: &ExecutionRequest) -> Option<ExternalWorkPolicy> {
+    use StandInCommandApproval::{Ai, Manual};
+    use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+
+    external_work_kind(request)?;
+    if let Some(permissions) = request.stand_in_task_permissions {
+        return Some(ExternalWorkPolicy {
+            workspace: permissions.permission_mode,
+            network: (permissions.permission_mode == ReadOnly).then_some(true),
+            review: if permissions.permission_mode == FullAccess
+                && permissions.command_approval == Some(Ai)
+            {
+                Ai
+            } else {
+                Manual
+            },
+        });
+    }
+
+    let confirmation = stand_in_requires_confirmation(request);
+    let (workspace, network) = if external_work_git_source(request) {
+        (WorkspaceWrite, Some(false))
+    } else if confirmation {
+        (ReadOnly, Some(true))
+    } else if calendar_allows_full_access(request) {
+        (FullAccess, None)
+    } else {
+        (WorkspaceWrite, Some(true))
+    };
+    Some(ExternalWorkPolicy {
+        workspace,
+        network,
+        review: if confirmation { Manual } else { Ai },
+    })
+}
+
+pub(crate) fn external_work_git_source(request: &ExecutionRequest) -> bool {
+    request
+        .extra
+        .get("origin")
+        .and_then(|origin| origin["sourceProvider"].as_str())
+        .is_some_and(|id| {
+            matches!(
+                id,
+                "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
+            )
+        })
 }
 
 fn scheduled_continuation(request: &ExecutionRequest) -> Option<&Value> {
@@ -489,21 +583,37 @@ fn uses_calendar_connection_policy(origin: &Value) -> bool {
         && origin["memoryReview"] != true
 }
 
-pub(crate) fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
-    let Some(schedule) = request.extra.get("standInSchedule") else {
-        return false;
-    };
-    if schedule["askBeforeAct"] != false || request.extra.contains_key("standInDelegation") {
-        return false;
+fn calendar_allows_full_access(request: &ExecutionRequest) -> bool {
+    calendar_confirmation(request) == Some(false)
+}
+
+pub(crate) fn calendar_confirmation(request: &ExecutionRequest) -> Option<bool> {
+    let schedule = request.extra.get("standInSchedule")?;
+    if request.extra.contains_key("standInDelegation") {
+        return None;
     }
-    match request
+    let applies = match request
         .extra
         .get("origin")
         .filter(|origin| !origin.is_null())
     {
         Some(origin) => uses_calendar_connection_policy(origin),
         None => schedule["continuation"] == true,
-    }
+    };
+    applies
+        .then_some(schedule["askBeforeAct"].as_bool())
+        .flatten()
+}
+
+pub(crate) fn is_stand_in_origin(origin: &Value) -> bool {
+    matches!(
+        origin["initiatedBy"].as_str(),
+        Some("stand_in" | "stand_in_identity" | "stand_in_coordinator")
+    ) || origin["initiatedBy"].is_null()
+        && matches!(
+            origin["type"].as_str(),
+            Some("stand_in_identity" | "stand_in_coordinator")
+        )
 }
 
 pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
@@ -513,17 +623,7 @@ pub(super) fn private_stand_in_chat(origin: &Value) -> bool {
 }
 
 pub(crate) fn stand_in_requires_confirmation(request: &ExecutionRequest) -> bool {
-    if request
-        .extra
-        .get("origin")
-        .and_then(|o| o["sourceProvider"].as_str())
-        .is_some_and(|id| {
-            matches!(
-                id,
-                "@wegent/dsh-connection-git/github" | "@wegent/dsh-connection-git/gitlab"
-            )
-        })
-    {
+    if external_work_git_source(request) {
         return true;
     }
     if request
@@ -914,7 +1014,7 @@ pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
     if let Some(root) = super::restored_workspaces::workspace_root(&normalized) {
         return root;
     }
-    if infer_workspace_kind(&normalized) == "chat" {
+    if is_codex_chat_path(&normalized) {
         return normalized;
     }
     if let Some((worktree_root, _)) = resolved_worktree_root_and_id(&normalized) {
@@ -927,17 +1027,26 @@ pub(crate) fn workspace_task_path(path: &str, group_path: &str) -> String {
     }
 }
 
-pub(crate) fn infer_workspace_kind(path: &str) -> &'static str {
-    if super::restored_workspaces::workspace_root(path).is_some() {
-        return "workspace";
-    }
-    if path.contains("/Codex/") || path.contains("\\Codex\\") {
-        "chat"
-    } else if infer_worktree_id(path).is_some() {
-        "worktree"
+fn is_codex_chat_path(path: &str) -> bool {
+    path.contains("/Codex/") || path.contains("\\Codex\\")
+}
+
+pub(super) fn is_codex_chat_workspace(path: &str) -> bool {
+    is_codex_chat_path(path) && super::restored_workspaces::workspace_root(path).is_none()
+}
+
+pub(crate) fn workspace_kind_and_worktree_id(path: &str) -> (&'static str, Option<String>) {
+    if is_codex_chat_workspace(path) {
+        ("chat", None)
+    } else if let Some(id) = infer_worktree_id(path) {
+        ("worktree", Some(id))
     } else {
-        "workspace"
+        ("workspace", None)
     }
+}
+
+pub(crate) fn infer_workspace_kind(path: &str) -> &'static str {
+    workspace_kind_and_worktree_id(path).0
 }
 
 pub(crate) fn infer_worktree_id(path: &str) -> Option<String> {
@@ -1057,18 +1166,11 @@ fn resolved_worktree_root_and_id(path: &str) -> Option<(String, String)> {
     if let Some(worktree) = git_worktree_root_and_id(path) {
         return Some(worktree);
     }
-    if let Some((worktree_root, worktree_id)) = path_worktree_root_and_id(path) {
-        if let Some(repository_root) = git_common_workspace_root(path) {
-            if path_is_within(&worktree_root, &repository_root) {
-                return None;
-            }
-        }
-        return Some((worktree_root, worktree_id));
-    }
-    if git_common_workspace_root(path).is_some() {
+    let (worktree_root, worktree_id) = path_worktree_root_and_id(path)?;
+    if git_common_workspace_root(path).is_some_and(|root| path_is_within(&worktree_root, &root)) {
         return None;
     }
-    path_worktree_root_and_id(path)
+    Some((worktree_root, worktree_id))
 }
 
 fn worktree_id_from_git_dir(git_dir: &Path) -> Option<String> {
@@ -1286,14 +1388,46 @@ mod tests {
     fn restores_origin_for_a_follow_up_turn() {
         let mut request = ExecutionRequest::default();
 
-        restore_origin(
-            &mut request,
-            &json!({"origin": {"type": "project_automation", "run_id": "run-1"}}),
-        );
+        let origin = json!({
+            "type": "project_automation",
+            "run_id": "run-1",
+            "cloudProjectId": "assigned-project",
+            "loopItemId": "assigned-issue"
+        });
+        let handle = json!({"origin": origin});
+        restore_origin(&mut request, &handle);
+        assert_eq!(request.extra["origin"], origin);
 
+        let submitted = json!({"type": "personal", "cloudProjectId": "another-project"});
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".into(), submitted.clone());
+        request
+            .extra
+            .insert("cloudProjectId".into(), json!("another-project"));
+        let handle = json!({"origin": origin, "executionRequest": {"origin": submitted}});
+        restore_origin(&mut request, &handle);
+        assert_eq!(request.extra["origin"], origin);
+        assert_eq!(cloud_project_id(&request), Some(json!("assigned-project")));
+        assert_eq!(saved_execution_origin(&handle).0, Some(&origin));
+    }
+
+    #[test]
+    fn null_saved_origin_preserves_the_scheduled_conversation_restriction() {
+        let handle = json!({
+            "origin": {"type": "stand_in_schedule"},
+            "executionRequest": {"origin": null}
+        });
+        let (origin, delegated) = saved_execution_origin(&handle);
         assert_eq!(
-            request.extra.get("origin"),
-            Some(&json!({"type": "project_automation", "run_id": "run-1"}))
+            external_work_kind_from_origin(origin, delegated),
+            Some(ExternalWorkKind::Message)
+        );
+        let mut request = ExecutionRequest::default();
+        request.extra.insert("origin".to_owned(), Value::Null);
+        restore_origin(&mut request, &handle);
+        assert_eq!(
+            external_work_kind(&request),
+            Some(ExternalWorkKind::Message)
         );
     }
 
@@ -1307,6 +1441,71 @@ mod tests {
         request.extra.insert("origin".into(), current.clone());
         restore_origin(&mut request, &old);
         assert_eq!(request.extra["origin"], current);
+    }
+
+    #[test]
+    fn external_work_policy_preserves_workspace_and_reviewer_on_delegation() {
+        use crate::protocol::StandInTaskPermissions;
+        use StandInCommandApproval::{Ai, Automatic, Manual};
+        use StandInPermissionMode::{FullAccess, ReadOnly, WorkspaceWrite};
+
+        let mut request = ExecutionRequest::default();
+        assert_eq!(external_work_policy(&request), None);
+        request
+            .extra
+            .insert("standInDelegation".into(), json!({"askBeforeAct": true}));
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: ReadOnly,
+                network: Some(true),
+                review: Manual
+            }),
+        );
+        request
+            .extra
+            .insert("standInDelegation".into(), json!({"askBeforeAct":false}));
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: WorkspaceWrite,
+                network: Some(true),
+                review: Ai
+            }),
+        );
+
+        request.extra.insert(
+            "origin".into(),
+            json!({"sourceProvider":"@wegent/dsh-connection-git/github"}),
+        );
+        assert_eq!(
+            external_work_policy(&request),
+            Some(ExternalWorkPolicy {
+                workspace: WorkspaceWrite,
+                network: Some(false),
+                review: Manual
+            }),
+        );
+
+        for (workspace, approval, network, review) in [
+            (ReadOnly, Ai, Some(true), Manual),
+            (WorkspaceWrite, Ai, None, Manual),
+            (FullAccess, Ai, None, Ai),
+            (FullAccess, Automatic, None, Manual),
+        ] {
+            request.stand_in_task_permissions = Some(StandInTaskPermissions {
+                permission_mode: workspace,
+                command_approval: Some(approval),
+            });
+            assert_eq!(
+                external_work_policy(&request),
+                Some(ExternalWorkPolicy {
+                    workspace,
+                    network,
+                    review
+                }),
+            );
+        }
     }
 
     #[test]

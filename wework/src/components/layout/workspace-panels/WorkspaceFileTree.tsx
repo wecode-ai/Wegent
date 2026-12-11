@@ -1,4 +1,5 @@
 import { useTranslation } from '@/hooks/useTranslation'
+import { getPlatform } from '@/lib/platform'
 import { writeWorkspacePathDragData } from '@/lib/workspace-path-transfer'
 import type { WorkspaceFileEntry } from '@/types/workspace-files'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
@@ -27,6 +28,7 @@ interface WorkspaceFileTreeProps {
   error?: string | null
   onOpenDirectory: (entry: WorkspaceFileEntry) => void
   onOpenFile: (entry: WorkspaceFileEntry) => void
+  onOpenFileTab?: (path: string) => void
   onRefresh: () => void
 }
 
@@ -37,6 +39,7 @@ function WorkspaceSdkFileTree({
   rootPath,
   onOpenDirectory,
   onOpenFile,
+  onOpenFileTab,
 }: {
   treeModel: WorkspaceTreeModel
   query: string
@@ -44,6 +47,7 @@ function WorkspaceSdkFileTree({
   rootPath: string
   onOpenDirectory: (entry: WorkspaceFileEntry) => void
   onOpenFile: (entry: WorkspaceFileEntry) => void
+  onOpenFileTab?: (path: string) => void
 }) {
   const data = useMemo(() => createFileTreeData(treeModel.paths, query), [treeModel.paths, query])
   const { values: visibleExpanded, setValues: setExpanded } = useFileTreeExpansion(
@@ -93,6 +97,22 @@ function WorkspaceSdkFileTree({
       }}
       itemProps={item => ({
         draggable: true,
+        onClickCapture: event => {
+          const primaryModifier =
+            getPlatform() === 'mac'
+              ? event.metaKey && !event.ctrlKey
+              : event.ctrlKey && !event.metaKey
+          if (!onOpenFileTab || !primaryModifier || event.altKey || event.shiftKey) return
+          const entry = getEntryByTreePath(
+            treeModel.entryByTreePath,
+            item.value,
+            treeModel.caseInsensitivePaths
+          )
+          if (!entry || entry.isDirectory) return
+          event.preventDefault()
+          event.stopPropagation()
+          onOpenFileTab(entry.path)
+        },
         onDragStart: event => {
           const entry = getEntryByTreePath(
             treeModel.entryByTreePath,
@@ -138,6 +158,7 @@ export function WorkspaceFileTree({
   error,
   onOpenDirectory,
   onOpenFile,
+  onOpenFileTab,
   onRefresh,
 }: WorkspaceFileTreeProps) {
   const { t } = useTranslation('common')
@@ -158,7 +179,7 @@ export function WorkspaceFileTree({
   return (
     <aside
       data-testid="workspace-file-tree"
-      className="flex h-full min-h-0 w-[240px] shrink-0 flex-col border-l border-border bg-background"
+      className="flex h-full min-h-0 w-[240px] shrink-0 select-none flex-col border-l border-border bg-background"
     >
       <div className="px-3 pb-1.5 pt-2">
         <div className="relative flex items-center gap-1.5">
@@ -192,7 +213,7 @@ export function WorkspaceFileTree({
         )}
         {error ? (
           <div className="px-2 py-3 text-xs text-destructive wework:text-red-500">
-            <p>{error}</p>
+            <p className="select-text">{error}</p>
             <ControlButton
               variant="unstyled"
               type="button"
@@ -212,6 +233,7 @@ export function WorkspaceFileTree({
             visible={visible}
             onOpenDirectory={onOpenDirectory}
             onOpenFile={onOpenFile}
+            onOpenFileTab={onOpenFileTab}
           />
         ) : !loadingRoot ? (
           <p className="px-2 py-3 text-xs text-text-muted">

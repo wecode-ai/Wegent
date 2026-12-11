@@ -147,7 +147,11 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
   const currentRuntimeTask = pane.currentRuntimeTask
   const activePaneProject = pane.currentProject
-  const paneSession = useWorkbenchPaneSession({ currentRuntimeTask })
+  const paneSession = useWorkbenchPaneSession({
+    currentRuntimeTask,
+    scopeKey: getWorkbenchPaneKey(pane),
+    projectId: activePaneProject?.id ?? null,
+  })
   const refinePluginTrialPrompt = usePluginTrialPromptRefinement({
     source: currentRuntimeTask,
     project: activePaneProject,
@@ -542,6 +546,11 @@ const MobileWorkbenchPane = memo(function MobileWorkbenchPane({
                             source={currentRuntimeTask}
                             messages={paneMessages}
                             onCollapse={onCollapse}
+                            onPauseResponse={
+                              paneIsBusy && currentRuntimeTask && !composerDisabled
+                                ? paneSession.pauseCurrentResponse
+                                : undefined
+                            }
                             onSkip={() =>
                               paneSession.skipRequestUserInput(
                                 pendingRequestUserInputPayloads(

@@ -13,6 +13,7 @@ from app.schemas.runtime_work import (
     LocalTaskSummary,
     RuntimeGuidanceRequest,
     RuntimeTaskAddress,
+    RuntimeTaskCreatePayload,
     RuntimeTaskCreateRequest,
     RuntimeTaskMaterializeRequest,
 )
@@ -42,6 +43,36 @@ def test_connection_event_attribution_survives_cloud_transcript_and_send() -> No
         NormalizedRuntimeMessage.model_validate(
             {"id": "event", "role": "user", "source": {"source": "im"}}
         )
+
+
+def test_stand_in_source_attributions_survive_cloud_transcript_without_widening_send() -> (
+    None
+):
+    from app.schemas.runtime_work import NormalizedRuntimeMessage, RuntimeSendRequest
+
+    for source in [
+        {"source": "connection_work"},
+        {"source": "stand_in_activity"},
+        {"source": "stand_in_activity", "taskId": "child-1"},
+        {"source": "connection_event", "sourceName": "发布文档"},
+    ]:
+        message = NormalizedRuntimeMessage.model_validate(
+            {"id": "msg", "role": "user", "content": "Follow-up", "source": source}
+        )
+        assert message.model_dump(by_alias=True)["source"] == source
+
+    for executor_only_source in [
+        {"source": "connection_work"},
+        {"source": "stand_in_activity"},
+    ]:
+        with pytest.raises(ValidationError):
+            RuntimeSendRequest.model_validate(
+                {
+                    "address": {"deviceId": "device", "taskId": "task"},
+                    "message": "Forbidden client attribution",
+                    "source": executor_only_source,
+                }
+            )
 
 
 def test_transcript_preserves_canonical_turns_and_execution_state():
@@ -243,6 +274,49 @@ def test_runtime_guidance_requires_text_or_attachment() -> None:
         RuntimeGuidanceRequest(
             address=RuntimeTaskAddress(deviceId="device-1", taskId="runtime-1"),
         )
+
+
+def test_runtime_task_create_preserves_ordered_message_group() -> None:
+    batch = {
+        "id": "batch-1",
+        "steps": [
+            {
+                "id": "first",
+                "mode": "goal",
+                "content": "Finish the implementation",
+                "attachmentIds": [17],
+                "attachments": [],
+            },
+            {
+                "id": "second",
+                "mode": "normal",
+                "content": "Summarize the verification",
+                "attachmentIds": [],
+                "attachments": [],
+            },
+        ],
+    }
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        taskId="runtime-1",
+        runtime="codex",
+        message="Finish the implementation",
+        clientUserMessageId="first",
+        initialMessageSequence=batch,
+    )
+
+    assert request.model_dump(by_alias=True)["initialMessageSequence"] == batch
+    payload = RuntimeTaskCreatePayload(
+        schemaVersion=2,
+        runtime=request.runtime,
+        taskId=request.local_task_id,
+        message=request.message,
+        title="Verify message group",
+        executionRequest={},
+        clientUserMessageId=request.client_user_message_id,
+        initialMessageSequence=request.initial_message_sequence,
+    )
+    assert payload.model_dump(by_alias=True)["initialMessageSequence"] == batch
 
 
 def test_runtime_task_create_v2_accepts_input_composer_capabilities() -> None:

@@ -349,10 +349,19 @@ export function createLocalFirstPluginApi(
     async installMarketplacePlugin(
       id: string | number,
       deviceId?: string,
-      reportProgress?: ReportProgress
+      reportProgress?: ReportProgress,
+      release?: Parameters<PluginApi['installMarketplacePlugin']>[3]
     ) {
-      if (!(await supportsLocalSync())) return legacy.installMarketplacePlugin(id, deviceId)
-      const response = await apply({ action: 'install', targetId: Number(id) }, reportProgress)
+      if (!(await supportsLocalSync()))
+        return legacy.installMarketplacePlugin(id, deviceId, reportProgress, release)
+      const payload = release && {
+        releaseId: release.releaseId,
+        confirmedRelease: { version: release.version, sha256: release.sha256 },
+      }
+      const response = await apply(
+        { action: 'install', targetId: Number(id), payload },
+        reportProgress
+      )
       const plugin = response.operation?.plugin
       if (!plugin) throw new Error('PLUGIN_LOCAL_OPERATION_UNCONFIRMED')
       return { plugin: project(plugin), sync: null }
@@ -370,9 +379,10 @@ export function createLocalFirstPluginApi(
       id: string | number,
       releaseId: number,
       deviceId?: string,
-      reportProgress?: ReportProgress
+      reportProgress?: ReportProgress,
+      confirmedRelease?: Parameters<PluginApi['updateMarketplacePlugin']>[4]
     ) {
-      return updateInstalledPlugin(id, { releaseId }, deviceId, reportProgress)
+      return updateInstalledPlugin(id, { releaseId, confirmedRelease }, deviceId, reportProgress)
     },
     async uninstallInstalledPlugin(
       id: string | number,

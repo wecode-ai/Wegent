@@ -1,3 +1,13 @@
+import { readSequenceAdmissionMessages } from '@/features/workbench/runtimeMessageSequenceAdmission'
+import type { ComposerMessageSequenceTarget } from './composer/useComposerMessageSequence'
+import * as desktopComposer from './composer/desktopComposerServices'
+import {
+  resolveSequenceStepTransfers,
+  updateStepContent,
+  type ComposerMessageStep,
+} from './composer/composerMessageSequenceStep'
+import { workspacePathReferenceText } from '@wegent/collaboration/composer'
+import { createScopedDraftStore } from '@/features/workbench/scopedDraftStore'
 import * as desktopHost from '@/api/dsh/desktopHost'
 import { createModelCatalog } from '@/api/hybrid/modelCatalog'
 import { resolvePluginAssetUrl } from '@/components/plugins/plugin-assets'
@@ -23,6 +33,7 @@ import * as runtimeEnvironment from '@/lib/runtime-environment'
 import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
 import { installDshUiTestContributions } from '@/test/setup.dom'
+import { setComposerValue } from '@/test/composer'
 import type { Attachment, RuntimeGoal, UnifiedModel } from '@/types/api'
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -225,6 +236,176 @@ describe('ChatInput', () => {
     delete window.__WEWORK_RUNTIME_CONFIG__
   })
 
+  test('materializes multiple pending transfers at their original caret positions', async () => {
+    const paths = [
+      { path: '/workspace/first', isDirectory: true },
+      { path: '/workspace/second', isDirectory: true },
+    ]
+    const files = [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')]
+    const draft: ComposerMessageStep = {
+      id: 'multi-transfer',
+      mode: 'normal',
+      content: 'Read more details',
+      pendingTransfers: paths.map((entry, index) => ({
+        position: { offset: index === 0 ? 4 : 9 },
+        result: Promise.resolve({ referenceEntries: [entry], attachmentFiles: [files[index]] }),
+      })),
+    }
+    const edited = updateStepContent(draft, 'Please ' + draft.content, position => ({
+      offset: position.offset + 7,
+    }))
+    const step = await resolveSequenceStepTransfers({ ...draft, ...edited })
+
+    expect(step.content).toBe(
+      'Please Read ' +
+        workspacePathReferenceText([paths[0]]) +
+        ' more ' +
+        workspacePathReferenceText([paths[1]]) +
+        ' details'
+    )
+    expect(step.files).toEqual(files)
+  })
+
+  test.each(['resolves', 'requires reselection'] as const)(
+    'preserves an admitted message group when a dropped file %s',
+    async outcome => {
+      let rejectTransfer!: (reason: Error) => void
+      let finish!: (value: { referenceEntries: []; attachmentFiles: File[] }) => void
+      const resolveTransfer = vi.spyOn(
+        desktopComposer.desktopComposerTransferServices,
+        'resolveTransfer'
+      )
+      resolveTransfer.mockImplementationOnce(
+        () =>
+          new Promise<{ referenceEntries: []; attachmentFiles: File[] }>((resolve, reject) => {
+            finish = resolve
+            rejectTransfer = reject
+          })
+      )
+      const draftOwner = createScopedDraftStore()
+      const scope = 'dropped-file-group'
+      const file = new File(['details'], 'details.pdf', { type: 'application/pdf' })
+      const existingFile = new File(['existing'], 'existing.txt')
+      const prepare = vi
+        .fn<NonNullable<ComposerMessageSequenceTarget['prepare']>>()
+        .mockImplementation(async batch => batch)
+      const submit = vi
+        .fn<ComposerMessageSequenceTarget['submit']>()
+        .mockImplementation(async (_batch, prepareBatch) => {
+          await prepareBatch()
+          return { deviceId: 'device-1', taskId: 'task-1' }
+        })
+
+      render(
+        <ChatInput
+          value="Read the attached details"
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          disabled={false}
+          variant="desktop"
+          messageSequenceTarget={{ scope, draftOwner, prepare, submit }}
+        />
+      )
+      fireEvent.click(screen.getByTestId('composer-message-sequence'))
+      fireEvent.change(screen.getByTestId('sequence-files-1'), {
+        target: { files: [existingFile] },
+      })
+      fireEvent.drop(screen.getByTestId('sequence-content-1'), {
+        dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+      })
+      fireEvent.click(screen.getByTestId('sequence-submit'))
+
+      expect(resolveTransfer).toHaveBeenCalled()
+      expect(readSequenceAdmissionMessages(draftOwner, scope)).toEqual([
+        expect.objectContaining({ content: 'Read the attached details', status: 'sending' }),
+      ])
+      expect(prepare).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('sequence-content-1')).toBeNull()
+
+      if (outcome === 'requires reselection') {
+        const pickPaths = vi
+          .spyOn(desktopComposer, 'pickComposerWorkspacePaths')
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [] })
+          .mockResolvedValueOnce({ referenceEntries: [], attachmentFiles: [file] })
+        await act(async () => rejectTransfer(new Error('File is no longer readable')))
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() =>
+          expect(readSequenceAdmissionMessages(draftOwner, scope)[0]?.status).toBe('failed')
+        )
+        expect(prepare).not.toHaveBeenCalled()
+        fireEvent.click(await screen.findByTestId('resume-queue-button'))
+        await waitFor(() => expect(prepare).toHaveBeenCalledOnce())
+        pickPaths.mockRestore()
+      } else {
+        await act(async () => finish({ referenceEntries: [], attachmentFiles: [file] }))
+      }
+
+      expect(prepare).toHaveBeenCalledWith(
+        expect.objectContaining({
+          steps: [expect.objectContaining({ content: 'Read the attached details' })],
+        }),
+        [expect.objectContaining({ files: [existingFile, file] })],
+        undefined
+      )
+      resolveTransfer.mockRestore()
+    }
+  )
+
+  test('preserves the caret when an attachment resolves after reopening its message group', async () => {
+    const file = new File(['details'], 'details.pdf')
+    const entry = { path: '/workspace/details.pdf', isDirectory: false }
+    const result = { referenceEntries: [entry], attachmentFiles: [] }
+    let complete!: (value: typeof result) => void
+    vi.spyOn(
+      desktopComposer.desktopComposerTransferServices,
+      'resolveTransfer'
+    ).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          complete = resolve
+        })
+    )
+
+    render(
+      <ChatInput
+        value="alpha beta"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        messageSequenceTarget={{
+          scope: 'reopened-group',
+          draftOwner: createScopedDraftStore(),
+          prepare: vi.fn(),
+          submit: vi.fn(),
+        }}
+      />
+    )
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const editor = screen.getByTestId('sequence-content-1')
+    await waitFor(() => expect(editor).toHaveFocus())
+    const placeCaret = (element: HTMLElement, offset: number) => {
+      const text = element.querySelector('p')!.firstChild!
+      window.getSelection()!.setBaseAndExtent(text, offset, text, offset)
+      fireEvent(document, new Event('selectionchange'))
+    }
+    act(() => placeCaret(editor, 5))
+    fireEvent.drop(editor, {
+      dataTransfer: { files: [file], types: ['Files'], getData: () => '' },
+    })
+    fireEvent.click(screen.getByTestId('sequence-return'))
+    expect(editor).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    const reopened = screen.getByTestId('sequence-content-1') as HTMLElement & { value: string }
+    await waitFor(() => expect(reopened).toHaveFocus())
+    act(() => placeCaret(reopened, 2))
+
+    await act(async () => complete(result))
+    expect(reopened.value).toBe('alpha ' + workspacePathReferenceText([entry]) + ' beta')
+    expect(window.getSelection()!.focusNode).toBe(reopened.querySelector('p')!.firstChild)
+    expect(window.getSelection()!.focusOffset).toBe(2)
+  })
+
   test('integrates work-item context and goal into the composer without a separate card', () => {
     const goal: RuntimeGoal = {
       threadId: 'thread-1',
@@ -237,17 +418,21 @@ describe('ChatInput', () => {
       updatedAt: 1780000000000,
     }
 
-    render(
-      <ChatInput
-        value=""
-        onChange={vi.fn()}
-        onSubmit={vi.fn()}
-        disabled={false}
-        variant="desktop"
-        contextHeader={<div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>}
-        goal={goal}
-      />
-    )
+    const props = {
+      value: '',
+      onChange: vi.fn(),
+      onSubmit: vi.fn(),
+      disabled: false,
+      variant: 'desktop' as const,
+      contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+      renderConversationToolSelector: () => <button type="button">Provider</button>,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} allowContextHeaderCollapse goal={goal} />)
 
     const rail = screen.getByTestId('composer-context-rail')
     const composer = screen.getByTestId('project-chat-composer-form')
@@ -264,6 +449,15 @@ describe('ChatInput', () => {
     expect(rail.compareDocumentPosition(screen.getByTestId('chat-message-input'))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     )
+    rerender(<ChatInput {...props} />)
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
+    rerender(<ChatInput {...props} allowContextHeaderCollapse />)
+    expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByRole('button', { name: 'Provider' }))
+    expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
+    expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
+    fireEvent.click(screen.getByTestId('composer-message-sequence'))
+    expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
   })
 
   test('shows pending supervision as task context above the editor', () => {
@@ -352,6 +546,25 @@ describe('ChatInput', () => {
     expect(trigger).toBeEnabled()
     await userEvent.click(trigger)
     expect(screen.getByTestId('model-selector-empty-state')).toBeInTheDocument()
+  })
+
+  test('displays the fixed cloud model in both compact editor layouts', async () => {
+    render(
+      <ChatInput
+        value={'line 1\nline 2\nline 3\nline 4\nline 5'}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="compact"
+        projectChat={projectChatControls({ fixedModelName: 'Team cloud model' })}
+      />
+    )
+    expect(screen.getByTestId('fixed-task-model')).toHaveTextContent('Team cloud model')
+    expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('expand-input-button'))
+    expect(screen.getByTestId('fullscreen-input-sheet')).toHaveTextContent('Team cloud model')
+    expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
   })
 
   test('moves the caret and editor viewport to the end after selecting a quick phrase', async () => {
@@ -805,6 +1018,88 @@ describe('ChatInput', () => {
     }
   )
 
+  test('keeps the draft when the selected tool cannot enforce the current permission mode', async () => {
+    const model: UnifiedModel = {
+      name: 'acp-model',
+      type: 'runtime',
+      runtime: { family: 'acp' },
+      config: { supportedPermissionModes: ['full-access'] },
+    }
+    const submit = vi.fn()
+    render(
+      <ChatInput
+        value="Unsent source"
+        onChange={vi.fn()}
+        onSubmit={submit}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [model],
+          selectedModel: model,
+          selectedModelOptions: { permissionMode: 'workspace-write' },
+        })}
+      />
+    )
+    expect(screen.getByTestId('chat-message-input')).toHaveTextContent('Unsent source')
+    expect(screen.getByText('workbench.permission_mode_choose_supported')).toBeVisible()
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+    await userEvent.click(screen.getByTestId('send-message-button'))
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  test('requires confirmation to continue in a new conversation on another harness', async () => {
+    const codex: UnifiedModel = {
+      name: 'native-codex',
+      type: 'runtime',
+      provider: 'local',
+      config: { weworkModelKind: 'codex-official' },
+    }
+    const claude: UnifiedModel = {
+      name: 'native-claude',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'claude_code' },
+    }
+    const continueInNewConversation = vi.fn()
+    const setSelectedModel = vi.fn()
+    render(
+      <ChatInput
+        value="Keep the draft"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectWork={projectWorkControls({
+          currentRuntimeTask: { taskId: 'task', deviceId: 'device', runtime: 'codex' },
+        })}
+        projectChat={projectChatControls({
+          models: [codex, claude],
+          activeModel: codex,
+          selectedModel: codex,
+          supportsModelProviderSwitch: true,
+          continueInNewConversation,
+          setSelectedModel,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-native-claude'))
+    await userEvent.click(screen.getByTestId('model-switch-warning-cancel-button'))
+    expect(continueInNewConversation).not.toHaveBeenCalled()
+    expect(setSelectedModel).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-native-claude'))
+    await userEvent.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    expect(continueInNewConversation).toHaveBeenCalledExactlyOnceWith(
+      claude,
+      { modelSelection: 'model' },
+      { draft: 'Keep the draft' }
+    )
+    expect(setSelectedModel).not.toHaveBeenCalled()
+  })
+
   test.each([true, false])(
     'confirms same-name provider replacement only in stand-in session mode (%s)',
     async session => {
@@ -899,6 +1194,55 @@ describe('ChatInput', () => {
     expect(confirmOldSession).toHaveBeenCalledWith(model)
     expect(confirmNewSession).not.toHaveBeenCalled()
     expect(setSelectedModel).toHaveBeenCalledWith(model)
+  })
+
+  test('edits a pending sequence step while approval owns the ordinary composer', async () => {
+    const change = vi.fn().mockResolvedValue(undefined)
+    const submit = vi.fn()
+    const delivered = { id: 'first', content: 'Request access', mode: 'normal' as const }
+    const pending = { id: 'second', content: 'Continue after approval', mode: 'normal' as const }
+    const props = {
+      value: 'Unsent ordinary draft',
+      onChange: vi.fn(),
+      onSubmit: submit,
+      disabled: false,
+      variant: 'desktop' as const,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+        queue: {
+          snapshot: {
+            taskId: 'test-task',
+            revision: 4,
+            steps: [delivered, pending],
+            started: true,
+            headDelivered: true,
+            stopReason: null,
+          },
+          change,
+        },
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+
+    expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
+    expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    const editor = screen.getByTestId('pending-sequence-message-input')
+    expect(editor).toHaveValue(pending.content)
+    setComposerValue(editor, 'Continue with the revised instructions')
+    await userEvent.click(screen.getByTestId('save-pending-sequence-message'))
+    expect(change).toHaveBeenCalledWith(
+      { action: 'edit', step: { ...pending, content: 'Continue with the revised instructions' } },
+      4
+    )
+    expect(submit).not.toHaveBeenCalled()
+
+    rerender(<ChatInput {...props} />)
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {
@@ -2080,7 +2424,7 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT-6 Luna Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
     expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(

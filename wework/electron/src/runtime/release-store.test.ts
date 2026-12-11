@@ -322,6 +322,44 @@ test('cleanup retains the active and previous healthy release', async () => {
     code: 'ENOENT',
   })
 })
+test.each([false, true])(
+  'snapshot-only maintenance keeps active, preserved and release slot data (preserved: %s)',
+  async preserved => {
+    const { store, before, after, root } = await fixture()
+    const old = join(root, 'snapshots', 'old')
+    const active = join(root, 'snapshots', 'current')
+    const unused = { ...before, id: 'abandoned' }
+    await store.save(unused)
+    for (const path of [old, active]) {
+      await mkdir(path, { recursive: true })
+      await writeFile(join(path, 'snapshot.json'), '{}')
+    }
+    await atomicReleaseWrite(
+      join(root, 'last-activation.json'),
+      JSON.stringify({ snapshot: 'old' })
+    )
+    if (preserved) {
+      const retained = join(root, 'preserved-data', 'old')
+      await mkdir(retained, { recursive: true })
+      await writeFile(join(retained, 'retained-release'), before.id)
+    }
+
+    await store.activate(after, 'current')
+    await store.confirm(after.id)
+    await store.pruneSnapshots()
+
+    if (preserved) {
+      expect(await readFile(join(old, 'snapshot.json'), 'utf8')).toBe('{}')
+    } else {
+      await expect(readFile(join(old, 'snapshot.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    expect(await readFile(join(active, 'snapshot.json'), 'utf8')).toBe('{}')
+    expect((await store.read(unused.id)).id).toBe(unused.id)
+    await store.requestRollback()
+    expect((await store.activation())?.snapshot).toBe('current')
+  }
+)
+
 if (process.platform === 'win32') {
   test('cleanup ignores an installed recovery bridge on another Windows drive', async () => {
     const { store, before, after, root } = await fixture()
@@ -353,4 +391,19 @@ test('cleanup preserves newer plugin data after an incompatible rollback', async
   expect(await readFile(join(store.root, 'preserved-data/snapshot/retained-release'), 'utf8')).toBe(
     release.id
   )
+})
+
+test('rollback finalizes activation even when rollback notice I/O fails', async () => {
+  const { store, after, root } = await fixture()
+  await store.activate(after, 'snapshot')
+  const token = (await store.activation())!.token
+  await atomicReleaseWrite(join(root, 'attempted'), token)
+  // Obstruct both reading failure-reason and replacing startup-rollback-notice.json.
+  await mkdir(join(root, 'failure-reason'))
+  await mkdir(join(root, 'startup-rollback-notice.json'))
+
+  expect((await store.rollback({ platform: 'win32' })).id).toBe('before')
+  expect((await store.active())?.id).toBe('before')
+  expect(await store.activation()).toBeNull()
+  await expect(store.startupRollbackNotice('before')).resolves.toBeNull()
 })

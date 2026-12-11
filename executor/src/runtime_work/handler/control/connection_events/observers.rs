@@ -296,7 +296,7 @@ impl RuntimeWorkRpcHandler {
         source["policy"] = json!({"automatic":false,"askBeforeAct":true});
         self.connection_call("validate", source["providerId"].as_str(), source.clone())
             .await?;
-        let (observation, _, checkpoint) = self.attach_event_observation(&mut source).await?;
+        let (observation, _, checkpoint) = self.attach_event_observation(&mut source, None).await?;
         let mut record = json!({"id":id,"consumer_key":key,"generation":generation,"device_id":self.device_id,"intent":observer_intent(input),"source":source,"observation_id":observation,"initial_checkpoint":checkpoint,"status":"preparing","expires_at":now_ms()+TTL_MS});
         if self.cloud_connection_observations.load(Ordering::Acquire) {
             let connection = self

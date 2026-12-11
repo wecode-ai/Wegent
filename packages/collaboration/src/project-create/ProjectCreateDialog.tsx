@@ -122,7 +122,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
     groupModelPickerOpen,
     resourceSetup?.loadCollaborationGroupGenerationModels,
     host?.formatError,
-    labels.createFailed
+    labels.generationModelsFailed
   )
   const collaboratorsLocked = state.saving || Boolean(state.createdProject)
   const people = [...(resourceSetup?.members ?? []), ...addedPeople].filter(
@@ -260,8 +260,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
                 )
                 .join(labels.locale === 'zh-CN' ? '、' : ', ')
             )
-          : (host?.formatError?.(cause) ??
-            (cause instanceof Error && cause.message ? cause.message : labels.createFailed))
+          : (host?.formatError?.(cause, labels.generationFailed) ?? labels.generationFailed)
     )
   }
   const openGroupModelPicker = () => {
@@ -473,6 +472,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
   ) : null
 
   return renderModal({
+    returnFocus: props.returnFocus,
     title: discardTarget
       ? discardTarget === 'project'
         ? labels.discardProjectTitle

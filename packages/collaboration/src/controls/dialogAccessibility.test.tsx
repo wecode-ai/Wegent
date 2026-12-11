@@ -169,6 +169,50 @@ it.each([false, true])(
   }
 )
 
+it('dismisses the model picker before allowing an outside press to dismiss its dialog', async () => {
+  const onOutsidePress = vi.fn()
+  await act(async () => {
+    root.render(
+      <DialogSurface
+        onOutsidePress={onOutsidePress}
+        render={<div aria-label="Assistant settings" />}
+      >
+        <ModelSelector
+          translate={translate}
+          isMobile={false}
+          models={[model]}
+          selectedModel={model}
+          selectedModelOptions={{}}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+      </DialogSurface>
+    )
+    await settle()
+  })
+  await act(async () => {
+    get('model-selector-button').click()
+    await settle()
+  })
+  expect(get('model-selector-menu')).not.toBeNull()
+
+  const pressOutside = async () => {
+    await act(async () => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        background.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+      }
+      await settle()
+    })
+  }
+  await pressOutside()
+  expect(get('model-selector-menu')).toBeNull()
+  expect(onOutsidePress).not.toHaveBeenCalled()
+
+  await pressOutside()
+  expect(onOutsidePress).toHaveBeenCalledTimes(1)
+})
+
 it.each([
   { trap: false, modal: true },
   { trap: true, modal: false },

@@ -1833,6 +1833,7 @@
 }
 
 .task-detail-flat-task-status[data-status='waiting_approval'],
+.task-detail-flat-task-status[data-status='waiting_user_input'],
 .task-detail-flat-task-status[data-status='queued'],
 .task-detail-flat-task-status[data-status='starting'],
 .task-detail-flat-task-status[data-status='waiting_runtime'],

@@ -29,6 +29,23 @@ class UserService(BaseService[User, UserUpdate, UserUpdate]):
     User service class
     """
 
+    @staticmethod
+    def search_active_users(
+        db: Session, actor_id: int, query: str, limit: int = 20
+    ) -> list[User]:
+        pattern = f"%{query}%"
+        return (
+            db.query(User)
+            .filter(
+                User.is_active.is_(True),
+                User.id != actor_id,
+                User.user_name.ilike(pattern) | User.email.ilike(pattern),
+            )
+            .order_by((User.user_name == query).desc(), User.id)
+            .limit(limit)
+            .all()
+        )
+
     def _validate_git_info(
         self, git_info: List[Dict[str, Any]]
     ) -> List[Dict[str, Any]]:

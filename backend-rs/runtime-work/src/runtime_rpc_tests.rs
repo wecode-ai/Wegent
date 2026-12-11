@@ -93,7 +93,21 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         json!({
             "kind":"submitted_interface", "actorUserId":23, "deviceId":"runner",
             "taskId":"existing-task", "commandId":"existing-command", "modelConfig":config,
+            "generatedCommandId":false,
         })
+    );
+    let pending = json!({"executionRequest":{"user_id":23,"model_config":config},
+        "address":{"taskId":"existing-task"},"clientUserMessageId":"owner-input"});
+    let envelope = runtime_request_envelope("runtime.tasks.send", pending.clone(), 23, "runner")
+        .expect("the executor assigns the send command");
+    assert_eq!(envelope["modelBinding"]["generatedCommandId"], true);
+    assert_eq!(
+        envelope["modelBinding"]["commandId"],
+        envelope["payload"]["commandId"]
+    );
+    assert_eq!(
+        envelope["payload"]["clientUserMessageId"],
+        pending["clientUserMessageId"]
     );
     let create = runtime_request_envelope(
         "runtime.tasks.create",
@@ -102,6 +116,7 @@ fn submitted_interface_is_bound_to_the_authenticated_runtime_command() {
         "runner",
     )
     .expect("task and command IDs are generated for creation");
+    assert_eq!(create["modelBinding"]["generatedCommandId"], true);
     assert!(
         create["payload"]["taskId"]
             .as_str()
@@ -277,6 +292,54 @@ fn device_identities_project_onto_the_logical_id() {
 }
 
 #[test]
+fn assistant_profile_round_trips_the_target_device_alias() {
+    let settings = json!({
+        "executionDeviceId": "runtime-1",
+        "roles": [{"executionDeviceId": "runtime-1"}, {"executionDeviceId": "peer"}]
+    });
+    let mut projected = project_response_device_ids(
+        settings.as_object().unwrap(),
+        "runtime.stand_in.personal.get",
+        "runtime-1",
+        "logical-1",
+    );
+    assert_eq!(projected["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][0]["executionDeviceId"], "logical-1");
+    assert_eq!(projected["roles"][1]["executionDeviceId"], "peer");
+    route_stand_in_settings_device(&mut projected, "logical-1", "runtime-1");
+    assert_eq!(&projected, settings.as_object().unwrap());
+}
+
+#[test]
+fn assistant_owner_payload_rejects_cross_account_settings_and_generic_login() {
+    assert!(stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":7})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.stand_in.personal.save",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.connections.catalog",
+        7,
+        &json!({"userId":8})
+    ));
+    assert!(!stand_in_owner_payload(
+        "runtime.local_connector_auth.start",
+        7,
+        &json!({"pluginKey":"other"})
+    ));
+}
+
+#[test]
 fn worktree_responses_project_nested_device_identities() {
     let result =
         json!({"worktrees": [{"deviceId": "runtime-1", "meta": {"device_id": "runtime-1"}}]});
@@ -315,6 +378,25 @@ fn app_worktree_response_uses_the_verified_installation_identity() {
     assert_eq!(projected["deviceId"], "app-record-11");
     assert_eq!(projected["worktrees"][0]["deviceId"], "app-record-11");
     assert_eq!(projected["worktrees"][1]["deviceId"], "other-host");
+}
+
+#[test]
+fn compact_resolves_account_proxy_only_for_remote_model_payloads() {
+    let method = "runtime.tasks.compact";
+    let payload = json!({"taskId": "task", "modelConfig": {"base_url": "http://provider"}});
+    for device_type in [DeviceType::Cloud, DeviceType::Remote] {
+        assert!(needs_account_runtime_proxy(device_type, method, &payload));
+    }
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::App,
+        method,
+        &payload
+    ));
+    assert!(!needs_account_runtime_proxy(
+        DeviceType::Cloud,
+        method,
+        &json!({"taskId": "task"}),
+    ));
 }
 
 #[test]

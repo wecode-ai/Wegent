@@ -1,4 +1,5 @@
 import { Fragment, memo, useMemo, useState } from 'react'
+import { recordComponentRenderDiagnostic } from '../conversationDiagnostics'
 import { useConversationTranslation } from '../ConversationTranslation'
 import { useToolInteractionServices } from '../ToolInteractionServices'
 import {
@@ -12,7 +13,7 @@ import {
   isRequestUserInputBlock,
   isSettledRequestUserInputBlock,
 } from '@wegent/chat-core/runtime-user-input'
-import { ToolBlockItem } from './ToolBlockItem'
+import { ToolBlockItem, type ToolApprovalDisplayState } from './ToolBlockItem'
 import { runtimeRetryStatus } from './runtimeRetryStatus'
 import type { FileEditDurationsByBlock } from './ToolFileChanges'
 import {
@@ -96,7 +97,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   forceExpanded = false,
   processingPhase = 'live',
   showInterToolThinking = false,
-  thinkingContent = '',
+  thinkingContent,
   showThinkingBlocks = false,
   showSummary = true,
   stateKey,
@@ -109,6 +110,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   hiddenRequestUserInputIds,
   onOpenSubagent,
 }: ToolBlocksDisplayProps) {
+  recordComponentRenderDiagnostic('tool-blocks-display')
   const { t } = useConversationTranslation()
   const activityLabels = useMemo(
     () => ({
@@ -154,9 +156,10 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   const [hasLocallyExpandedPreviewDetail, setHasLocallyExpandedPreviewDetail] = useState(false)
   const [mountedAt] = useState(() => Date.now())
   const turnStartedAt = startedAt ?? mountedAt
-  const displayItems = useMemo(() => {
+  const { displayItems, toolApprovals } = useMemo(() => {
     const hiddenIds = hiddenRequestUserInputIds ?? EMPTY_HIDDEN_REQUEST_USER_INPUT_IDS
     const items: ProcessingDisplayItem[] = []
+    const toolApprovals = new Map<string, ToolApprovalDisplayState>()
     let pendingRegularBlocks: ProcessingBlock[] = []
 
     const flushRegularBlocks = () => {
@@ -193,6 +196,23 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
         return
       }
 
+      const { toolCallId, interactionKind, interactionStatus, response } = block.renderPayload
+      if (toolCallId && interactionKind === 'mcp_form') {
+        if (
+          interactionStatus === 'pending' ||
+          interactionStatus === 'expired' ||
+          interactionStatus === 'cancelled'
+        ) {
+          toolApprovals.set(toolCallId, interactionStatus)
+        } else if (interactionStatus === 'answered') {
+          if (response?.answers?.__mcp_approval?.answers?.[0] === 'Decline') {
+            toolApprovals.set(toolCallId, 'declined')
+          } else {
+            toolApprovals.delete(toolCallId)
+          }
+        }
+      }
+
       const isUnansweredRequest = block.status !== 'error' && !isSettledRequestUserInputBlock(block)
       const shouldHidePendingRequest =
         isUnansweredRequest &&
@@ -208,7 +228,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     })
 
     flushRegularBlocks()
-    return items
+    return { displayItems: items, toolApprovals }
   }, [blocks, hiddenRequestUserInputIds, hideRequestUserInputBlocks])
   const rows = useMemo(
     () =>
@@ -228,7 +248,6 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
   )
   const hasExpandedPreviewDetail =
     useAnyPersistentProcessingExpansion(previewDetailStateKeys) || hasLocallyExpandedPreviewDetail
-  const hasSubagentActivity = displayItems.some(item => item.type === 'subagent_group')
   const sourceFileEditDurations = useMemo(
     () => fileEditDurationsBySourceBlock ?? getFileEditDurationsBySourceBlock(blocks),
     [blocks, fileEditDurationsBySourceBlock]
@@ -237,26 +256,64 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     () => getFileEditDurationsForRows(sourceFileEditDurations, rows),
     [rows, sourceFileEditDurations]
   )
-  const hasPlanResponse = blocks.some(block => block.type === 'plan' && block.content.trim())
-  const hasRequestUserInput = displayItems.some(item => item.type === 'request_user_input')
-  const hasActiveContextCompaction = blocks.some(
-    block =>
-      isContextCompactionToolBlock(block) && block.status !== 'done' && block.status !== 'error'
+  const hasLockedOpenItems = useMemo(
+    () =>
+      displayItems.some(
+        item => item.type === 'request_user_input' || item.type === 'subagent_group'
+      ) ||
+      blocks.some(
+        block =>
+          (block.type === 'plan' && block.content.trim()) ||
+          (isContextCompactionToolBlock(block) &&
+            block.status !== 'done' &&
+            block.status !== 'error')
+      ),
+    [blocks, displayItems]
   )
-  const isLockedOpen =
-    forceExpanded ||
-    !showSummary ||
-    hasSubagentActivity ||
-    hasPlanResponse ||
-    hasRequestUserInput ||
-    hasActiveContextCompaction
-  const hasRunningToolActivity = rows.some(row =>
-    row.type === 'activity_group'
-      ? row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
-      : (row.block.type === 'tool' || row.block.type === 'file_changes') &&
-        row.block.status !== 'done' &&
-        row.block.status !== 'error'
-  )
+  const isLockedOpen = forceExpanded || !showSummary || hasLockedOpenItems
+  const { hasToolActivity, hasRunningToolActivity, activityStats, toolTitle } = useMemo(() => {
+    const hasToolActivity = rows.some(
+      row =>
+        row.type === 'activity_group' ||
+        row.block.type === 'tool' ||
+        row.block.type === 'file_changes'
+    )
+    const hasRunningToolActivity = rows.some(row =>
+      row.type === 'activity_group'
+        ? row.blocks.some(block => block.status !== 'done' && block.status !== 'error')
+        : (row.block.type === 'tool' || row.block.type === 'file_changes') &&
+          row.block.status !== 'done' &&
+          row.block.status !== 'error'
+    )
+    const activityStats = countProcessingActivityKinds(rows)
+    const toolCallCount = countProcessingToolCalls(activityStats)
+    let toolTitle = t('thinking.completed')
+    if (hasToolActivity) {
+      const hasOnlyEditActivity =
+        activityStats.edit > 0 &&
+        activityStats.command === 0 &&
+        activityStats.file === 0 &&
+        activityStats.search === 0 &&
+        activityStats.other === 0
+      const toolSummary = t('tool_activity.summary', {
+        count: toolCallCount,
+      })
+      toolTitle = hasOnlyEditActivity
+        ? t('tool_activity.edit_summary', { count: activityStats.edit })
+        : activityStats.edit > 0
+          ? t('tool_activity.mixed_summary', {
+              count: activityStats.edit,
+              toolSummary,
+            })
+          : toolSummary
+    }
+    return {
+      hasToolActivity,
+      hasRunningToolActivity,
+      activityStats,
+      toolTitle,
+    }
+  }, [rows, t])
   const hasClosedToolSegment = processingPhase !== 'live'
   const usesUnifiedToolList = showSummary && !isLockedOpen
   const expanded = isLockedOpen || (userExpanded && !usesUnifiedToolList)
@@ -305,35 +362,12 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
     }
     setUserExpanded(true)
   }
-  const hasToolActivity = rows.some(
-    row =>
-      row.type === 'activity_group' ||
-      row.block.type === 'tool' ||
-      row.block.type === 'file_changes'
-  )
-  const activityStats = useMemo(() => countProcessingActivityKinds(rows), [rows])
-  const hasOnlyEditActivity =
-    activityStats.edit > 0 &&
-    activityStats.command === 0 &&
-    activityStats.file === 0 &&
-    activityStats.search === 0 &&
-    activityStats.other === 0
-  const toolCallCount = countProcessingToolCalls(activityStats)
   const summaryTitle =
     retryBlock?.type === 'tool'
       ? runtimeRetryStatus(retryBlock, t)
-      : hasToolActivity
-        ? hasOnlyEditActivity
-          ? t('tool_activity.edit_summary', { count: activityStats.edit })
-          : activityStats.edit > 0
-            ? t('tool_activity.mixed_summary', {
-                count: activityStats.edit,
-                toolSummary: t('tool_activity.summary', {
-                  count: toolCallCount,
-                }),
-              })
-            : t('tool_activity.summary', { count: toolCallCount })
-        : t('thinking.completed')
+      : toolApprovals.size > 0
+        ? t('tool_activity.approval_summary')
+        : toolTitle
   const processingContent = useMemo(
     () =>
       expanded ? (
@@ -380,6 +414,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
               <ToolBlockItem
                 key={item.id}
                 block={item.block}
+                approvalState={toolApprovals.get(item.block.id)}
                 stateKey={
                   effectiveDetailStateScopeKey
                     ? getProcessingDetailStateKey(effectiveDetailStateScopeKey, item.id)
@@ -396,6 +431,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       ) : null,
     [
       displayItems,
+      toolApprovals,
       expanded,
       onOpenWorkspaceFile,
       onOpenAssistantPlan,
@@ -433,6 +469,7 @@ export const ToolBlocksDisplay = memo(function ToolBlocksDisplay({
       {previewRows.length > 0 ? (
         <LiveProcessingPreview
           rows={previewRows}
+          toolApprovals={toolApprovals}
           showThinking={
             isStreaming &&
             !retryWaiting &&

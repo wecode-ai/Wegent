@@ -4,6 +4,7 @@ import {
   type RecognizedLink,
 } from "../markdown/link-preview";
 import { COMPOSER_LINK_LABEL_CLASS } from "../markdown/linkPresentation";
+import { unescapeMarkdownReference } from "./composerReference";
 
 export interface ComposerLinkPayload {
   url: string;
@@ -17,14 +18,127 @@ export interface ParsedComposerLink extends ComposerLinkPayload {
   end: number;
 }
 
+export interface ComposerLinkEditRange {
+  start: number;
+  end: number;
+  inCell?: boolean;
+}
+
 const MARKDOWN_LINK_REGEX =
   /\[((?:\\.|[^\]\\])*)\]\(([a-z][a-z0-9+.-]*:\/\/[^\s)\]]+)\)/gi;
+const MARKDOWN_LINK_LABEL_ESCAPE_REGEX = /[\\`*_[\]<>~]/g;
+const MARKDOWN_TABLE_LINK_LABEL_ESCAPE_REGEX = /[\\`*_[\]<>~|]/g;
+const UNSAFE_LINK_PROTOCOL_REGEX = /^\s*(?:javascript|data|vbscript):/i;
+const RICH_ANCHOR_CONTENT_SELECTOR =
+  "strong, b, em, i, s, del, code, pre, br, p, div, ul, ol, li, table, blockquote, h1, h2, h3, h4, h5, h6";
 
-export function serializeComposerLink({
-  url,
-  label,
-}: Pick<ComposerLinkPayload, "url" | "label">): string {
-  return label ? `[${label.replace(/[\\[\]]/g, "\\$&")}](${url})` : url;
+function normalizeLinkLabel(value: string | null | undefined): string {
+  return (value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function hasRichInlineStyle(element: HTMLElement): boolean {
+  const fontWeight = element.style.fontWeight.trim().toLowerCase();
+  if (fontWeight === "bold" || Number(fontWeight) >= 600) return true;
+  if (element.style.fontStyle.trim().toLowerCase() === "italic") return true;
+  const textDecoration =
+    `${element.style.textDecoration} ${element.style.textDecorationLine}`.toLowerCase();
+  return textDecoration.includes("line-through");
+}
+
+function hasRichAnchorContent(element: HTMLElement): boolean {
+  if (hasRichInlineStyle(element)) return true;
+  if (element.querySelector(RICH_ANCHOR_CONTENT_SELECTOR)) return true;
+  return Array.from(element.querySelectorAll<HTMLElement>("[style]")).some(
+    hasRichInlineStyle,
+  );
+}
+
+function parseComposerLinkSpan(
+  element: HTMLElement,
+  url: string,
+  recognized: RecognizedLink | undefined,
+): ComposerLinkPayload {
+  const label = normalizeLinkLabel(
+    element.getAttribute("data-composer-link-label") ??
+      element.getAttribute("aria-label") ??
+      element.querySelector(".composer-mention-label")?.textContent ??
+      element.textContent,
+  );
+  return {
+    url: recognized?.url ?? url,
+    label: label || recognized?.label || url,
+    iconUrl:
+      element.querySelector("img")?.getAttribute("src") ||
+      recognized?.iconUrl ||
+      "",
+    provider:
+      element.getAttribute("data-composer-link-provider") ||
+      recognized?.provider ||
+      "",
+  };
+}
+
+export function parseComposerLinkElement(
+  element: HTMLElement,
+): ComposerLinkPayload | false {
+  const isChipElement = element.hasAttribute("data-composer-link-url");
+  const url = (
+    element.getAttribute("data-composer-link-url") ??
+    element.getAttribute("href") ??
+    ""
+  ).trim();
+  if (!url || UNSAFE_LINK_PROTOCOL_REGEX.test(url)) return false;
+
+  const recognized = getRecognizedLink(url);
+  if (element.tagName === "SPAN") {
+    return isChipElement
+      ? parseComposerLinkSpan(element, url, recognized)
+      : false;
+  }
+
+  if (!recognized) return false;
+  if (!isChipElement && hasRichAnchorContent(element)) {
+    return false;
+  }
+
+  const visibleLabel =
+    normalizeLinkLabel(
+      element.querySelector(".composer-mention-label")?.textContent,
+    ) || normalizeLinkLabel(element.textContent);
+  const rawLabel =
+    visibleLabel ||
+    (isChipElement
+      ? normalizeLinkLabel(
+          element.getAttribute("data-composer-link-label") ??
+            element.getAttribute("aria-label"),
+        )
+      : "");
+  if (!rawLabel && !isChipElement) return false;
+
+  const label =
+    !rawLabel ||
+    (recognized.isAbbreviated &&
+      (rawLabel === url || rawLabel === recognized.url))
+      ? recognized.label
+      : rawLabel;
+
+  return {
+    url: recognized.url,
+    label,
+    iconUrl: recognized.iconUrl,
+    provider: recognized.provider,
+  };
+}
+
+export function serializeComposerLink(
+  { url, label }: Pick<ComposerLinkPayload, "url" | "label">,
+  options?: { inCell?: boolean },
+): string {
+  if (!label) return url;
+  const pattern = options?.inCell
+    ? MARKDOWN_TABLE_LINK_LABEL_ESCAPE_REGEX
+    : MARKDOWN_LINK_LABEL_ESCAPE_REGEX;
+  return `[${label.replace(pattern, "\\$&")}](${url})`;
 }
 
 function recognizedToParsed(
@@ -47,7 +161,7 @@ export function parseComposerLinks(value: string): ParsedComposerLink[] {
   const links: ParsedComposerLink[] = [];
   for (const match of value.matchAll(MARKDOWN_LINK_REGEX)) {
     const raw = match[0];
-    const label = (match[1] ?? "").replace(/\\([\\[\]])/g, "$1");
+    const label = unescapeMarkdownReference(match[1] ?? "");
     const url = match[2] ?? "";
     const recognized = getRecognizedLink(url);
     if (!recognized) continue;

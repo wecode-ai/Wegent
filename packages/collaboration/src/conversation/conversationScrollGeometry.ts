@@ -287,7 +287,7 @@ export function restoreConversationAnchor(
   const placeholder =
     !root &&
     anchor.chunkIndex !== null &&
-    scope?.firstElementChild?.matches('[data-markdown-window-placeholder]')
+    scope?.matches('[data-markdown-window-placeholder]')
   const rect = root
     ? anchor.textOffset === null
       ? root.getBoundingClientRect()

@@ -1,3 +1,4 @@
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
@@ -795,6 +796,7 @@ export async function createDesktopScenario({
         text: HUMAN_ISSUE,
         timeoutMs: uiTimeoutMs,
       })
+      await openIssueLinkedTasks(control, scoped)
       await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
         timeoutMs: uiTimeoutMs,
       })

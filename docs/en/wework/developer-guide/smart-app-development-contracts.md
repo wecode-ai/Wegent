@@ -140,6 +140,8 @@ A cookie absent from the current runtime registry is not necessarily stale and m
 
 Startup, token handoff, and stop are serialized by installation ID without blocking other installations. An immediate reopen waits for the old runtime to stop and release its routes before registering new ones. Catalog refreshes must not cancel an in-flight launch, and background tabs keep their pending startup owner connected until startup settles or the tab is actually removed.
 
+A Smart app tab shows startup feedback as soon as it opens. Once the launcher publishes the runtime URL, the embedded view displays loading progress and offers a retry on failure. Electron lays out the WebView at the tab’s actual size while it waits for content, then reveals it when ready.
+
 Failure and close release default-model, additional-model, context, and decision routes independently. Startup retains local handles so an Electron token-read failure cannot prevent releasing known routes; handed-off handles are deduplicated. Additional provider addresses use only validated, normalized URLs, never raw control characters in DSH configuration.
 
 The `harness-app-models` desktop checkpoint in Core shard 6 covers real DSH calls to default and additional models, catalog refresh during startup, close during token handoff followed by a background reopen, and HTTP 404 from old routes. Handoff races reuse E2E transport gates that delay only completed real Electron responses, without replacing the runtime or proxy. Evidence retains timing summaries, not tokens.

@@ -1,10 +1,15 @@
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
-    connect_role_relay, denied, owned_role_task, remote_role_intent_matches_link,
-    reservation_error, role_attempt, validate_remote_intent,
+    denied, owned_role_task, remote_role_intent_matches_link, reservation_error, role_attempt,
+    role_issue_budget, validate_remote_intent,
 };
 use super::stand_in_tasks::required;
 use super::*;
+
+fn completed_role_attempt_status(link: &RuntimeTaskLink, attempt: u64) -> Option<&str> {
+    let status = link.status.as_str();
+    (role_attempt(link) == attempt && matches!(status, "done" | "failed")).then_some(status)
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn request_role_cancellation(
@@ -30,7 +35,10 @@ impl RuntimeWorkRpcHandler {
             self.local_task_link(conversation).is_some_and(|link| {
                 let origin = &link.runtime_handle["origin"];
                 owned_role_task(&link, user, &self.device_id)
-                    && crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
+                    && (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
+                        || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
+                            origin,
+                        ))
             })
         };
         if !authorized {
@@ -43,23 +51,25 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_local_role_cancellations(&self) -> Result<(), AppIpcError> {
-        let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(settings_error)?;
         let tasks = store
             .pending_local_stand_in_role_cancellations(&self.device_id)
             .map_err(settings_error)?;
         for (id, user, attempt) in tasks {
             match self.stop_role_execution(user, &id, attempt).await {
                 Ok(true) => {
-                    let status = self
-                        .local_task_link(&id)
-                        .filter(|link| role_attempt(link) == attempt)
-                        .map(|link| link.status)
-                        .filter(|status| matches!(status.as_str(), "done" | "failed"));
+                    let link = self.local_task_link(&id);
+                    let status = link
+                        .as_ref()
+                        .and_then(|link| completed_role_attempt_status(link, attempt));
                     store.record_remote_stand_in_role_result(
                         &id,
                         user,
                         attempt,
-                        status.as_deref().unwrap_or("cancelled"),
+                        status.unwrap_or("cancelled"),
                         Some("local-stop-confirmed"),
                     )
                 }
@@ -126,7 +136,8 @@ impl RuntimeWorkRpcHandler {
             let owner = link.runtime_handle["origin"]["userId"]
                 .as_i64()
                 .ok_or_else(denied)?;
-            if role_attempt(&link) > attempt
+            if !owned_role_task(&link, owner, &self.device_id)
+                || role_attempt(&link) > attempt
                 || attempt
                     .checked_add(1)
                     .is_some_and(|next| self.role_attempt_is_admitted(&link, owner, next))
@@ -153,7 +164,9 @@ impl RuntimeWorkRpcHandler {
         }
         let source = intent["sourceRoute"].as_str().ok_or_else(denied)?;
         let connection = self.require_runtime_connection()?;
-        let relay = connect_role_relay(&connection).await?;
+        let relay = self
+            .open_role_relay(&connection, role_issue_budget(None))
+            .await?;
         let verification = relay
             .verify_role_task(
                 source,
@@ -200,9 +213,10 @@ impl RuntimeWorkRpcHandler {
             .map_err(settings_error)?;
         let stopped = stopped && !dependents;
         let completed = if stopped
-            && self.local_task_link(id).is_some_and(|link| {
-                role_attempt(&link) == attempt && matches!(link.status.as_str(), "done" | "failed")
-            }) {
+            && self
+                .local_task_link(id)
+                .is_some_and(|link| completed_role_attempt_status(&link, attempt).is_some())
+        {
             self.remote_role_task_status(payload).await?
         } else {
             Value::Null

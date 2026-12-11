@@ -8,6 +8,7 @@ import {
   seedPaginatedTurnHistory,
   assertLargeHistoryTransfer,
   findRolloutPath,
+  writeStoppedRunningHistoryFixtures,
 } from '../modules/running-history-fixtures.mjs'
 import {
   restoreCompleteRunningHistory,
@@ -26,6 +27,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { verifyOlderHistoryReadCancellation } from '../modules/history-read-cancellation.mjs'
 import { verifyRuntimeReceiptRecovery } from '../modules/runtime-receipt-recovery.mjs'
@@ -180,10 +182,7 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
   } finally {
     database.close()
   }
-  delete task.runtime_handle?.completedTranscriptMessages
-  delete task.runtime_handle?.completedTranscriptThreadId
-  task.runtime_handle.userMessagePresentations ??= []
-  task.runtime_handle.userMessagePresentations.push({
+  return {
     clientUserMessageId: 'legacy-attachment-user',
     turnId: `legacy-search-turn-${LEGACY_MATCH_TURNS[0]}`,
     content: `${LEGACY_PROMPT} ${LEGACY_MATCH_TURNS[0]}`,
@@ -198,7 +197,7 @@ async function seedLegacySearchHistory(executorHome, sqliteHome, task) {
         created_at: '2026-10-20T00:00:00Z',
       },
     ],
-  })
+  }
 }
 
 function transcriptRaceRecorder(resultDir) {
@@ -578,18 +577,11 @@ export function createDesktopScenario({
 
       assert.ok(restartDesktopApp, 'The running-history scenario cannot restart Wework')
       await restartDesktopApp(async () => {
-        const indexPath = join(executorHome, 'runtime-work', 'index.json')
-        const index = JSON.parse(await readFile(indexPath, 'utf8'))
-        const task = Object.values(index.tasks ?? {}).find(
-          candidate => candidate.local_task_id === switchTaskId
-        )
+        const task = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
         assert.ok(task?.thread_id, 'The completed native search task was missing')
         const cachedTask = createCachedHistoryTask(task)
-        index.tasks[cachedTask.local_task_id] = cachedTask
         seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        delete task.runtime_handle?.completedTranscriptMessages
-        delete task.runtime_handle?.completedTranscriptThreadId
-        await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
+        writeStoppedRunningHistoryFixtures(executorHome, [task], { cachedTask })
       })
       await control.command('waitFor', switchTaskRow, { timeoutMs: uiTimeoutMs })
       await gates.arm({
@@ -613,14 +605,8 @@ export function createDesktopScenario({
         // races use transport gates, so paging need not repeat the artificial delay.
         appEnvironmentOverrides: { WEWORK_E2E_RUNTIME_TRANSCRIPT_DELAY_MS: '0' },
         afterStop: async () => {
-          const indexPath = join(executorHome, 'runtime-work', 'index.json')
-          const index = JSON.parse(await readFile(indexPath, 'utf8'))
-          const task = Object.values(index.tasks ?? {}).find(
-            candidate => candidate.local_task_id === taskId
-          )
-          assert.ok(task, 'The running-history task was missing from the persisted runtime index')
-          delete task.runtime_handle?.completedTranscriptMessages
-          delete task.runtime_handle?.completedTranscriptThreadId
+          const task = readPersistedRuntimeWorkTask(executorHome, taskId)
+          assert.ok(task, 'The running-history task was missing from persisted runtime storage')
           const threadId = task.thread_id
           assert.equal(typeof threadId, 'string', 'The running-history task has no Codex thread')
           const threadPath = await findRolloutPath(
@@ -632,12 +618,69 @@ export function createDesktopScenario({
           const longHistory = appendLongRunningHistory(rollout, threadId)
           await appendFile(threadPath, `${longHistory}\n`, 'utf8')
           task.runtime_handle.cloudTranscript ??= {}
-          const legacyTask = Object.values(index.tasks ?? {}).find(
-            candidate => candidate.local_task_id === switchTaskId
+          // Persist the subscription history in the real Executor index before the renderer opens it.
+          const subscriptions = Array.from({ length: 71 }, (_, index) => ({
+            subscription_key: `active-check-${index}`,
+            source: { name: 'Active repository check' },
+            status: 'armed',
+            resource_states: [
+              {
+                kind: 'change_request',
+                provider: 'github',
+                topicId: String(index),
+                observedAt: '2026-10-20T00:00:00Z',
+                data: { summary: 'x'.repeat(16 * 1024) },
+              },
+            ],
+          }))
+          assert.ok(Buffer.byteLength(JSON.stringify(subscriptions)) > 1024 * 1024)
+          const delivered = {
+            ...subscriptions[0],
+            status: 'delivered',
+            source: {
+              name: 'test-org/test-repo',
+              providerId: '@wegent/dsh-connection-git/github',
+              profile: JSON.stringify(['https://github.com', 'fixture']),
+              kind: 'repository',
+              monitoredObjects: [{ entityKind: 'change_request', number: 1 }],
+            },
+            handled_events: [
+              {
+                topicId: 'https://github.com/test-org/test-repo/pull/1',
+                external: {
+                  objectKind: 'check_run',
+                  headSha: 'fixture-head',
+                  conclusion: 'failure',
+                },
+              },
+            ],
+          }
+          task.runtime_handle.connectionEventSubscriptions = [
+            ...subscriptions,
+            { ...delivered, subscription_key: 'delivered-first' },
+            {
+              ...delivered,
+              subscription_key: 'delivered-duplicate',
+              source: {
+                ...delivered.source,
+                monitoredObjects: [
+                  ...delivered.source.monitoredObjects,
+                  { entityKind: 'workflow_run', number: 2 },
+                ],
+              },
+            },
+            { ...delivered, subscription_key: 'delivered-no-failure', handled_events: [] },
+          ]
+          const legacyTask = readPersistedRuntimeWorkTask(executorHome, switchTaskId)
+          assert.ok(legacyTask, 'The legacy search task was missing from persisted runtime storage')
+          const presentation = await seedLegacySearchHistory(
+            executorHome,
+            codexSqliteHome,
+            legacyTask
           )
-          assert.ok(legacyTask, 'The legacy search task was missing from the runtime index')
-          await seedLegacySearchHistory(executorHome, codexSqliteHome, legacyTask)
-          await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
+          writeStoppedRunningHistoryFixtures(executorHome, [task, legacyTask], {
+            legacyPresentation: { taskId: switchTaskId, presentation },
+          })
         },
       })
       await control.command('waitFor', `[data-testid="${taskRowTestId}"]`, {
@@ -646,6 +689,23 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', `[data-testid="${taskRowTestId}"]`, {
         timeoutMs: uiTimeoutMs,
       })
+      const lookup = await requestExecutor(control, 'runtime.tasks.get', { taskId }, uiTimeoutMs)
+      const delivered = lookup.task.runtimeHandle.connectionEventSubscriptions.filter(
+        subscription => subscription.status === 'delivered'
+      )
+      assert.equal(delivered.length, 1, 'Duplicate and unused delivered waits must be omitted')
+      assert.equal(delivered[0].handled_events[0].external.headSha, 'fixture-head')
+      assert.equal(delivered[0].resource_states, undefined, 'Delivered snapshots must be omitted')
+      // Reproduce the rejected request using the handle returned by the real Executor.
+      await assert.rejects(
+        requestExecutor(
+          control,
+          'runtime.tasks.get',
+          { taskId, runtimeHandle: lookup.task.runtimeHandle },
+          uiTimeoutMs
+        ),
+        /HTTP 413: Executor request exceeds size limit/
+      )
       await assertMovedProject(control, moved.projectKey, moved.address, uiTimeoutMs)
       await verifyHistoryReadResponsiveness(
         control,
@@ -996,6 +1056,13 @@ export function createDesktopScenario({
         text: SECOND_PROMPT,
         timeoutMs: uiTimeoutMs,
       })
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="runtime-transcript-error"]')
+        ),
+        0,
+        'The persisted subscription history must not prevent conversation reload'
+      )
       // Reload restores a bounded tail; the first reply precedes the seeded tools.
       await restoreCompleteRunningHistory(control, taskId, uiTimeoutMs)
       await captureScreenshot(

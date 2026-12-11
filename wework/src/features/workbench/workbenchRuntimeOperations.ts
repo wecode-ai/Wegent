@@ -151,9 +151,7 @@ export function createWorkbenchRuntimeOperations({
       const expectedLifecycle = lifecycleStore.getTask(address)
       void refreshRuntimeTask(address)
         .then(task => {
-          if (task && lifecycleStore.syncRuntimeTask(address, task, expectedLifecycle)) {
-            updateLocalRuntimeTaskSnapshot(address, task)
-          }
+          if (task) updateLocalRuntimeTaskSnapshot(address, task, expectedLifecycle)
         })
         .catch(error => {
           console.warn('[Wework] Runtime task snapshot sync failed', {
@@ -214,8 +212,7 @@ export function createWorkbenchRuntimeOperations({
               if (lifecycleStore.getTask(address)?.execution.phase === 'idle') return
               continue
             }
-            const applied = lifecycleStore.syncRuntimeTask(address, task, expectedLifecycle)
-            if (applied) updateLocalRuntimeTaskSnapshot(address, task)
+            updateLocalRuntimeTaskSnapshot(address, task, expectedLifecycle)
 
             const currentLifecycle = lifecycleStore.getTask(address)
             if (
@@ -338,7 +335,9 @@ export function createWorkbenchRuntimeOperations({
     ) => {
       const submittedInput = inputOverride ?? draftStore.read(projectChatScopeKey).value
       const sent = await runtimeMessaging.sendCurrentInput(submittedInput, options)
-      if (sent) {
+      const batch = options?.launchBatch
+      if (sent && !batch?.pluginUsageRecorded) {
+        if (batch) batch.pluginUsageRecorded = true
         recordPluginUsageFromInput(submittedInput)
       }
       return sent

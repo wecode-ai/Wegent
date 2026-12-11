@@ -1,3 +1,7 @@
+import {
+  mergeTranscriptRanges,
+  type LoadedTranscriptRange,
+} from '@wegent/chat-core/runtime-transcript-page'
 import { isRuntimeChatStreamDebugEnabled } from '@/stream/runtimeStreamDiagnostics'
 export {
   getConversationScrollSnapshot,
@@ -50,7 +54,9 @@ import {
   clearRuntimeConversationCacheStore,
   evictRuntimeConversationKey,
   goalSnapshotVersionsByConversation,
+  hasStartedTurnForMessage,
   hydrationByConversation,
+  loadedTranscriptRangesByConversation,
   interruptedGuidanceIdsByConversation,
   markRuntimeConversationArchived,
   metadataByConversation,
@@ -59,6 +65,7 @@ import {
   scheduleStreamingConversationNotification,
   projectedMessagesByConversation,
   queuedMessagesByConversation,
+  queuesWithSequenceFollowers,
   queuedMessagesPausedByConversation,
   runtimeConversationKey,
   turnsByConversation,
@@ -217,10 +224,22 @@ export function adoptRuntimeConversationThread(
   threadIdsByConversation.set(key, threadId)
   if (!previous || previous === threadId) return false
   supersededTurnIdsByConversation.delete(key)
+  loadedTranscriptRangesByConversation.delete(key)
   activeOptimisticInterruptionsByConversation.delete(key)
   cacheRuntimeConversationTurns(key, [])
   projectedMessagesByConversation.delete(key)
   return true
+}
+
+const EMPTY_LOADED_TRANSCRIPT_RANGES: LoadedTranscriptRange[] = []
+
+export function getRuntimeConversationLoadedRanges(
+  address: RuntimeTaskAddress
+): LoadedTranscriptRange[] {
+  return (
+    loadedTranscriptRangesByConversation.get(runtimeConversationKey(address)) ??
+    EMPTY_LOADED_TRANSCRIPT_RANGES
+  )
 }
 
 export function getRuntimeConversationTurns(
@@ -263,13 +282,7 @@ export function runtimeConversationMessageHasStartedTurn(
   messageId: string
 ): boolean {
   const key = runtimeConversationKey(address)
-  return (touchEntry(turnsByConversation, key) ?? []).some(
-    turn =>
-      turn.id !== null &&
-      turn.status !== 'pending' &&
-      (turn.clientUserMessageId === messageId ||
-        turn.items.some(item => item.type === 'user_message' && item.id === messageId))
-  )
+  return hasStartedTurnForMessage(touchEntry(turnsByConversation, key) ?? [], messageId)
 }
 
 export function beginRuntimeConversationHydration(address: RuntimeTaskAddress): symbol {
@@ -287,7 +300,8 @@ export function completeRuntimeConversationHydration(
   token: symbol,
   snapshotTurns: RuntimeConversationTurn[],
   threadId?: string | null,
-  supersededTurnIds: string[] = []
+  supersededTurnIds: string[] = [],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   const hydration = hydrationByConversation.get(key)
@@ -308,6 +322,11 @@ export function completeRuntimeConversationHydration(
   )
   hydrationByConversation.delete(key)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(
+      key,
+      mergeTranscriptRanges(getRuntimeConversationLoadedRanges(address), loadedRanges)
+    )
   cancelPendingStreamingNotification(key)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -343,7 +362,8 @@ export function reconcileRuntimeConversationSnapshot(
 
 export function replaceRuntimeConversationSnapshot(
   address: RuntimeTaskAddress,
-  snapshotTurns: RuntimeConversationTurn[]
+  snapshotTurns: RuntimeConversationTurn[],
+  loadedRanges: LoadedTranscriptRange[] = EMPTY_LOADED_TRANSCRIPT_RANGES
 ): WorkbenchMessage[] {
   const key = runtimeConversationKey(address)
   // Terminal history can arrive before the runtime acknowledges a submitted form.
@@ -377,7 +397,10 @@ export function replaceRuntimeConversationSnapshot(
       ),
     }
   })
+  loadedTranscriptRangesByConversation.delete(key)
   cacheRuntimeConversationTurns(key, turns)
+  if (loadedRanges.length > 0 && turnsByConversation.has(key))
+    loadedTranscriptRangesByConversation.set(key, loadedRanges)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
 }
@@ -436,7 +459,8 @@ export function applyRuntimeConversationAction(
   }
   const superseded = supersededTurnIdsByConversation.get(key)
   const measureStart =
-    import.meta.env.VITE_WEWORK_E2E === 'true' && action.type === 'assistant_started'
+    import.meta.env.VITE_WEWORK_E2E === 'true' &&
+    (action.type === 'assistant_started' || action.type === 'assistant_bound')
   const reduceStartedAt = measureStart ? performance.now() : 0
   const reduced = reduceRuntimeConversationTurns(currentTurns, action)
   const nextTurns = superseded?.size
@@ -463,6 +487,7 @@ export function applyRuntimeConversationAction(
     const finishedAt = performance.now()
     if (finishedAt - reduceStartedAt >= 16) {
       logRuntimeTaskCreateStage('slow-assistant-start-projection', {
+        action: action.type,
         reduceStartedAt,
         reduceMs: cacheStartedAt - reduceStartedAt,
         cacheMs: publishStartedAt - cacheStartedAt,
@@ -559,6 +584,16 @@ export function getRuntimeConversationQueuedMessages(
   address: RuntimeTaskAddress
 ): RuntimePaneQueuedMessage[] {
   return getRuntimeConversationQueuedMessagesByKey(runtimeConversationKey(address))
+}
+
+export function hasWaitingSequenceFollowers(address: RuntimeTaskAddress): boolean {
+  const key = runtimeConversationKey(address)
+  const messages = queuedMessagesByConversation.get(key)
+  return Boolean(
+    messages &&
+    !queuedMessagesPausedByConversation.get(key) &&
+    queuesWithSequenceFollowers.has(messages)
+  )
 }
 
 export function getRuntimeConversationQueuedMessagesByKey(key: string): RuntimePaneQueuedMessage[] {
@@ -1071,7 +1106,7 @@ function isStreamingConversationAction(
 ): boolean {
   if (action.type === 'assistant_chunk') return action.blocks?.every(isStreamingTextBlock) ?? true
   if (action.type === 'block_created') return isStreamingTextBlock(action.block)
-  if (action.type !== 'block_updated') return false
+  if (action.type !== 'block_updated' || action.snapshotBlock) return false
 
   const { toolOutputDelta, status, ...metadata } = action.updates
   if (

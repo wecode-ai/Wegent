@@ -168,6 +168,11 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
           params,
           device_id: device,
         })
+      const catalogParams = { catalogSource: 'device', checkAccounts: false }
+      const catalogDenied = await rpc('runtime.connections.catalog', catalogParams)
+      assert.equal(catalogDenied.error?.code, 'remote_control_disabled')
+      const calendarDenied = await rpc('runtime.automations.list')
+      assert.equal(calendarDenied.error?.code, 'remote_control_disabled')
       const denied = await rpc('runtime.tasks.list')
       assert.equal(denied.ok, false)
       assert.equal(denied.error.code, 'remote_control_disabled')
@@ -192,6 +197,60 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'Local consent did not reach the real device inventory',
         workbenchReadyTimeoutMs
       )
+
+      const catalog = await rpc('runtime.connections.catalog', catalogParams)
+      assert.equal(catalog.ok, true, JSON.stringify(catalog.error))
+      assert.ok(Array.isArray(decode(catalog.result).items))
+      const peerCatalog = await rpc(
+        'runtime.connections.catalog',
+        catalogParams,
+        peer.execution_target_id
+      )
+      assert.equal(peerCatalog.error?.code, 'remote_control_disabled')
+      const ownerResponse = await fetch(`${cloud.backendUrl}/api/users/me`, {
+        headers: { Authorization: `Bearer ${cloud.authToken}` },
+      })
+      assert.equal(ownerResponse.status, 200)
+      const { id: userId } = await ownerResponse.json()
+      const profile = await rpc('runtime.stand_in.personal.get', { userId })
+      assert.equal(profile.ok, true, JSON.stringify(profile.error))
+      const settings = decode(profile.result)
+      const foreignSave = await rpc('runtime.stand_in.personal.save', {
+        userId: userId + 1,
+        settings,
+      })
+      assert.equal(foreignSave.error?.code, 'permission_denied')
+      const save = await rpc('runtime.stand_in.personal.save', { userId, settings })
+      assert.equal(save.ok, true, JSON.stringify(save.error))
+      assert.ok(decode(save.result).version > settings.version)
+
+      const calendar = {
+        id: randomUUID(),
+        version: 0,
+        name: 'Remote assistant calendar',
+        prompt: 'Prepare a summary',
+        schedule: { type: 'cron', expression: '0 9 * * *' },
+        enabled: false,
+        taskPayload: { prompt: 'Prepare a summary' },
+        taskRequest: { standInCalendar: {}, standInOwner: { userId, roleId: '@primary' } },
+      }
+      const forbiddenCalendar = await rpc('runtime.automations.create', {
+        automation: { ...calendar, taskRequest: {} },
+      })
+      assert.equal(forbiddenCalendar.ok, false)
+      const calendarCreated = await rpc('runtime.automations.create', { automation: calendar })
+      assert.equal(calendarCreated.ok, true, JSON.stringify(calendarCreated.error))
+      const calendarList = await rpc('runtime.automations.list')
+      assert.equal(calendarList.ok, true, JSON.stringify(calendarList.error))
+      assert.ok(decode(calendarList.result).items.some(item => item.id === calendar.id))
+      const savedCalendar = decode(calendarCreated.result).automation
+      const calendarUpdated = await rpc('runtime.automations.update', {
+        automation: { ...savedCalendar, name: 'Updated remote calendar' },
+      })
+      assert.equal(calendarUpdated.ok, true, JSON.stringify(calendarUpdated.error))
+      const calendarDeleted = await rpc('runtime.automations.delete', { automationId: calendar.id })
+      assert.equal(calendarDeleted.ok, true, JSON.stringify(calendarDeleted.error))
+      assert.equal(decode(calendarDeleted.result).deleted, true)
 
       // Mobile reads APP model metadata through the same authorized PC catalog.
       const catalogResponse = await fetch(
@@ -374,6 +433,10 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         'Local revocation did not reach the device inventory',
         workbenchReadyTimeoutMs
       )
+      const catalogRevoked = await rpc('runtime.connections.catalog', catalogParams)
+      assert.equal(catalogRevoked.error?.code, 'remote_control_disabled')
+      const calendarRevoked = await rpc('runtime.automations.list')
+      assert.equal(calendarRevoked.error?.code, 'remote_control_disabled')
       const revoked = await rpc('runtime.tasks.transcript', address)
       assert.equal(
         revoked.ok,

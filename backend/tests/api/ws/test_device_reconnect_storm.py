@@ -524,6 +524,37 @@ async def test_stale_disconnect_does_not_clear_newer_device_socket(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_replacement_during_disconnect_cleanup_preserves_running_tasks(
+    monkeypatch,
+):
+    namespace = DeviceNamespace()
+    monkeypatch.setattr(
+        namespace,
+        "get_session",
+        AsyncMock(return_value={"user_id": 7, "device_id": "d"}),
+    )
+    monkeypatch.setattr(
+        device_namespace.device_service,
+        "get_device_online_info",
+        AsyncMock(return_value={"socket_id": "old"}),
+    )
+    monkeypatch.setattr(device_namespace.asyncio, "sleep", AsyncMock())
+    # The second read still observed the old socket. The atomic delete sees its replacement.
+    remove = AsyncMock(return_value=False)
+    monkeypatch.setattr(device_namespace.device_service, "set_device_offline", remove)
+    fail_tasks = AsyncMock()
+    monkeypatch.setattr(device_namespace, "run_sync_in_executor", fail_tasks)
+    broadcast = AsyncMock()
+    monkeypatch.setattr(namespace, "_broadcast_device_offline", broadcast)
+
+    await namespace.on_disconnect("old")
+
+    remove.assert_awaited_once_with(7, "d", "old")
+    fail_tasks.assert_not_awaited()
+    broadcast.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_redis_failure_does_not_mark_device_offline(monkeypatch):
     namespace = DeviceNamespace()
     monkeypatch.setattr(

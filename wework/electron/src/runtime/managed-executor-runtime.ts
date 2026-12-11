@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
+import type { ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { rm } from 'node:fs/promises'
 import { createConnection } from 'node:net'
-import type { Socket } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { RuntimeSupervisor } from './runtime-supervisor.js'
+import { HostCapabilityError } from '../host/capability-router.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
 export interface ManagedExecutorRuntimeOptions {
@@ -16,6 +17,7 @@ export interface ManagedExecutorRuntimeOptions {
   deviceId: string
   deviceName: string
   onEvent?: (event: string, payload: Record<string, unknown>) => void
+  onRestarted?: () => void
 }
 
 export class ManagedExecutorRuntime {
@@ -23,7 +25,10 @@ export class ManagedExecutorRuntime {
   private readonly token = randomBytes(32).toString('base64url')
   private readonly ownerToken = randomBytes(32).toString('base64url')
   private readonly process: RuntimeSupervisor
-  private ownerSocket: Socket | null = null
+  private ownerConnection: ExecutorConnection | null = null
+  private unconfirmedOwnedExit: Error | null = null
+  private stopPromise: Promise<void> | null = null
+  private gracefulShutdownChild: ChildProcess | null = null
 
   constructor(private readonly options: ManagedExecutorRuntimeOptions) {
     this.endpoint = localExecutorEndpoint()
@@ -45,24 +50,41 @@ export class ManagedExecutorRuntime {
       extraPipeCount: process.platform === 'win32' ? 0 : 1,
       name: 'wegent-executor',
       log: { path: managedExecutorLogPath(options) },
-      probe: async (_child, signal) => {
+      probe: async (child, signal) => {
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-start' }, true)
         await waitForEndpointAuthentication(this.endpoint, this.token, signal)
         recordReleaseDiagnostic('executor-probe', { phase: 'authentication-finish' }, true)
-        this.ownerSocket?.destroy()
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-start' }, true)
-        this.ownerSocket = await connectExecutorSocket(
+        const owner = await connectExecutorSocket(
           this.endpoint,
           this.ownerToken,
           this.options.onEvent ?? (() => undefined),
           signal
         )
+        if (signal.aborted || this.process.current() !== child) {
+          owner.close()
+          throw new Error('Executor exited before the owner connection was ready')
+        }
+        this.ownerConnection?.close()
+        this.ownerConnection = owner
         recordReleaseDiagnostic('executor-probe', { phase: 'owner-finish' }, true)
       },
     })
-    this.process.on('exit', () => {
-      this.ownerSocket?.destroy()
-      this.ownerSocket = null
+    let unexpectedExit = false
+    this.process.on('exit', (code, signal, expected) => {
+      if (!expected) unexpectedExit = true
+      if (process.platform === 'win32' && (code !== 0 || signal !== null)) {
+        this.unconfirmedOwnedExit ??= new Error(
+          `Managed executor shutdown was not confirmed (exit: ${code ?? signal})`
+        )
+      }
+      this.ownerConnection?.close()
+      this.ownerConnection = null
+    })
+    this.process.on('state', state => {
+      if (state !== 'ready' || !unexpectedExit) return
+      unexpectedExit = false
+      this.options.onRestarted?.()
     })
   }
 
@@ -89,13 +111,87 @@ export class ManagedExecutorRuntime {
     return requestExecutor<Result>(this.endpoint, this.token, method, params, signal)
   }
 
-  async stop(): Promise<void> {
-    this.ownerSocket?.destroy()
-    this.ownerSocket = null
-    await this.process.stop()
-    if (process.platform !== 'win32') {
-      await rm(this.endpoint, { force: true })
+  createScopedPersonalTask(accountScope: string, createParams: Record<string, unknown>) {
+    return this.requestOwner('runtime.tasks.create_personal_scoped', { accountScope, createParams })
+  }
+
+  respondToScopedPersonalApproval(accountScope: string, params: Record<string, unknown>) {
+    return this.requestOwner('runtime.tasks.respond_personal_scoped', { ...params, accountScope })
+  }
+
+  sendScopedPersonalMessage(accountScope: string, sendParams: Record<string, unknown>) {
+    if (!this.ownerConnection) {
+      return Promise.reject(
+        new HostCapabilityError(
+          'sync_account_unavailable',
+          'Executor account binding is unavailable'
+        )
+      )
     }
+    return this.requestOwner('runtime.tasks.send_personal_scoped', { accountScope, sendParams })
+  }
+
+  async invalidatePortableAccount() {
+    const owner = this.ownerConnection
+    if (!owner) return
+    try {
+      await owner.request(
+        'runtime.tasks.sync_account_scope',
+        { accountScope: null },
+        AbortSignal.timeout(2_000)
+      )
+    } catch {
+      if (this.ownerConnection !== owner) return
+      // Losing the Owner connection ends the Executor. The supervisor starts a new one.
+      owner.close()
+      this.ownerConnection = null
+    }
+  }
+
+  readScopedPortableFeed(accountScope: string, params: Record<string, unknown>) {
+    return this.requestOwner('runtime.tasks.transcript.portable_feed', { ...params, accountScope })
+  }
+
+  private requestOwner(method: string, params: Record<string, unknown>) {
+    if (!this.ownerConnection) {
+      return Promise.reject(new Error('Managed executor Owner connection is unavailable'))
+    }
+    return this.ownerConnection.request(
+      method,
+      params,
+      AbortSignal.timeout(executorRequestTimeoutMs(method))
+    )
+  }
+
+  stop(): Promise<void> {
+    if (!this.stopPromise) {
+      this.stopPromise = this.stopOwnedProcess()
+      return this.stopPromise
+    }
+    // Recover from a timed-out wait only if that exact executor confirmed shutdown.
+    return !this.unconfirmedOwnedExit && this.gracefulShutdownChild?.exitCode === 0
+      ? this.stopPromise.catch(() => {})
+      : this.stopPromise
+  }
+
+  private async stopOwnedProcess(): Promise<void> {
+    const owner = this.ownerConnection
+    this.ownerConnection = null
+    if (process.platform === 'win32' && owner) {
+      this.gracefulShutdownChild = this.process.current()
+      await this.process.stop({
+        request: () => owner.close(),
+        // Bound owner shutdown; any remaining native cleanup stays unconfirmed.
+        timeoutMs: 10_000,
+      })
+    } else {
+      owner?.close()
+      await this.process.stop()
+      if (process.platform !== 'win32') {
+        await rm(this.endpoint, { force: true })
+      }
+    }
+    if (process.platform === 'win32' && this.unconfirmedOwnedExit) throw this.unconfirmedOwnedExit
   }
 }
 
@@ -252,12 +348,17 @@ function resolveNativeCodexHome(
   return join(home, '.codex')
 }
 
+interface ExecutorConnection {
+  request(method: string, params: Record<string, unknown>, signal: AbortSignal): Promise<unknown>
+  close(): void
+}
+
 function connectExecutorSocket(
   endpoint: string,
   token: string,
   onEvent: (event: string, payload: Record<string, unknown>) => void,
   signal: AbortSignal
-): Promise<Socket> {
+): Promise<ExecutorConnection> {
   return new Promise((resolve, reject) => {
     recordReleaseDiagnostic('executor-socket', { phase: 'create-start' }, true)
     const socket = createConnection(endpoint)
@@ -265,6 +366,43 @@ function connectExecutorSocket(
     let authenticated = false
     let settled = false
     let buffer = ''
+    let connectionError: Error | undefined
+    const pending = new Map<string, (error?: Error, result?: unknown) => void>()
+    const failPending = (error: Error) => {
+      connectionError ??= error
+      for (const finish of pending.values()) finish(connectionError)
+    }
+    const connection: ExecutorConnection = {
+      request(method, params, signal) {
+        if (connectionError) return Promise.reject(connectionError)
+        if (signal.aborted) return Promise.reject(signal.reason)
+        const id = randomUUID()
+        const wire = `${JSON.stringify({ type: 'request', id, method, params })}\n`
+        return new Promise((resolve, reject) => {
+          const finish = (error?: Error, result?: unknown) => {
+            if (!pending.delete(id)) return
+            signal.removeEventListener('abort', onRequestAbort)
+            if (error) reject(error)
+            else resolve(result)
+          }
+          const onRequestAbort = () =>
+            finish(
+              signal.reason instanceof Error
+                ? signal.reason
+                : new Error('Executor request was aborted')
+            )
+          pending.set(id, finish)
+          signal.addEventListener('abort', onRequestAbort, { once: true })
+          socket.write(wire, error => {
+            if (error) finish(error)
+          })
+        })
+      },
+      close() {
+        failPending(new Error('Executor connection closed'))
+        socket.destroy()
+      },
+    }
     const onAbort = () => {
       socket.destroy()
       if (!settled) reject(signal.reason)
@@ -305,6 +443,9 @@ function connectExecutorSocket(
             protocol_version?: unknown
             event?: unknown
             payload?: unknown
+            id?: unknown
+            result?: unknown
+            error?: { code?: unknown; message?: unknown }
           }
           if (!authenticated) {
             if (
@@ -317,7 +458,21 @@ function connectExecutorSocket(
             authenticated = true
             settled = true
             cleanup()
-            resolve(socket)
+            resolve(connection)
+            continue
+          }
+          if (message.type === 'response' && typeof message.id === 'string') {
+            const finish = pending.get(message.id)
+            if (message.ok === true) finish?.(undefined, message.result)
+            else
+              finish?.(
+                new HostCapabilityError(
+                  typeof message.error?.code === 'string' ? message.error.code : 'runtime_failed',
+                  typeof message.error?.message === 'string'
+                    ? message.error.message
+                    : 'Executor Owner request failed'
+                )
+              )
             continue
           }
           if (message.type !== 'event' || typeof message.event !== 'string') continue
@@ -334,12 +489,14 @@ function connectExecutorSocket(
       }
     })
     socket.once('error', error => {
+      failPending(error)
       if (!settled) {
         cleanup()
         reject(error)
       }
     })
     socket.once('close', () => {
+      failPending(new Error('Executor connection closed'))
       if (!settled) {
         cleanup()
         reject(new Error('Executor connection closed before authentication'))
@@ -365,8 +522,10 @@ export async function waitForEndpointAuthentication(
   let lastError: unknown
   while (!signal.aborted) {
     try {
-      const socket = await connectExecutorSocket(endpoint, token, () => undefined, signal)
-      socket.end()
+      // A connected peer that never replies must not consume the entire startup deadline.
+      const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(3_000)])
+      const connection = await connectExecutorSocket(endpoint, token, () => undefined, probeSignal)
+      connection.close()
       return
     } catch (error) {
       if (signal.aborted) break

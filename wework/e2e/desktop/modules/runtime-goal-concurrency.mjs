@@ -10,11 +10,13 @@ import {
 } from './response-protocol.mjs'
 
 const PREFIX = 'WEWORK_GOAL_CONCURRENCY_'
+const REPLACEMENT_REPLY = 'Goal replacement finished after the delayed cancellation'
 
 export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }) {
   const requests = []
   const replacementRequests = new Set()
   const releases = []
+  let replacementSurvivedLateCancel = false
   const taskIds = ['goal-concurrency-owner', 'goal-concurrency-waiter']
   const rpc = (control, method, params) => requestExecutor(control, method, params, uiTimeoutMs)
   return {
@@ -25,7 +27,8 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
       const index = requests.length
       const held = new Promise(resolve => releases.push(resolve))
       requests.push(taskId)
-      if (text.includes(`${PREFIX}${taskIds[0]}_replacement`)) replacementRequests.add(index)
+      const replacement = text.includes(`${PREFIX}${taskIds[0]}_replacement`)
+      if (replacement) replacementRequests.add(index)
       response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       response.write(createSse([responseCreated(`goal-concurrency-${index}`)]))
       response.flushHeaders()
@@ -33,7 +36,7 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
       if (!response.destroyed)
         response.end(
           createSse([
-            assistantMessage('Turn finished'),
+            assistantMessage(replacement ? REPLACEMENT_REPLY : 'Turn finished'),
             responseCompleted(`goal-concurrency-${index}`),
           ])
         )
@@ -43,17 +46,21 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
       for (const release of releases) release()
     },
     diagnostics() {
-      return { requests, replacementRequests: [...replacementRequests] }
+      return {
+        requests,
+        replacementRequests: [...replacementRequests],
+        replacementSurvivedLateCancel,
+      }
     },
-    async verify(control) {
-      const original = await rpc(control, 'runtime.settings.get', {})
-      const catalog = await rpc(control, 'runtime.runner.catalog', {})
+    async verify(control, { request = rpc.bind(null, control), userId = 9001 } = {}) {
+      const original = await request('runtime.settings.get', {})
+      const catalog = await request('runtime.runner.catalog', {})
       const model = catalog.models.find(value => value.runtime === 'codex' && value.is_default)
       assert.ok(model)
-      const capacity = () => rpc(control, 'runtime.capacity.get', {})
+      const capacity = () => request('runtime.capacity.get', {})
       const waitForCompletedThread = taskId =>
         waitForCompletedOwnerTaskThread(
-          async id => (await rpc(control, 'runtime.tasks.get', { taskId: id })).task,
+          async id => (await request('runtime.tasks.get', { taskId: id })).task,
           taskId,
           uiTimeoutMs
         )
@@ -64,18 +71,20 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
           `Goal concurrency fixture did not reach ${count} model requests`,
           uiTimeoutMs
         )
+      const acceptedTasks = new Set()
       const submit = async (method, taskId, suffix, extra = {}) => {
         const prompt = `${PREFIX}${taskId}_${suffix}`
-        const result = await rpc(control, method, {
+        const result = await request(method, {
           taskId,
           title: prompt,
           workspacePath,
           runtime: 'codex',
           message: prompt,
+          clientUserMessageId: `${taskId}-${suffix}-user`,
           executionRequest: {
             task_id: taskId,
             subtask_id: `${taskId}-${suffix}`,
-            user_id: 9001,
+            user_id: userId,
             prompt,
             // Exercise policy reload while preserving native Goal continuation semantics.
             system_prompt: `Goal concurrency fixture ${suffix}`,
@@ -90,13 +99,17 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
           ...extra,
         })
         assert.equal(result.accepted, true)
+        acceptedTasks.add(taskId)
         return result
       }
+      let verificationFailed = false
+      let goalSetRequested = false
       try {
-        await rpc(control, 'runtime.settings.update', { maxConcurrentTasks: 1 })
-        await submit('runtime.tasks.create', taskIds[0], 'initial')
+        await request('runtime.settings.update', { maxConcurrentTasks: 1 })
+        const ownerTask = await submit('runtime.tasks.create', taskIds[0], 'initial')
         await waitRequests(1)
-        const goal = await rpc(control, 'runtime.tasks.goal.set', {
+        goalSetRequested = true
+        const goal = await request('runtime.tasks.goal.set', {
           taskId: taskIds[0],
           objective: `${PREFIX}${taskIds[0]}`,
           status: 'active',
@@ -115,12 +128,12 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
         assert.deepEqual(continuing.categories.personal.active_task_ids, [taskIds[0]])
         assert.equal(continuing.categories.personal.queued, 1)
         await waitForValue(
-          () => rpc(control, 'runtime.tasks.running_count', {}),
+          () => request('runtime.tasks.running_count', {}),
           state => state.runningCount === 0,
           'Native continuation must retain capacity independently of local request control',
           uiTimeoutMs
         )
-        const completed = await rpc(control, 'runtime.tasks.goal.set', {
+        const completed = await request('runtime.tasks.goal.set', {
           taskId: taskIds[0],
           status: 'complete',
         })
@@ -164,7 +177,7 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
         }
         releases[4]()
         await waitRequests(6)
-        const finished = await rpc(control, 'runtime.tasks.goal.set', {
+        const finished = await request('runtime.tasks.goal.set', {
           taskId: taskIds[0],
           status: 'complete',
         })
@@ -190,6 +203,14 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
           'The replacement input was submitted more than once'
         )
         assert.deepEqual((await capacity()).categories.personal.active_task_ids, [taskIds[0]])
+        const delayedCancel = {
+          taskId: taskIds[0],
+          clientUserMessageId: `${taskIds[0]}-goal-user`,
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = await request('runtime.tasks.cancel', delayedCancel)
+          assert.equal(result.accepted, true, result.error)
+        }
         releases[replacementIndex]()
         for (const taskId of taskIds) await waitForCompletedThread(taskId)
         await waitForValue(
@@ -198,13 +219,53 @@ export function createGoalConcurrencyVerification({ workspacePath, uiTimeoutMs }
           'Interrupted Goal did not release capacity',
           uiTimeoutMs
         )
+        const transcript = await request('runtime.tasks.transcript', {
+          address: { deviceId: ownerTask.deviceId, taskId: taskIds[0] },
+          refresh: true,
+        })
+        const replacementUserId = `${taskIds[0]}-replacement-user`
+        const affectedUserIds = [delayedCancel.clientUserMessageId, replacementUserId]
+        assert.deepEqual(
+          transcript.messages
+            .filter(
+              message =>
+                message.role === 'user' && affectedUserIds.includes(message.clientUserMessageId)
+            )
+            .map(message => message.clientUserMessageId),
+          affectedUserIds,
+          'The interrupted and replacement inputs must keep distinct native transcript identities'
+        )
+        assert.equal(
+          transcript.messages.filter(
+            message => message.role === 'assistant' && message.content === REPLACEMENT_REPLY
+          ).length,
+          1,
+          'The replacement must finish exactly once after a repeated cancellation of the old input'
+        )
+        replacementSurvivedLateCancel = true
+      } catch (error) {
+        verificationFailed = true
+        throw error
       } finally {
         for (const release of releases) release()
-        for (const taskId of taskIds) {
-          await rpc(control, 'runtime.tasks.goal.clear', { taskId })
-          await rpc(control, 'runtime.tasks.cancel', { taskId })
+        const clearGoal = async () => {
+          const taskId = taskIds[0]
+          const result = await request('runtime.tasks.goal.clear', { taskId })
+          assert.equal(result.success, true, `Goal cleanup for ${taskId}: ${result.error ?? ''}`)
         }
-        await rpc(control, 'runtime.settings.update', original)
+        const cleared = await Promise.allSettled(goalSetRequested ? [clearGoal()] : [])
+        const cancelled = await Promise.allSettled(
+          [...acceptedTasks].map(taskId => request('runtime.tasks.cancel', { taskId }))
+        )
+        const restored = await Promise.allSettled([request('runtime.settings.update', original)])
+        const errors = [...cleared, ...cancelled, ...restored]
+          .filter(result => result.status === 'rejected')
+          .map(result => result.reason)
+        if (errors.length) {
+          const error = new AggregateError(errors, 'Goal concurrency fixture cleanup failed')
+          if (!verificationFailed) throw error
+          console.error(error)
+        }
       }
     },
   }

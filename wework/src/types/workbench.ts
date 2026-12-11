@@ -26,6 +26,7 @@ import type {
   ModelOptions,
   ModelType,
   ProjectWithTasks,
+  RuntimeAdditionalContext,
   RuntimeGoalCreateInput,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
@@ -54,6 +55,7 @@ export interface RuntimePaneTranscriptLoadOptions {
   includeFullContent?: boolean
   conversationContextOnly?: boolean
   navigationOnly?: boolean
+  refreshAfterTurnId?: string
   /** Read full search context without adopting or hydrating the live conversation. */
   isolated?: boolean
 }
@@ -64,7 +66,9 @@ export type RuntimeTranscriptLoader = (
 ) => Promise<RuntimePaneTranscript>
 
 export interface RuntimeTaskComposerCreateOptions {
+  additionalContext?: RuntimeAdditionalContext
   attachments: Attachment[]
+  replaceConversation?: RuntimeTaskAddress
   initialGoal?: RuntimeGoalCreateInput
   executionModel: {
     modelId?: string
@@ -122,6 +126,7 @@ export interface CloudRuntimeState {
 export interface CloudWorkStatus {
   availability: CloudWorkAvailability
   checks: Record<CloudWorkCheckKey, CloudWorkCheckStatus>
+  deviceInventory: CloudWorkCheckStatus
   error: string | null
   updatedAt: string | null
 }

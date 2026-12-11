@@ -6,11 +6,14 @@ use std::{
     cmp::Reverse,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
+mod connection_subscriptions;
+pub(crate) use connection_subscriptions::task_connection_subscriptions;
 mod task_workspace;
 mod workspaces;
-pub(crate) use workspaces::workspace_response;
+pub(crate) use workspaces::{workspace_response, workspace_response_with_events};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -94,6 +97,34 @@ pub(crate) struct ExecutionBackend {
     pub device: String,
 }
 
+pub(crate) const CONNECTION_EVENT_SUBSCRIPTIONS: &str = "connectionEventSubscriptions";
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TaskListEventHistory {
+    shared: OnceLock<Arc<Mutex<Weak<Value>>>>,
+    projected: Option<Arc<Value>>,
+}
+
+impl TaskListEventHistory {
+    fn project(&self, subscriptions: &[Value]) -> Self {
+        // Only an in-flight response or a bounded wire cache owns the copy.
+        let mut shared = self.shared.get_or_init(Default::default).lock().unwrap();
+        let projected = shared.upgrade().unwrap_or_else(|| {
+            let value = Arc::new(Value::Array(task_connection_subscriptions(subscriptions)));
+            *shared = Arc::downgrade(&value);
+            value
+        });
+        Self {
+            projected: Some(projected),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn take_projection(&mut self) -> Option<Arc<Value>> {
+        self.projected.take()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct RuntimeTaskLink {
@@ -121,6 +152,8 @@ pub(crate) struct RuntimeTaskLink {
     pub completed_at: Option<i64>,
     pub runtime_handle: Value,
     #[serde(skip)]
+    pub task_list_connection_events: TaskListEventHistory,
+    #[serde(skip)]
     pub execution_state: Option<super::lifecycle::NativeExecutionState>,
     #[serde(skip)]
     pub gateway_binding: Option<crate::agents::model_gateway::GatewayBinding>,
@@ -130,6 +163,8 @@ pub(crate) struct RuntimeTaskLink {
     pub ephemeral: bool,
     pub runtime_project_key: Option<String>,
     pub runtime_workspace_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_worktree_paths: Vec<String>,
     pub project_instructions: String,
     pub project_plugin_ids: Vec<String>,
     #[serde(skip)]
@@ -150,7 +185,10 @@ pub(crate) struct RuntimeTaskLink {
 
 impl RuntimeTaskLink {
     pub fn supervisor_completion_id(&self) -> Option<String> {
-        let supervisor = self.supervisor.as_ref()?;
+        self.completion_id_for(self.supervisor.as_ref()?)
+    }
+
+    fn completion_id_for(&self, supervisor: &RuntimeSupervisorState) -> Option<String> {
         let completed_at = self.completed_at?;
         if supervisor.mode != "auto"
             || supervisor.status == "disabled"
@@ -168,13 +206,15 @@ impl RuntimeTaskLink {
     }
 
     fn supervisor_completion_pending(&self) -> bool {
-        self.supervisor_completion_id()
-            .is_some_and(|completion_id| {
-                self.supervisor
-                    .as_ref()
-                    .and_then(|supervisor| supervisor.reviewed_completion(&completion_id))
-                    != Some(true)
-            })
+        self.supervisor_completion_pending_for(self)
+    }
+
+    pub(super) fn supervisor_completion_pending_for(&self, lifecycle: &Self) -> bool {
+        self.supervisor.as_ref().is_some_and(|supervisor| {
+            lifecycle
+                .completion_id_for(supervisor)
+                .is_some_and(|id| supervisor.reviewed_completion(&id) != Some(true))
+        })
     }
 
     pub fn restore_legacy_supervisor_review(&mut self) {
@@ -240,6 +280,7 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({ "runtime": runtime }),
             execution_state: None,
             gateway_binding: None,
@@ -248,6 +289,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -290,6 +332,7 @@ impl RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle,
             execution_state: None,
             gateway_binding: None,
@@ -298,6 +341,7 @@ impl RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -442,6 +486,10 @@ impl RuntimeTaskLink {
                 .as_ref()
                 .map(|link| link.runtime_workspace_roots.clone())
                 .unwrap_or_default(),
+            managed_worktree_paths: local_link
+                .as_ref()
+                .map(|link| link.managed_worktree_paths.clone())
+                .unwrap_or_default(),
             project_instructions: local_link
                 .as_ref()
                 .map(|link| link.project_instructions.clone())
@@ -457,10 +505,41 @@ impl RuntimeTaskLink {
             preserve_execution_path: false,
             pinned: false,
             pinned_order: None,
+            task_list_connection_events: local_link
+                .as_ref()
+                .map(|link| link.task_list_connection_events.clone())
+                .unwrap_or_default(),
             runtime_handle: local_link
                 .map(|link| link.runtime_handle)
                 .unwrap_or_else(|| json!({})),
         }
+    }
+
+    pub(crate) fn associated_worktree_paths(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut paths = Vec::new();
+        let source = if !self.managed_worktree_paths.is_empty() {
+            self.managed_worktree_paths.as_slice()
+        } else {
+            std::slice::from_ref(&self.workspace_path)
+        };
+        for path in source {
+            let trimmed = path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = super::util::normalize_workspace_path(trimmed);
+            if seen.insert(key) {
+                paths.push(trimmed.to_owned());
+            }
+        }
+        paths
+    }
+
+    pub(crate) fn references_worktree_path(&self, path: &str) -> bool {
+        self.associated_worktree_paths()
+            .iter()
+            .any(|candidate| super::worktrees::same_path(candidate, path))
     }
 
     pub(crate) fn has_platform_history(&self) -> bool {
@@ -470,6 +549,79 @@ impl RuntimeTaskLink {
     }
 
     pub fn list_summary(&self) -> Self {
+        self.project_list_summary(false)
+    }
+
+    pub(super) fn context_search_summary(&self) -> Self {
+        let mut handle = Map::new();
+        if let Some(origin) = self.runtime_handle.get("origin") {
+            handle.insert("origin".into(), origin.clone());
+        }
+        let request = &self.runtime_handle["executionRequest"];
+        let identity = ["user_id", "standInDelegation", "standInSourceBindings"]
+            .into_iter()
+            .filter_map(|key| {
+                request
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        handle.insert("executionRequest".into(), Value::Object(identity));
+        self.with_runtime_handle(Value::Object(handle))
+    }
+
+    pub(super) fn task_list_summary(&self) -> Self {
+        self.project_list_summary(true)
+    }
+
+    pub(crate) fn shell_execution_snapshot(&self) -> Self {
+        let handle = self.runtime_handle.as_object().map(|handle| {
+            handle
+                .iter()
+                .filter(|(field, _)| {
+                    !matches!(
+                        field.as_str(),
+                        "messages"
+                            | "completedTranscriptMessages"
+                            | "transcriptSnapshotMessages"
+                            | "userMessagePresentations"
+                    )
+                })
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect()
+        });
+        self.with_runtime_handle(
+            handle
+                .map(Value::Object)
+                .unwrap_or_else(|| self.runtime_handle.clone()),
+        )
+    }
+
+    fn project_list_summary(&self, share_connection_events: bool) -> Self {
+        let events = if share_connection_events {
+            self.runtime_handle
+                .get(CONNECTION_EVENT_SUBSCRIPTIONS)
+                .and_then(Value::as_array)
+                .map(|subscriptions| self.task_list_connection_events.project(subscriptions))
+        } else {
+            None
+        };
+        let runtime_handle = Value::Object(project_runtime_handle_list(
+            &self.runtime_handle,
+            events.is_some(),
+        ));
+        self.with_projected_handle(runtime_handle, events.unwrap_or_default())
+    }
+
+    pub(super) fn with_runtime_handle(&self, runtime_handle: Value) -> Self {
+        self.with_projected_handle(runtime_handle, TaskListEventHistory::default())
+    }
+
+    fn with_projected_handle(
+        &self,
+        runtime_handle: Value,
+        task_list_connection_events: TaskListEventHistory,
+    ) -> Self {
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
@@ -491,7 +643,8 @@ impl RuntimeTaskLink {
             updated_at: self.updated_at,
             recency_at: self.recency_at,
             completed_at: self.completed_at,
-            runtime_handle: Value::Object(runtime_handle_list_summary_map(&self.runtime_handle)),
+            runtime_handle,
+            task_list_connection_events,
             execution_state: self.execution_state.clone(),
             gateway_binding: self.gateway_binding.clone(),
             execution_backend: self.execution_backend.clone(),
@@ -499,6 +652,7 @@ impl RuntimeTaskLink {
             ephemeral: self.ephemeral,
             runtime_project_key: self.runtime_project_key.clone(),
             runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            managed_worktree_paths: self.managed_worktree_paths.clone(),
             project_instructions: self.project_instructions.clone(),
             project_plugin_ids: self.project_plugin_ids.clone(),
             list_order: self.list_order,
@@ -530,8 +684,15 @@ fn git_workspace_info(workspace_path: &str) -> (Option<String>, Option<String>) 
 }
 
 pub(crate) fn git_info_for_workspace(
-    mut git_info: Option<Value>,
+    git_info: Option<Value>,
     workspace_path: &str,
+) -> Option<Value> {
+    apply_workspace_git_info(git_info, &git_workspace_info(workspace_path))
+}
+
+fn apply_workspace_git_info(
+    mut git_info: Option<Value>,
+    (current_branch, origin_url): &(Option<String>, Option<String>),
 ) -> Option<Value> {
     if let Some(fields) = git_info.as_mut().and_then(Value::as_object_mut) {
         // Thread metadata can supply a Git URL when no local origin is found.
@@ -546,7 +707,6 @@ pub(crate) fn git_info_for_workspace(
             };
         }
     }
-    let (current_branch, origin_url) = git_workspace_info(workspace_path);
     if current_branch.is_none() && origin_url.is_none() {
         return git_info;
     }
@@ -555,10 +715,13 @@ pub(crate) fn git_info_for_workspace(
     }
     let fields = git_info.as_mut().and_then(Value::as_object_mut)?;
     if let Some(current_branch) = current_branch {
-        fields.insert("currentBranch".to_owned(), Value::String(current_branch));
+        fields.insert(
+            "currentBranch".to_owned(),
+            Value::String(current_branch.clone()),
+        );
     }
     if let Some(origin_url) = origin_url {
-        fields.insert("originUrl".to_owned(), Value::String(origin_url));
+        fields.insert("originUrl".to_owned(), Value::String(origin_url.clone()));
     }
     git_info
 }
@@ -720,6 +883,7 @@ impl Default for RuntimeTaskLink {
             updated_at: now,
             recency_at: now,
             completed_at: None,
+            task_list_connection_events: Default::default(),
             runtime_handle: json!({}),
             execution_state: None,
             gateway_binding: None,
@@ -728,6 +892,7 @@ impl Default for RuntimeTaskLink {
             ephemeral: false,
             runtime_project_key: None,
             runtime_workspace_roots: Vec::new(),
+            managed_worktree_paths: Vec::new(),
             project_instructions: String::new(),
             project_plugin_ids: Vec::new(),
             list_order: None,
@@ -888,18 +1053,37 @@ pub(crate) fn search_result_item(
     })
 }
 
-pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
-    let workspace_kind = link.workspace_kind();
-    let worktree_id = link.worktree_id();
-    if let Some(state) = crate::runtime_work::lifecycle::native_execution_state(&link) {
-        crate::runtime_work::lifecycle::project_native_execution(&mut link, &state);
-    }
+pub(crate) fn local_task_json(link: RuntimeTaskLink) -> Value {
+    let location = link.workspace_location();
+    local_task_json_with_location(link, location)
+}
+
+fn local_task_json_with_location(
+    mut link: RuntimeTaskLink,
+    (workspace_kind, worktree_id): (&'static str, Option<String>),
+) -> Value {
     let native_state = crate::runtime_work::lifecycle::native_execution_state(&link);
-    let runtime_handle = runtime_handle_with_thread_id(&link);
+    if let Some(state) = &native_state {
+        crate::runtime_work::lifecycle::project_native_execution(&mut link, state);
+    }
+    let supervisor_completion_pending = link.supervisor_completion_pending();
+    let queue_position = link
+        .runtime_handle
+        .get("queuePosition")
+        .and_then(Value::as_u64);
+    let permissions = super::stand_in_task_permissions::task_permissions(&link);
+    let fields = runtime_handle_list_summary_fields(&link.runtime_handle, true);
+    let mut runtime_handle = match std::mem::take(&mut link.runtime_handle) {
+        Value::Object(handle) => handle,
+        _ => Map::new(),
+    };
+    runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key));
+    apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
+    apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
     let mut task = Map::new();
     task.insert(
         "supervisorCompletionPending".to_owned(),
-        Value::Bool(link.supervisor_completion_pending()),
+        Value::Bool(supervisor_completion_pending),
     );
     task.insert(
         "modelSelection".to_owned(),
@@ -930,11 +1114,7 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
     if let Some(revision) = link.snapshot_revision {
         task.insert("snapshotRevision".to_owned(), json!(revision));
     }
-    if let Some(queue_position) = link
-        .runtime_handle
-        .get("queuePosition")
-        .and_then(Value::as_u64)
-    {
+    if let Some(queue_position) = queue_position {
         task.insert("queuePosition".to_owned(), json!(queue_position));
     }
     task.insert("running".to_owned(), Value::Bool(link.running));
@@ -1009,6 +1189,19 @@ pub(crate) fn local_task_json(mut link: RuntimeTaskLink) -> Value {
 fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
     let project_key = archived_conversation_project_key(link);
     let project_name = workspace_label(&project_key);
+    let selection = link
+        .runtime_handle
+        .get("modelSelection")
+        .or_else(|| link.runtime_handle.get("model_selection"));
+    let model_name = selection.and_then(|selection| {
+        string_field(selection, "modelName").or_else(|| string_field(selection, "model_name"))
+    });
+    let model_provider = selection.and_then(|selection| {
+        let options = selection.get("options")?;
+        string_field(options, "weworkCloudModelNamespace")
+            .or_else(|| string_field(options, "codexProviderId"))
+            .or_else(|| string_field(options, "runnerModelProvider"))
+    });
     json!({
         "id": link.local_task_id,
         "taskId": link.local_task_id,
@@ -1019,6 +1212,8 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
         "workspacePath": link.workspace_path,
         "workspaceKind": link.workspace_kind(),
         "runtimeHandle": archived_cleanup_runtime_handle(link),
+        "modelName": model_name,
+        "modelProvider": model_provider,
         "deviceId": device_id,
         "deviceName": device_id,
         "source": "local",
@@ -1098,9 +1293,22 @@ fn runtime_task_address(link: &RuntimeTaskLink, device_id: &str) -> Value {
 
 fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
     let mut runtime_handle = runtime_handle_list_summary_map(&link.runtime_handle);
-    use super::stand_in_task_permissions::{task_permissions, TASK_PERMISSIONS};
+    apply_runtime_handle_identity(
+        &mut runtime_handle,
+        link,
+        super::stand_in_task_permissions::task_permissions(link),
+    );
+    runtime_handle
+}
+
+fn apply_runtime_handle_identity(
+    runtime_handle: &mut Map<String, Value>,
+    link: &RuntimeTaskLink,
+    permissions: Option<crate::protocol::StandInTaskPermissions>,
+) {
+    use super::stand_in_task_permissions::TASK_PERMISSIONS;
     runtime_handle.remove(TASK_PERMISSIONS);
-    if let Some(permissions) = task_permissions(link) {
+    if let Some(permissions) = permissions {
         runtime_handle.insert(TASK_PERMISSIONS.to_owned(), json!(permissions));
     }
     runtime_handle.remove("modelProviderRouting");
@@ -1114,10 +1322,16 @@ fn runtime_handle_with_thread_id(link: &RuntimeTaskLink) -> Map<String, Value> {
             .map(|thread_id| Value::String(thread_id.clone()))
             .unwrap_or(Value::Null),
     );
-    runtime_handle
 }
 
 pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<String, Value> {
+    project_runtime_handle_list(runtime_handle, false)
+}
+
+fn project_runtime_handle_list(
+    runtime_handle: &Value,
+    share_connection_events: bool,
+) -> Map<String, Value> {
     let mut summary: Map<String, Value> = runtime_handle
         .as_object()
         .map(|object| {
@@ -1128,27 +1342,53 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
                 .collect()
         })
         .unwrap_or_default();
+    apply_runtime_handle_list_summary_fields(
+        &mut summary,
+        runtime_handle_list_summary_fields(runtime_handle, !share_connection_events),
+    );
+    summary
+}
+
+struct RuntimeHandleListSummaryFields {
+    fields: Map<String, Value>,
+    replace_user_source: bool,
+}
+
+fn runtime_handle_list_summary_fields(
+    runtime_handle: &Value,
+    include_connection_events: bool,
+) -> RuntimeHandleListSummaryFields {
+    let mut fields = Map::new();
+    if let Some(subscriptions) = runtime_handle[CONNECTION_EVENT_SUBSCRIPTIONS]
+        .as_array()
+        .filter(|_| include_connection_events)
+    {
+        fields.insert(
+            CONNECTION_EVENT_SUBSCRIPTIONS.into(),
+            Value::Array(task_connection_subscriptions(subscriptions)),
+        );
+    }
+    let presentations = runtime_handle["userMessagePresentations"].as_array();
     if let Some(state) = runtime_handle.get("personalPipeline") {
         let count = state["members"]
             .as_array()
             .map(|members| members.len() as u64)
             .or_else(|| state["count"].as_u64());
-        summary.insert(
+        fields.insert(
             "personalPipeline".into(),
             json!({
                 "root":state["root"], "stage":state["stage"], "phase":state["phase"], "count":count
             }),
         );
     }
-    if let Some(presentations) = runtime_handle["userMessagePresentations"].as_array() {
-        summary.remove("latestUserMessageSource");
+    if let Some(presentations) = presentations {
         if let Some(turn) = runtime_handle["lastTurnId"].as_str() {
             if let Some(source) = presentations.iter().rev().find_map(|presentation| {
                 (presentation["turnId"] == turn)
                     .then(|| presentation["source"]["source"].as_str())
                     .flatten()
             }) {
-                summary.insert(
+                fields.insert(
                     "latestUserMessageSource".into(),
                     json!({"source":source,"turnId":turn}),
                 );
@@ -1156,7 +1396,7 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
         }
     }
     if let Some(transcript) = runtime_handle["cloudTranscript"].as_object() {
-        summary.insert(
+        fields.insert(
             "cloudTranscript".into(),
             Value::Object(
                 transcript
@@ -1167,7 +1407,20 @@ pub(crate) fn runtime_handle_list_summary_map(runtime_handle: &Value) -> Map<Str
             ),
         );
     }
-    summary
+    RuntimeHandleListSummaryFields {
+        fields,
+        replace_user_source: presentations.is_some(),
+    }
+}
+
+fn apply_runtime_handle_list_summary_fields(
+    summary: &mut Map<String, Value>,
+    fields: RuntimeHandleListSummaryFields,
+) {
+    if fields.replace_user_source {
+        summary.remove("latestUserMessageSource");
+    }
+    summary.extend(fields.fields);
 }
 
 fn runtime_handle_list_payload_key(key: &str) -> bool {
@@ -1175,8 +1428,11 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
         key,
         "message"
             | "cloudTranscript"
+            | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
+            | super::handler::NATIVE_CHILD_RESULTS
+            | super::handler::NATIVE_CHILD_PARENT_OUTCOME
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"
@@ -1184,6 +1440,7 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | "cached_message"
             | "cached_messages"
             | "completedTranscriptMessages"
+            | "completedTranscriptBackgroundTerminalCount"
             | "transcriptSnapshotMessages"
             | "transcriptSnapshotPagination"
     )

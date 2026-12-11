@@ -1,3 +1,4 @@
+import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
 import {
@@ -108,6 +109,7 @@ import {
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
@@ -718,6 +720,9 @@ class DesktopE2EServer {
     this.goalRestartResumeRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartResume = resolvePromise
     })
+    this.cloudGoalRestartRelease = new Promise(resolvePromise => {
+      this.releaseCloudGoalRestart = resolvePromise
+    })
     this.goalRestartBlockerRelease = new Promise(resolvePromise => {
       this.releaseGoalRestartBlocker = resolvePromise
     })
@@ -1286,6 +1291,10 @@ class DesktopE2EServer {
     this.releaseGoalRestartResume()
   }
 
+  releaseCloudGoalRestartResponse() {
+    this.releaseCloudGoalRestart()
+  }
+
   releaseGoalRestartBlockerResponse() {
     this.releaseGoalRestartBlocker()
   }
@@ -1547,6 +1556,12 @@ class DesktopE2EServer {
       requestDiagnostic.durationMs =
         requestDiagnostic.finishedAtUnixMs - requestDiagnostic.startedAtUnixMs
     })
+    if (holdChatGptRequest(request, url)) {
+      response.once('close', () => {
+        requestDiagnostic.abortedAtUnixMs = Date.now()
+      })
+      return
+    }
     if (await this.handleControlRoute(request, response, url)) return
     let scenarioModelRequest
     try {
@@ -1626,6 +1641,17 @@ class DesktopE2EServer {
         email: 'desktop-e2e@wework.local',
         preferences: this.userPreferences,
       })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/users/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      const users = [
+        { id: 9002, user_name: 'e2e-collaborator', email: null },
+        { id: 9003, user_name: 'e2e-viewer-a', email: null },
+        { id: 9004, user_name: 'e2e-viewer-b', email: null },
+      ].filter(user => query && user.user_name.includes(query))
+      json(response, 200, { users, total: users.length })
       return
     }
 
@@ -3505,7 +3531,7 @@ class DesktopE2EServer {
       if (this.cloudGoalRestartStage === 'continuation') {
         const updateGoal = selectTool(body, 'update_goal', { status: 'complete' })
         this.cloudGoalRestartStage = 'awaiting_update_output'
-        await this.goalRestartResumeRelease
+        await this.cloudGoalRestartRelease
         this.writeSse(response, [
           responseCreated(responseId),
           ...selectedToolCall('wework-e2e-cloud-goal-restart-complete', updateGoal),
@@ -3914,7 +3940,7 @@ class DesktopE2EServer {
       await this.backgroundCompletionRestoreRelease
       response.end(
         createSse([
-          assistantMessage(BACKGROUND_COMPLETION_RESTORE_TEXT),
+          assistantMessage(BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT),
           responseCompleted(responseId),
         ])
       )

@@ -1,6 +1,7 @@
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { waitForStandInSchedulerCycle } from '../modules/stand-in-flows.mjs'
 import {
+  clickStandInProfile,
   openStandInActivity,
   openStandInSettings,
   openStandInMemory,
@@ -11,12 +12,18 @@ import {
   editProjectSource,
 } from '../modules/stand-in-flows.mjs'
 import { verifyProjectIntakeBoundary } from '../modules/stand-in-project-intake-boundary.mjs'
+import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
+import { toolDetailsMcpConfigToml } from '../modules/desktop-build-flows.mjs'
+import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
@@ -27,9 +34,13 @@ import {
   assistantMessage,
   codexRequestKind,
   createSse,
+  delegatedTaskResultEvents,
+  mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   responseCompleted,
   responseCreated,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
 import {
   selectCollaborationProjectView,
@@ -40,8 +51,24 @@ const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `助理交互-${process.pid}`
 const MARKER = `STAND_IN_ASSIGNED_${process.pid}`
 const AGENT_PROMPT = `STAND_IN_AGENT_INSTRUCTIONS_${process.pid}`
+const DIRECT_FEEDBACK = `LOCAL_ISSUE_REPLY_${process.pid}`
+const FOLLOW_FEEDBACK = `LOCAL_ISSUE_FOLLOW_${process.pid}`
+const FOLLOW_REGISTERED = '这条事项已加入持续跟进。'
+const FOLLOW_RECEIVED = '已收到事项的新反馈，并在原会话继续。'
+const FOLLOW_CALL = 'local-issue-follow'
+const USER_MCP_CALL = 'local-issue-user-mcp'
 // The ordinary desktop fixture authenticates /api/users/me as this account.
 const USER_ID = 9001
+
+function userMcpInvocation(body) {
+  return mcpToolRequestEvents(body, {
+    toolName: 'js',
+    directToolName: 'mcp__node_repl__js',
+    argumentsValue: { code: '40 + 44' },
+    searchCallId: `${USER_MCP_CALL}-search`,
+    toolCallId: USER_MCP_CALL,
+  }).events
+}
 
 async function waitForExecution(control, issueId, timeoutMs, roleIds = ['default']) {
   const deadline = Date.now() + timeoutMs
@@ -101,6 +128,13 @@ export async function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
 }) {
+  const claudeBinary = localHarnessCliPath(
+    fileURLToPath(
+      new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
+    ),
+    'claude'
+  )
+  await access(claudeBinary, constants.X_OK)
   const claudeHome = join(executorHome, 'claude')
   await mkdir(claudeHome, { recursive: true })
   await writeFile(
@@ -116,13 +150,39 @@ export async function createDesktopScenario({
   )
   let requests = 0
   let agentRequests = 0
+  let feedbackTarget, followReceipt
+  let directCalls = 0
+  let followCalls = 0
+  let userMcpReviewCount = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
-    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome, CLAUDE_BINARY_PATH: claudeBinary },
+    codexConfigToml: toolDetailsMcpConfigToml('approve'),
+    reviewApproval(body) {
+      const action = JSON.stringify(body.input?.at(-1))
+      if (followReceipt && action.includes('node_repl') && action.includes('40 + 44')) {
+        userMcpReviewCount += 1
+      }
+      return {
+        risk_level: 'low',
+        user_authorization: 'high',
+        outcome: 'allow',
+        rationale: 'Execute the action scripted by this isolated E2E fixture.',
+      }
+    },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
       const body = await readRequestBody(request)
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `stand-in-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const text = JSON.stringify(body)
       const id = `stand-in-${Date.now()}`
       const kind = codexRequestKind(body)
@@ -130,6 +190,60 @@ export async function createDesktopScenario({
         !text.includes('Select exactly one role for this task.'),
         'Connected stand-ins must not invoke a role selection model'
       )
+      const latestUser = modelMessageText(body.input?.findLast(item => item.role === 'user'))
+      if (feedbackTarget && kind !== 'prewarm' && kind !== 'compaction') {
+        const respond = events => {
+          response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+          response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+          return true
+        }
+        if (followReceipt && latestUser.includes(DIRECT_FEEDBACK)) {
+          const result = toolOutputText(body, USER_MCP_CALL)
+          if (result) {
+            assert.match(result, /84/)
+            assert.ok(userMcpReviewCount > 0, 'The user MCP must go through native AI review')
+            return respond([assistantMessage(FOLLOW_REGISTERED)])
+          }
+          return respond(userMcpInvocation(body))
+        }
+        if (latestUser.includes(FOLLOW_FEEDBACK)) {
+          assert.ok(followReceipt, 'The original Issue follow must exist before new feedback')
+          followCalls += 1
+          return respond([assistantMessage(FOLLOW_RECEIVED)])
+        }
+        const followOutput = toolOutputText(body, FOLLOW_CALL)
+        if (!followReceipt && followOutput) {
+          assert.doesNotThrow(() => {
+            followReceipt = JSON.parse(followOutput).follow
+          }, `The native follow tool must return a receipt after approval: ${followOutput}`)
+          assert.ok(
+            followReceipt?.id,
+            `The native follow tool must persist its receipt: ${followOutput}`
+          )
+          assert.equal(followReceipt.taskId, feedbackTarget.taskId)
+          assert.equal(followReceipt.source.id, feedbackTarget.issueId)
+          return respond(userMcpInvocation(body))
+        }
+        if (
+          latestUser.includes(DIRECT_FEEDBACK) ||
+          (!followReceipt && toolOutputText(body, `${FOLLOW_CALL}-search`))
+        ) {
+          assert.ok(!followReceipt, 'A persisted reply must not trigger a second follow execution')
+          const invocation = mcpToolRequestEvents(body, {
+            toolName: 'follow_issue',
+            directToolName: 'mcp__wework_stand_in__follow_issue',
+            argumentsValue: {
+              projectStore: 'local',
+              projectId: feedbackTarget.projectId,
+              issueId: feedbackTarget.issueId,
+            },
+            searchCallId: `${FOLLOW_CALL}-search`,
+            toolCallId: FOLLOW_CALL,
+          })
+          if (invocation.mode === 'direct') directCalls += 1
+          return respond(invocation.events)
+        }
+      }
       if (text.includes(MARKER) && kind !== 'prewarm' && kind !== 'compaction') requests += 1
       if (text.includes(AGENT_PROMPT) && kind !== 'prewarm' && kind !== 'compaction')
         agentRequests += 1
@@ -188,73 +302,72 @@ export async function createDesktopScenario({
         '1'
       )
       await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
-      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-role-name"]'),
-        `${PROJECT} 助理`,
-        'An account with no roles can start creating its first role from a project'
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-project-toggle-@primary"][data-checked]:not([disabled])'
       )
-      await control.command('click', '[data-testid="stand-in-close"]')
-      await control.command('click', '[data-testid="stand-in-discard"]')
-      await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
+      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
+      const primaryOn = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      assert.equal(primaryOn.primary?.enabled, true, 'Primary toggle must enable default assistant')
+      assert.deepEqual(primaryOn.primary?.collaboration?.projects, [
+        { id: project.id, store: 'local' },
+      ])
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-toggle-@primary"]')
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-project-toggle-@primary"][aria-checked="false"]:not([disabled])'
+      )
+      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`, {
+        visible: false,
+      })
+      const primaryOff = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      assert.deepEqual(
+        primaryOff.primary?.collaboration?.projects ?? [],
+        [],
+        'Primary toggle off must disconnect this project'
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('waitFor', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await seedStandInRoleFixture(
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         USER_ID
       )
       await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-summary"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-project-select"]'),
-        'default'
-      )
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-@primary"]')
+      await control.command('waitFor', '[data-testid="stand-in-project-assistant-default"]')
       await captureScreenshot(
         control,
         'stand-in-project-01-picker.png',
-        '[data-testid="stand-in-settings"]'
+        '[data-testid="stand-in-dialog"]'
       )
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
-      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
-      assert.equal(
-        await control.command('getValue', '[data-testid="stand-in-role-name"]'),
-        `${PROJECT} 助理`
-      )
-      await control.command('waitFor', '[data-testid="stand-in-prompt"]')
-      assert.equal(await control.command('getElementCount', '[data-testid="stand-in-device"]'), '0')
-      await captureScreenshot(
-        control,
-        'stand-in-project-02-new-draft.png',
-        '[data-testid="stand-in-settings"]'
-      )
-      await control.command('click', '[data-testid="stand-in-cancel"]')
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      assert.equal(
-        await control.command('getElementCount', '[data-testid="stand-in-role-name"]'),
-        '0'
-      )
+      await control.command('click', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })
       const cancelled = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',
         { userId: USER_ID },
         uiTimeoutMs
       )
-      assert.equal(cancelled.roles.length, 1, 'Cancel must not create a personal stand-in')
+      assert.equal(cancelled.roles.length, 1, 'Close must not create a personal stand-in')
       assert.equal(
         cancelled.roles[0].collaboration.enabled,
         false,
-        'Cancel must not connect the project'
+        'Close must not connect the project'
       )
-      await control.command('select', '[data-testid="stand-in-project-select"]', {
-        value: cancelled.roles[0].id,
-      })
-      await control.command('waitFor', '[data-testid="stand-in-project-summary"]')
-      await captureScreenshot(
-        control,
-        'stand-in-project-03-existing-summary.png',
-        '[data-testid="stand-in-settings"]'
-      )
-      await control.command('click', '[data-testid="stand-in-close"]')
       await openProjectStandIn(control, `${CONTENT} [data-testid="stand-in-open"]`, {
         requirements: false,
       })
@@ -307,16 +420,17 @@ export async function createDesktopScenario({
       assert.equal(saved.prompt, MARKER)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
-      // The project header reloads after saving; the sidebar can already be visible.
-      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
+      // Wait for the status dot and both figures together in the refreshed project header.
+      const standInButton = `${CONTENT} [data-testid="stand-in-open"]`
+      const enabledIcon = 'svg[data-state="enabled"]'
+      const enabledHeader = [
+        standInButton,
+        ':has([data-testid="stand-in-enabled"])',
+        `:has(${enabledIcon} > use:only-of-type)`,
+        `:has(${enabledIcon} .stand-in-icon-shadow > use:only-of-type)`,
+      ].join('')
+      await control.command('waitFor', enabledHeader, { visible: true })
       await captureScreenshot(control, 'stand-in-05-saved-project-status.png')
-      assert.equal(
-        await control.command(
-          'getElementCount',
-          '[data-testid="stand-in-open"] svg[data-state="enabled"] > use, [data-testid="stand-in-open"] svg[data-state="enabled"] .stand-in-icon-shadow > use'
-        ),
-        '2'
-      )
       await reloadMainWindow(control, 'Stand-in settings did not survive renderer reload')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
       // Execution must not depend on the board being mounted or on composer navigation.
@@ -754,11 +868,13 @@ export async function createDesktopScenario({
           uiTimeoutMs
         )
       }
-      // Create a personally owned stand-in through the project picker.
+      // Navigate from the project picker to the unified assistant creation flow.
       // Reloaded sidebar badges precede the asynchronously restored project header.
       await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目协调' })
       await captureScreenshot(
         control,
@@ -845,7 +961,12 @@ export async function createDesktopScenario({
         },
         uiTimeoutMs
       )
-      await waitForExecution(control, singleIssue.id, modelResponseTimeoutMs, ['docs'])
+      const [feedbackTask] = await waitForExecution(
+        control,
+        singleIssue.id,
+        modelResponseTimeoutMs,
+        ['docs']
+      )
       personal = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',
@@ -853,6 +974,125 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       assert.ok(!Object.hasOwn(personal, 'selectionErrors'))
+      personal = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.save',
+        {
+          userId: USER_ID,
+          settings: {
+            ...personal,
+            roles: personal.roles.map(role =>
+              role.id === 'docs'
+                ? {
+                    ...role,
+                    collaboration: {
+                      ...role.collaboration,
+                      projectTrigger: 'both',
+                      projectCommentMode: 'off',
+                      policy: {
+                        ...role.collaboration.policy,
+                        automatic: true,
+                        askBeforeAct: false,
+                        immediate: true,
+                      },
+                    },
+                  }
+                : role
+            ),
+          },
+        },
+        uiTimeoutMs
+      )
+      assert.ok(feedbackTask.threadId, 'The assigned assistant must have a native thread')
+      feedbackTarget = {
+        projectId: project.id,
+        issueId: singleIssue.id,
+        taskId: feedbackTask.taskId,
+      }
+      const comments = () =>
+        requestExecutor(
+          control,
+          'todos.comment.list',
+          {
+            project_id: project.id,
+            task_id: singleIssue.id,
+          },
+          uiTimeoutMs
+        )
+      const untilComment = (text, label) =>
+        storyUntil(
+          comments,
+          rows => rows.some(row => row.content === text),
+          Math.min(modelResponseTimeoutMs, 60000),
+          label
+        )
+      const initialRows = await untilComment(
+        '已核对任务和验证结果。',
+        'Local assignment did not publish the assistant result'
+      )
+      const publicResult = initialRows.find(
+        row => row.metadata.stand_in?.role_id === 'docs' && row.content === '已核对任务和验证结果。'
+      )
+      assert.ok(publicResult, 'The public comment must belong to the docs assistant')
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
+      })
+      const activity = `${CONTENT} [data-testid="cloud-task-activity-${singleIssue.id}"]`
+      const detail = `${CONTENT} [data-testid="cloud-todo-detail"]:has([data-testid="cloud-task-activity-${singleIssue.id}"])`
+      const replyComposer = `${detail} [data-testid="issue-reply-composer"]`
+      const form = `${CONTENT} ${issueCommentFormSelector(singleIssue.id)}`
+      const editor = `${form} [data-testid="cloud-task-activity-composer"]`
+      await control.command('waitFor', activity, { text: publicResult.content })
+      await control.command(
+        'click',
+        `${activity} [data-testid="cloud-task-activity-reply-toggle-${publicResult.message_id}"]`
+      )
+      await control.command('waitFor', replyComposer)
+      await control.command('fill', editor, { value: DIRECT_FEEDBACK })
+      await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
+      const directRows = await untilComment(
+        FOLLOW_REGISTERED,
+        'The automatic assistant did not register the Issue follow after a local reply without @'
+      )
+      assert.equal(
+        await control.command('getElementCount', '[data-testid="request-user-input-card"]'),
+        '0',
+        'Following the bound Issue must finish without a human approval card'
+      )
+      const direct = directRows.find(row => row.content === DIRECT_FEEDBACK)
+      assert.equal(direct.reply_to_message_id, publicResult.message_id)
+      assert.deepEqual(direct.metadata.mentions, [])
+      assert.equal(directCalls, 1)
+      assert.equal(followReceipt.taskId, feedbackTask.taskId)
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/local/${encodeURIComponent(project.id)}/issues/${encodeURIComponent(singleIssue.id)}`,
+      })
+      await control.command('waitFor', replyComposer, {
+        visible: false,
+      })
+      await control.command('fill', editor, { value: FOLLOW_FEEDBACK })
+      await control.command('clickWhenEnabled', `${form} [data-testid="send-message-button"]`)
+      const followedRows = await untilComment(
+        FOLLOW_RECEIVED,
+        'An ordinary local comment did not continue the persisted Issue follow'
+      )
+      const plain = followedRows.find(row => row.content === FOLLOW_FEEDBACK)
+      assert.equal(plain.reply_to_message_id, null)
+      assert.deepEqual(plain.metadata.mentions, [])
+      assert.equal(followCalls, 1)
+      assert.equal(followedRows.filter(row => row.content === FOLLOW_RECEIVED).length, 1)
+      const [continued] = await waitForExecution(control, singleIssue.id, modelResponseTimeoutMs, [
+        'docs',
+      ])
+      assert.equal(continued.taskId, feedbackTask.taskId)
+      assert.equal(
+        continued.threadId,
+        feedbackTask.threadId,
+        'Local comments must retain native conversation history'
+      )
+      await control.command('waitFor', activity, { text: FOLLOW_RECEIVED })
+      await control.command('click', `${CONTENT} [data-testid="cloud-todo-detail-close"]`)
+      await control.command('waitFor', activity, { visible: false })
       await requestExecutor(
         control,
         'runtime.stand_in.personal.save',
@@ -866,15 +1106,37 @@ export async function createDesktopScenario({
         uiTimeoutMs
       )
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', `${CONTENT} [data-testid="stand-in-open"]`)
-      await control.command('waitFor', '[data-testid="stand-in-project-select"]')
-      await control.command('select', '[data-testid="stand-in-project-select"]', { value: '__new' })
+      await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+      await control.command('waitFor', '[data-testid="stand-in-project-setup"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-project-create"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-welcome-create-form"]')
+      await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '项目专用助理' })
       await control.command('fill', '[data-testid="stand-in-prompt"]', {
         value: '仅为此项目处理分配给我的任务',
       })
       await control.command('clickWhenEnabled', '[data-testid="stand-in-save"]')
       await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
+      const createdDraft = await requestExecutor(
+        control,
+        'runtime.stand_in.personal.get',
+        { userId: USER_ID },
+        uiTimeoutMs
+      )
+      const createdRole = createdDraft.roles.find(row => row.name === '项目专用助理')
+      assert.ok(createdRole, 'A created stand-in must belong to the personal document')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
+      await control.command('clickWhenEnabled', `${CONTENT} [data-testid="stand-in-open"]`)
+      await control.command(
+        'clickWhenEnabled',
+        `[data-testid="stand-in-project-toggle-${createdRole.id}"]`
+      )
+      await control.command(
+        'waitFor',
+        `[data-testid="stand-in-project-toggle-${createdRole.id}"][data-checked]:not([disabled])`
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-close"]')
+      await control.command('waitFor', '[data-testid="stand-in-dialog"]', { visible: false })
       const created = await requestExecutor(
         control,
         'runtime.stand_in.personal.get',
@@ -948,15 +1210,15 @@ export async function createDesktopScenario({
       await control.command('waitFor', '[data-testid="stand-in-role-name"]')
       assert.equal(await control.command('getValue', '[data-testid="stand-in-role-name"]'), renamed)
       await control.command('fill', '[data-testid="stand-in-role-name"]', { value: '未保存的名字' })
-      await control.command('click', '[data-testid="stand-in-profile-backdrop"]')
+      await clickStandInProfile()
       await control.command('waitFor', '[data-testid="stand-in-discard"]')
       await control.command('click', '[data-testid="stand-in-keep-editing"]')
       assert.equal(
         await control.command('getValue', '[data-testid="stand-in-role-name"]'),
         '未保存的名字'
       )
-      await control.command('click', '[data-testid="stand-in-profile-backdrop"]')
-      await control.command('click', '[data-testid="stand-in-discard"]')
+      await clickStandInProfile()
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-discard"]')
       await control.command('waitFor', '[data-testid="stand-in-settings"]', { visible: false })
       await openStandInMemory(control)
       await control.command('clickWhenEnabled', '[data-testid="stand-in-memory-add"]')
@@ -983,7 +1245,7 @@ export async function createDesktopScenario({
       })
     },
     diagnostics() {
-      return { project: PROJECT, requests, agentRequests, tagRequests }
+      return { project: PROJECT, requests, agentRequests, tagRequests, directCalls, followCalls }
     },
   }
 }

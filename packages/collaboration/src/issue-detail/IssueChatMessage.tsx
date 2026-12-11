@@ -26,7 +26,7 @@ import { useState } from "react";
 import type { CollaborationTranslate } from "../i18n";
 import { Button as ControlButton } from "../markdown/Button";
 import { activityClassNames as cn } from "./activityClassNames";
-import { activityDisplayBody } from "./activityDisplayBody";
+import { publicExecutionReplyText } from "./activityDisplayBody";
 import {
   backendTaskExecution,
   resolveMessageRunStatus,
@@ -229,7 +229,7 @@ export function IssueChatMessage({
   executionTestId,
   executionAliasTestId,
   message,
-  members = [],
+  memberNames,
   mine,
   compact = false,
   plain = false,
@@ -255,7 +255,7 @@ export function IssueChatMessage({
   executionTestId?: string;
   executionAliasTestId?: string;
   message: ProjectChatMessage;
-  members?: readonly { user_id: number; user_name: string }[];
+  memberNames?: ReadonlyMap<string, string>;
   mine: boolean;
   compact?: boolean;
   /** Render inside a parent comment card without the outer card border. */
@@ -282,7 +282,7 @@ export function IssueChatMessage({
     "data-message-id": message.messageId,
     "data-flash": flash ? "true" : undefined,
   };
-  const text = activityDisplayBody(message.content, "");
+  const text = publicExecutionReplyText(message) ?? message.content;
   const externalProgress = typeof message.metadata.externalProgress === "string"
     ? message.metadata.externalProgress
     : null;
@@ -290,17 +290,15 @@ export function IssueChatMessage({
   const isManager = agentRole === "manager";
   const isManagerStatusComment =
     isManager && message.metadata.activity_type === "manager_status_comment";
-  const standIn = message.metadata.stand_in;
   const ownerId =
-    isAgent && standIn && typeof standIn === "object" && "user_id" in standIn
-      ? standIn.user_id
+    isAgent && message.sender.id.startsWith("stand-in:")
+      ? message.actorUserId
       : undefined;
-  const ownerName =
-    typeof ownerId === "number"
-      ? members
-          .find((member) => member.user_id === ownerId)
-          ?.user_name?.trim() || `#${ownerId}`
-      : undefined;
+  const ownerName = ownerId
+    ? message.actorDisplayName?.trim() ||
+      memberNames?.get(ownerId)?.trim() ||
+      `#${ownerId}`
+    : undefined;
   const activityAuthor = ownerName
     ? `${ownerName} (${message.sender.name})`
     : message.sender.name;

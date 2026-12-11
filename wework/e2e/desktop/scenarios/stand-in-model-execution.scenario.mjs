@@ -17,6 +17,7 @@ import {
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { retryConversationHistory } from '../modules/stand-in-retry-history.mjs'
 import { createSubscriptionConfigRegression } from '../modules/stand-in-subscription-config.mjs'
+import { createCollaborationUnavailableModelSwitchRegression } from '../modules/stand-in-collaboration-model-switch.mjs'
 import {
   assistantMessage,
   createSse,
@@ -140,7 +141,7 @@ export function executionModelEvents(body, context) {
   }
   if (requestContainsToolOutput(body, callId)) {
     const result = JSON.parse(readMcpToolOutput(body, callId))
-    assert.equal(result.success, true, 'The real primary stand-in must create its work')
+    assert.equal(result.accepted, true, 'The real primary stand-in must create its work')
     completed.set(name, result.taskId)
     return { name, events: [assistantMessage(`工作已创建：${name}`)], retryEvidence }
   }
@@ -166,6 +167,11 @@ export function executionModelEvents(body, context) {
 export function createDesktopScenario(options) {
   const catalog = createCatalogScenario(options)
   const subscription = createSubscriptionConfigRegression()
+  const collaborationSwitch = createCollaborationUnavailableModelSwitchRegression({
+    marker,
+    subscription,
+    openExplicitModelMenu,
+  })
   const appEnvironment = {}
   let cloud, catalogProxy
   let userId
@@ -176,6 +182,7 @@ export function createDesktopScenario(options) {
   let officialCalls = 0
   let officialFailures = 0
   let cloudRetryCalls = 0
+  let legacyNativeSetup = false
   let retryTaskId, retryThreadId, retryMessageIds, retrySameNativeThread, recoveredHistory
   return {
     ...catalog,
@@ -186,9 +193,15 @@ export function createDesktopScenario(options) {
       cloud = environment
       await catalog.prepareCloud(cloud)
       catalogProxy = await new TransportFaultProxy(cloud.backendUrl).start()
-      catalogProxy.rule = entry => {
-        if (entry.method === 'GET' && entry.path === '/api/models/unified')
+      catalogProxy.rule = (entry, request) => {
+        if (entry.method === 'GET' && entry.path === '/api/models/unified') {
+          if (
+            legacyNativeSetup &&
+            new URL(request.url, catalogProxy.url).searchParams.get('include_config') === 'false'
+          )
+            return 'disconnect'
           entry.responseTimingId = randomUUID()
+        }
         return null
       }
       appEnvironment.WEWORK_E2E_CLOUD_BACKEND_URL = catalogProxy.url
@@ -215,6 +228,7 @@ export function createDesktopScenario(options) {
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
       if (handleModelMaintenanceRequest(body, response)) return true
+      if (collaborationSwitch.handleHttp(request, response, url, body)) return true
       if (subscription.acceptsModelRequest(request, url, body)) {
         const latestUser = (body.input ?? []).filter(item => item.role === 'user').at(-1)
         const message = JSON.stringify(latestUser?.content ?? '')
@@ -387,7 +401,9 @@ export function createDesktopScenario(options) {
             model.model_id === OFFICIAL_MODEL
         )
         assert.ok(official, 'The subscription must expose the real official runner catalog')
-        // No options means the real default-provider thread has no saved identity.
+        // A legacy thread has no saved selection. Isolate the cloud catalog
+        // during native setup, then re-enable it before retrying via the picker.
+        legacyNativeSetup = true
         const officialAddress = await rpc('runtime.stand_in.conversation', {
           userId,
           message: `${marker}_OFFICIAL`,
@@ -422,6 +438,7 @@ export function createDesktopScenario(options) {
           'The official model did not expose its single real failed turn',
           options.modelResponseTimeoutMs
         )
+        legacyNativeSetup = false
         assert.equal(officialCalls, 2)
         assert.equal(officialFailures, 1)
         assert.equal(failed.threadId, primaryThreadId)
@@ -785,7 +802,16 @@ export function createDesktopScenario(options) {
             'Both primary conversation and concrete work must reach the authenticated model'
           )
         }
+        await collaborationSwitch.verify(control, {
+          rpc,
+          userId,
+          setCatalogProvider,
+          nativeProvider: native.provider,
+          uiTimeoutMs: options.uiTimeoutMs,
+          modelResponseTimeoutMs: options.modelResponseTimeoutMs,
+        })
       } finally {
+        legacyNativeSetup = false
         try {
           await setCatalogProvider(native.provider)
           const restored = (await rpc('runtime.runner.catalog', {})).models
@@ -816,6 +842,7 @@ export function createDesktopScenario(options) {
         recoveredHistory,
         calls: Object.fromEntries(calls),
         completed: Object.fromEntries(completed),
+        collaborationSwitch: collaborationSwitch.diagnostics(),
         catalogRequests: catalogProxy?.requests,
       }
     },

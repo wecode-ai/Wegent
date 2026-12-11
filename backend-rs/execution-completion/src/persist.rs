@@ -344,6 +344,7 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
             subtask_id,
             delivery,
             true,
+            false,
             None,
             result,
         )
@@ -514,6 +515,7 @@ pub async fn persist_executor_failure<M: Mysql>(
                 subtask_id,
                 None,
                 true,
+                false,
                 Some("FAILED"),
                 None,
             )
@@ -722,10 +724,41 @@ pub async fn commit_subtask_running<M: Mysql>(
         .await
 }
 
-/// `_update_task_status_sync`: re-derive the task's status from its assistant
-/// subtasks and rewrite the task CRD. Returns the source's auto-advance
-/// decision; a failed transaction carries no intent, matching the source's
-/// `try/except` around the whole block.
+/// Update a video completion's task status and record an auto-advance receipt
+/// in the same writer transaction as the completed subtask.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_video_completion_on(
+    transaction: &mut impl MysqlTransaction,
+    tasks: &str,
+    subtasks: &str,
+    task: MysqlRow,
+    task_id: i64,
+    subtask_id: i64,
+    message_id: Option<i64>,
+    result: &Value,
+) -> MysqlResult<bool> {
+    let event = serde_json::json!({
+        "type": "done", "task_id": task_id, "subtask_id": subtask_id, "message_id": message_id,
+    });
+    Ok(update_locked_task_status(
+        transaction,
+        tasks,
+        subtasks,
+        task,
+        task_id,
+        subtask_id,
+        Some((Delivery::Callback, Some(&event))),
+        true,
+        true,
+        None,
+        Some(result),
+    )
+    .await?
+    .is_some_and(|status| status.auto_advance))
+}
+
+/// `_update_task_status_sync`: derive the task's status from its assistant
+/// subtasks. A failed transaction carries no auto-advance intent.
 pub async fn update_task_status<M: Mysql, R: Redis>(
     ctx: &CompletionStore<'_, M, R>,
     task_id: i64,

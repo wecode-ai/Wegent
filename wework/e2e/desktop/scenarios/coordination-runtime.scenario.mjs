@@ -6,6 +6,7 @@ import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import {
   assistantMessage,
   createSse,
+  delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
   readRequestBody,
@@ -48,6 +49,15 @@ export function createDesktopScenario({
         return false
       const body = await readRequestBody(req)
       if (isReplyPredictionRequest(body)) return false
+      const resultEvents = delegatedTaskResultEvents(body)
+      if (resultEvents) {
+        const resultId = `router-result-${Date.now()}`
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([responseCreated(resultId), ...resultEvents, responseCompleted(resultId)])
+        )
+        return true
+      }
       const input = JSON.stringify(body.input ?? [])
       let events
       if (input.includes('Review this silent intake batch')) {
@@ -249,15 +259,20 @@ export function createDesktopScenario({
         await captureScreenshot(control, 'router-04-assessment-failure-recovery-entry.png')
         failAssessment = false
         await control.command('click', '[data-testid="stand-in-processing-check"]')
+        const isRecoveredAssessment = action =>
+          action.kind === 'assess' &&
+          action.id !== failedAction.id &&
+          action.status === 'succeeded'
         const settled = await until(
           () => rpc(control, 'runtime.stand_in.processing.status', { userId: USER }),
           state =>
             state.pendingCount === 0 &&
             !state.running &&
+            state.actions.some(isRecoveredAssessment) &&
             state.actions.some(
               action => action.kind === 'ignore_events' && action.status === 'succeeded'
             ),
-          'Native MCP intents must finish without creating duplicate work'
+          'The recovered assessment and its native MCP intent must both finish'
         )
         assert.equal(settled.error, null)
         assert.ok(assessments > 0)
@@ -273,20 +288,7 @@ export function createDesktopScenario({
           'failed',
           'Explicit recovery must not replay the old failed command'
         )
-        assert.ok(
-          settled.actions.some(
-            action =>
-              action.kind === 'assess' &&
-              action.id !== failedAction.id &&
-              action.status === 'succeeded'
-          )
-        )
-        const recoveredAction = settled.actions.find(
-          action =>
-            action.kind === 'assess' &&
-            action.id !== failedAction.id &&
-            action.status === 'succeeded'
-        )
+        const recoveredAction = settled.actions.find(isRecoveredAssessment)
         const recoveredReceipt = await rpc(control, 'runtime.tasks.commands.get', {
           taskId: settled.taskId,
           commandId: recoveredAction.id,

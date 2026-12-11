@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import {
   findWorkbenchDevice,
   getExecutorOfflineDeviceId,
+  getWorkbenchDeviceDisplayName,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
@@ -13,7 +14,7 @@ import type { EnvironmentInfo } from '@/types/environment'
 import { useDeadlineExpired } from '@wegent/collaboration/clock'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Check, CircleAlert, Cloud, Copy, FolderOpen, Laptop, Server } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 
 const COPIED_PATH_DURATION_MS = 2000
 
@@ -30,7 +31,7 @@ function normalizeWorkspacePathForComparison(workspacePath: string): string {
   return /^(?:[A-Za-z]:|\/\/)/.test(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath
 }
 
-export function EnvironmentSummaryOverview({
+export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOverview({
   devices,
   info,
 }: {
@@ -48,7 +49,6 @@ export function EnvironmentSummaryOverview({
   const copyRequest = useRef(0)
   const executionDeviceId = info.executionDeviceId ?? info.deviceId
   const device = executionDeviceId ? findWorkbenchDevice(devices, executionDeviceId) : undefined
-  const deviceName = device?.name?.trim() || ''
   const executionLabel =
     info.executionTarget === 'cloud'
       ? t('workbench.environment_cloud_device')
@@ -57,7 +57,12 @@ export function EnvironmentSummaryOverview({
         : t('workbench.environment_local', '本地')
   const executionTargetLabel = t('workbench.environment_execution_target')
   const deviceLabel = t('workbench.environment_device')
-  const deviceDisplayName = deviceName || t('workbench.environment_device_unknown')
+  const deviceDisplayName =
+    getWorkbenchDeviceDisplayName(
+      device ?? null,
+      null,
+      t('workbench.runtime_config_current_device_source')
+    ).trim() || t('workbench.environment_device_unknown')
   const executorDisplayName =
     info.executionTarget === 'cloud' && !isWorkbenchDeviceOnline(device ?? null)
       ? getWorkbenchDeviceUnavailableDisplayName(device ?? null) || deviceDisplayName
@@ -214,4 +219,4 @@ export function EnvironmentSummaryOverview({
       )}
     </>
   )
-}
+})

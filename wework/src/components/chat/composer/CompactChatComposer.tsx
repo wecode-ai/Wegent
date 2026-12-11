@@ -2,9 +2,11 @@ import { useStableEvent } from '@/features/workbench/useStableEvent'
 import type { CloudProject } from '@/api/deliveries'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import type { QuickPhrase } from '@/desktop/appPreferences'
+import type { QuickPhraseGroup } from '@wegent/chat-core/composer-quick-phrases'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
@@ -22,7 +24,7 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { useElementGeometry } from '@wegent/collaboration/dom-events'
+import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
@@ -127,6 +129,7 @@ interface CompactChatComposerProps {
   showPauseButton?: boolean
   onPause?: () => void
   projectPhrases?: QuickPhrase[]
+  onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   sendKey?: 'enter' | 'cmd_enter'
   followUpBehavior?: ComposerFollowUpBehavior
 }
@@ -186,6 +189,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       showPauseButton = true,
       onPause,
       projectPhrases,
+      onSelectQuickPhraseGroup,
       sendKey = 'enter',
       followUpBehavior = 'queue',
     },
@@ -203,7 +207,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
-    const geometry = useElementGeometry([textareaRef])
+    const geometry = useElementGeometry([textareaRef], true, readElementSizeRect)
     const [textState, setTextState] = useState({
       external: value,
       hasText: value.trim().length > 0,
@@ -212,6 +216,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setTextState({ external: value, hasText: value.trim().length > 0 })
     const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
+    const supportedPermissionModes = restrictedRuntimePermissionModes(selectedModel ?? activeModel)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -469,6 +474,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             disabled={disabled}
             projectPhrases={projectPhrases}
             onSelect={handleQuickPhraseSelect}
+            onSelectGroup={onSelectQuickPhraseGroup}
           />
           <div
             data-testid="compact-input-pill"
@@ -705,6 +711,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                   </span>
                   <PermissionModeSelector
                     {...selectedPermissionControls}
+                    supportedModes={
+                      supportedPermissionModes ?? selectedPermissionControls.supportedModes
+                    }
+                    onCommandApprovalChange={
+                      supportedPermissionModes
+                        ? undefined
+                        : selectedPermissionControls.onCommandApprovalChange
+                    }
                     disabled={disabled || selectedPermissionControls.disabled}
                   />
                 </div>
@@ -718,7 +732,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             className="fixed inset-0 z-modal flex h-dvh flex-col bg-background px-5 pb-[max(18px,env(safe-area-inset-bottom))] pt-[max(18px,env(safe-area-inset-top))] text-text-primary"
           >
             <div className="mb-2 flex min-w-0 justify-end">
-              {renderModelSelector(fullscreenModelSelectorControl)}
+              {modelSelectorOverride ?? renderModelSelector(fullscreenModelSelectorControl)}
             </div>
             <div className="relative min-h-0 flex-1">
               <ControlButton
@@ -733,7 +747,11 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
               </ControlButton>
               <ComposerTextarea
                 ref={fullscreenComposerRef}
-                onOpenModelSelector={fullscreenModelSelectorControl.requestOpen}
+                onOpenModelSelector={
+                  modelSelectorOverride === undefined
+                    ? fullscreenModelSelectorControl.requestOpen
+                    : undefined
+                }
                 modelSelectorOpen={fullscreenModelSelectorControl.open}
                 testId="fullscreen-message-input"
                 textareaRef={fullscreenInputRef}

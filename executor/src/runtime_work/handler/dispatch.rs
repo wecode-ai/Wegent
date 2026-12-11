@@ -7,12 +7,10 @@ use super::*;
 // Build the selected future outside the dispatcher: debug builds otherwise reserve
 // stack temporaries for every branch even though only one route executes.
 #[inline(never)]
-pub(super) fn boxed_rpc<'a, T, F, Fut>(
-    operation: F,
-) -> Pin<Box<dyn Future<Output = Result<T, AppIpcError>> + Send + 'a>>
+pub(super) fn boxed_rpc<'a, T, F, Fut>(operation: F) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, AppIpcError>> + Send + 'a,
+    Fut: Future<Output = T> + Send + 'a,
 {
     Box::pin(operation())
 }
@@ -140,7 +138,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, false).await })
             }
             "runtime.stand_in.learning.run" => {
-                boxed_rpc(move || async move { self.run_stand_in_learning(payload) })
+                boxed_rpc(move || async move { self.run_stand_in_learning(payload).await })
             }
             "runtime.stand_in.proposal.resolve" => {
                 boxed_rpc(move || async move { self.stand_in_proposal(payload, true).await })
@@ -197,12 +195,27 @@ impl RuntimeWorkRpcHandler {
                 super::super::local_connector_auth::gitlab_cli::target(&payload)
             }),
             "runtime.connections.dependencies.inventory" => boxed_rpc(move || async move {
-                {
-                    self.handle_codex_app_server_rpc(
-                        json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                if payload["localOnly"] == true {
+                    return super::super::connection_dependencies::local_inventory(
+                        &payload["sources"],
                     )
-                    .await
+                    .await;
                 }
+                if let Some(references) = payload.get("references") {
+                    return super::super::connection_dependencies::scoped_inventory(
+                        &self.codex_app_server,
+                        references,
+                        self.managed_connection_scope(),
+                        self.handle_codex_app_server_rpc(
+                            json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                        ),
+                    )
+                    .await;
+                }
+                self.handle_codex_app_server_rpc(
+                    json!({"method":"plugin/installed","params":{"cwds":[]}}),
+                )
+                .await
             }),
             "runtime.connections.resources" => boxed_rpc(move || async move {
                 {
@@ -221,7 +234,6 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.connections.mcp" => boxed_rpc(move || async move {
                 {
-                    let mut payload = payload;
                     let provider = string_field(&payload, "providerId")
                         .ok_or_else(|| AppIpcError::new("bad_request", "providerId is required"))?;
                     let declaration = super::super::connection_host::declared_dependency(
@@ -229,9 +241,15 @@ impl RuntimeWorkRpcHandler {
                         &payload["source"],
                         payload["dependencyAlias"].as_str(),
                     )?;
-                    payload["readTools"] = declaration["readTools"].clone();
-                    super::super::connection_mcp::request(self.codex_app_server.clone(), payload)
-                        .await
+                    super::super::connection_reader::read(
+                        &self.codex_app_server,
+                        "runtime.connections.mcp",
+                        payload,
+                        declaration,
+                        true,
+                        || self.managed_connection_scope(),
+                    )
+                    .await
                 }
             }),
             "runtime.connections.cli" => boxed_rpc(move || async move {
@@ -244,9 +262,9 @@ impl RuntimeWorkRpcHandler {
                         payload["dependencyAlias"].as_str(),
                     )?;
                     super::super::connection_cli::request(
-                        &self.codex_app_server,
                         payload,
                         declaration["cliReadTools"].clone(),
+                        self.managed_connection_scope(),
                     )
                     .await
                 }
@@ -323,6 +341,12 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.transcript.sync_status" => {
                 boxed_rpc(move || async move { self.transcript_sync_status(payload) })
             }
+            "runtime.tasks.transcript.enrollment" => {
+                boxed_rpc(move || async move { self.transcript_enrollment(payload) })
+            }
+            "runtime.tasks.transcript.portable_turn" => {
+                boxed_rpc(move || async move { self.portable_transcript_turn(payload) })
+            }
             "runtime.tasks.transcript.export" => {
                 boxed_rpc(move || async move { self.export_transcript_segment(payload).await })
             }
@@ -378,11 +402,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.compact" => {
                 boxed_rpc(move || async move { self.compact_task(payload).await })
             }
-            "runtime.tasks.background_terminals.clean" => boxed_rpc(move || async move {
-                {
-                    self.clean_background_terminals(payload).await
-                }
-            }),
+            "runtime.tasks.background_terminals.clean" => {
+                boxed_rpc(move || async move { self.clean_background_terminals(payload).await })
+            }
             "runtime.tasks.prepare_fork_transfer" => {
                 boxed_rpc(move || async move { self.prepare_fork_transfer(payload).await })
             }
@@ -428,6 +450,13 @@ impl RuntimeWorkRpcHandler {
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
             }
+            "runtime.tasks.sequence.get"
+            | "runtime.tasks.sequence.append"
+            | "runtime.tasks.sequence.change" => {
+                boxed_rpc(
+                    move || async move { self.control_message_sequence(method, payload).await },
+                )
+            }
             "runtime.tasks.goal.get" => {
                 boxed_rpc(move || async move { self.get_task_goal(payload).await })
             }
@@ -467,11 +496,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.capacity.get" => {
                 boxed_rpc(move || async move { self.get_runtime_capacity().await })
             }
-            "runtime.hooks.list" | "runtime.hooks.reload" => boxed_rpc(move || async move {
-                {
-                    Ok(json!({"plugins": self.hook_service.list()}))
-                }
-            }),
+            "runtime.hooks.list" | "runtime.hooks.reload" => {
+                boxed_rpc(move || async move { Ok(json!({"plugins": self.hook_service.list()})) })
+            }
             "runtime.hooks.create" => {
                 boxed_rpc(move || async move { self.create_hook(payload).await })
             }
@@ -495,10 +522,49 @@ impl RuntimeWorkRpcHandler {
                 if let Some(projects) = payload.get("codeProjects") {
                     return self.control_list_projects(projects, true);
                 }
-                self.runner_catalog().await
+                if let Some(lookup) = payload.get("acpLookup") {
+                    let page = self.acp_runner_model_lookup(lookup.clone()).await?;
+                    return Ok(json!({
+                        "acpLookup":true, "paged":lookup["paged"] == true,
+                        "models":page.models, "next_cursor":page.next_cursor
+                    }));
+                }
+                if payload["runtimesOnly"] == true {
+                    return Ok(self.runner_catalog_available_runtimes().await);
+                }
+                if payload["inventoryOnly"] == true {
+                    return self.runner_catalog_inventory().await;
+                }
+                if payload["backendReport"] == true {
+                    return self
+                        .runner_catalog()
+                        .await
+                        .map(super::runner_catalog::backend_capability_report);
+                }
+                if payload["includeCodex"] == false {
+                    self.runner_catalog_snapshot(false).await
+                } else {
+                    self.runner_catalog().await
+                }
             }),
             "runtime.models.sync_creation_profiles" => {
                 boxed_rpc(move || async move { self.sync_creation_model_profiles(payload) })
+            }
+            "runtime.runner.acp_provider.auth.start"
+            | "runtime.runner.acp_provider.auth.verify_account"
+            | "runtime.runner.acp_provider.auth.status"
+            | "runtime.runner.acp_provider.auth.complete"
+            | "runtime.runner.acp_provider.auth.cancel" => {
+                boxed_rpc(move || async move { self.provider_account_rpc(method, payload).await })
+            }
+            "runtime.runner.acp_provider.list" => {
+                boxed_rpc(move || async move { self.list_acp_providers().await })
+            }
+            "runtime.runner.acp_provider.save" => {
+                boxed_rpc(move || async move { self.write_acp_provider(payload).await })
+            }
+            "runtime.runner.acp_provider.remove" => {
+                boxed_rpc(move || async move { self.remove_acp_provider(payload) })
             }
             "runtime.runner.local_models.replace" => {
                 boxed_rpc(move || async move { self.replace_local_runner_models(payload) })
@@ -533,21 +599,15 @@ impl RuntimeWorkRpcHandler {
             "runtime.codex.catalog.custom.write" => {
                 boxed_rpc(move || async move { self.write_custom_codex_catalog(payload).await })
             }
-            "runtime.codex.catalog.overrides.read" => boxed_rpc(move || async move {
-                {
-                    self.read_codex_model_overrides(payload).await
-                }
-            }),
-            "runtime.codex.catalog.overrides.write" => boxed_rpc(move || async move {
-                {
-                    self.write_codex_model_override(payload).await
-                }
-            }),
-            "runtime.codex.catalog.overrides.delete" => boxed_rpc(move || async move {
-                {
-                    self.delete_codex_model_override(payload).await
-                }
-            }),
+            "runtime.codex.catalog.overrides.read" => {
+                boxed_rpc(move || async move { self.read_codex_model_overrides(payload).await })
+            }
+            "runtime.codex.catalog.overrides.write" => {
+                boxed_rpc(move || async move { self.write_codex_model_override(payload).await })
+            }
+            "runtime.codex.catalog.overrides.delete" => {
+                boxed_rpc(move || async move { self.delete_codex_model_override(payload).await })
+            }
             "runtime.codex.instructions.read" => {
                 boxed_rpc(move || async move { self.read_codex_instructions().await })
             }
@@ -576,18 +636,14 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.uninstall_local_plugin(payload).await })
             }
             "runtime.codex.plugin.reconcile_bundled_marketplace" => boxed_rpc(move || async move {
-                {
-                    self.reconcile_bundled_plugin_marketplace(payload).await
-                }
+                self.reconcile_bundled_plugin_marketplace(payload).await
             }),
             "runtime.codex.rate_limits.read" => {
                 boxed_rpc(move || async move { self.read_codex_rate_limits().await })
             }
-            "runtime.codex.runtime_config.update" => boxed_rpc(move || async move {
-                {
-                    self.update_codex_runtime_config(payload).await
-                }
-            }),
+            "runtime.codex.runtime_config.update" => {
+                boxed_rpc(move || async move { self.update_codex_runtime_config(payload).await })
+            }
             "runtime.codex.app_server.restart" => {
                 boxed_rpc(move || async move { self.restart_codex_app_server(payload).await })
             }
@@ -637,14 +693,10 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.connectors.sync_apps(payload).await })
             }
             "runtime.local_connector_auth.health" => boxed_rpc(move || async move {
-                {
-                    super::super::local_connector_auth::health(payload).await
-                }
+                super::super::local_connector_auth::health(payload).await
             }),
             "runtime.local_connector_auth.start" => boxed_rpc(move || async move {
-                {
-                    super::super::local_connector_auth::start(payload).await
-                }
+                super::super::local_connector_auth::start(payload).await
             }),
             "runtime.local_connector_auth.poll" => {
                 boxed_rpc(
@@ -652,46 +704,32 @@ impl RuntimeWorkRpcHandler {
                 )
             }
             "runtime.local_connector_auth.cancel" => boxed_rpc(move || async move {
-                {
-                    super::super::local_connector_auth::cancel(payload).await
-                }
+                super::super::local_connector_auth::cancel(payload).await
             }),
             "runtime.local_connector_auth.logout" => boxed_rpc(move || async move {
-                {
-                    super::super::local_connector_auth::logout(payload).await
-                }
+                super::super::local_connector_auth::logout(payload).await
             }),
-            "runtime.archived_conversations.list" => boxed_rpc(move || async move {
-                {
-                    self.list_archived_conversations(payload).await
-                }
-            }),
+            "runtime.archived_conversations.list" => {
+                boxed_rpc(move || async move { self.list_archived_conversations(payload).await })
+            }
             "runtime.archived_conversations.unarchive" => {
                 boxed_rpc(move || async move { self.unarchive_task(payload).await })
             }
             "runtime.archived_conversations.delete" => {
                 boxed_rpc(move || async move { self.delete_archived_task(payload).await })
             }
-            "runtime.archived_conversations.delete_bulk" => boxed_rpc(move || async move {
-                {
-                    self.delete_archived_tasks_bulk(payload).await
-                }
-            }),
+            "runtime.archived_conversations.delete_bulk" => {
+                boxed_rpc(move || async move { self.delete_archived_tasks_bulk(payload).await })
+            }
             "runtime.archived_conversations.cleanup_preview" => boxed_rpc(move || async move {
-                {
-                    self.preview_archived_conversation_cleanup(payload).await
-                }
+                self.preview_archived_conversation_cleanup(payload).await
             }),
-            "runtime.archived_conversations.cleanup" => boxed_rpc(move || async move {
-                {
-                    self.cleanup_archived_conversations(payload).await
-                }
-            }),
-            "runtime.archived_conversations.archive_project" => boxed_rpc(move || async move {
-                {
-                    self.archive_project_conversations(payload).await
-                }
-            }),
+            "runtime.archived_conversations.cleanup" => {
+                boxed_rpc(move || async move { self.cleanup_archived_conversations(payload).await })
+            }
+            "runtime.archived_conversations.archive_project" => {
+                boxed_rpc(move || async move { self.archive_project_conversations(payload).await })
+            }
             "runtime.archived_conversations.archive_all" => {
                 boxed_rpc(move || async move { self.archive_all_conversations().await })
             }
@@ -716,11 +754,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.worktrees.delete" => {
                 boxed_rpc(move || async move { self.delete_worktree(payload).await })
             }
-            "runtime.worktrees.apply_issue_cleanup" => boxed_rpc(move || async move {
-                {
-                    self.apply_issue_worktree_cleanup(payload).await
-                }
-            }),
+            "runtime.worktrees.apply_issue_cleanup" => {
+                boxed_rpc(move || async move { self.apply_issue_worktree_cleanup(payload).await })
+            }
             "runtime.worktrees.restore" => {
                 boxed_rpc(move || async move { self.restore_worktree(payload).await })
             }
@@ -754,16 +790,12 @@ impl RuntimeWorkRpcHandler {
             "runtime.sidebar.projects.pin" => {
                 boxed_rpc(move || async move { self.pin_sidebar_project(payload).await })
             }
-            "runtime.sidebar.projects.appearance" => boxed_rpc(move || async move {
-                {
-                    self.set_sidebar_project_appearance(payload).await
-                }
-            }),
-            "runtime.sidebar.projects.sync_remote" => boxed_rpc(move || async move {
-                {
-                    self.sync_sidebar_remote_projects(payload).await
-                }
-            }),
+            "runtime.sidebar.projects.appearance" => {
+                boxed_rpc(move || async move { self.set_sidebar_project_appearance(payload).await })
+            }
+            "runtime.sidebar.projects.sync_remote" => {
+                boxed_rpc(move || async move { self.sync_sidebar_remote_projects(payload).await })
+            }
             "runtime.sidebar.projects.activate" => {
                 boxed_rpc(move || async move { self.activate_sidebar_project(payload).await })
             }

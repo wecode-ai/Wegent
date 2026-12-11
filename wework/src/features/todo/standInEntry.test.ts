@@ -79,6 +79,11 @@ describe('stand-in entry links', () => {
 
   it('keeps an assistant settings request and a conversation target distinct', () => {
     expect(parseStandInEntry('/stand-in?view=messages')).toEqual({ kind: 'home', scheduled: false })
+    expect(parseStandInEntry('/stand-in?view=create')).toEqual({
+      kind: 'home',
+      scheduled: false,
+      create: true,
+    })
     expect(
       parseStandInEntry('/stand-in?profileId=reviewer&deviceId=remote&settingsRequest=1')
     ).toEqual({
@@ -101,6 +106,7 @@ describe('stand-in entry links', () => {
     ['deviceId=', 'conflict'],
     ['assistantTaskId=chat', 'unsupported'],
     ['view=messages&profileId=reviewer', 'unsupported'],
+    ['view=create&profileId=reviewer', 'unsupported'],
     ['assistantDeviceId=remote&assistantTaskId=chat&profileId=reviewer', 'unsupported'],
   ])('rejects %s as %s before loading a profile', (query, error) => {
     expect(parseStandInEntry(`/stand-in?${query}`)).toEqual({ kind: 'error', error })
@@ -184,6 +190,24 @@ describe('stand-in entry links', () => {
     expect(api.personalGet.mock.calls.every(([, device]) => device === 'remote')).toBe(true)
   })
 
+  it('keeps an explicitly opened stopped-device conversation on its verified profile', async () => {
+    const api = fixture()
+    const verifyIndependentDevice = vi.fn(async () => true)
+    const entry = parseStandInEntry('/stand-in?deviceId=primary&profileId=reviewer')
+    if (entry.kind !== 'identity') throw new Error('Expected an identity link')
+    await expect(
+      resolveStandInEntry(api, entry, binding, new Set(['remote']), {
+        verifyIndependentDevice,
+        stoppedProfile: {
+          ...profile('primary', 'reviewer'),
+          lifecycle: { status: 'stopped' },
+        },
+      })
+    ).resolves.toEqual({ kind: 'ready', deviceId: 'primary', profileId: 'reviewer' })
+    expect(api.personalGet).not.toHaveBeenCalled()
+    expect(verifyIndependentDevice).not.toHaveBeenCalled()
+  })
+
   it('does not fall back to any other device for an incomplete or mismatched independent role link', async () => {
     const api = fixture()
     const verifyIndependentDevice = vi.fn(async () => true)
@@ -248,10 +272,12 @@ describe('stand-in entry links', () => {
 
   it('handles incomplete and unauthorized lookups without using the successful response', async () => {
     const api = fixture()
-    api.personalGet.mockRejectedValueOnce(new Error('offline'))
+    const cause = new Error('offline')
+    api.personalGet.mockRejectedValueOnce(cause)
     await expect(resolve('profileId=reviewer', api)).resolves.toEqual({
       kind: 'error',
       error: 'lookup_failed',
+      cause,
     })
     api.personalGet.mockRejectedValueOnce({ code: 'permission_denied' })
     await expect(resolve('profileId=reviewer', api)).resolves.toEqual({

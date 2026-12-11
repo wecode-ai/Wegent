@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
@@ -120,6 +120,21 @@ async function authorizeThroughProvider(page: Page): Promise<void> {
   })
   await popup.close()
 }
+
+const test = base.extend({
+  request: async ({ playwright, extraHTTPHeaders }, use) => {
+    // Playwright shares its HTTP pool across contexts. Close each fixture request
+    // so a concurrent poll cannot inherit another test's expired idle socket.
+    const request = await playwright.request.newContext({
+      extraHTTPHeaders: { ...extraHTTPHeaders, Connection: 'close' },
+    })
+    try {
+      await use(request)
+    } finally {
+      await request.dispose()
+    }
+  },
+})
 
 test.describe.configure({ mode: 'serial' })
 

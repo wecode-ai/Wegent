@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import type { GitPatchAction } from '@/api/environment'
 import { PierreCodeProvider } from '@/components/code/PierreCodeProvider'
 import { createTransientFeedback } from '@/components/common/transientFeedback'
@@ -190,7 +191,7 @@ export function FileChangesReviewPanel({
       try {
         await onApplyPatch(action, ensureTrailingNewline(patch))
       } catch (error) {
-        setActionError(error instanceof Error ? error.message : String(error))
+        setActionError(formatOperationError(error, t('file_changes.patch_failed')))
       } finally {
         setPendingAction(null)
       }
@@ -748,8 +749,20 @@ function FileDiffSection({
           type="button"
           data-testid="file-changes-review-open-source-button"
           title={section.path}
-          onClick={() => onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)}
-          className="min-w-0 flex-1 truncate rounded px-1 text-left hover:bg-muted hover:underline"
+          onClick={event => {
+            if (event.detail > 0) {
+              const selection = window.getSelection()
+              if (
+                selection?.toString() &&
+                ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
+                  (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
+              ) {
+                return
+              }
+            }
+            onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)
+          }}
+          className="min-w-0 flex-1 select-text truncate rounded px-1 text-left hover:bg-muted hover:underline"
         >
           {section.path}
         </ControlButton>

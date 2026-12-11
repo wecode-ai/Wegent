@@ -2,6 +2,9 @@
   "continue_in_wework": "在 Wework 中续谈",
   "title": "聊天",
   "scroll_to_bottom": "滚动到底部",
+  "history_load_older": "加载更早消息",
+  "history_loading": "正在加载更早消息…",
+  "history_load_error": "加载更早消息失败，请重试。",
   "placeholder": {
     "input": "在此输入您的消息...",
     "empty": "还没有消息。开始对话吧！"
@@ -39,6 +42,8 @@
     "save": "保存",
     "cancel": "取消",
     "authorize_connector": "打开应用授权",
+    "continue_connector_request": "授权后继续本次请求",
+    "connector_authorization_pending": "请先完成所需连接器的授权，再继续本次请求。",
     "re_edit": "重新编辑",
     "re_edit_tooltip": "重新编辑",
     "forward": "发送到协作"
@@ -89,7 +94,7 @@
     "applied": "引导已生效",
     "cancel": "取消引导",
     "send_as_message": "作为消息发送",
-    "status_queued": "引导待发送",
+    "status_queued": "引导已接收，等待应用",
     "status_sending": "引导发送中",
     "status_failed": "引导发送失败",
     "status_expired": "引导已过期",
@@ -438,6 +443,7 @@
     "additional_placeholder": "在此输入其他想法、补充需求或特殊说明..."
   },
   "export": {
+    "partial_history": "本次只会导出已加载的消息。如需包含更早的消息，请先在会话中加载。",
     "export": "导出",
     "export_pdf": "导出 PDF",
     "export_docx": "导出 DOCX",

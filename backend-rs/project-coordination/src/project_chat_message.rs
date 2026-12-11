@@ -229,6 +229,43 @@ pub fn runtime_source(row: &MessageRow) -> (String, String) {
     )
 }
 
+/// Authority is the stored author and verified publication provenance.
+pub fn generation_source(sender_type: &str, metadata: &Value) -> &'static str {
+    let historical = metadata
+        .get("history_import")
+        .is_some_and(|value| !value.is_null())
+        || metadata
+            .get("imported_from")
+            .is_some_and(|value| !value.is_null());
+    let publication = &metadata["assistant_publication"];
+    if historical {
+        "human"
+    } else if publication["verified"] == true
+        || publication["source_verified"] == true
+        || (sender_type == "user" && metadata["automation_publication"]["device_owned"] == true)
+    {
+        "ai"
+    } else {
+        match sender_type {
+            "user" => "human",
+            "agent" => "ai",
+            _ => "system",
+        }
+    }
+}
+
+/// Human-confirmed AI output preserves the chain depth. Only genuine human
+/// writing resets it.
+pub fn automation_depth_source(sender_type: &str, metadata: &Value) -> &'static str {
+    let source = generation_source(sender_type, metadata);
+    let publication = &metadata["assistant_publication"];
+    if source == "ai" && publication["verified"] == true && publication["published_by"] == "human" {
+        "confirmed"
+    } else {
+        source
+    }
+}
+
 /// `ProjectChatMessageView`.
 pub fn message_view(row: &MessageRow) -> Value {
     let metadata = row.metadata();
@@ -251,23 +288,12 @@ pub fn message_view(row: &MessageRow) -> Value {
         .and_then(|value| value.get("verified"))
         .and_then(Value::as_bool)
         == Some(true);
-    let verified_source = metadata["assistant_publication"]["source_verified"] == true;
     let published_by = metadata
         .get("assistant_publication")
         .filter(|_| verified_publication)
         .and_then(|value| value.get("published_by"))
         .and_then(Value::as_str);
-    let source = if historical {
-        "human"
-    } else if verified_publication || verified_source {
-        "ai"
-    } else {
-        match row.sender_type.as_str() {
-            "user" => "human",
-            "agent" => "ai",
-            _ => "system",
-        }
-    };
+    let source = generation_source(&row.sender_type, &metadata);
     json!({
         "actorUserId": if source == "human" { optional_text(&row.sender_id) } else { Value::Null },
         "actorDisplayName": if source == "human" { optional_text(&row.sender_name) } else { Value::Null },
@@ -412,7 +438,13 @@ pub async fn settle_human_reply(
 pub fn shared_message_payload(view: &Value) -> Value {
     let mut shared = view.clone();
     if let Some(metadata) = view.get("metadata") {
-        shared["metadata"] = json!(shared_metadata(metadata, false));
+        let mut room_metadata = shared_metadata(metadata, false);
+        // A room member may have lost Issue access since subscribing. A fresh
+        // project message read checks current access before returning the reply.
+        if room_metadata.remove("public_execution_reply").is_some() {
+            shared["content"] = json!("");
+        }
+        shared["metadata"] = json!(room_metadata);
     }
     if private_execution_message(view["type"].as_str().unwrap_or_default(), &view["metadata"]) {
         shared["content"] = json!("");
@@ -440,6 +472,7 @@ pub fn shared_metadata(metadata: &Value, include_runtime: bool) -> serde_json::M
         "mentions",
         "stand_in_reply_to",
         "collaboration_public_reply",
+        "public_execution_reply",
         "collaboration_turn_start",
         "collaboration_guidance",
         "collaboration_execution_activity_id",

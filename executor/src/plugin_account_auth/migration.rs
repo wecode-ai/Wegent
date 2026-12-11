@@ -2,6 +2,7 @@
 //! Metadata-only migration entry point used by the native desktop host.
 
 use super::{AuthError, ConnectionMetadata, NativeAdapter, NativeAuthGateway, OAuthOperation};
+use crate::local::capabilities::{CapabilitySyncError, ManagedCapabilityManifest};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -240,20 +241,33 @@ fn registered_python_roots(
     installed_ids: &[u64],
     connector_slug: Option<&str>,
 ) -> Result<Vec<PathBuf>, AuthError> {
-    let manifest = read_package_json(manifest_path, "plugin_auth_package_sync_required")?;
+    let manifest = ManagedCapabilityManifest::new(manifest_path)
+        .load_installed_snapshot()
+        .map_err(manifest_error)?;
     let capabilities = manifest_path
         .parent()
         .ok_or(AuthError("plugin_auth_invalid_package"))?;
-    let entries = manifest["plugins"]
-        .as_object()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let entries = if installed_ids.is_empty() {
+        manifest.manifest()["plugins"]
+            .as_object()
+            .ok_or(AuthError("plugin_auth_invalid_package"))?
+            .values()
+            .collect()
+    } else {
+        installed_ids
+            .iter()
+            .map(|id| manifest.installed_plugin(*id))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| AuthError("plugin_auth_package_sync_required"))?
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    };
     let mut roots = Vec::new();
-    for entry in entries.values().filter(|entry| {
+    for entry in entries.into_iter().filter(|entry| {
         entry["managed"] == true
             && entry["enabled"] == true
-            && entry["installed_plugin_id"]
-                .as_u64()
-                .is_some_and(|id| installed_ids.is_empty() || installed_ids.contains(&id))
+            && entry["installed_plugin_id"].is_u64()
     }) {
         let root =
             crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
@@ -315,19 +329,19 @@ fn resolve_managed_package_at(
     let capabilities = manifest_path
         .parent()
         .ok_or(AuthError("plugin_auth_invalid_package"))?;
-    let manifest = read_package_json(manifest_path, "plugin_auth_package_sync_required")?;
-    let entries = manifest["plugins"]
-        .as_object()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
-    let matches: Vec<_> = entries
-        .values()
-        .filter(|entry| entry["installed_plugin_id"].as_u64() == Some(package.installed_plugin_id))
-        .collect();
-    if matches.len() != 1 {
-        return Err(AuthError("plugin_auth_package_sync_required"));
-    }
-    let entry = matches[0];
-    if entry["managed"] != true || entry["enabled"] != true || entry["checksum"] != package.checksum
+    let manifest = ManagedCapabilityManifest::new(manifest_path)
+        .load_installed_snapshot()
+        .map_err(manifest_error)?;
+    let unavailable = AuthError("plugin_auth_package_sync_required");
+    let entry = manifest
+        .installed_plugin(package.installed_plugin_id)
+        .map_err(|_| unavailable)?
+        .ok_or(unavailable)?;
+    let removals = &manifest.manifest()["plugin_sync"]["removals"];
+    if entry["managed"] != true
+        || entry["enabled"] != true
+        || entry["checksum"] != package.checksum
+        || !removals[package.installed_plugin_id.to_string()].is_null()
     {
         return Err(AuthError("plugin_auth_package_sync_required"));
     }
@@ -350,6 +364,15 @@ fn resolve_managed_package_at(
             }
         },
     )
+}
+
+fn manifest_error(error: CapabilitySyncError) -> AuthError {
+    match error {
+        CapabilitySyncError::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            AuthError("plugin_auth_package_sync_required")
+        }
+        _ => AuthError("plugin_auth_invalid_package"),
+    }
 }
 
 pub(super) fn interpreter_for(definition: &Value) -> Result<PathBuf, AuthError> {

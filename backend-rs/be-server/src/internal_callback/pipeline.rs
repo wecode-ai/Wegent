@@ -205,14 +205,16 @@ async fn prepare_dispatch(
         },
         // The pipeline advance carries no request `{"type": "skill"}` settings.
         &[],
+        None,
     )
     .await?;
     execution.request_id.clone_from(&request_id);
     execution.new_session = advance.previous_bot_id != advance.bot.id;
-    let chat_shell = seam::chat_shell_url();
+    let chat_shell = seam::chat_execution_url(&execution, &seam::chat_shell_url());
     let chat_shell_mode = routing::chat_shell_mode();
     let executor_manager = seam::executor_manager_url();
     let shell = routing::shell_type(&execution);
+    let is_video = execution.model_config["modelType"] == "video";
     let target = routing::route(&routing::RouteInputs {
         shell_type: &shell,
         chat_shell_mode: &chat_shell_mode,
@@ -222,17 +224,19 @@ async fn prepare_dispatch(
             .task_json
             .pointer("/spec/device_id")
             .and_then(Value::as_str),
-        model_is_video: execution
-            .model_config
-            .get("model_type")
-            .and_then(Value::as_str)
-            == Some("video"),
+        model_is_video: is_video,
         model_protocol: execution
             .model_config
             .get("protocol")
             .and_then(Value::as_str),
     });
-    if routing::supports_streaming(&target) || target.mode == routing::CommunicationMode::Inprocess
+    if is_video && target.mode == routing::CommunicationMode::Polling {
+        Ok(DefaultDispatchJob::Video {
+            app: state.completion_app.get().cloned().unwrap_or_default(),
+            request: Box::new(execution),
+        })
+    } else if routing::supports_streaming(&target)
+        || target.mode == routing::CommunicationMode::Inprocess
     {
         let url = target.url.as_deref().ok_or_else(FastApiError::internal)?;
         let job = crate::responses::dispatch::ChatShellJob {
@@ -272,7 +276,10 @@ async fn claim_and_dispatch(
     advance: &PipelineStageAdvance,
     job: DefaultDispatchJob,
 ) -> Result<(), FastApiError> {
-    let executor_owns_execution = matches!(&job, DefaultDispatchJob::Executor { .. });
+    let executor_owns_execution = matches!(
+        &job,
+        DefaultDispatchJob::Executor { .. } | DefaultDispatchJob::Video { .. }
+    );
     let permit = state.responses_dispatch.reserve().ok_or_else(|| {
         tracing::warn!(
             task_id = advance.task_id,

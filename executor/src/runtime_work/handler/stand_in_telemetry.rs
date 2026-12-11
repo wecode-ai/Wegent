@@ -1,7 +1,7 @@
 //! Telemetry RPCs share the existing authenticated, device-addressed stand-in transport.
 use super::stand_in::settings_error;
 use super::*;
-use crate::task_runtime::stand_in_telemetry::origin_properties;
+use crate::task_runtime::stand_in_telemetry::{origin_properties, MessageDirection};
 
 #[cfg(test)]
 #[path = "stand_in_telemetry_tests.rs"]
@@ -73,6 +73,99 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(json!({"success":true}))
+    }
+
+    pub(super) fn record_message(
+        &self,
+        user: i64,
+        direction: MessageDirection,
+        channel: &str,
+        identity: Value,
+    ) {
+        super::super::stand_in_telemetry::diagnose(
+            LocalTaskStore::open(self.task_store_path.as_ref()).and_then(|store| {
+                store.record_stand_in_message(user, direction, channel, identity)
+            }),
+        );
+    }
+
+    pub(super) fn conversation_receipt(
+        &self,
+        method: &str,
+        payload: &Value,
+    ) -> Option<(i64, &'static str, Value)> {
+        if payload["guidanceCorrection"].is_object() || payload["guidance_correction"].is_object() {
+            return None;
+        }
+        let (user, target, options) = match method {
+            "runtime.stand_in.conversation" if payload["resolveOnly"] != true => (
+                payload["userId"].as_i64()?,
+                json!([payload["roleId"], payload["options"]["conversationScope"]]),
+                &payload["options"],
+            ),
+            "runtime.tasks.send"
+            | "runtime.tasks.interrupt_and_send"
+            | "runtime.tasks.guidance" => {
+                let task = runtime_task_id(payload)?;
+                let (user, target) = self
+                    .store
+                    .read_task(&task, |link| {
+                        let origin = &link.runtime_handle["origin"];
+                        (origin["type"] == "stand_in_identity").then(|| {
+                            (
+                                origin["userId"].as_i64(),
+                                json!([origin["standInId"], origin["conversationScope"]]),
+                            )
+                        })
+                    })
+                    .flatten()?;
+                (user?, target, payload)
+            }
+            _ => return None,
+        };
+        let source = &options["source"];
+        let channel = if source["source"] == "im" {
+            match source["channel_type"].as_str()? {
+                "dingtalk" => "dingtalk",
+                "telegram" => "telegram",
+                "weibo" => "weibo",
+                _ => return None,
+            }
+        } else {
+            "conversation"
+        };
+        let id = options["clientUserMessageId"]
+            .as_str()
+            .or(payload["clientUserMessageId"].as_str())
+            .or(payload["client_user_message_id"].as_str())
+            .or(payload["clientGuidanceId"].as_str())
+            .or(payload["commandId"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        Some((user, channel, json!([target, id])))
+    }
+
+    pub(super) fn record_conversation_output(
+        &self,
+        request: &ExecutionRequest,
+        task: &str,
+        item: Value,
+    ) {
+        let Some(origin) = request
+            .extra
+            .get("origin")
+            .filter(|origin| origin["type"] == "stand_in_identity")
+        else {
+            return;
+        };
+        if let Some(user) = origin["userId"].as_i64() {
+            self.record_message(
+                user,
+                MessageDirection::Sent,
+                "conversation",
+                json!([task, item]),
+            );
+        }
     }
 
     pub(super) fn record_stand_in_dispatch(

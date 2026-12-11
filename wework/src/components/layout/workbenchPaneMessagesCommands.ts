@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
 import {
   logRuntimeQueueStage,
@@ -41,6 +42,7 @@ import type {
 } from '@/types/api'
 
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import { isFailedClaudeEdit } from '@wegent/chat-core/runtime-conversation'
 
 import {
   applyRuntimeConversationAction,
@@ -99,21 +101,27 @@ type ContinuationOptions = Pick<RuntimePaneQueuedMessage, 'displayContent' | 'at
 
 export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   const getRuntimeModelFields = (modelOptionsOverride?: ModelOptions) => {
-    const { currentRuntimeTask, projectChat } = sessionOwner.frame
+    const { currentRuntimeTask, inputScopeKey, projectId, projectChat } = sessionOwner.frame
 
     // A pane renders one conversation, which may differ from the provider's
-    // active pane in a split layout. Resolve against this pane's address.
+    // active pane in a split layout. Resolve against this pane's address or blank scope.
     const taskModelSelection = currentRuntimeTask
       ? projectChat.resolveRuntimeTaskModelSelection?.(currentRuntimeTask)
       : null
+    const blankModelSelection = !currentRuntimeTask
+      ? projectChat.resolveBlankPaneModelSelection?.(inputScopeKey, projectId)
+      : null
     const selectedModel = currentRuntimeTask
       ? (taskModelSelection?.selectedModel ?? null)
-      : (projectChat.getSelectedModel?.() ??
+      : (blankModelSelection?.selectedModel ??
+        projectChat.getSelectedModel?.() ??
         projectChat.selectedModel ??
         resolveAutomaticModel(projectChat.models))
     const selectedModelOptions = currentRuntimeTask
       ? (taskModelSelection?.selectedModelOptions ?? {})
-      : (projectChat.getSelectedModelOptions?.() ?? projectChat.selectedModelOptions)
+      : (blankModelSelection?.selectedModelOptions ??
+        projectChat.getSelectedModelOptions?.() ??
+        projectChat.selectedModelOptions)
     const fields = selectedModelExecutionFields(selectedModel, {
       ...selectedModelOptions,
       ...modelOptionsOverride,
@@ -123,9 +131,14 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         taskId: currentRuntimeTask?.taskId ?? null,
         modelFingerprint: modelSelectionScopeFingerprint(fields.modelId ?? ''),
         modelType: fields.modelType ?? null,
-        selectionReady: taskModelSelection?.selectionReady ?? null,
+        selectionReady:
+          taskModelSelection?.selectionReady ?? blankModelSelection?.selectionReady ?? null,
         composerModelFingerprint: modelSelectionScopeFingerprint(
-          projectChat.getSelectedModel?.()?.name ?? projectChat.selectedModel?.name ?? ''
+          (
+            blankModelSelection?.selectedModel ??
+            projectChat.getSelectedModel?.() ??
+            projectChat.selectedModel
+          )?.name ?? ''
         ),
       })
     }
@@ -392,7 +405,8 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
         sendError = error
       },
     })
-    if (result.queued) retainRuntimeQueuedMessage(message, result.queuePosition)
+    if (result.queued && !result.sequenceQueued)
+      retainRuntimeQueuedMessage(message, result.queuePosition)
     if (result.accepted) return true
     if (!isRuntimeTaskBusyError(sendError)) {
       setError(sendError ?? i18n.t('workbench.project_chat_send_failed'))
@@ -419,9 +433,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     try {
       return await dispatchContinuation(input.trim(), options)
     } catch (error) {
-      setError(
-        error instanceof Error ? error.message : i18n.t('workbench.project_chat_send_failed')
-      )
+      setError(formatOperationError(error, i18n.t('workbench.project_chat_send_failed')))
       return false
     } finally {
       sessionOwner.live.continuationInFlight = false
@@ -443,6 +455,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       setError('未找到可重试的失败消息')
       return false
     }
+    if (isFailedClaudeEdit(failedMessage)) return false
     track('failed_message_retry_requested', { surface: 'workbench' })
     debugRuntimePaneMessageFlow('retry-failed-message', {
       address: runtimeAddressDebug(currentRuntimeTask),
@@ -536,10 +549,12 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       ...(additionalContext ? { additionalContext } : {}),
     }
 
-    replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
-      ...editedMessage,
-      role: 'user',
-    })
+    if (currentRuntimeTask.runtime !== 'claude_code') {
+      replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
+        ...editedMessage,
+        role: 'user',
+      })
+    }
     try {
       const sent = await editLastUserMessage(request)
       if (sent) {
@@ -627,18 +642,17 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   }
 
   const sendQueuedMessageAsGuidance = async (
-    queuedMessage: RuntimePaneQueuedMessage,
-    forceActiveTurn = false
+    queuedMessage: RuntimePaneQueuedMessage
   ): Promise<boolean> => {
-    const { currentRuntime, currentRuntimeTask, queuedMessageBusyBlocks, sendRuntimePaneGuidance } =
-      sessionOwner.frame
     const {
-      readCurrentPaneBusy,
-      retainRuntimeQueuedMessage,
-      sendRuntimeMessage,
-      setError,
-      setQueuedMessages,
-    } = sessionOwner.commands
+      currentRuntime,
+      currentRuntimeTask,
+      lifecycleStore,
+      queueController,
+      queuedMessageBusyBlocks,
+      sendRuntimePaneGuidance,
+    } = sessionOwner.frame
+    const { setError, setQueuedMessages } = sessionOwner.commands
 
     const id = queuedMessage.id
     queuedMessageBusyBlocks.delete(id)
@@ -657,61 +671,15 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     if (queuedMessage.status === 'sending') return false
 
     setError(null)
-    if (queuedMessage.requestUserInputResponse || (!readCurrentPaneBusy() && !forceActiveTurn)) {
-      setQueuedMessages(messages =>
-        messages.map(message =>
-          message.id === id
-            ? { ...message, status: 'sending', error: undefined, notice: undefined }
-            : message
-        )
-      )
-      try {
-        const result = await sendRuntimeMessage(queuedMessage)
-        if (result.accepted && result.guidanceTurnId) {
-          setQueuedMessages(messages =>
-            messages.map(message =>
-              message.id === id
-                ? {
-                    ...message,
-                    status: 'sending',
-                    deliveryMode: 'guidance',
-                    awaitingGuidanceAcceptance: undefined,
-                    error: undefined,
-                    notice: '正在引导当前对话',
-                  }
-                : message
-            )
-          )
-          return true
-        }
-        if (result.queued) {
-          retainRuntimeQueuedMessage(queuedMessage, result.queuePosition)
-          return true
-        }
-        setQueuedMessages(messages =>
-          result.accepted
-            ? messages.filter(message => message.id !== id)
-            : messages.map(message =>
-                message.id === id
-                  ? { ...message, status: 'failed', notice: undefined, error: '发送失败' }
-                  : message
-              )
-        )
-        return result.accepted
-      } catch (error) {
-        console.error('[Wework] Queued runtime message send failed', {
-          id,
-          error,
-        })
-        setQueuedMessages(messages =>
-          messages.map(message =>
-            message.id === id
-              ? { ...message, status: 'failed', notice: undefined, error: '发送失败' }
-              : message
-          )
-        )
-        return false
-      }
+    const lifecycle = lifecycleStore.getTask(currentRuntimeTask)
+    const hasGuidanceTarget =
+      lifecycle?.turn.active ||
+      (!lifecycle?.task?.executionState &&
+        lifecycle?.execution.running &&
+        lifecycle.task?.running &&
+        lifecycle.goalStatus !== 'active')
+    if (queuedMessage.requestUserInputResponse || !hasGuidanceTarget) {
+      return (await queueController?.send(queuedMessage, true)) ?? false
     }
 
     try {
@@ -811,13 +779,22 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
   }
 
   const setDefaultCollaborationMode = () => {
-    const { currentRuntimeTask, projectChat } = sessionOwner.frame
+    const { currentRuntimeTask, inputScopeKey, projectId, projectChat } = sessionOwner.frame
 
     if (currentRuntimeTask) {
       projectChat.setRuntimeTaskSelectedModelOption(
         currentRuntimeTask,
         'collaborationMode',
         'default'
+      )
+      return
+    }
+    if (projectChat.setBlankPaneSelectedModelOption) {
+      projectChat.setBlankPaneSelectedModelOption(
+        inputScopeKey,
+        'collaborationMode',
+        'default',
+        projectId
       )
       return
     }

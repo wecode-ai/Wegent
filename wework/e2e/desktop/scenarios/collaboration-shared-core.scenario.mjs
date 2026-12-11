@@ -8,6 +8,7 @@ import {
   revealCollaborationSidebarElement,
 } from '../modules/collaboration-sidebar-navigation.mjs'
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
+import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -24,6 +25,7 @@ import { createProjectOnlyNavigationRegression } from '../modules/project-only-n
 import { createProjectSpacePickerRegression } from '../modules/project-space-picker.mjs'
 import { getSingleElementMetrics } from '../modules/conversation-layout.mjs'
 import { verifyIssueConversationDrawers } from '../modules/issue-conversation-drawers.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyCollaborationIssueHome } from '../modules/collaboration-issue-home.mjs'
 import { verifyCollaborationMemberSettings } from '../modules/collaboration-member-settings.mjs'
 import { verifyCollaborationSettingsUx } from '../modules/collaboration-settings-ux.mjs'
@@ -43,6 +45,7 @@ import {
 } from '../modules/issue-composer-layout.mjs'
 import {
   verifyIssueDetailPropertyUi,
+  verifyIssueCreator,
   verifyNewDiscussionComposerUi,
   verifyReplyComposerUi,
 } from '../modules/collaboration-issue-detail-ui.mjs'
@@ -82,6 +85,51 @@ const FIXED_TASK_TAB_CONTENT = '[data-testid="workspace-tab-content-fixed-task"]
 const FIXED_TASK_TAB_SELECT = '[data-testid="workspace-tab-select-fixed-task"]'
 const BOARD_SIDEBAR_ICON = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-platform-sidebar"] svg`
 
+async function readIssueCreateOwnership(send) {
+  const inspect = async command => {
+    const { result, exceptionDetails } = await command('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+          const flag = 'data-collaboration-issue-create-open'
+          const ownerSelector = '[data-collaboration-workbench]'
+          const board = document.querySelector('[data-workspace-tab-content="fixed-board"]')
+          const owner = board?.querySelector(ownerSelector)
+          const dialog = board?.querySelector('[data-collaboration-issue-create-dialog]')
+          const activeOwners = [...document.querySelectorAll('[data-workspace-tab-content][aria-hidden="false"] ' + ownerSelector)]
+          return {
+            boardFound: Boolean(board), ownerFound: Boolean(owner),
+            dialogMounted: Boolean(dialog), ownerOpen: owner?.hasAttribute(flag) ?? false,
+            dialogOwnsWorkbench: dialog ? dialog.closest(ownerSelector) === owner : null,
+            boardAriaHidden: board?.getAttribute('aria-hidden'), boardInert: board?.hasAttribute('inert'),
+            activeOwners: activeOwners.length,
+            activeOpenOwners: activeOwners.filter(element => element.hasAttribute(flag)).length,
+            bodyOpen: document.body.hasAttribute(flag)
+          }
+        })()`,
+    })
+    assert.equal(exceptionDetails, undefined, 'Issue creation ownership snapshot failed')
+    assert.ok(result?.value?.boardFound, 'Issue creation ownership snapshot lost the Board tab')
+    assert.ok(result.value.ownerFound, 'Issue creation ownership snapshot lost its workbench')
+    assert.equal(result.value.bodyOpen, false, 'Issue creation flag escaped to the document body')
+    return result.value
+  }
+  if (send) return inspect(send)
+  return withProjectRenderer((client, target) => {
+    return inspect((method, params) => client({ action: 'command', target, method, params }))
+  })
+}
+
+async function assertIssueCreateClosed(label) {
+  const ownership = await readIssueCreateOwnership()
+  assert.equal(ownership.dialogMounted, false, `${label}: Issue dialog remains mounted`)
+  assert.equal(
+    ownership.ownerOpen,
+    false,
+    `${label}: owner flag remains; ${JSON.stringify(ownership)}`
+  )
+  assert.equal(ownership.activeOpenOwners, 0, `${label}: active workbench retained an Issue flag`)
+}
+
 async function verifySharedDesktopLayout(control) {
   const boardTab = '[data-testid="workspace-tab-select-fixed-board"]'
   const boardSidebar = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="collaboration-sidebar-frame"]`
@@ -99,8 +147,20 @@ async function verifySharedDesktopLayout(control) {
     )
   const resize = async (sidebar, handle, width) => {
     const bounds = await metrics(handle)
-    const startX = Math.floor(bounds.left + bounds.width / 2)
-    await control.command('dragBy', handle, { value: JSON.stringify({ x: width - startX, y: 0 }) })
+    const x = Math.floor(bounds.left + bounds.width / 2)
+    const y = Math.floor(bounds.top + bounds.height / 2)
+    // A synthetic pointerdown does not hold the real mouse button. Chromium can
+    // deliver an idle mouse move between synthetic events and end the drag.
+    await withProjectRenderer(async (client, target) => {
+      const send = params =>
+        client({ action: 'command', target, method: 'Input.dispatchMouseEvent', params })
+      await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 })
+      try {
+        await send({ type: 'mouseMoved', x: width, y, button: 'none', buttons: 1 })
+      } finally {
+        await send({ type: 'mouseReleased', x: width, y, button: 'left', clickCount: 1 })
+      }
+    })
     await waitForWidth(sidebar, width)
   }
   const boardHandle = `${boardSidebar} [data-testid="collaboration-sidebar-resize-handle"]`
@@ -240,6 +300,22 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   const taskSidebar = `${FIXED_TASK_TAB_CONTENT} [data-testid="desktop-sidebar"]`
   const filter = selector => control.command('getComputedStyleValue', selector, { value: 'filter' })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  const opened = await readIssueCreateOwnership()
+  assert.equal(
+    opened.dialogOwnsWorkbench,
+    true,
+    `Issue dialog lost its owner: ${JSON.stringify(opened)}`
+  )
+  assert.equal(
+    opened.ownerOpen,
+    true,
+    `Issue dialog owner flag is absent: ${JSON.stringify(opened)}`
+  )
+  assert.equal(
+    opened.activeOpenOwners,
+    1,
+    'Open Issue creation must mark only its active workbench'
+  )
 
   await withProjectRenderer(async (client, target) => {
     const send = (method, params) => client({ action: 'command', target, method, params })
@@ -249,6 +325,23 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
       timeoutMs,
     })
     await control.command('waitFor', taskSidebar, { visible: true, timeoutMs })
+    const hidden = await readIssueCreateOwnership(send)
+    assert.equal(
+      hidden.boardAriaHidden,
+      'true',
+      `Inactive Board must be hidden: ${JSON.stringify(hidden)}`
+    )
+    assert.equal(hidden.boardInert, true, `Inactive Board must be inert: ${JSON.stringify(hidden)}`)
+    assert.equal(
+      hidden.activeOpenOwners,
+      0,
+      `Issue flag leaked into Tasks: ${JSON.stringify(hidden)}`
+    )
+    assert.equal(
+      hidden.ownerOpen,
+      hidden.dialogMounted,
+      `Inactive Issue owner flag must follow its actual mounted dialog: ${JSON.stringify(hidden)}`
+    )
     assert.equal(
       await filter(`${taskSidebar} svg`),
       'none',
@@ -265,6 +358,18 @@ async function verifyIssueDraftTabSwitch(control, panel, timeoutMs) {
   })
   await control.command('waitFor', panel, { visible: true, timeoutMs })
   assert.equal(await filter(BOARD_SIDEBAR_ICON), 'blur(2px)')
+  const restored = await readIssueCreateOwnership()
+  assert.equal(restored.dialogOwnsWorkbench, true, 'Restored Issue dialog lost its original owner')
+  assert.equal(
+    restored.ownerOpen,
+    true,
+    `Restored Issue owner flag is absent: ${JSON.stringify(restored)}`
+  )
+  assert.equal(
+    restored.activeOpenOwners,
+    1,
+    'Restoring the draft must mark only its active workbench'
+  )
   assert.equal(
     await control.command('getValue', `${panel} [data-testid="cloud-todo-title"]`),
     ISSUE_TITLE,
@@ -703,7 +808,7 @@ export function createDesktopScenario({
         await control.command(
           'waitFor',
           scoped('[data-testid="collaboration-workspace-create-error"]'),
-          { text: 'Request parameter validation failed', timeoutMs: uiTimeoutMs }
+          { text: '分组信息未通过校验，请检查名称、描述和归属后再试。', timeoutMs: uiTimeoutMs }
         )
         assert.equal(
           await control.command(
@@ -948,6 +1053,7 @@ export function createDesktopScenario({
         await capture(control, 'collaboration-shared-core-personal-board-views.png')
         await verifyMultiTagBoardDrag(control, { scoped, request, project, uiTimeoutMs })
         await verifyCollaborationBoardIssueModal(control, workspace.id)
+        await assertIssueCreateClosed('Cancelling Issue creation')
         await control.command('waitFor', scoped('[data-testid="collaboration-issue-create"]'), {
           visible: true,
           timeoutMs: uiTimeoutMs,
@@ -1006,6 +1112,7 @@ export function createDesktopScenario({
           'none',
           'Issue creation blur remained after submitting the draft'
         )
+        await assertIssueCreateClosed('Submitting Issue creation')
         await capture(control, 'collaboration-shared-core-04-issue-created.png')
 
         await control.command('waitFor', scoped('[data-testid="cloud-todo-detail"]'), {
@@ -1028,12 +1135,20 @@ export function createDesktopScenario({
           scoped,
           capture,
         })
+        await verifyIssueDescriptionMultiLinkEditing(control, {
+          request,
+          project,
+          originalIssue: issue,
+          scoped,
+          timeoutMs: uiTimeoutMs,
+        })
         await capture(control, 'collaboration-shared-core-05-shared-issue-detail.png')
         const activitySelector = scoped(`[data-testid="cloud-task-activity-${issue.id}"]`)
         const activityListSelector = scoped('[data-testid="cloud-task-activity-list"]')
         const activityComposerSelector = scoped('[data-testid="cloud-task-activity-composer"]')
         await control.command('waitFor', activitySelector, { timeoutMs: uiTimeoutMs })
         await verifyIssueDetailPropertyUi(control, scoped, uiTimeoutMs)
+        await verifyIssueCreator(control, scoped, owner.user_name, uiTimeoutMs)
         await verifyNewDiscussionComposerUi(control, scoped, uiTimeoutMs)
         assert.equal(
           await control.command('getValue', scoped('[data-testid="cloud-todo-detail-title"]')),
@@ -1156,9 +1271,10 @@ export function createDesktopScenario({
           { timeoutMs: uiTimeoutMs }
         )
         await control.command('waitFor', scoped('[data-testid="cloud-todo-tasks"]'), {
-          text: '关联任务',
+          text: '我的任务',
           timeoutMs: uiTimeoutMs,
         })
+        await openIssueLinkedTasks(control, scoped)
         await control.command('waitFor', scoped('[data-testid="cloud-todo-create-task"]'), {
           text: '创建任务',
           timeoutMs: uiTimeoutMs,

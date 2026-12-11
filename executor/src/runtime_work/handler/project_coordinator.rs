@@ -187,7 +187,7 @@ impl RuntimeWorkRpcHandler {
         let mut agent = self
             .normalize_project_coordinator_agent(context["agent"].clone())
             .await?;
-        let config = self
+        let (config, native_catalog) = self
             .conversation_model(
                 json!({"userId":user,"handlingPolicy":{"askBeforeAct":true}}),
                 &payload["options"],
@@ -200,13 +200,19 @@ impl RuntimeWorkRpcHandler {
             // The draft runtime is required by materialize. The saved Team's
             // lead Bot determines the actual runtime for Team-backed profiles.
             let runtime = if agent["runtime"] == "wegent" {
-                "codex"
+                config["model"]["runtime"].as_str().unwrap_or("codex")
             } else {
                 agent["runtime"].as_str().unwrap_or_default()
             };
-            let intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
+            let mut intent = json!({"schemaVersion":3,"wegentTeamId":team,"cloudProjectId":payload["projectId"],
                 "deviceId":self.device_id,"taskId":task_id,"message":"Project coordination","runtime":runtime,"origin":origin,
                 "newSession":self.local_task_link(task_id).is_none(),"standaloneChatWorkspace":true});
+            super::providers::bind_coordinator_provider(
+                &mut intent,
+                runtime,
+                &config["model"],
+                &payload["options"],
+            )?;
             let compiled = self
                 .runtime_http(
                     reqwest::Method::POST,
@@ -225,14 +231,14 @@ impl RuntimeWorkRpcHandler {
             let request = &compiled["payload"]["executionRequest"];
             if !matches!(
                 request["bot"][0]["shell_type"].as_str(),
-                Some("Codex" | "ClaudeCode")
+                Some("Codex" | "ClaudeCode" | "ACP")
             ) || !matches!(
                 compiled["payload"]["runtime"].as_str(),
-                Some("codex" | "claude_code")
+                Some("codex" | "claude_code" | "acp")
             ) {
                 return Err(AppIpcError::new(
                     "unsupported_runtime",
-                    "Choose a Codex or Claude Code agent",
+                    "Choose a supported execution tool for the coordinator",
                 ));
             }
             agent["runtime"] = compiled["payload"]["runtime"].clone();
@@ -247,7 +253,7 @@ impl RuntimeWorkRpcHandler {
             input["runtimeHandle"] = compiled["runtimeHandle"].clone();
         }
         let mut prepared = self
-            .prepare_stand_in_execution_with_agent(input, &config, agent)
+            .prepare_stand_in_execution_with_agent(input, &config, agent, native_catalog)
             .await?;
         super::stand_in_conversations::apply_runtime_model_selection(
             &mut prepared,
@@ -286,11 +292,20 @@ impl RuntimeWorkRpcHandler {
         if request_user_input_response(&payload).is_some() {
             return Ok(payload);
         }
-        let options = if payload["options"].is_object() {
+        let mut options = if payload["options"].is_object() {
             payload["options"].clone()
         } else {
             json!({"modelId":payload["modelId"],"modelType":payload["modelType"],"modelOptions":payload["modelOptions"],"attachments":payload["attachments"],"clientUserMessageId":payload["clientUserMessageId"]})
         };
+        let selection = payload
+            .get("modelSelection")
+            .or_else(|| payload.get("model_selection"))
+            .unwrap_or(&Value::Null);
+        if selection["modelName"].is_string() {
+            options["modelId"] = selection["modelName"].clone();
+            options["modelType"] = selection["modelType"].clone();
+            options["modelOptions"] = selection["options"].clone();
+        }
         let source = json!({"projectId":origin["cloudProjectId"],"projectStore":origin["projectStore"],"groupId":origin["groupId"],"options":options});
         let message = super::stand_in_tasks::required(&payload, "message")?;
         self.prepare_project_coordinator_turn(&source, &context, &link.local_task_id, user, message)

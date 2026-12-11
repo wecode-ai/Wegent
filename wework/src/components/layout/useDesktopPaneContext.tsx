@@ -32,11 +32,14 @@ import { useWorkbenchProjectWorkControls } from './useWorkbenchProjectWorkContro
 import { useActivePaneDiagnostics, type ActivePaneDiagnostics } from './activePaneDiagnostics'
 import { usePluginTrialPromptRefinement } from '@/features/plugins/usePluginTrialPromptRefinement'
 import { useWorkbenchCloudProjectContext } from './useWorkbenchCloudProjectContext'
-import { runtimeTaskModelControlOverrides } from '@/features/workbench/runtimeTaskModelControls'
+import {
+  blankPaneModelControlOverrides,
+  runtimeTaskModelControlOverrides,
+} from '@/features/workbench/runtimeTaskModelControls'
 import { useRuntimeTaskPermissions } from '@/features/workbench/useRuntimeTaskPermissions'
 import {
   DEFAULT_ENVIRONMENT_INFO_VISIBILITY,
-  sanitizeEmbeddedBrowserLabelSegment,
+  getWorkbenchPaneBrowserLabel,
 } from './desktopWorkbenchMainHelpers'
 
 interface Input {
@@ -99,16 +102,21 @@ export function useDesktopPaneContext({
   const { t: tChat } = useTranslation('chat')
   const currentRuntimeTask = pane.currentRuntimeTask
   const currentProject = pane.currentProject
-  const currentRuntimeProjectWork = state.runtimeWork?.projects.find(
-    projectWork => currentProject && runtimeProjectUiId(projectWork.project) === currentProject.id
-  )
+  const currentRuntimeProjectWork = currentProject
+    ? state.runtimeWork?.projects.find(
+        projectWork => runtimeProjectUiId(projectWork.project) === currentProject.id
+      )
+    : undefined
   const currentRuntimeProject = currentRuntimeProjectWork?.project
   const defaultProjectSpace = currentRuntimeProject?.defaultProjectSpace ?? null
   const paneKey = getWorkbenchPaneKey(pane)
   const initialBlankWorkspaceState =
     currentRuntimeTask && initialWorkspaceState?.transferredFromBlank ? initialWorkspaceState : null
+  const currentProjectId = currentProject?.id ?? null
   const paneSession = useWorkbenchPaneSession({
     currentRuntimeTask,
+    scopeKey: paneKey,
+    projectId: currentProjectId,
     separateTranscript: true,
     presentationActive: paneVisible && workbenchVisible,
     debugSnapshotEnabled: paneActive && paneVisible && workbenchVisible,
@@ -144,17 +152,90 @@ export function useDesktopPaneContext({
     paneActive && paneVisible && workbenchVisible
   )
   const paneModelChat = useMemo<ProjectChatControls>(() => {
-    if (!currentRuntimeTask) return projectChat
+    if (!currentRuntimeTask) {
+      if (
+        projectChat.resolveBlankPaneModelSelection &&
+        projectChat.setBlankPaneSelectedModel &&
+        projectChat.setBlankPaneSelectedModelAndOptions &&
+        projectChat.setBlankPaneSelectedModelOption
+      ) {
+        const selection = projectChat.resolveBlankPaneModelSelection(
+          paneSession.scopeKey,
+          currentProjectId
+        )
+        return {
+          ...projectChat,
+          ...blankPaneModelControlOverrides(
+            {
+              resolveBlankPaneModelSelection: projectChat.resolveBlankPaneModelSelection,
+              setBlankPaneSelectedModel: projectChat.setBlankPaneSelectedModel,
+              setBlankPaneSelectedModelAndOptions: projectChat.setBlankPaneSelectedModelAndOptions,
+              setBlankPaneSelectedModelOption: projectChat.setBlankPaneSelectedModelOption,
+            },
+            paneSession.scopeKey,
+            currentProjectId,
+            selection
+          ),
+          hasConversationContext: false,
+          contextUsage: undefined,
+          isOptionsLocked: false,
+        }
+      }
+      if (
+        !projectChat.activeModel &&
+        !projectChat.supportsModelProviderSwitch &&
+        !projectChat.hasConversationContext &&
+        projectChat.contextUsage === undefined &&
+        !projectChat.isOptionsLocked
+      ) {
+        return projectChat
+      }
+      return {
+        ...projectChat,
+        activeModel: null,
+        supportsModelProviderSwitch: false,
+        hasConversationContext: false,
+        contextUsage: undefined,
+        isOptionsLocked: false,
+      }
+    }
     const selection = projectChat.resolveRuntimeTaskModelSelection(
       currentRuntimeTask,
       runtimeTaskSummary
     )
     return {
       ...projectChat,
-      ...runtimeTaskModelControlOverrides(projectChat, currentRuntimeTask, selection),
+      ...runtimeTaskModelControlOverrides(
+        projectChat,
+        currentRuntimeTask,
+        selection,
+        runtimeTaskSummary?.runtime
+      ),
+      continueInNewConversation(model, options, source) {
+        const reference = createConversationMentionReference(
+          runtimeTaskSummary?.title ?? currentRuntimeTask.taskId,
+          currentRuntimeTask
+        )
+        const workspacePath = runtimeTaskSummary?.workspacePath ?? currentRuntimeTask.workspacePath
+        startNewChat({
+          initialInput: `${reference} ${source?.draft ?? ''}`,
+          ...(workspacePath
+            ? { workspace: { deviceId: currentRuntimeTask.deviceId, path: workspacePath } }
+            : { localDeviceId: currentRuntimeTask.deviceId }),
+          modelSelection: { model, options: options ?? {} },
+        })
+      },
       ...taskPermissions,
     }
-  }, [currentRuntimeTask, projectChat, runtimeTaskSummary, taskPermissions])
+  }, [
+    currentProjectId,
+    currentRuntimeTask,
+    paneSession.scopeKey,
+    projectChat,
+    runtimeTaskSummary,
+    startNewChat,
+    taskPermissions,
+  ])
   const currentProjectSpaceRuntimeTask = currentRuntimeTask
   const runtimeTaskTitle = truncateRuntimeTaskTitle(runtimeTaskSummary?.title)
   const runtimeTaskDescription =
@@ -326,11 +407,10 @@ export function useDesktopPaneContext({
     [currentRuntimeTask, services?.runtimeWorkApi, issueExecutionReadOnly, sendRuntimePaneMessage]
   )
   const supervisor = runtimeTaskSummary?.supervisor ?? null
-  const defaultEmbeddedBrowserLabel = currentRuntimeTask?.taskId
-    ? `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(currentRuntimeTask.taskId)}`
-    : `workspace-browser-${sanitizeEmbeddedBrowserLabelSegment(paneKey)}`
-  const currentRuntimeTaskSupportsSupervisor =
-    runtimeTaskSummary?.runtime?.toLowerCase() === 'codex'
+  const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
+  const currentRuntimeTaskSupportsSupervisor = ['codex', 'claude_code', 'acp'].includes(
+    runtimeTaskSummary?.runtime?.toLowerCase() ?? ''
+  )
   const runtimeWorkApi = services?.runtimeWorkApi
   const projectWork = useWorkbenchProjectWorkControls({
     pane,
@@ -339,6 +419,7 @@ export function useDesktopPaneContext({
   const paneEnvironment = useWorkbenchPaneEnvironment({
     pane,
     projectWork,
+    presentationActive: paneVisible && workbenchVisible,
     environmentRefreshActive: Boolean(currentRuntimeTask && paneSession.status.isBusy),
   })
   const {

@@ -1,3 +1,4 @@
+import { formatOperationError } from '@/lib/operation-error'
 import { useDialogRequests } from '@/components/common/useDialogRequests'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
@@ -438,9 +439,7 @@ export function AITableView({ api, project }: { api: AITableApi; project: CloudP
   const error =
     mutationError ??
     (snapshot.status === 'error'
-      ? snapshot.error instanceof Error
-        ? snapshot.error.message
-        : '加载表格失败'
+      ? formatOperationError(snapshot.error, t('operation_errors.load_dingtalk_table'))
       : null)
   const setRecords = (change: (current: AITableRecord[]) => AITableRecord[]) =>
     resource.update(data => data && { ...data, records: change(data.records) })

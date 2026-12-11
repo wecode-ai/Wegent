@@ -242,6 +242,59 @@ const TEST_TASK_ID: i64 = 847_036_270_404_273;
 const TEST_SUBTASK_ID: i64 = 847_036_270_404_276;
 const TEST_CREATED_AT: i64 = 1_793_599_488;
 
+#[tokio::test]
+async fn image_stream_uses_the_runtime_request_and_forwards_image_blocks() {
+    let url = super::super::package_runtime::image_url();
+    let request = ExecutionRequest {
+        task_id: TEST_TASK_ID,
+        subtask_id: TEST_SUBTASK_ID,
+        user_id: 7,
+        model_config: json!({"modelType": "image", "protocol": "gpt-image"}),
+        ..ExecutionRequest::default()
+    };
+    let input = BridgeInput {
+        model_string: "image-agent",
+        previous_response_id: None,
+        request_id: "test",
+        created_at: TEST_CREATED_AT,
+        target_url: Some(&url),
+    };
+    let mut bridge = Bridge::new(
+        Box::new(UnavailableHost),
+        None,
+        &request,
+        &input,
+        Mode::ChatShell,
+    )
+    .unwrap();
+    assert_eq!(bridge.url, url);
+    assert_eq!(bridge.body["subtask_id"], TEST_SUBTASK_ID);
+    assert_eq!(bridge.body["model_config"]["protocol"], "gpt-image");
+
+    let event = json!({
+        "type": "chunk",
+        "task_id": TEST_TASK_ID,
+        "subtask_id": TEST_SUBTASK_ID,
+        "result": {"blocks": [{"id": "test-image", "type": "image", "image_attachment_ids": [41]}]},
+    });
+    bridge
+        .consume(format!("data: {event}\n\n").as_bytes())
+        .await;
+    assert!(bridge.queue.iter().any(|frame| {
+        let frame = String::from_utf8_lossy(frame);
+        frame.contains("response.block.created") && frame.contains("test-image")
+    }));
+
+    // Image completion releases the upstream response before draining the body.
+    // Polling the body afterwards must finish it without reopening the runtime.
+    bridge.terminal = true;
+    let mut completed = false;
+    while let Some(frame) = bridge.next().await {
+        completed |= String::from_utf8_lossy(&frame).contains("response.completed");
+    }
+    assert!(completed);
+}
+
 /// A callback-mode bridge fed by a scripted subscription and no Redis: the
 /// per-event transform and the terminal/close lifecycle run without the
 /// dedicated transport.
@@ -259,6 +312,7 @@ fn callback_bridge(payloads: Vec<Vec<u8>>) -> (Bridge, std::sync::Arc<std::sync:
         http: HttpClient::builder().build().expect("client"),
         url: String::new(),
         body: Value::Null,
+        image_stream: false,
         request_id: "test".to_string(),
         task_id: TEST_TASK_ID,
         subtask_id: TEST_SUBTASK_ID,

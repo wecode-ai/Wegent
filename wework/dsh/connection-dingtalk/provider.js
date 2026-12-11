@@ -1,3 +1,4 @@
+import { buildNextCheckpoint, resolveCollectionWindow } from './collection-window.js'
 import {
   accountProfiles,
   activeAccountIdentity,
@@ -10,7 +11,6 @@ import { createReadCursor } from './read-cursor.js'
 import { readImages } from './read-images.js'
 
 const PROVIDER_ID = '@wegent/dsh-connection-dingtalk/dingtalk'
-const GROUP_CATCH_UP_WINDOW_MINUTES = 15
 const COMPONENT_ERROR_CODES = new Set([
   'connection_cli_unavailable',
   'connection_cli_request_unavailable',
@@ -126,6 +126,7 @@ export function createProvider() {
       if (!['group', 'direct'].includes(input.kind)) throw invalid('Invalid conversation kind')
       validateCollection(input)
       if (input.delegated === true) throw invalid('DingTalk delegation has been removed')
+      if (input.inquiryScope === true) await verifyInquiryAccount(ctx, input)
       await ownIdentity(ctx, input, identities)
       return input
     },
@@ -164,9 +165,12 @@ export function createProvider() {
       )
       const hasMore = page.hasMore && !reachedStart
       if (state.includeImages) {
+        const originals = new Map()
+        for (const message of page.messages) {
+          if (!originals.has(message.messageId)) originals.set(message.messageId, message)
+        }
         for (const item of items) {
-          const original = page.messages.find(message => message.messageId === item.id)
-          item.images = await readImages(ctx, source, original, readTool)
+          item.images = await readImages(ctx, source, originals.get(item.id), readTool)
         }
       }
       const time = hasMore ? nextNativeTime(page, state) : undefined
@@ -182,37 +186,47 @@ export function createProvider() {
     async collect(ctx, { source, checkpoint }) {
       if (source.delegated === true) throw invalid('DingTalk delegation has been removed')
       validateCollection(source)
-      const selfId = await ownIdentity(ctx, source, identities)
-      const start = checkpoint?.after ?? required(source, 'enabledAfter')
+      const inquiryAccount =
+        source.inquiryScope === true ? await verifyInquiryAccount(ctx, source) : undefined
+      const selfId = await ownIdentity(
+        ctx,
+        inquiryAccount?.accountId ? { ...source, accountId: inquiryAccount.accountId } : source,
+        identities
+      )
       const now = Date.now()
-      const boundedGroup = source.collectionKey === 'all-messages'
-      const windowMinutes = boundedGroup ? checkpoint?.windowMinutes : undefined
-      const windowEnd = boundedGroup
-        ? Math.min(
-            now,
-            Date.parse(start) + (windowMinutes ?? GROUP_CATCH_UP_WINDOW_MINUTES) * 60_000
-          )
-        : now
-      const until = checkpoint?.until ?? new Date(windowEnd).toISOString()
-      const cursor = checkpoint?.cursor ?? '0'
-      const {
-        events,
-        hasMore,
-        nextCursor: next,
-      } = await readMessagePage(ctx, source, { start, end: until, limit: 100, cursor }, selfId)
-      const catchingUp = boundedGroup && Date.parse(until) < now
-      const nextCheckpoint = hasMore
-        ? { after: start, until, cursor: next }
-        : { after: until, cursor: '0' }
-      if (windowMinutes !== undefined && (hasMore || catchingUp))
-        nextCheckpoint.windowMinutes = windowMinutes
+      const windowState = resolveCollectionWindow(source, checkpoint, now, required)
+      const { events, hasMore, nextCursor } = await readMessagePage(
+        ctx,
+        inquiryAccount ? { ...source, organizationId: inquiryAccount.organizationId } : source,
+        {
+          start: windowState.start,
+          end: windowState.until,
+          limit: 100,
+          cursor: windowState.cursor,
+        },
+        selfId,
+        windowState.seen
+      )
+      if (inquiryAccount) await verifyAccountToken(ctx, inquiryAccount, readTool)
+      const nextCheckpoint = buildNextCheckpoint(windowState, { events, hasMore, nextCursor }, now)
       return {
         events,
         nextCheckpoint,
-        hasMore: hasMore || catchingUp,
+        hasMore: hasMore || windowState.catchingUp,
       }
     },
   }
+}
+
+async function verifyInquiryAccount(ctx, source) {
+  const identity = await verifiedProfile(ctx, required(source, 'profile'), readTool)
+  if (identity.accountId !== required(source, 'accountId'))
+    throw Object.assign(new Error('The inquiry DingTalk account changed'), {
+      code: 'dingtalk_account_changed',
+    })
+  if (source.scope === 'all' || source.id === '*')
+    throw invalid('An inquiry requires one exact chat')
+  return identity
 }
 
 function messageSentAt(message) {
@@ -453,7 +467,7 @@ async function delegatedMessagePageRequest(ctx, source, window) {
   }
 }
 
-async function readMessagePage(ctx, source, window, ownId) {
+async function readMessagePage(ctx, source, window, ownId, seenIds) {
   let selfConversationId
   if (source.kind === 'direct' && source.scope !== 'all' && source.id === ownId) {
     const page = await readTool(ctx, 'listDirectConversation', {
@@ -476,6 +490,21 @@ async function readMessagePage(ctx, source, window, ownId) {
       args[allMessages ? 'conversationIds' : 'group'] = required(source, 'id')
     else args.senderIds = required(source, 'id')
   }
+  if (source.inquiryScope === true) {
+    if (source.kind === 'direct') {
+      const conversation = await exactConversation(
+        ctx,
+        source,
+        window.end,
+        readTool,
+        validateNativePage
+      )
+      if (!conversation) throw invalid('The inquiry conversation is not visible yet')
+      args.conversationIds = conversation
+    } else {
+      args.senderIds = required(source, 'inquiryRecipientId')
+    }
+  }
   const tool = source.kind === 'group' && !allMessages ? 'listMentions' : 'searchMessages'
   return readCollectedMessagePage(
     ctx,
@@ -483,27 +512,32 @@ async function readMessagePage(ctx, source, window, ownId) {
     window,
     ownId,
     { tool, args },
-    { selfConversationId }
+    { selfConversationId, seenIds }
   )
 }
 
 async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args }, options) {
-  if (source.kind !== 'group') {
-    const response = await readTool(ctx, tool, args)
-    return messagePage(source, response, ownId, window.cursor, options)
-  }
-
+  const isGroup = source.kind === 'group'
   const poll = {
-    groupId: source.id,
+    ...(isGroup
+      ? { groupId: source.id }
+      : {
+          kind: source.kind,
+          targetId: source.id,
+          ...(args.conversationIds ? { conversationId: args.conversationIds } : {}),
+        }),
+    ...(source.inquiryScope === true ? { inquiryScope: true } : {}),
     start: window.start,
     end: window.end,
     firstPage: window.cursor === '0',
     tool,
   }
-  console.info('[wework-dingtalk-collection] poll started', JSON.stringify(poll))
+  if (isGroup) console.info('[wework-dingtalk-collection] poll started', JSON.stringify(poll))
   const filtered = []
+  let alreadyCollectedCount = 0
   let returned
   let page
+  let errorCode
   try {
     const response = await readTool(ctx, tool, args)
     const conversations = response.result?.conversationMessagesList
@@ -515,23 +549,47 @@ async function readCollectedMessagePage(ctx, source, window, ownId, { tool, args
             : null,
         }))
       : null
-    page = messagePage(source, response, ownId, window.cursor, {
+    if (source.inquiryScope === true)
+      validateInquiryMessagePage(response, args.conversationIds, source.kind)
+    const normalized = messagePage(source, response, ownId, window.cursor, {
       ...options,
       reportFilter: entry => filtered.push(entry),
     })
+    const events = options.seenIds?.size
+      ? normalized.events.filter(event => {
+          if (!options.seenIds.has(event.id)) return true
+          alreadyCollectedCount++
+          return false
+        })
+      : normalized.events
+    page = { ...normalized, events }
     return page
+  } catch (error) {
+    errorCode = typeof error?.code === 'string' ? error.code : null
+    throw error
   } finally {
-    console.info(
-      '[wework-dingtalk-collection] poll finished',
-      JSON.stringify({
-        ...poll,
-        outcome: page ? 'normalized' : returned === undefined ? 'request_failed' : 'invalid_page',
-        returned,
-        filtered,
-        acceptedMessageIds: page?.events.map(event => event.id),
-        hasMore: page?.hasMore,
-      })
-    )
+    const shouldLog =
+      isGroup ||
+      !page ||
+      page.events.length > 0 ||
+      page.hasMore ||
+      filtered.length > 0 ||
+      errorCode !== undefined
+    if (shouldLog) {
+      console.info(
+        '[wework-dingtalk-collection] poll finished',
+        JSON.stringify({
+          ...poll,
+          outcome: page ? 'normalized' : returned === undefined ? 'request_failed' : 'invalid_page',
+          ...(errorCode ? { errorCode } : {}),
+          returned,
+          filtered,
+          ...(alreadyCollectedCount > 0 ? { alreadyCollectedCount } : {}),
+          acceptedMessageIds: page?.events.map(event => event.id),
+          hasMore: page?.hasMore,
+        })
+      )
+    }
   }
 }
 
@@ -614,6 +672,14 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
         continue
       }
       const sender = required(message, 'senderOpenDingTalkId')
+      if (source.inquiryScope === true && !direct && sender !== source.inquiryRecipientId) {
+        reportFilter?.({
+          conversationId,
+          messageId: diagnosticId(message.openMessageId),
+          reason: 'inquiry_recipient_mismatch',
+        })
+        continue
+      }
       const isOwn = sender === ownId
       const manualSelfMessage =
         message.sendType === 'user' &&
@@ -621,12 +687,11 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
           (source.scope !== 'all' && source.id === ownId && conversationId === selfConversationId))
       const filteredOwn = isOwn && !manualSelfMessage
       if (filteredOwn || (direct && source.scope !== 'all' && sender !== source.id)) {
-        if (filteredOwn)
-          reportFilter?.({
-            conversationId,
-            messageId: diagnosticId(message.openMessageId),
-            reason: 'non_manual_own_message',
-          })
+        reportFilter?.({
+          conversationId,
+          messageId: diagnosticId(message.openMessageId),
+          reason: filteredOwn ? 'non_manual_own_message' : 'sender_mismatch',
+        })
         continue
       }
       const at = messageSentAt(message)
@@ -658,6 +723,22 @@ export function normalizeMessages(source, response, ownId, selfConversationId, o
     }
   }
   return events
+}
+
+function validateInquiryMessagePage(response, conversationId, kind) {
+  const scoped = verifyScopedMessagePage(response, conversationId)
+  const expectSingle = kind === 'direct' ? true : kind === 'group' ? false : null
+  if (
+    (!scoped && response.success !== true) ||
+    response.result?.conversationMessagesList?.some(
+      row =>
+        row.openConversationId !== conversationId ||
+        (expectSingle !== null &&
+          typeof row.singleChat === 'boolean' &&
+          row.singleChat !== expectSingle)
+    )
+  )
+    throw invalid('DingTalk inquiry read did not verify its exact conversation')
 }
 
 function verifyScopedMessagePage(response, conversationId) {
@@ -862,7 +943,8 @@ async function reviewOwnerId(ctx, source, cache) {
 
 async function ownIdentity(ctx, source, cache) {
   const profile = required(source, 'profile')
-  const cached = cache.get(profile)
+  const cacheKey = source.accountId ? `${profile}:${source.accountId}` : profile
+  const cached = cache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.id
   const account = (await readTool(ctx, 'listProfiles')).profiles?.find(
     row => row.profile === profile
@@ -879,7 +961,7 @@ async function ownIdentity(ctx, source, cache) {
   })
   const user = users.result?.find(row => row.userId === account.userId)
   const id = required(user, 'openDingTalkId')
-  cache.set(profile, { id, expiresAt: Date.now() + 60_000 })
+  cache.set(cacheKey, { id, expiresAt: Date.now() + 60_000 })
   return id
 }
 

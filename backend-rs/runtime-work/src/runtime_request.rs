@@ -39,9 +39,10 @@ use crate::device_commands::{
 };
 use crate::http_compat::FastApiError;
 use crate::runtime_rpc::{self, CallFailure, RuntimeRpcError};
+use crate::runtime_work_transcript_access::resolve_owned_project_transcript;
 use crate::{
     NormalizedAddress, ProjectScope, RuntimeRequestServices, SearchRequest, TranscriptRequest,
-    remote_control_is_enabled, resolve_project_transcript, transcript_payload,
+    remote_control_is_enabled, transcript_payload,
 };
 
 /// `DEFAULT_IPC_TIMEOUT_SECONDS`.
@@ -64,6 +65,10 @@ const TRANSCRIPT_SEARCH_METHOD: &str = "runtime.tasks.transcript.search";
 const EXECUTE_COMMAND_METHOD: &str = "device.execute_command";
 /// `LocalDeviceCommandService.execute_command`'s event name.
 const EXECUTE_COMMAND_EVENT: &str = "device:execute_command";
+/// Portable assistant definitions read while synchronizing a shared team.
+const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
+/// Native model and project discovery through the cross-device relay.
+const RUNNER_CATALOG_METHOD: &str = "runtime.runner.catalog";
 /// `DeviceNamespace("/local-executor")`.
 const LOCAL_EXECUTOR_NAMESPACE: &str = "/local-executor";
 /// `SOCKET_ACK_GRACE_SECONDS` of the command service.
@@ -77,6 +82,206 @@ pub struct RuntimeRequestIdentity<'a> {
     pub user_name: &'a str,
     pub email: Option<&'a str>,
     pub credential_expires_at: Option<i64>,
+    pub personal_device_read: bool,
+}
+
+pub async fn handle_device_role_request(
+    app: &RuntimeRequestServices<'_>,
+    identity: RuntimeRequestIdentity<'_>,
+    sender: [&str; 2],
+    socket_id: &str,
+    data: Value,
+) -> Result<Value, ClientError> {
+    let deny = || {
+        ipc_error(
+            &request_id_from(&data),
+            "permission_denied",
+            "The registered device is not a participant in this assistant task route",
+            None,
+            None,
+        )
+    };
+    if !device_role_request_matches(identity.user_id, sender, &data) {
+        return Ok(deny());
+    }
+    let online = crate::device_online_state::read_online_state::<Value>(
+        app.transport.redis,
+        identity.user_id,
+        sender[0],
+    )
+    .await
+    .map_err(|_| internal_error())?;
+    if online
+        .as_ref()
+        .and_then(|device| device["socket_id"].as_str())
+        != Some(socket_id)
+    {
+        return Ok(deny());
+    }
+    handle(app, identity, &Ownership::default(), data).await
+}
+
+fn device_role_request_matches(user: i64, sender: [&str; 2], data: &Value) -> bool {
+    let method = data["method"].as_str();
+    let params = &data["params"];
+    let target = data["device_id"].as_str().filter(|id| !id.is_empty());
+    let targets_another_device = target.is_some_and(|target| !sender.contains(&target));
+    if method == Some(ASSISTANT_SHARE_DEFINITION_METHOD) {
+        let portable_kind = matches!(params["kind"].as_str(), Some("assistant" | "team"));
+        let portable_id = params["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != "@primary");
+        return user > 0
+            && targets_another_device
+            && params["userId"].as_i64() == Some(user)
+            && portable_kind
+            && portable_id;
+    }
+    if method == Some(RUNNER_CATALOG_METHOD) {
+        return user > 0
+            && targets_another_device
+            && params
+                .get("userId")
+                .is_none_or(|owner| owner.as_i64() == Some(user));
+    }
+    let intent = &params["intent"];
+    // The envelope scopes both task kinds. Primary task IDs also bind the
+    // owner in their intent, while specialist intents may rely on the envelope.
+    let intent_owner_matches = match intent.get("userId") {
+        Some(owner) => owner.as_i64() == Some(user),
+        None => intent["roleId"]
+            .as_str()
+            .is_some_and(|role| !role.is_empty() && role != "@primary"),
+    };
+    let target = intent["targetDevice"].as_str().filter(|id| !id.is_empty());
+    let source = intent["sourceRoute"].as_str().filter(|id| !id.is_empty());
+    let (from, to) = match data["method"].as_str() {
+        Some("runtime.stand_in.role_task.verify") => (target, source),
+        Some(
+            "runtime.stand_in.role_task.start"
+            | "runtime.stand_in.role_task.status"
+            | "runtime.stand_in.role_task.accept_cancel",
+        ) => (source, target),
+        _ => return false,
+    };
+    user > 0
+        && params["userId"].as_i64() == Some(user)
+        && intent_owner_matches
+        && from.is_some_and(|from| sender.contains(&from))
+        && to.is_some_and(|to| !sender.contains(&to) && data["device_id"] == to)
+}
+
+#[cfg(test)]
+#[test]
+fn device_role_requests_are_bound_to_the_account_and_route_direction() {
+    let mut request = json!({
+        "method":"runtime.stand_in.role_task.start", "device_id":"cloud",
+        "params":{"userId":7,"intent":{"roleId":"@primary","userId":7,"sourceRoute":"remote","targetDevice":"cloud"}}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        8,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["other", "other"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    let intent = &mut request["params"]["intent"];
+    intent.as_object_mut().unwrap().remove("userId");
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["roleId"] = json!("specialist");
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]["userId"] = json!(8);
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["intent"]
+        .as_object_mut()
+        .unwrap()
+        .remove("userId");
+    request["method"] = json!("runtime.stand_in.role_task.verify");
+    request["device_id"] = json!("remote");
+    assert!(device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    request["method"] = json!("runtime.tasks.send");
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+}
+
+#[cfg(test)]
+#[test]
+fn device_relay_reads_are_bound_to_the_account_and_target_device() {
+    let mut request = json!({
+        "method": ASSISTANT_SHARE_DEFINITION_METHOD,
+        "device_id": "cloud",
+        "params": {"userId": 7, "kind": "assistant", "id": "remote-assistant"}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        8,
+        ["remote-live", "remote"],
+        &request
+    ));
+    assert!(!device_role_request_matches(
+        7,
+        ["cloud-live", "cloud"],
+        &request
+    ));
+    request["params"]["kind"] = json!("task");
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+
+    request = json!({
+        "method": RUNNER_CATALOG_METHOD,
+        "device_id": "cloud",
+        "params": {"codeProjects": {}}
+    });
+    assert!(device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
+    request["params"]["userId"] = json!(8);
+    assert!(!device_role_request_matches(
+        7,
+        ["remote-live", "remote"],
+        &request
+    ));
 }
 
 /// One failed command relay.
@@ -190,7 +395,7 @@ pub async fn handle(
         } else {
             None
         };
-        let result = runtime_rpc::call(
+        let result = runtime_rpc::call_with_device_read(
             app,
             rpc_user_id,
             &device_id,
@@ -201,6 +406,10 @@ pub async fn handle(
             identity
                 .credential_expires_at
                 .map(|expires_at| (identity.user_name.trim(), expires_at)),
+            identity
+                .personal_device_read
+                .then_some(user_id)
+                .filter(|_| !project_transcript),
         )
         .await;
         if let Some((retain, instance)) = owned_app {
@@ -227,7 +436,10 @@ pub async fn handle(
 
     // ``device.execute_command`` uses ``success`` for the command exit status,
     // so a non-zero exit remains a valid pass-through result.
-    if method != EXECUTE_COMMAND_METHOD && result.get("success") == Some(&Value::Bool(false)) {
+    if method != EXECUTE_COMMAND_METHOD
+        && result.get("success") == Some(&Value::Bool(false))
+        && !is_cancelled_send_receipt(&method, &result)
+    {
         let error = runtime_rpc_failure(&result, &method);
         return Ok(ipc_rpc_error(&request_id, &error));
     }
@@ -407,6 +619,15 @@ fn ipc_rpc_error(request_id: &str, error: &RuntimeRpcError) -> Value {
     )
 }
 
+fn is_cancelled_send_receipt(method: &str, result: &Value) -> bool {
+    // A send cancelled before dispatch still has a task-scoped command outcome.
+    method == "runtime.tasks.send"
+        && result["success"] == false
+        && result["accepted"] == false
+        && result["code"] == "cancelled"
+        && result["taskId"].as_str().is_some_and(|id| !id.is_empty())
+}
+
 /// `runtime_rpc_failure`: translate an executor failure envelope without
 /// erasing its code.
 fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
@@ -414,11 +635,28 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
     if let Some(error) = error.and_then(Value::as_str).map(str::trim)
         && !error.is_empty()
     {
+        let code = non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into());
+        // Keep the error ACK while preserving explicit task-scoped business rejections.
+        let details = if result["accepted"] == false
+            && result["taskId"].as_str().is_some_and(|id| !id.is_empty())
+        {
+            match method {
+                "runtime.tasks.guidance" if code == "no_active_turn" => {
+                    Some(json!({ "guidanceReceipt": result }))
+                }
+                "runtime.tasks.rollback" | "runtime.tasks.compact" => {
+                    Some(json!({ "taskReceipt": result }))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         return RuntimeRpcError {
-            code: non_blank(result.get("code")).unwrap_or_else(|| "runtime_rpc_failed".into()),
+            code,
             message: error.to_string(),
             retryable: Some(false),
-            details: None,
+            details,
         };
     }
     if let Some(error) = error.and_then(Value::as_object)
@@ -478,7 +716,7 @@ async fn project_transcript_payload(
         let Some((project_id, issue_id)) = request.project_session.as_ref() else {
             return Err(CallFailure::Internal);
         };
-        let resolved = resolve_project_transcript(
+        let resolved = resolve_owned_project_transcript(
             app.mysql,
             user_id,
             &request.device_id,
@@ -498,7 +736,7 @@ async fn project_transcript_payload(
     let Some(scope) = request.project_session.as_ref() else {
         return Err(CallFailure::Internal);
     };
-    let resolved = resolve_project_transcript(
+    let resolved = resolve_owned_project_transcript(
         app.mysql,
         user_id,
         &request.device_id,
@@ -929,6 +1167,81 @@ mod tests {
             error.message,
             "Runtime RPC 'runtime.tasks.list' returned an invalid failure response"
         );
+    }
+
+    #[test]
+    fn late_guidance_failure_ack_includes_the_executor_receipt() {
+        let receipt = json!({
+            "success": false,
+            "accepted": false,
+            "code": "no_active_turn",
+            "error": "no active turn to guide",
+            "taskId": "task-1",
+            "runtime": "codex",
+        });
+        let error = runtime_rpc_failure(&receipt, "runtime.tasks.guidance");
+        assert_eq!(
+            ipc_rpc_error("request-1", &error),
+            json!({
+                "id": "request-1",
+                "ok": false,
+                "error": {
+                    "code": "no_active_turn",
+                    "message": "no active turn to guide",
+                    "retryable": false,
+                    "details": { "guidanceReceipt": receipt },
+                },
+            })
+        );
+        assert!(
+            runtime_rpc_failure(&receipt, "runtime.tasks.send")
+                .details
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn task_mutation_failure_ack_keeps_coded_and_uncoded_receipts() {
+        for (method, code, message) in [
+            (
+                "runtime.tasks.rollback",
+                Some("bad_request"),
+                "runtime task is already running",
+            ),
+            (
+                "runtime.tasks.compact",
+                None,
+                "runtime task session is not ready",
+            ),
+        ] {
+            let mut receipt = json!({
+                "success": false,
+                "accepted": false,
+                "taskId": "task-1",
+                "runtime": "codex",
+                "error": message,
+            });
+            if let Some(code) = code {
+                receipt["code"] = json!(code);
+            }
+            let error = runtime_rpc_failure(&receipt, method);
+            assert_eq!(
+                ipc_rpc_error("request-1", &error),
+                json!({
+                    "id": "request-1",
+                    "ok": false,
+                    "error": {
+                        "code": code.unwrap_or("runtime_rpc_failed"),
+                        "message": message,
+                        "retryable": false,
+                        "details": { "taskReceipt": receipt },
+                    },
+                })
+            );
+
+            receipt["accepted"] = json!(true);
+            assert!(runtime_rpc_failure(&receipt, method).details.is_none());
+        }
     }
 
     #[test]

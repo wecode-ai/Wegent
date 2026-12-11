@@ -11,9 +11,11 @@ import {
 } from '@/features/cloud-connection/cloudConnectionStorage'
 import { installedItem, item } from '@/features/plugins/pluginMarketplaceCache.test-fixtures'
 import { mergeMarketplaceCatalog } from '@/components/plugins/marketplaceCatalogMerge'
-import { isBundledMarketplacePlugin } from '@/components/plugins/pluginSourcePresentation'
+import {
+  isBundledMarketplacePlugin,
+  requiresPluginInstallWarning,
+} from '@/components/plugins/pluginSourcePresentation'
 import { mergeInstalledPlugins } from '@/components/plugins/installedPluginMerge'
-import { requiresPluginInstallWarning } from '@/components/plugins/pluginDistribution'
 import {
   cancelPersonalPluginCloudInstall,
   capturePersonalPluginCloudInstall,

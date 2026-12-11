@@ -9,8 +9,9 @@ use serde_json::Value;
 use crate::remote_control_is_enabled;
 
 use super::runtime_rpc::Route;
+use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 26] = [
+const PERSONAL_TASK_METHODS: [&str; 29] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -21,6 +22,9 @@ const PERSONAL_TASK_METHODS: [&str; 26] = [
     "runtime.tasks.permissions.set",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
+    "runtime.tasks.sequence.get",
+    "runtime.tasks.sequence.append",
+    "runtime.tasks.sequence.change",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",
@@ -38,19 +42,78 @@ const PERSONAL_TASK_METHODS: [&str; 26] = [
     "runtime.archived_conversations.unarchive",
     "runtime.archived_conversations.delete",
 ];
-pub(super) const STAND_IN_OWNER_METHODS: [&str; 6] = [
+// The Executor independently checks the same scoped assistant methods.
+const STAND_IN_OWNER_METHODS: &[&str] = &[
     "runtime.stand_in.personal.get",
+    "runtime.stand_in.personal.save",
+    "runtime.stand_in.personal.lifecycle",
+    "runtime.stand_in.onboarding.get",
+    "runtime.stand_in.onboarding.complete",
+    "runtime.stand_in.processing.status",
+    "runtime.stand_in.processing.check",
+    "runtime.stand_in.telemetry.configure",
+    "runtime.stand_in.telemetry.list",
+    "runtime.stand_in.telemetry.ack",
+    "runtime.stand_in.memory.list",
+    "runtime.stand_in.memory.save",
+    "runtime.stand_in.memory.delete",
+    "runtime.stand_in.memory.rework_report",
+    "runtime.stand_in.memory.rules.list",
+    "runtime.stand_in.memory.rules.delete",
     "runtime.stand_in.proposal.get",
+    "runtime.stand_in.proposal.resolve",
+    "runtime.stand_in.learning.run",
     "runtime.stand_in.work.list",
+    "runtime.stand_in.work.messages",
+    "runtime.stand_in.work.run",
+    "runtime.stand_in.work.adjust",
+    "runtime.stand_in.work.organize",
+    "runtime.stand_in.source.retry",
     "runtime.stand_in.conversation",
-    "runtime.stand_in.device_identity",
+    "runtime.stand_in.share.list",
+    "runtime.stand_in.share.search_users",
+    "runtime.stand_in.share.publish",
+    "runtime.stand_in.share.direct",
+    "runtime.stand_in.share.revoke",
+    "runtime.stand_in.share.copy",
     "runtime.tasks.get",
 ];
+
+pub(super) fn stand_in_calendar_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.automations.list"
+            | "runtime.automations.get"
+            | "runtime.automations.create"
+            | "runtime.automations.update"
+            | "runtime.automations.delete"
+            | "runtime.automations.toggle"
+            | "runtime.automations.run_now"
+            | "runtime.automation_runs.list"
+    )
+}
+
+pub(super) fn stand_in_device_method(method: &str) -> bool {
+    matches!(
+        method,
+        "runtime.stand_in.device_identity"
+            | "runtime.connections.catalog"
+            | "runtime.connections.readiness"
+            | "runtime.connections.resources"
+            | "runtime.connections.dependencies.install"
+            | "runtime.connections.git.authTarget"
+            | "runtime.local_connector_auth.start"
+            | "runtime.local_connector_auth.poll"
+            | "runtime.local_connector_auth.cancel"
+    )
+}
 const PROJECT_READ_METHODS: [&str; 2] = [
     "runtime.tasks.transcript",
     "runtime.tasks.transcript.search",
 ];
 pub(super) const STAND_IN_ROLE_START_METHOD: &str = "runtime.stand_in.role_task.start";
+pub(super) const STAND_IN_ROLE_RESULT_READY_METHOD: &str =
+    "runtime.stand_in.role_task.result_ready";
 const ASSISTANT_SHARE_DEFINITION_METHOD: &str = "runtime.stand_in.share.definition";
 const STAND_IN_ROLE_METHODS: [&str; 7] = [
     STAND_IN_ROLE_START_METHOD,
@@ -72,6 +135,12 @@ pub(super) enum TaskGrant {
 }
 
 pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Option<TaskGrant> {
+    if method == STAND_IN_ROLE_RESULT_READY_METHOD {
+        return None;
+    }
+    if method == PROJECT_TASK_SNAPSHOT_METHOD {
+        return project_read.then_some(TaskGrant::ProjectRead);
+    }
     if method == ASSISTANT_SHARE_DEFINITION_METHOD {
         return Some(TaskGrant::AssistantShareDefinition);
     }
@@ -90,7 +159,10 @@ pub(super) fn authorize(route: &Route, method: &str, project_read: bool) -> Opti
         .and_then(|features| features.get("remoteTaskAccess"))
         .unwrap_or(&Value::Null);
     if access["version"].as_i64() == Some(1) && access["enabled"] == Value::Bool(true) {
-        if STAND_IN_OWNER_METHODS.contains(&method) {
+        if STAND_IN_OWNER_METHODS.contains(&method)
+            || stand_in_device_method(method)
+            || stand_in_calendar_method(method)
+        {
             return Some(TaskGrant::StandInOwner);
         }
         if PERSONAL_TASK_METHODS.contains(&method) || method == "runtime.runner.catalog" {
@@ -162,7 +234,6 @@ mod tests {
             "device.execute_command",
             "runtime.terminal.start",
             "runtime.tasks.rollback",
-            "runtime.automations.create",
             "runtime.worktrees.settings.update",
             "runtime.worktrees.prepare",
             "runtime.worktrees.delete",
@@ -172,10 +243,20 @@ mod tests {
     }
 
     #[test]
-    fn assistant_access_requires_target_consent_and_excludes_settings_writes() {
+    fn assistant_operations_require_target_consent() {
         let denied = route(Value::Null);
         let allowed = route(json!({"version": 1, "enabled": true}));
-        for method in STAND_IN_OWNER_METHODS {
+        for method in STAND_IN_OWNER_METHODS.iter().copied().chain([
+            "runtime.stand_in.device_identity",
+            "runtime.connections.catalog",
+            "runtime.connections.readiness",
+            "runtime.connections.resources",
+            "runtime.connections.dependencies.install",
+            "runtime.connections.git.authTarget",
+            "runtime.local_connector_auth.start",
+            "runtime.local_connector_auth.poll",
+            "runtime.local_connector_auth.cancel",
+        ]) {
             assert_eq!(authorize(&denied, method, false), None);
             assert_eq!(
                 authorize(&allowed, method, false),
@@ -183,13 +264,39 @@ mod tests {
             );
         }
         for method in [
-            "runtime.stand_in.personal.save",
-            "runtime.stand_in.proposal.resolve",
             "runtime.stand_in.binding",
-            "runtime.stand_in.personal.lifecycle",
-            "runtime.stand_in.onboarding.complete",
+            "runtime.connections.host",
+            "runtime.connections.cli",
+            "runtime.connections.mcp",
+            "runtime.local_connector_auth.logout",
+            "runtime.connections.git.read",
+            "runtime.stand_in.assignment",
         ] {
             assert_eq!(authorize(&allowed, method, false), None);
+        }
+    }
+
+    #[test]
+    fn assistant_calendar_relay_requires_consent_and_issues_a_scoped_grant() {
+        for method in [
+            "runtime.automations.list",
+            "runtime.automations.get",
+            "runtime.automations.create",
+            "runtime.automations.update",
+            "runtime.automations.delete",
+            "runtime.automations.toggle",
+            "runtime.automations.run_now",
+            "runtime.automation_runs.list",
+        ] {
+            assert_eq!(authorize(&route(Value::Null), method, false), None);
+            assert_eq!(
+                authorize(
+                    &route(json!({"version": 1, "enabled": true})),
+                    method,
+                    false
+                ),
+                Some(TaskGrant::StandInOwner)
+            );
         }
     }
 
@@ -232,10 +339,41 @@ mod tests {
     }
 
     #[test]
+    fn project_snapshot_requires_the_server_grant_independently_of_device_settings() {
+        for access in [
+            Value::Null,
+            json!({"version": 1, "enabled": false}),
+            json!({"version": 1, "enabled": true}),
+        ] {
+            let mut target = route(access);
+            for device_type in [DeviceType::App, DeviceType::Cloud, DeviceType::Remote] {
+                target.device_type = device_type;
+                assert_eq!(
+                    authorize(&target, PROJECT_TASK_SNAPSHOT_METHOD, false),
+                    None
+                );
+                assert_eq!(
+                    authorize(&target, PROJECT_TASK_SNAPSHOT_METHOD, true),
+                    Some(TaskGrant::ProjectRead)
+                );
+            }
+        }
+        assert_ne!(
+            authorize(
+                &route(json!({"version": 1, "enabled": true})),
+                "runtime.tasks.get",
+                true,
+            ),
+            Some(TaskGrant::ProjectRead)
+        );
+    }
+
+    #[test]
     fn stand_in_grant_is_limited_to_specialist_methods() {
         let mut target = route(Value::Null);
         for device_type in [DeviceType::App, DeviceType::Cloud, DeviceType::Remote] {
             target.device_type = device_type;
+            assert!(authorize(&target, STAND_IN_ROLE_RESULT_READY_METHOD, false).is_none());
             for method in STAND_IN_ROLE_METHODS {
                 assert_eq!(
                     authorize(&target, method, false),

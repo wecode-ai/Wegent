@@ -1,9 +1,12 @@
 import { describe, expect, test, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { CloudCredentialError } from './cloud-credential-service.js'
 
 import {
+  createWeworkSyncAccountAccess,
   createWeworkSyncFetchInit,
   createWeworkSyncRequestSignal,
   describeWeworkSyncRequestFailure,
@@ -17,6 +20,148 @@ import {
 const electronMocks = vi.hoisted(() => ({ netFetch: vi.fn<typeof fetch>() }))
 
 vi.mock('electron', () => ({ net: { fetch: electronMocks.netFetch } }))
+
+describe('Wework sync account scope', () => {
+  const apiBaseUrl = 'https://cloud.example.com/api'
+
+  function setup() {
+    let connection: unknown = { apiBaseUrl, user: { id: 7 } }
+    let generation = 0
+    const verifyOwner = vi.fn<(url: string, owner: number) => Promise<void>>()
+    verifyOwner.mockResolvedValue(undefined)
+    const refresh = vi.fn(async (_url: string, owner: number) => `Bearer user-${owner}`)
+    const send = vi.fn(async () => ({ synced: true }))
+    const access = createWeworkSyncAccountAccess(
+      async () => connection,
+      verifyOwner,
+      refresh,
+      send,
+      () => generation
+    )
+    function connect(value: unknown) {
+      connection = value
+      generation++
+    }
+    return { access, verifyOwner, refresh, send, connect }
+  }
+
+  test('keeps a canonical account scope and sends only with the bound credential', async () => {
+    const { access, verifyOwner, refresh, send } = setup()
+    const scope = await access.accountScope(`${apiBaseUrl}/`)
+    expect(scope.accountScope).toMatch(/^[0-9a-f]{64}$/)
+    expect(await access.accountScope(apiBaseUrl)).toEqual(scope)
+    expect(await access.accountScope()).toEqual(scope)
+    expect(verifyOwner).toHaveBeenCalledWith(apiBaseUrl, 7)
+    const request = { apiBaseUrl, path: '/wework-transcripts', method: 'GET' as const }
+    await expect(access.request({ ...request, ...scope })).resolves.toEqual({ synced: true })
+    expect(refresh).toHaveBeenCalledWith(apiBaseUrl, 7)
+    expect(send).toHaveBeenCalledWith(request, 'Bearer user-7')
+  })
+
+  test('rejects an old scope before exchanging credentials for a different account', async () => {
+    const { access, connect, refresh, send } = setup()
+    const scope = await access.accountScope(apiBaseUrl)
+    connect({ apiBaseUrl, user: { id: 8 } })
+    expect(await access.accountScope(apiBaseUrl)).not.toEqual(scope)
+    await expect(
+      access.request({ apiBaseUrl, ...scope, path: '/wework-transcripts', method: 'GET' })
+    ).rejects.toMatchObject({ code: 'sync_account_changed' })
+    expect(refresh).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['switching accounts', false],
+    ['switching away and back', true],
+  ])('withholds a response that arrives after %s', async (_change, switchBack) => {
+    const { access, connect, send } = setup()
+    const scope = await access.accountScope()
+    send.mockImplementationOnce(async () => {
+      connect({ apiBaseUrl, user: { id: 8 } })
+      if (switchBack) connect({ apiBaseUrl, user: { id: 7 } })
+      return { synced: true }
+    })
+    await expect(
+      access.request({ ...scope, path: '/wework-transcripts', method: 'GET' })
+    ).rejects.toMatchObject({ code: 'sync_account_changed' })
+    expect(send).toHaveBeenCalledOnce()
+    const newScope = await access.accountScope()
+    await expect(
+      access.request({ ...newScope, path: '/wework-transcripts', method: 'GET' })
+    ).resolves.toEqual({ synced: true })
+  })
+
+  test('does not release native portable history across account changes', async () => {
+    const { access, connect } = setup()
+    const { accountScope } = await access.accountScope()
+    const read = vi.fn(async () => {
+      connect({ apiBaseUrl, user: { id: 8 } })
+      return { userText: 'Private history' }
+    })
+    await expect(access.readForAccount(accountScope, read)).rejects.toMatchObject({
+      code: 'sync_account_changed',
+    })
+    await expect(access.readForAccount(accountScope, read)).rejects.toMatchObject({
+      code: 'sync_account_changed',
+    })
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  test('reports unavailable account verification before admitting a task', async () => {
+    const { access, verifyOwner } = setup()
+    const args = { taskId: 'new-task' }
+    const admissionFailure = new Error('Owner connection closed after sending')
+    const admit = vi.fn<(scope: string, params: Record<string, unknown>) => Promise<never>>()
+    admit.mockRejectedValue(admissionFailure)
+    verifyOwner.mockRejectedValueOnce(new Error('Cloud is offline'))
+    const operation = () => access.withVerifiedAccount(scope => admit(scope, args))
+    await expect(operation()).rejects.toMatchObject({
+      code: 'sync_account_unavailable',
+    })
+    expect(admit).not.toHaveBeenCalled()
+
+    const { accountScope } = await access.accountScope()
+    await expect(operation()).rejects.toBe(admissionFailure)
+    expect(admit).toHaveBeenCalledExactlyOnceWith(accountScope, args)
+  })
+
+  test('ends a history read on A to B to A even when the next request could use A again', async () => {
+    const { access, connect, send } = setup()
+    await expect(
+      access.readHistoryForIdentity(apiBaseUrl, 7, async ({ request }) => {
+        await request({ path: '/wework-transcripts' })
+        connect({ apiBaseUrl, user: { id: 8 } })
+        connect({ apiBaseUrl, user: { id: 7 } })
+        return request({ path: '/wework-transcripts' })
+      })
+    ).rejects.toMatchObject({ code: 'sync_account_changed' })
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  test('rejects a switch while refreshing and rejects missing native credentials', async () => {
+    const { access, connect, verifyOwner, refresh, send } = setup()
+    const scope = await access.accountScope(apiBaseUrl)
+    refresh.mockImplementationOnce(async () => {
+      connect({ apiBaseUrl, user: { id: 8 } })
+      return 'Bearer previous-account'
+    })
+    await expect(
+      access.request({ apiBaseUrl, ...scope, path: '/wework-transcripts', method: 'GET' })
+    ).rejects.toMatchObject({ code: 'sync_account_changed' })
+    expect(send).not.toHaveBeenCalled()
+    verifyOwner.mockRejectedValueOnce(
+      new CloudCredentialError('credentials_unavailable', 'No native credential')
+    )
+    await expect(access.accountScope(apiBaseUrl)).rejects.toMatchObject({
+      code: 'sync_account_unavailable',
+    })
+    await expect(access.accountScope('https://another.example.com/api')).rejects.toMatchObject({
+      code: 'sync_account_unavailable',
+    })
+    connect(null)
+    await expect(access.accountScope()).rejects.toMatchObject({ code: 'sync_account_unavailable' })
+  })
+})
 
 describe('Wework sync request normalization', () => {
   test('preserves allowed transcript and plugin-storage query parameters', () => {
@@ -110,21 +255,23 @@ describe('Wework sync request normalization', () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-sync-download-'))
     const path = join(directory, 'segment.enc')
     let progressEvents = 0
+    const content = 'encrypted transcript'
 
     const body = await readWeworkSyncResponse(
-      new Response('encrypted transcript', {
+      new Response(content, {
         status: 200,
         headers: { 'content-type': 'application/octet-stream' },
       }),
       path,
-      Buffer.byteLength('encrypted transcript'),
+      Buffer.byteLength(content),
       () => {
         progressEvents += 1
-      }
+      },
+      createHash('sha256').update(content).digest('hex')
     )
 
     expect(body).toEqual({ path })
-    expect(await readFile(path, 'utf8')).toBe('encrypted transcript')
+    expect(await readFile(path, 'utf8')).toBe(content)
     expect(progressEvents).toBeGreaterThanOrEqual(2)
   })
 

@@ -1,5 +1,6 @@
 @layer ui-sdk;
 
+@import './controls/control-popup.css';
 @import './composer/plugin-icon.css';
 @import './stand-in-icon.css';
 @import './project-manage/project-members.css';
@@ -18,6 +19,9 @@
 @import './theme/theme.css';
 @import './issue-detail/issue-detail.css';
 @import './issue-detail/task-detail-layout.css';
+@import './issue-detail/desktop-issue-detail.css';
+@import './issue-detail/desktop-issue-controls.css';
+@import './issue-detail/desktop-issue-properties.css';
 @import './platform/base.css';
 @import './platform/platform.css';
 @import './project-board/board-cursor.css';

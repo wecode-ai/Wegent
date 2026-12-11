@@ -1,10 +1,10 @@
 import * as automationModule from '../../../dsh/ui-automations/src/route'
 import { installDshUiTestContributions } from '@/test/setup.dom'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { expect, test, vi } from 'vitest'
-import { runnerModelKey, type RunnerModel } from '@wegent/collaboration'
+import { runnerModelIdentity, runnerModelKey, type RunnerModel } from '@wegent/collaboration'
 import {
   newStandInPrimaryRole,
   newStandInRole,
@@ -13,20 +13,114 @@ import {
 import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { AuthContext, type AuthContextValue } from '@/features/auth/useAuth'
+import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import { WorkbenchContext } from '@/features/workbench/useWorkbench'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
+import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
 import { personalStandInFixture } from './personalStandInSettings.testFixtures'
 import { standInOverviewFixture } from './StandInOverviewPage.testFixtures'
+import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInPrimaryProfile } from './StandInPrimaryProfile'
+import { StandInReviewAdoption } from './StandInReviewAdoption'
+import { StandInGhostRevisionPanel } from './StandInGhostRevisionPanel'
+
+import { useStandInModels } from './useStandInModels'
+import { modelSelectionKey } from '@wegent/collaboration/controls/model-ui'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
+
+test.each(['claude_code', 'acp'] as const)(
+  'loads the saved %s model without reading the Codex catalog until the picker opens',
+  async runtime => {
+    const { services } = standInOverviewFixture().props
+    const provider = runtime === 'acp' ? 'example-instance' : 'anthropic'
+    const model: RunnerModel = {
+      runtime,
+      provider,
+      model_id: 'native-model',
+      local_model_id: 'native-model',
+      label: 'Native model',
+      account_label: 'Example',
+      is_default: true,
+      ...(runtime === 'acp'
+        ? {
+            provider_model_aliases: ['legacy-model'],
+            model_family: {
+              id: 'example',
+              label: 'Example Model',
+              effort: { id: 'low', label: 'Low', order: 0 },
+            },
+          }
+        : {}),
+    }
+    const nativeModels = model.model_family
+      ? [
+          model,
+          {
+            ...model,
+            model_id: 'native-model-high',
+            is_default: false,
+            provider_model_aliases: undefined,
+            model_family: {
+              ...model.model_family,
+              effort: { id: 'high', label: 'High', order: 1 },
+            },
+          },
+        ]
+      : [model]
+    const catalog = vi.fn(async () => ({ models: nativeModels, runtimes: [runtime] }))
+    const listModels = vi.fn(async () => ({ data: [] }))
+    services.standInApi!.catalog = catalog
+    services.modelApi.listModels = listModels
+    const saved = runtime === 'acp' ? { ...model, model_id: 'legacy-model' } : model
+    const draft = {
+      enabled: true,
+      prompt: '',
+      version: 1,
+      executionDeviceId: 'device',
+      model: saved,
+    }
+    const { result } = renderHook(() => useStandInModels(services, draft))
+
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.selectedModel?.displayName).toBe(
+      runtime === 'acp' ? 'legacy-model' : 'Native model'
+    )
+    expect(result.current.resolve(result.current.selectedModel)?.model_id).toBe(saved.model_id)
+    expect(result.current.models).toHaveLength(1)
+    if (runtime === 'acp') {
+      expect(result.current.selectedModel?.config?.providerModelByReasoning).toBeUndefined()
+      expect(
+        result.current.resolve(result.current.models[0], { reasoning: 'high' })?.model_id
+      ).toBe('native-model-high')
+    }
+    expect(catalog.mock.calls).toEqual([['device', { includeCodex: false }]])
+    expect(listModels).toHaveBeenCalledWith({ cloudOnly: true, forceRefresh: false })
+
+    act(() => window.dispatchEvent(new Event(LOCAL_MODEL_SETTINGS_CHANGED_EVENT)))
+    await waitFor(() => expect(catalog).toHaveBeenCalledTimes(2))
+    expect(listModels).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.openPicker())
+    await waitFor(() => expect(catalog).toHaveBeenLastCalledWith('device', { includeCodex: true }))
+    expect(listModels).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.refresh())
+    await waitFor(() => expect(listModels).toHaveBeenCalledTimes(2))
+    expect(listModels).toHaveBeenLastCalledWith({ cloudOnly: true, forceRefresh: true })
+  }
+)
 
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
-  teamRef?: string
+  teamRef?: string,
+  routineRoleEnabled = false,
+  nativeModels?: RunnerModel[]
 ) {
   const { settings } = personalStandInFixture()
+  if (routineRoleEnabled)
+    settings.roles[0] = { ...settings.roles[0], enabled: true, name: 'Summary specialist' }
   settings.cloudDefinitionRevision = cloudDefinitionRevision
   const { services } = standInOverviewFixture().props
   const model: RunnerModel = {
@@ -44,7 +138,7 @@ function openPrimaryProfile(
         ...settings,
         referencedTeamPrompt: 'Current source instructions',
       })
-    services.standInApi.catalog = async () => ({ models: [model] })
+    services.standInApi.catalog = async () => ({ models: nativeModels ?? [model] })
   }
   settings.primary = {
     enabled: true,
@@ -52,11 +146,12 @@ function openPrimaryProfile(
     ...(teamRef ? { teamRef } : {}),
     prompt: 'Ask for evidence',
     preferences: 'Private context',
+    ...(nativeModels?.[0] ? { model: runnerModelIdentity(nativeModels[0]) } : {}),
   }
   const onSave = vi
     .fn<(value: PersonalStandInSettings) => Promise<void>>()
     .mockResolvedValue(undefined)
-  render(
+  const profile = (value: PersonalStandInSettings) => (
     <AppPreferencesContext.Provider
       value={{
         preferences: { ...defaultAppPreferences, experimentalFeaturesEnabled: true },
@@ -64,7 +159,7 @@ function openPrimaryProfile(
       }}
     >
       <StandInPrimaryProfile
-        settings={settings}
+        settings={value}
         saving={false}
         error={null}
         onSave={onSave}
@@ -77,9 +172,12 @@ function openPrimaryProfile(
       />
     </AppPreferencesContext.Provider>
   )
+  const view = render(profile(settings))
   return {
     model,
     onSave,
+    settings,
+    refresh: (value: PersonalStandInSettings) => view.rerender(profile(value)),
     save: () => {
       fireEvent.click(screen.getByTestId('stand-in-primary-save'))
       return onSave.mock.calls[0]?.[0].primary
@@ -97,6 +195,27 @@ async function enterUnfinishedProjectTag(connectionEntry: string) {
   })
   expect(await screen.findByTestId('stand-in-project-tags-draft-help')).toBeVisible()
 }
+
+test('an ordinary primary draft reconciles a cloud permission change before saving', () => {
+  const { settings, refresh, save, onSave } = openPrimaryProfile(false, 'rev-1')
+  const elevated = { permissionMode: 'full-access', commandApproval: 'automatic' } as const
+  const revoked = { permissionMode: 'read-only' } as const
+  refresh({ ...settings, primary: { ...settings.primary!, taskPermissions: elevated } })
+  fireEvent.change(screen.getByTestId('stand-in-preferences'), {
+    target: { value: 'Edited preferences' },
+  })
+  refresh({
+    ...settings,
+    cloudDefinitionRevision: 'rev-2',
+    primary: { ...settings.primary!, taskPermissions: revoked },
+  })
+
+  expect(save()).toMatchObject({ preferences: 'Edited preferences', taskPermissions: revoked })
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ cloudDefinitionRevision: 'rev-2' }),
+    false
+  )
+})
 
 test('retrying settings requires discarding the profile draft separately from an unfinished project tag', async () => {
   const { settings, services } = personalStandInFixture()
@@ -151,6 +270,61 @@ test('retrying settings requires discarding the profile draft separately from an
   expect(screen.queryByTestId('stand-in-primary-discard')).not.toBeInTheDocument()
 })
 
+test('saves the protected cloud model independently of an OpenCode role and can clear it', async () => {
+  const role = {
+    ...newStandInRole('device', 'opencode'),
+    model: { runtime: 'acp', provider: 'acp-opencode', model_id: 'native-opencode' } as const,
+    protectedOpenCodeModel: {
+      name: 'older-model',
+      type: 'public',
+      namespace: 'default',
+      resource_user_id: 0,
+    } as const,
+  }
+  const model = {
+    name: 'cloud-model',
+    type: 'group',
+    displayName: 'Team model',
+    namespace: 'engineering',
+    resourceUserId: 31,
+    runtime: { family: 'claude.anthropic-messages' },
+  } as const
+  const { props, personalSave } = standInOverviewFixture([role])
+  props.services.modelApi.listModels = vi.fn(async () => ({
+    data: [model, { ...model, namespace: 'research' }],
+  }))
+  props.services.standInApi!.catalog = async () => ({
+    models: [{ ...role.model, local_model_id: role.model.model_id }],
+    runtimes: ['acp'],
+  })
+  render(<StandInSettingsPage {...props} initialProfileId={role.id} initialDeviceId="device" />)
+  fireEvent.click(await screen.findByTestId('stand-in-advanced-open'))
+  const select = await screen.findByTestId('stand-in-protected-opencode-model-select')
+  expect(select).toHaveTextContent('older-model')
+  fireEvent.click(select)
+  const option = await screen.findByTestId(`model-option-${modelSelectionKey(model)}`)
+  expect(option).toHaveTextContent('Team model · engineering')
+  fireEvent.click(option)
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+  await waitFor(() => expect(personalSave).toHaveBeenCalledOnce())
+  expect(personalSave.mock.calls[0][1].roles[0]).toMatchObject({
+    model: role.model,
+    protectedOpenCodeModel: {
+      name: model.name,
+      type: model.type,
+      namespace: model.namespace,
+      resource_user_id: model.resourceUserId,
+    },
+  })
+  if (!screen.queryByTestId('stand-in-protected-opencode-model-clear')) {
+    fireEvent.click(await screen.findByTestId('stand-in-advanced-open'))
+  }
+  fireEvent.click(await screen.findByTestId('stand-in-protected-opencode-model-clear'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+  await waitFor(() => expect(personalSave).toHaveBeenCalledTimes(2))
+  expect(personalSave.mock.calls[1][1].roles[0].protectedOpenCodeModel).toBeUndefined()
+})
+
 test('creating an assistant has no instance stop action', async () => {
   const { props } = standInOverviewFixture([newStandInRole('device', 'existing')])
   render(
@@ -163,6 +337,65 @@ test('creating an assistant has no instance stop action', async () => {
   )
   expect(await screen.findByTestId('stand-in-create-team')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Stop assistant' })).toBeNull()
+})
+
+test('StandInCreateTeam hides internal teamRef and marks missing referenced teams unavailable', async () => {
+  const { props } = standInOverviewFixture([])
+  const { rerender } = render(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="stand-in-team-eb5c79529a5f9e1654ba470dfb5e3872ce1f44edba"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  const trigger = await screen.findByTestId('stand-in-create-team')
+  expect(trigger).toHaveAttribute('data-value', 'new')
+  expect(trigger).not.toHaveTextContent(/stand-in-team-/)
+
+  rerender(
+    <StandInCreateTeam
+      api={props.services.standInApi!}
+      userId={7}
+      deviceId="device"
+      teamRef="LA-missing-team"
+      disabled={false}
+      onSelect={vi.fn()}
+    />
+  )
+  await waitFor(() => expect(trigger).toHaveAttribute('data-value', 'LA-missing-team'))
+  expect(trigger).not.toHaveTextContent(/LA-missing-team/)
+  expect(trigger).toHaveTextContent('已选智能体不可用，请重新选择')
+})
+
+test('StandInReviewAdoption clears applied confirmation when adopted duties are reverted', async () => {
+  const receiptKey = 'stand-in-review-receipt-test'
+  localStorage.removeItem(receiptKey)
+  const save = vi.fn(async () => 2)
+  const props = {
+    name: 'Assistant',
+    baseline: 'Original duties',
+    candidate: 'Improved duties',
+    receiptKey,
+    linked: false,
+    save,
+  }
+  const { rerender } = render(
+    <StandInReviewAdoption {...props} version={1} current="Original duties" />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-review-confirm'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已应用'))
+
+  rerender(<StandInReviewAdoption {...props} version={2} current="Improved duties" />)
+  expect(screen.getByRole('status')).toHaveTextContent('已应用')
+
+  rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
+  expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
+  expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
+  localStorage.removeItem(receiptKey)
 })
 
 test('closing role settings confirms unsaved role changes after discarding an unfinished project tag', async () => {
@@ -200,6 +433,40 @@ test('closing role settings confirms unsaved role changes after discarding an un
   fireEvent.click(screen.getByTestId('stand-in-close'))
   fireEvent.click(await screen.findByTestId('stand-in-discard'))
   expect(onCancel).toHaveBeenCalledOnce()
+})
+
+test('retrying deletion after a partial save keeps the original assistant as the target', async () => {
+  const review = { ...newStandInRole('device', 'review'), name: 'review' }
+  const target = { ...newStandInRole('device', 'target'), name: '123' }
+  const { props, personalSave } = standInOverviewFixture([review, target])
+  personalSave.mockImplementationOnce(async (_user, settings) => {
+    throw new PersonalAssistantDefinitionSaveError(
+      { ...settings, version: settings.version + 1 },
+      new Error('Cloud is offline')
+    )
+  })
+  const onDeleted = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={target.id}
+      initialDeviceId={target.executionDeviceId}
+      onDeleted={onDeleted}
+    />
+  )
+
+  fireEvent.click(await screen.findByTestId('stand-in-role-delete'))
+  fireEvent.click(screen.getByTestId('stand-in-role-delete-confirm'))
+  await waitFor(() => expect(screen.getByRole('alertdialog')).toHaveTextContent('未确认保存'))
+  expect(screen.getByRole('alertdialog')).toHaveTextContent('123')
+  expect(screen.queryByTestId('stand-in-role-name')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByTestId('stand-in-role-delete-confirm'))
+  await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce())
+  expect(await props.services.standInApi!.personalGet(7, 'device')).toMatchObject({
+    version: 1,
+    roles: [review],
+  })
 })
 
 test('discarding a referenced Team prompt restores the retained role editor', async () => {
@@ -343,7 +610,82 @@ test('saves a background review model independently from the assistant model', a
   expect(primary?.model).toBeUndefined()
 })
 
-test('saves a confirmed task permission with the primary profile', async () => {
+test.each(['review', 'learning'] as const)(
+  'the %s picker excludes native models the Executor cannot save for background work',
+  async kind => {
+    const nativeModels = (['claude_code', 'acp', 'codex'] as const).map(runtime => ({
+      runtime,
+      provider: 'fixture',
+      model_id: `fixture-${runtime}`,
+      local_model_id: `fixture-${runtime}`,
+      label: `Fixture ${runtime}`,
+      account_label: 'Fixture',
+      is_default: false,
+    }))
+    openPrimaryProfile(undefined, undefined, undefined, false, nativeModels)
+    if (kind === 'review') fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+    fireEvent.click(screen.getByTestId(`stand-in-${kind}-model-select`))
+    if (!screen.queryByTestId(`model-option-${runnerModelKey(nativeModels[2])}`)) {
+      fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+    }
+    expect(
+      await screen.findByTestId(`model-option-${runnerModelKey(nativeModels[2])}`)
+    ).toBeVisible()
+    const menu = within(screen.getByTestId('model-selector-menu'))
+    expect(menu.queryByText('Fixture claude_code')).not.toBeInTheDocument()
+    expect(menu.queryByText('Fixture acp')).not.toBeInTheDocument()
+  }
+)
+
+test('choosing a learning model preserves the legacy instructions and review model setting', async () => {
+  const { model, save } = openPrimaryProfile()
+  fireEvent.click(screen.getByTestId('stand-in-learning-model-select'))
+  const option = `model-option-${runnerModelKey(model)}`
+  if (!screen.queryByTestId(option)) {
+    fireEvent.click(await screen.findByTestId('model-group-codex-provider:fixture'))
+  }
+  fireEvent.click(await screen.findByTestId(option))
+  const primary = save()
+  expect(primary?.selfLearningModel?.model?.model_id).toBe(model.model_id)
+  expect(primary?.model).toBeUndefined()
+  expect(primary?.reviewModel).toBeUndefined()
+  expect(primary?.prompt).toBe('Ask for evidence')
+  expect(primary?.preferences).toBe('Private context')
+})
+
+test('the shared reasoning slider saves the exact assistant provider model', async () => {
+  const models = ['low', 'high'].map(
+    (effort, order): RunnerModel => ({
+      runtime: 'acp',
+      provider: 'antigravity',
+      model_id: 'hydrogen-' + effort,
+      local_model_id: 'hydrogen-' + effort,
+      label: 'Hydrogen ' + effort,
+      account_label: 'Antigravity',
+      is_default: order === 0,
+      model_family: {
+        id: 'hydrogen',
+        label: 'Hydrogen',
+        effort: { id: effort, label: effort, order },
+      },
+    })
+  )
+  const { save, onSave } = openPrimaryProfile(undefined, undefined, undefined, false, models)
+  fireEvent.click(screen.getByTestId('stand-in-primary-execution-toggle'))
+  await waitFor(() =>
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Hydrogen')
+  )
+  fireEvent.click(screen.getByTestId('model-selector-button'))
+  fireEvent.click(await screen.findByTestId('model-control-reasoning-high'))
+  expect(onSave).not.toHaveBeenCalled()
+  expect(save()).toMatchObject({
+    model: { runtime: 'acp', provider: 'antigravity', model_id: 'hydrogen-high' },
+    modelOptions: { reasoning: 'high' },
+  })
+  expect(onSave).toHaveBeenCalledTimes(1)
+})
+
+test('keeps the default tool reviewer when granting full access', async () => {
   const user = userEvent.setup()
   const { save } = openPrimaryProfile()
   await user.click(screen.getByTestId('stand-in-primary-execution-toggle'))
@@ -352,10 +694,10 @@ test('saves a confirmed task permission with the primary profile', async () => {
 
   await user.click(trigger)
   await user.click(screen.getByTestId('permission-mode-full-access'))
-  await user.click(screen.getByTestId('command-approval-confirm-option-ai'))
   await user.click(screen.getByTestId('full-access-confirm-submit'))
+  expect(screen.getByTestId('stand-in-manual-tool-review')).not.toBeChecked()
   expect(save()).toMatchObject({
-    taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
+    taskPermissions: { permissionMode: 'full-access' },
   })
 })
 
@@ -412,3 +754,70 @@ test('saving edits to a referenced Team requires explicit copy confirmation', as
     true
   )
 })
+
+test('saving a connection scope notifies parent and warns when other role edits remain unsaved', async () => {
+  const role = newStandInRole('device', 'default')
+  const { props } = standInOverviewFixture([
+    {
+      ...role,
+      name: 'Saved role',
+      enabled: true,
+      collaboration: { ...role.collaboration, enabled: true },
+    },
+  ])
+  const onScopeSaved = vi.fn()
+  render(
+    <StandInSettingsPage
+      {...props}
+      initialProfileId={role.id}
+      initialDeviceId={role.executionDeviceId}
+      onScopeSaved={onScopeSaved}
+    />
+  )
+  fireEvent.change(await screen.findByTestId('stand-in-role-name'), {
+    target: { value: 'Unsaved renamed role' },
+  })
+  fireEvent.click(screen.getByTestId('stand-in-connections-open'))
+  fireEvent.click(await screen.findByTestId('stand-in-add-projects-connection'))
+  fireEvent.click(await screen.findByTestId('stand-in-project-add-scope'))
+  fireEvent.click(await screen.findByTestId('stand-in-all-projects'))
+  fireEvent.click(screen.getByTestId('stand-in-save'))
+
+  await waitFor(() => expect(onScopeSaved).toHaveBeenCalledTimes(1))
+  expect(screen.getByTestId('stand-in-saved')).toHaveTextContent('接收范围已保存，其他修改仍需保存')
+})
+
+test.each(['insufficient', 'busy', 'already_evaluated'] as const)(
+  'uses the history review only for insufficient learning examples (%s)',
+  async status => {
+    const { services } = standInOverviewFixture().props
+    const api = services.standInApi!
+    api.learningReport = vi.fn(async () => ({ latest: null, revision: null, iterations: 0 }))
+    api.runLearning = vi.fn(async () => ({ status }))
+    const onReviewHistory = vi.fn(async () => {})
+    render(
+      <StandInGhostRevisionPanel
+        api={api}
+        userId={7}
+        deviceId="device"
+        roleId="default"
+        identityName="Assistant"
+        conversationTaskId="assistant-conversation"
+        currentPrompt="Review releases"
+        version={0}
+        onReviewHistory={onReviewHistory}
+        onApply={async () => 1}
+        onOpenConversation={() => {}}
+        requestLeave={leave => leave()}
+      />
+    )
+
+    fireEvent.click(await screen.findByTestId('stand-in-learning-run-now'))
+    if (status === 'insufficient') {
+      await waitFor(() => expect(onReviewHistory).toHaveBeenCalledWith('Review releases'))
+    } else {
+      expect(await screen.findByTestId('stand-in-learning-run-notice')).toBeInTheDocument()
+      expect(onReviewHistory).not.toHaveBeenCalled()
+    }
+  }
+)

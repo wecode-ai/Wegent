@@ -23,17 +23,21 @@ NC='\033[0m' # No Color
 
 # Configuration
 GITHUB_REPO="wecode-ai/Wegent"
-EXECUTOR_HOME_DIR="${HOME}/.wegent-executor"
+EXECUTOR_HOME_DIR="${WEGENT_EXECUTOR_HOME:-${HOME}/.wegent-executor}"
 INSTALL_DIR="${EXECUTOR_HOME_DIR}/bin"
 BINARY_NAME="wegent-executor"
 VERSION=""
+DOWNLOAD_URL=""
+FALLBACK_DOWNLOAD_URL=""
+CHECKSUM_URL=""
+INSTALL_ASSET_KIND="binary"
 
 # Claude Code minimum version requirement
 # Claude Code defer requires 2.1.89+.
 MIN_CLAUDE_CODE_VERSION="2.1.89"
-MIN_CODEX_CLI_VERSION="0.142.5"
+MIN_CODEX_CLI_VERSION="0.171.0"
 MIN_NODE_VERSION="18"
-CODEX_CLI_PACKAGE="@openai/codex@0.142.5"
+CODEX_CLI_PACKAGE="@openai/codex@0.171.0"
 
 # Feature flags
 # Claude Code is bundled for Linux and Windows, but not for macOS
@@ -528,23 +532,87 @@ fetch_url() {
     fi
 }
 
+# Fetch an optional release asset, returning:
+#   0  - download succeeded
+#   44 - asset confirmed absent (HTTP 404)
+#   1  - transient, transport, or non-404 HTTP error
+fetch_optional_asset() {
+    local url="$1" output="$2" http_code="" status=0 err_file="" last_http_line=""
+    if command -v curl &> /dev/null; then
+        http_code="$(curl -sSL -w '%{http_code}' -o "$output" "$url")" || status=$?
+        if [[ "$status" -eq 0 ]]; then
+            case "$http_code" in
+                2??)
+                    return 0
+                    ;;
+                000)
+                    if [[ "$url" == file://* ]]; then
+                        return 0
+                    fi
+                    rm -f "$output"
+                    return 1
+                    ;;
+                404)
+                    rm -f "$output"
+                    return 44
+                    ;;
+                *)
+                    rm -f "$output"
+                    return 1
+                    ;;
+            esac
+        fi
+        rm -f "$output"
+        if [[ "$http_code" == "404" ]]; then
+            return 44
+        fi
+        return 1
+    elif command -v wget &> /dev/null; then
+        err_file="$(mktemp)" || return 1
+        if wget -q -S -O "$output" "$url" 2>"$err_file"; then
+            rm -f "$err_file"
+            return 0
+        fi
+        last_http_line="$(grep -E '^[[:space:]]*HTTP/[0-9.]+' "$err_file" | tail -n 1 || true)"
+        rm -f "$err_file" "$output"
+        if [[ "$last_http_line" =~ HTTP/[0-9.]+[[:space:]]+404([[:space:]]|$) ]]; then
+            return 44
+        fi
+        return 1
+    else
+        print_error "Neither curl nor wget found. Please install one of them." >&2
+        return 1
+    fi
+}
+
 resolve_latest_platform_version() {
-    local page=1 releases version status
+    local page=1 releases resolved status
+    local runtime_archive="${BINARY_NAME}-runtime-${PLATFORM}.tar.gz"
+    local binary_asset="${BINARY_NAME}-${PLATFORM}"
     while true; do
         releases="$(fetch_url "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=100&page=${page}" -)" || return 1
-        if version="$(printf '%s' "$releases" | node -e '
+        if resolved="$(printf '%s' "$releases" | node -e '
             const releases = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
             if (!Array.isArray(releases)) throw new Error("Invalid GitHub releases response")
+            const [binaryAsset, runtimeArchive] = process.argv.slice(1)
+            const checksumAsset = `${runtimeArchive}.sha256`
             const release = releases.find(item => !item.draft && !item.prerelease && /^v\d+\.\d+\.\d+$/.test(item.tag_name))
             if (release) {
-                if (!release.assets?.some(asset => asset.name === process.argv[1])) {
-                    throw new Error(`Platform release ${release.tag_name} has no ${process.argv[1]}`)
+                const names = new Set((release.assets ?? []).map(asset => asset?.name).filter(Boolean))
+                if (names.has(runtimeArchive)) {
+                    if (!names.has(checksumAsset)) {
+                        throw new Error(`Platform release ${release.tag_name} is missing required checksum ${checksumAsset} for ${runtimeArchive}`)
+                    }
+                    process.stdout.write(`${release.tag_name}\t${runtimeArchive}\t${checksumAsset}`)
+                } else if (names.has(binaryAsset)) {
+                    process.stdout.write(`${release.tag_name}\t${binaryAsset}\t`)
+                } else {
+                    throw new Error(`Platform release ${release.tag_name} has no ${binaryAsset} (or ${runtimeArchive})`)
                 }
-                process.stdout.write(release.tag_name)
             } else if (releases.length < 100) process.exit(3)
-        ' "${BINARY_NAME}-${PLATFORM}")"; then
-            if [[ -n "$version" ]]; then
-                printf '%s' "$version"
+        ' "$binary_asset" "$runtime_archive")"; then
+            if [[ -n "$resolved" ]]; then
+                printf '%s' "$resolved"
                 return 0
             fi
         else
@@ -561,11 +629,35 @@ resolve_latest_platform_version() {
 # Get download URL
 get_download_url() {
     local base_url="https://github.com/${GITHUB_REPO}/releases"
+    local runtime_archive="${BINARY_NAME}-runtime-${PLATFORM}.tar.gz"
+    local binary_asset="${BINARY_NAME}-${PLATFORM}"
+    local resolved="" resolved_asset="" resolved_checksum=""
+
+    FALLBACK_DOWNLOAD_URL=""
+    CHECKSUM_URL=""
+    INSTALL_ASSET_KIND="binary"
 
     if [[ -z "$VERSION" ]]; then
-        VERSION="$(resolve_latest_platform_version)" || return 1
+        resolved="$(resolve_latest_platform_version)" || return 1
+        IFS=$'\t' read -r VERSION resolved_asset resolved_checksum <<< "$resolved"
+        if [[ -z "$resolved_asset" ]]; then
+            resolved_asset="$binary_asset"
+        fi
+        DOWNLOAD_URL="${base_url}/download/${VERSION}/${resolved_asset}"
+        if [[ "$resolved_asset" == "$runtime_archive" ]]; then
+            if [[ -z "$resolved_checksum" ]]; then
+                print_error "Runtime bundle ${resolved_asset} for ${VERSION} is missing required SHA-256 checksum metadata"
+                return 1
+            fi
+            INSTALL_ASSET_KIND="runtime-archive"
+            CHECKSUM_URL="${base_url}/download/${VERSION}/${resolved_checksum}"
+        fi
+    else
+        INSTALL_ASSET_KIND="runtime-archive-or-binary"
+        DOWNLOAD_URL="${base_url}/download/${VERSION}/${runtime_archive}"
+        CHECKSUM_URL="${DOWNLOAD_URL}.sha256"
+        FALLBACK_DOWNLOAD_URL="${base_url}/download/${VERSION}/${binary_asset}"
     fi
-    DOWNLOAD_URL="${base_url}/download/${VERSION}/${BINARY_NAME}-${PLATFORM}"
 
     print_info "Download URL: ${DOWNLOAD_URL}"
 }
@@ -578,36 +670,718 @@ create_install_dir() {
     fi
 }
 
-# Download binary
+verify_archive_checksum() {
+    local archive_path="$1"
+    local checksum_url="$2"
+    local tmp_checksum expected actual
+
+    if [[ -z "$checksum_url" ]]; then
+        print_error "Missing SHA-256 checksum URL for ${archive_path}"
+        return 1
+    fi
+
+    tmp_checksum="$(mktemp)" || {
+        print_error "Failed to create temporary checksum file"
+        return 1
+    }
+    if ! fetch_url "$checksum_url" "$tmp_checksum"; then
+        rm -f "$tmp_checksum"
+        print_error "Failed to download checksum from ${checksum_url}"
+        return 1
+    fi
+
+    expected="$(awk 'NR==1 { print $1 }' "$tmp_checksum")"
+    rm -f "$tmp_checksum"
+    if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        print_error "Invalid SHA-256 checksum format from ${checksum_url}"
+        return 1
+    fi
+
+    if command -v sha256sum &> /dev/null; then
+        actual="$(sha256sum "$archive_path" | awk '{ print $1 }')" || return 1
+    elif command -v shasum &> /dev/null; then
+        actual="$(shasum -a 256 "$archive_path" | awk '{ print $1 }')" || return 1
+    elif command -v openssl &> /dev/null; then
+        actual="$(openssl dgst -sha256 "$archive_path" | awk '{ print $NF }')" || return 1
+    else
+        print_error "Cannot verify SHA-256 checksum: none of sha256sum, shasum, or openssl is installed."
+        return 1
+    fi
+
+    actual="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')"
+    expected="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
+    if [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]]; then
+        print_error "Failed to compute SHA-256 checksum for ${archive_path}"
+        return 1
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+        print_error "SHA-256 mismatch for ${archive_path}: expected ${expected}, got ${actual}"
+        return 1
+    fi
+    print_success "Verified SHA-256 checksum"
+}
+
+resolve_install_owner_pid() {
+    if [[ -n "${BASHPID:-}" ]]; then
+        INSTALL_OWNER_PID="$BASHPID"
+    else
+        # Bash 3.2 lacks BASHPID; exec replaces the command-substitution child so
+        # $PPID is the caller's live PID (including inside subshells).
+        INSTALL_OWNER_PID="$(exec sh -c 'printf %s "$PPID"')"
+    fi
+}
+
+write_install_lock_metadata() {
+    local lock_dir="$1"
+    local owner_pid="$2"
+    local owner_token="$3"
+    local pid_tmp="${lock_dir}/.pid.${owner_token}"
+    local owner_tmp="${lock_dir}/.owner.${owner_token}"
+
+    if printf '%s\n' "$owner_pid" > "$pid_tmp" 2>/dev/null \
+        && mv -f "$pid_tmp" "${lock_dir}/pid" 2>/dev/null \
+        && printf '%s\n' "$owner_token" > "$owner_tmp" 2>/dev/null \
+        && mv -f "$owner_tmp" "${lock_dir}/owner" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$pid_tmp" "$owner_tmp" 2>/dev/null || true
+    return 1
+}
+
+read_install_lock_pid() {
+    local lock_dir="$1"
+    local pid_value=""
+
+    if [[ -f "${lock_dir}/pid" ]]; then
+        pid_value="$(tr -d '[:space:]' < "${lock_dir}/pid" 2>/dev/null || true)"
+        if [[ "$pid_value" =~ ^[0-9]+$ ]]; then
+            printf '%s' "$pid_value"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+release_owned_lock_dir() {
+    local lock_dir="$1"
+    local expected_owner="$2"
+    local lock_owner=""
+
+    if [[ -n "$expected_owner" && -d "$lock_dir" && -f "${lock_dir}/owner" ]]; then
+        lock_owner="$(tr -d '[:space:]' < "${lock_dir}/owner" 2>/dev/null || true)"
+        if [[ "$lock_owner" == "$expected_owner" ]]; then
+            rm -rf "$lock_dir"
+        fi
+    fi
+}
+
+# Acquire an exclusive non-blocking OS kernel flock(2) on FD 9.
+# Returns:
+#   0 - kernel lock acquired (held until FD 9 is closed or process exits)
+#   1 - lock is currently held by another process (EWOULDBLOCK/EAGAIN)
+#   2 - kernel lock primitive unavailable or failed unexpectedly
+try_acquire_kernel_install_flock() {
+    local status=0
+
+    if command -v flock >/dev/null 2>&1; then
+        flock -n 9 2>/dev/null || status=$?
+        if [[ "$status" -eq 0 ]]; then
+            return 0
+        fi
+        if [[ "$status" -eq 1 ]]; then
+            return 1
+        fi
+        return 2
+    elif command -v perl >/dev/null 2>&1; then
+        perl -MErrno -MFcntl=:flock -e '
+            open(my $fh, ">&=", 9) or exit 2;
+            if (flock($fh, LOCK_EX | LOCK_NB)) { exit 0; }
+            if ($!{EAGAIN} || $!{EWOULDBLOCK}) { exit 1; }
+            exit 2;
+        ' 2>/dev/null || status=$?
+        return "$status"
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c '
+import errno, fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError as exc:
+    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+        sys.exit(1)
+    sys.exit(2)
+' 2>/dev/null || status=$?
+        return "$status"
+    fi
+    return 2
+}
+
+# Clear a stale legacy lock directory while already holding the atomic kernel flock.
+# Returns 0 if the directory is absent or safely removed, 1 if live/grace-pending/failed.
+clear_stale_install_lock_dir() {
+    local target_dir="$1"
+    local stale_prefix="$2"
+    local owner_token="$3"
+    local counter_kind="$4"
+    local missing_pid_grace="$5"
+    local pid="" stale_dir="" checks=0 should_clear=false
+
+    if [[ ! -e "$target_dir" ]]; then
+        if [[ "$counter_kind" == "reclaim" ]]; then
+            INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+        else
+            INSTALL_LOCK_MISSING_PID_CHECKS=0
+        fi
+        return 0
+    fi
+
+    if pid="$(read_install_lock_pid "$target_dir")"; then
+        if [[ "$counter_kind" == "reclaim" ]]; then
+            INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+        else
+            INSTALL_LOCK_MISSING_PID_CHECKS=0
+        fi
+        if kill -0 "$pid" 2>/dev/null; then
+            return 1
+        fi
+        should_clear=true
+    elif [[ -d "$target_dir" ]]; then
+        if [[ "$counter_kind" == "reclaim" ]]; then
+            INSTALL_RECLAIM_MISSING_PID_CHECKS=$((INSTALL_RECLAIM_MISSING_PID_CHECKS + 1))
+            checks="$INSTALL_RECLAIM_MISSING_PID_CHECKS"
+        else
+            INSTALL_LOCK_MISSING_PID_CHECKS=$((INSTALL_LOCK_MISSING_PID_CHECKS + 1))
+            checks="$INSTALL_LOCK_MISSING_PID_CHECKS"
+        fi
+        if (( checks >= missing_pid_grace )); then
+            sleep 0.05 9>&- 2>/dev/null || true
+            if pid="$(read_install_lock_pid "$target_dir")"; then
+                if [[ "$counter_kind" == "reclaim" ]]; then
+                    INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+                else
+                    INSTALL_LOCK_MISSING_PID_CHECKS=0
+                fi
+                if kill -0 "$pid" 2>/dev/null; then
+                    return 1
+                fi
+                should_clear=true
+            elif [[ -d "$target_dir" ]]; then
+                should_clear=true
+            fi
+        fi
+    fi
+
+    if [[ "$should_clear" != true ]]; then
+        return 1
+    fi
+
+    stale_dir="${stale_prefix}.${owner_token}"
+    if ! mv "$target_dir" "$stale_dir" 2>/dev/null; then
+        return 1
+    fi
+    rm -rf "$stale_dir"
+    if [[ "$counter_kind" == "reclaim" ]]; then
+        INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+    else
+        INSTALL_LOCK_MISSING_PID_CHECKS=0
+    fi
+    return 0
+}
+
+acquire_install_lock() {
+    local flock_file="${INSTALL_DIR}/.install.flock"
+    local lock_dir="${INSTALL_DIR}/.install.lock"
+    local reclaim_dir="${INSTALL_DIR}/.install.lock.reclaim"
+    local timeout_seconds="${WEGENT_INSTALL_LOCK_TIMEOUT_SECONDS:-30}"
+    local missing_pid_grace="${WEGENT_INSTALL_LOCK_MISSING_PID_GRACE_POLLS:-3}"
+    local attempts=0 max_attempts=0 owner_pid="" owner_token="" flock_status=0
+
+    resolve_install_owner_pid
+    owner_pid="$INSTALL_OWNER_PID"
+    owner_token="${owner_pid}.${RANDOM}.${RANDOM}"
+    INSTALL_LOCK_OWNER=""
+    INSTALL_LOCK_FD_OPEN=false
+    INSTALL_LOCK_MISSING_PID_CHECKS=0
+    INSTALL_RECLAIM_MISSING_PID_CHECKS=0
+
+    if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
+        timeout_seconds=30
+    fi
+    if [[ ! "$missing_pid_grace" =~ ^[0-9]+$ ]] || (( missing_pid_grace < 1 )); then
+        missing_pid_grace=3
+    fi
+    max_attempts=$((timeout_seconds * 5))
+    if (( max_attempts < 1 )); then
+        max_attempts=1
+    fi
+
+    while true; do
+        if ! exec 9>>"$flock_file"; then
+            print_error "Failed to open installation lock file ${flock_file}"
+            return 1
+        fi
+
+        flock_status=0
+        try_acquire_kernel_install_flock || flock_status=$?
+        if [[ "$flock_status" -eq 2 ]]; then
+            exec 9>&-
+            print_error "Failed to acquire atomic installation lock in ${INSTALL_DIR} (requires flock, perl, or python3)"
+            return 1
+        fi
+
+        if [[ "$flock_status" -eq 0 ]]; then
+            if clear_stale_install_lock_dir "$reclaim_dir" "${INSTALL_DIR}/.install.lock.reclaim.stale" "$owner_token" "reclaim" "$missing_pid_grace" \
+                && clear_stale_install_lock_dir "$lock_dir" "${INSTALL_DIR}/.install.lock.stale" "$owner_token" "lock" "$missing_pid_grace"; then
+                if mkdir "$lock_dir" 2>/dev/null; then
+                    if write_install_lock_metadata "$lock_dir" "$owner_pid" "$owner_token"; then
+                        INSTALL_LOCK_OWNER="$owner_token"
+                        INSTALL_LOCK_FD_OPEN=true
+                        return 0
+                    fi
+                    rm -rf "$lock_dir"
+                    exec 9>&-
+                    print_error "Failed to record installation lock owner in ${lock_dir}"
+                    return 1
+                fi
+            fi
+        fi
+
+        exec 9>&-
+        attempts=$((attempts + 1))
+        if (( attempts >= max_attempts )); then
+            print_error "Another ${BINARY_NAME} installation is already in progress in ${INSTALL_DIR} (lock: ${lock_dir})"
+            return 1
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+    done
+}
+
+release_install_lock() {
+    local lock_dir="${INSTALL_DIR}/.install.lock"
+
+    release_owned_lock_dir "$lock_dir" "${INSTALL_LOCK_OWNER:-}"
+    INSTALL_LOCK_OWNER=""
+    if [[ "${INSTALL_LOCK_FD_OPEN:-false}" == true ]]; then
+        exec 9>&-
+        INSTALL_LOCK_FD_OPEN=false
+    fi
+}
+
+restore_install_entry() {
+    local target="$1"
+    local backup="$2"
+    local swap_started="$3"
+
+    if [[ "$swap_started" == true ]]; then
+        rm -rf "$target"
+        if [[ -e "$backup" ]]; then
+            mv "$backup" "$target" || true
+        fi
+    elif [[ -e "$backup" && ! -e "$target" ]]; then
+        mv "$backup" "$target" || true
+    fi
+}
+
+install_runtime_archive() {
+    local archive_path="$1"
+    local stage_dir staged_bin staged_dws staged_runtime staged_mode staged_installing_mode staged_release
+    local old_bin old_dws old_runtime old_mode old_release
+    local swap_started_runtime=false swap_started_bin=false swap_started_dws=false swap_started_release=false swap_started_mode=false
+
+    acquire_install_lock || return 1
+
+    stage_dir="$(mktemp -d)" || {
+        release_install_lock
+        print_error "Failed to create temporary extraction directory"
+        return 1
+    }
+    if ! tar -xzf "$archive_path" -C "$stage_dir"; then
+        rm -rf "$stage_dir"
+        release_install_lock
+        print_error "Failed to extract runtime bundle ${archive_path}"
+        return 1
+    fi
+
+    if [[ ! -f "${stage_dir}/${BINARY_NAME}" ]] \
+        || [[ ! -s "${stage_dir}/connection-runtime/connection-runtime.json" ]] \
+        || [[ ! -f "${stage_dir}/dws" ]]; then
+        rm -rf "$stage_dir"
+        release_install_lock
+        print_error "Runtime bundle is incomplete (expected ${BINARY_NAME}, dws, and connection-runtime/connection-runtime.json)"
+        return 1
+    fi
+
+    local tx_id="${INSTALL_OWNER_PID}.${RANDOM}"
+    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
+    staged_dws="${INSTALL_DIR}/.dws.new.${tx_id}"
+    staged_runtime="${INSTALL_DIR}/.connection-runtime.new.${tx_id}"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
+    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
+    staged_release="${INSTALL_DIR}/.release.json.new.${tx_id}"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
+    old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
+    old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
+    old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
+    old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
+
+    cleanup_runtime_staging() {
+        rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" "$stage_dir"
+    }
+
+    rollback_runtime_swap() {
+        restore_install_entry "${INSTALL_DIR}/release.json" "$old_release" "$swap_started_release"
+        restore_install_entry "${INSTALL_DIR}/dws" "$old_dws" "$swap_started_dws"
+        restore_install_entry "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin" "$swap_started_bin"
+        restore_install_entry "${INSTALL_DIR}/connection-runtime" "$old_runtime" "$swap_started_runtime"
+        restore_install_entry "${INSTALL_DIR}/.install-mode" "$old_mode" "$swap_started_mode"
+        cleanup_runtime_staging
+    }
+
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_runtime_swap; release_install_lock; exit 143' TERM HUP
+
+    rm -rf "$staged_bin" "$staged_dws" "$staged_runtime" "$staged_mode" "$staged_installing_mode" "$staged_release" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release"
+
+    if ! cp "${stage_dir}/${BINARY_NAME}" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! cp "${stage_dir}/dws" "$staged_dws" \
+        || ! chmod 755 "$staged_dws" \
+        || ! mv "${stage_dir}/connection-runtime" "$staged_runtime" \
+        || ! printf '%s\n' "installing" > "$staged_installing_mode" \
+        || ! printf '%s\n' "runtime-archive" > "$staged_mode"; then
+        trap - INT TERM HUP
+        cleanup_runtime_staging
+        release_install_lock
+        print_error "Failed to stage runtime bundle files in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -f "${stage_dir}/release.json" ]]; then
+        if ! cp "${stage_dir}/release.json" "$staged_release"; then
+            trap - INT TERM HUP
+            cleanup_runtime_staging
+            release_install_lock
+            print_error "Failed to stage release.json in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+
+    # Write-ahead transaction marker: if SIGKILL interrupts mid-swap, startup
+    # sees .install-mode=installing and repairs the directory on next launch.
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_mode=true
+    if ! mv "$staged_installing_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to write installing transaction marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
+        if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up existing connection-runtime in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_runtime=true
+    if ! mv "$staged_runtime" "${INSTALL_DIR}/connection-runtime"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to install connection-runtime into ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_bin=true
+    if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to install ${BINARY_NAME} into ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -e "${INSTALL_DIR}/dws" ]]; then
+        if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up existing dws in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_dws=true
+    if ! mv "$staged_dws" "${INSTALL_DIR}/dws"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to install dws into ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -e "${INSTALL_DIR}/release.json" ]]; then
+        if ! mv "${INSTALL_DIR}/release.json" "$old_release"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to back up release.json in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if [[ -f "$staged_release" ]]; then
+        swap_started_release=true
+        if ! mv "$staged_release" "${INSTALL_DIR}/release.json"; then
+            trap - INT TERM HUP
+            rollback_runtime_swap
+            release_install_lock
+            print_error "Failed to install release.json into ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+
+    if ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_runtime_swap
+        release_install_lock
+        print_error "Failed to commit install mode marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"; release_install_lock; exit 143' INT TERM HUP
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_mode" "$old_release" "$stage_dir"
+    release_install_lock
+    trap - INT TERM HUP
+    print_success "Installed ${BINARY_NAME}, dws, and connection-runtime to ${INSTALL_DIR}"
+}
+
+install_standalone_binary() {
+    local binary_path="$1"
+    local tx_id staged_bin staged_mode staged_installing_mode
+    local old_bin old_dws old_runtime old_release old_mode
+    local swap_started_bin=false swap_started_mode=false
+
+    acquire_install_lock || return 1
+
+    tx_id="${INSTALL_OWNER_PID}.${RANDOM}"
+    staged_bin="${INSTALL_DIR}/.${BINARY_NAME}.new.${tx_id}"
+    staged_mode="${INSTALL_DIR}/.install-mode.new.${tx_id}"
+    staged_installing_mode="${INSTALL_DIR}/.install-mode.installing.${tx_id}"
+    old_bin="${INSTALL_DIR}/.${BINARY_NAME}.old.${tx_id}"
+    old_dws="${INSTALL_DIR}/.dws.old.${tx_id}"
+    old_runtime="${INSTALL_DIR}/.connection-runtime.old.${tx_id}"
+    old_release="${INSTALL_DIR}/.release.json.old.${tx_id}"
+    old_mode="${INSTALL_DIR}/.install-mode.old.${tx_id}"
+
+    cleanup_standalone_staging() {
+        rm -f "$staged_bin" "$staged_mode" "$staged_installing_mode"
+    }
+
+    rollback_standalone_swap() {
+        restore_install_entry "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin" "$swap_started_bin"
+        restore_install_entry "${INSTALL_DIR}/connection-runtime" "$old_runtime" false
+        restore_install_entry "${INSTALL_DIR}/dws" "$old_dws" false
+        restore_install_entry "${INSTALL_DIR}/release.json" "$old_release" false
+        restore_install_entry "${INSTALL_DIR}/.install-mode" "$old_mode" "$swap_started_mode"
+        cleanup_standalone_staging
+    }
+
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 130' INT
+    trap 'trap - INT TERM HUP; rollback_standalone_swap; release_install_lock; exit 143' TERM HUP
+
+    rm -rf "$staged_bin" "$staged_mode" "$staged_installing_mode" \
+        "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode"
+
+    if ! cp "$binary_path" "$staged_bin" \
+        || ! chmod 755 "$staged_bin" \
+        || ! printf '%s\n' "installing" > "$staged_installing_mode" \
+        || ! printf '%s\n' "standalone" > "$staged_mode"; then
+        trap - INT TERM HUP
+        cleanup_standalone_staging
+        release_install_lock
+        print_error "Failed to stage standalone ${BINARY_NAME} in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if [[ -e "${INSTALL_DIR}/.install-mode" ]]; then
+        if ! mv "${INSTALL_DIR}/.install-mode" "$old_mode"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to back up install mode marker in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_mode=true
+    if ! mv "$staged_installing_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to write installing transaction marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    # Remove stale runtime companions when falling back to a standalone binary
+    # (backed up first so rollback restores them on any commit failure).
+    if [[ -e "${INSTALL_DIR}/connection-runtime" ]]; then
+        if ! mv "${INSTALL_DIR}/connection-runtime" "$old_runtime"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale connection-runtime aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if [[ -e "${INSTALL_DIR}/dws" ]]; then
+        if ! mv "${INSTALL_DIR}/dws" "$old_dws"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale dws aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    if [[ -e "${INSTALL_DIR}/release.json" ]]; then
+        if ! mv "${INSTALL_DIR}/release.json" "$old_release"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to move stale release.json aside in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+
+    if [[ -e "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        if ! mv "${INSTALL_DIR}/${BINARY_NAME}" "$old_bin"; then
+            trap - INT TERM HUP
+            rollback_standalone_swap
+            release_install_lock
+            print_error "Failed to back up existing ${BINARY_NAME} in ${INSTALL_DIR}"
+            return 1
+        fi
+    fi
+    swap_started_bin=true
+    if ! mv "$staged_bin" "${INSTALL_DIR}/${BINARY_NAME}"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to install standalone ${BINARY_NAME} into ${INSTALL_DIR}"
+        return 1
+    fi
+
+    if ! mv -f "$staged_mode" "${INSTALL_DIR}/.install-mode"; then
+        trap - INT TERM HUP
+        rollback_standalone_swap
+        release_install_lock
+        print_error "Failed to commit standalone install mode marker in ${INSTALL_DIR}"
+        return 1
+    fi
+
+    trap 'trap - INT TERM HUP; rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"; release_install_lock; exit 143' INT TERM HUP
+    rm -rf "$old_bin" "$old_dws" "$old_runtime" "$old_release" "$old_mode" "$binary_path"
+    release_install_lock
+    trap - INT TERM HUP
+    print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
+    print_warning "This release/platform installed only the standalone ${BINARY_NAME} binary without connection-runtime or dws."
+}
+
+# Download binary or runtime bundle
 download_binary() {
     local tmp_file
     tmp_file="$(mktemp)"
 
-    print_info "Downloading ${BINARY_NAME}..."
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive" ]]; then
+        print_info "Downloading ${BINARY_NAME} runtime bundle..."
+        if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
+            print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}"
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        if ! install_runtime_archive "$tmp_file"; then
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        rm -f "$tmp_file"
+        return 0
+    fi
 
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive-or-binary" ]]; then
+        local fetch_status=0
+        print_info "Downloading ${BINARY_NAME} runtime bundle..."
+        if fetch_optional_asset "$DOWNLOAD_URL" "$tmp_file"; then
+            if ! verify_archive_checksum "$tmp_file" "$CHECKSUM_URL"; then
+                rm -f "$tmp_file"
+                exit 1
+            fi
+            if ! install_runtime_archive "$tmp_file"; then
+                rm -f "$tmp_file"
+                exit 1
+            fi
+            rm -f "$tmp_file"
+            INSTALL_ASSET_KIND="runtime-archive"
+            return 0
+        else
+            fetch_status=$?
+        fi
+        if [[ "$fetch_status" -ne 44 ]]; then
+            print_error "Failed to download runtime bundle from ${DOWNLOAD_URL}; refusing to downgrade to standalone binary."
+            rm -f "$tmp_file"
+            exit 1
+        fi
+        print_warning "Runtime bundle is not published at ${DOWNLOAD_URL} (HTTP 404); falling back to standalone binary ${FALLBACK_DOWNLOAD_URL}"
+        INSTALL_ASSET_KIND="binary"
+        DOWNLOAD_URL="$FALLBACK_DOWNLOAD_URL"
+    fi
+
+    print_info "Downloading ${BINARY_NAME}..."
     if ! fetch_url "$DOWNLOAD_URL" "$tmp_file"; then
         print_error "Failed to download ${BINARY_NAME}"
         rm -f "$tmp_file"
         exit 1
     fi
-
-    # Move to installation directory
-    mv "$tmp_file" "${INSTALL_DIR}/${BINARY_NAME}"
-
-    # Set executable permission
-    chmod 755 "${INSTALL_DIR}/${BINARY_NAME}"
-
-    print_success "Downloaded ${BINARY_NAME} to ${INSTALL_DIR}/${BINARY_NAME}"
+    if ! install_standalone_binary "$tmp_file"; then
+        rm -f "$tmp_file"
+        exit 1
+    fi
 }
 
 # Verify installation
 verify_installation() {
-    if [[ -x "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
-        print_success "Installation verified successfully"
-    else
-        print_error "Installation verification failed"
+    if [[ ! -x "${INSTALL_DIR}/${BINARY_NAME}" ]]; then
+        print_error "Installation verification failed: ${INSTALL_DIR}/${BINARY_NAME} is not executable"
         exit 1
     fi
+    if [[ "$INSTALL_ASSET_KIND" == "runtime-archive" ]]; then
+        if [[ ! -s "${INSTALL_DIR}/connection-runtime/connection-runtime.json" ]] || [[ ! -x "${INSTALL_DIR}/dws" ]]; then
+            print_error "Installation verification failed: connection-runtime or dws is missing in ${INSTALL_DIR}"
+            exit 1
+        fi
+    fi
+    print_success "Installation verified successfully"
 }
 
 # Print usage instructions

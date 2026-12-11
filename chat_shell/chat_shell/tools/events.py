@@ -83,6 +83,7 @@ class ToolEventHandler:
         self._emitter = emitter
         self._agent_builder = agent_builder
         self._pending_tasks: set[asyncio.Task[Any]] = set()
+        self.started_non_skill_tool = False
 
     def __call__(self, kind: str, event_data: dict[str, Any]) -> None:
         """Handle tool events and emit tool data via ResponsesAPIEmitter."""
@@ -90,6 +91,8 @@ class ToolEventHandler:
         run_id = event_data.get("run_id", "")
 
         if kind == "tool_start":
+            if tool_name != "load_skill":
+                self.started_non_skill_tool = True
             _handle_tool_start(
                 self._state,
                 self._emitter,

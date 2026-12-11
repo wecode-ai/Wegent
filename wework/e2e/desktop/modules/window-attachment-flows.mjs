@@ -1,6 +1,7 @@
 import {
   distanceFromBottom,
   distanceFromTop,
+  getElementMetrics,
   getSingleElementMetrics,
   waitForBottomMetrics,
   waitForNewTaskRow,
@@ -16,8 +17,11 @@ import {
 
 import { waitForBlankConversation } from './memory-tool-flows.mjs'
 import { logDesktopE2eSignal, processExitDiagnostics } from '../process-lifecycle.mjs'
+import { invokeLocalHost } from './runtime-request.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { collectRuntimeQueueEvidence } from './runtime-queue-evidence.mjs'
+import { readPersistedRuntimeWorkPresentations } from './runtime-task-evidence.mjs'
+import { waitForValue } from './wait.mjs'
 
 import {
   ACTIVE_SWITCH_MODEL_RETRY_SELECTOR,
@@ -919,6 +923,12 @@ async function verifyBackgroundTaskWindowLifecycle({
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
+  // Start the archive request budget after the undo window closes.
+  await control.command(
+    'waitFor',
+    `[data-testid="runtime-local-task-archive-toast-${freshTaskId}"]`,
+    { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   const archivedTaskSelector = `[data-testid="${freshTaskRowTestId}"]`
   const archiveRowRemovalStartedAt = Date.now()
   let archivedTaskRowCount = 1
@@ -1167,7 +1177,8 @@ async function verifyBackgroundTaskWindowLifecycle({
 }
 
 async function verifyPopoutWindowLifecycle(control, composerSelector) {
-  await control.command('closeMainWindowToTray', 'body')
+  // Native acknowledges the hide without blocking the main renderer’s next control poll.
+  await invokeLocalHost(control, 'e2e.hideMainWindow')
   try {
     await waitForWindowVisibility(control, { mainVisible: false })
     await verifyPopoutWithMainHidden(control)
@@ -1340,7 +1351,26 @@ async function verifyPopoutConversation(control) {
   )
   control.setScenario('fresh_chat')
   await selectE2EModel(popoutControl)
-  await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  try {
+    await sendPrompt(popoutControl, composer, FRESH_CHAT_PROMPT)
+  } catch (error) {
+    const selectors = [
+      '[data-testid="popout-workbench-page"]',
+      '.popout-window-content',
+      '[data-testid="project-chat-composer-form"]',
+      composer,
+      '[data-testid="send-message-button"]',
+    ]
+    const [window, ...elements] = await Promise.allSettled([
+      control.command('getWindowFocusSnapshot', 'body'),
+      ...selectors.map(selector => getElementMetrics(popoutControl, selector)),
+    ])
+    console.error('[window-lifecycle] Failed compact-window submission', {
+      window,
+      elements: Object.fromEntries(selectors.map((selector, index) => [selector, elements[index]])),
+    })
+    throw error
+  }
   await popoutControl.command('waitFor', '[data-testid="message-user"]', {
     text: FRESH_CHAT_PROMPT,
     visible: true,
@@ -1468,35 +1498,36 @@ async function verifyAttachmentComposerClearsOnSubmit({ composerSelector, contro
   })
 }
 
-async function waitForDurableAttachmentPreviews(executorHome, expectedCount) {
-  const indexPath = join(executorHome, 'runtime-work', 'index.json')
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < DEFAULT_STEP_TIMEOUT_MS) {
-    const index = JSON.parse(await readFile(indexPath, 'utf8').catch(() => '{}'))
-    const attachments = Object.values(index.tasks ?? {}).flatMap(task =>
-      (task.runtime_handle?.userMessagePresentations ?? []).flatMap(presentation =>
-        (presentation.attachments ?? []).filter(
-          attachment => attachment.filename === ATTACHMENT_ONLY_FILENAME
-        )
+async function waitForDurableAttachmentPreviews(executorHome, taskIds) {
+  const attachmentsByTask = await waitForValue(
+    () =>
+      readPersistedRuntimeWorkPresentations(executorHome, taskIds).map(
+        ({ taskId, presentations }) => ({
+          taskId,
+          attachments: presentations.flatMap(presentation =>
+            (presentation.attachments ?? []).filter(
+              attachment => attachment.filename === ATTACHMENT_ONLY_FILENAME
+            )
+          ),
+        })
+      ),
+    rows => rows.every(({ attachments }) => attachments.length > 0),
+    'The attachment-only tasks did not persist durable attachment previews',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  for (const { attachments } of attachmentsByTask) {
+    for (const attachment of attachments) {
+      assert.equal(
+        attachment.local_preview_url,
+        attachment.local_path,
+        'A persisted local attachment retained a transient preview URL'
       )
-    )
-    if (attachments.length >= expectedCount) {
-      for (const attachment of attachments) {
-        assert.equal(
-          attachment.local_preview_url,
-          attachment.local_path,
-          'A persisted local attachment retained a transient preview URL'
-        )
-        assert.ok(
-          !attachment.local_preview_url.startsWith('blob:'),
-          'A persisted local attachment retained a renderer-scoped Blob URL'
-        )
-      }
-      return
+      assert.ok(
+        !attachment.local_preview_url.startsWith('blob:'),
+        'A persisted local attachment retained a renderer-scoped Blob URL'
+      )
     }
-    await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
-  throw new Error('The attachment-only tasks did not persist durable attachment previews')
 }
 
 function readGitStatus(workspacePath) {
@@ -1574,9 +1605,6 @@ async function verifyAttachmentOnlySidebarLifecycle({
     ? `runtime-local-task-row-${secondVerifiedTask.taskId}`
     : null
   if (secondVerifiedTask) verifiedTasks.push(secondVerifiedTask)
-  if (executorHome) {
-    await waitForDurableAttachmentPreviews(executorHome, 2)
-  }
   await verifyTaskAttachments?.(verifiedTasks)
   if (workspacePath) {
     assert.equal(
@@ -1610,6 +1638,12 @@ async function verifyAttachmentOnlySidebarLifecycle({
     )
   assert.ok(secondTaskRow, 'The second attachment-only task row was not found')
   const expectedRows = [firstTaskRow, secondTaskRow]
+  if (executorHome) {
+    await waitForDurableAttachmentPreviews(
+      executorHome,
+      expectedRows.map(row => row.slice('runtime-local-task-row-'.length))
+    )
+  }
   await captureVerificationScreenshot(control, '04-attachment-only-two-tasks-after-refresh.png')
 
   if (process.platform === 'darwin') {

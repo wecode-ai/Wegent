@@ -264,6 +264,11 @@ class InstalledPluginListResponse(BaseModel):
     items: List[InstalledPlugin]
 
 
+class PluginReleaseConfirmation(BaseModel):
+    version: str = Field(min_length=1, max_length=128)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class InstalledPluginUpdateRequest(BaseModel):
     """Request to update installed plugin runtime state."""
 
@@ -273,12 +278,15 @@ class InstalledPluginUpdateRequest(BaseModel):
     description: Optional[str] = None
     releaseId: Optional[int] = None
     expectedCurrentReleaseId: Optional[int] = Field(default=None, gt=0)
+    confirmedRelease: PluginReleaseConfirmation | None = None
     updatePolicy: Optional[Literal["manual", "auto"]] = None
 
     @model_validator(mode="after")
     def validate_release_precondition(self) -> "InstalledPluginUpdateRequest":
         if self.expectedCurrentReleaseId is not None and self.releaseId is None:
             raise ValueError("expectedCurrentReleaseId requires releaseId")
+        if self.confirmedRelease is not None and self.releaseId is None:
+            raise ValueError("confirmedRelease requires releaseId")
         return self
 
 
@@ -290,6 +298,7 @@ class PluginUploadInfo(BaseModel):
     description: str = ""
     version: Optional[str] = None
     author: Optional[str] = None
+    connectionBundle: bool = False
     manifest: Dict[str, Any] = Field(default_factory=dict)
     components: InstalledPluginComponents
     interface: Optional[PluginInterface] = None
@@ -333,6 +342,7 @@ class PluginMarketplaceItem(BaseModel):
     grantUserCount: int = 0
     grantNamespaceCount: int = 0
     latestReleaseId: Optional[int] = None
+    connectionReleaseSha256: Optional[str] = None
     listingType: Literal["plugin", "skill"] = "plugin"
     origin: Literal["market"] = "market"
     sourceProvider: Literal["wegent", "codex", "user"] = "wegent"

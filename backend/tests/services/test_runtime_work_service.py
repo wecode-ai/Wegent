@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import time
 import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock
@@ -591,7 +590,6 @@ async def test_prepare_plain_device_workspace_creates_directory_and_mapping(
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/repo/Wegent",
             "label": "Wegent",
         },
@@ -950,6 +948,7 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
                     {
                         "workspacePath": "/Users/crystal/Documents/hello-0",
                         "label": "Hello project",
+                        "projectKey": "remote-sidebar-entry",
                         "workspaceSource": "remote",
                         "remoteHostId": "remote-ssh-discovered:10.201.3.200",
                         "tasks": [],
@@ -968,6 +967,9 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
     assert [project_work.project.name for project_work in response.projects] == [
         "Hello project"
     ]
+    assert "ownerProjectKey" not in response.projects[0].project.model_dump(
+        by_alias=True
+    )
     workspace = response.projects[0].device_workspaces[0]
     assert workspace.device_id == "remote-ssh-discovered:10.201.3.200"
     assert workspace.device_name == "remote-ssh-discovered:10.201.3.200"
@@ -995,6 +997,7 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     monkeypatch,
     device_ids,
 ):
+    from app.schemas.runtime_work import RuntimeWorkSearchRequest
     from app.services import runtime_work_service
 
     devices_by_id = {
@@ -1018,12 +1021,32 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     )
 
     async def rpc_side_effect(**kwargs):
+        if kwargs["method"] == "runtime.tasks.search":
+            return (
+                {
+                    "items": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "projectKey": "owning-runtime-project",
+                        },
+                        {
+                            "taskId": "other-cloud-task",
+                            "workspacePath": "/workspace/Wegent",
+                            "projectKey": "second-runtime-project",
+                        },
+                    ]
+                }
+                if kwargs["device_id"] == "cloud-device"
+                else {"items": []}
+            )
         if kwargs["device_id"] == "app-device":
             return {
                 "workspaces": [
                     {
                         "workspacePath": "/workspace/Wegent",
                         "label": "Projected from app",
+                        "projectKey": "sidebar-reference",
                         "workspaceSource": "remote",
                         "remoteHostId": "cloud-device",
                         "tasks": [],
@@ -1035,9 +1058,29 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
                 {
                     "workspacePath": "/workspace/Wegent",
                     "label": "Authoritative cloud workspace",
+                    "projectKey": "owning-runtime-project",
                     "workspaceSource": "local",
+                    "workspaceKind": "workspace",
+                    "tasks": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "title": "Worktree task",
+                            "runtime": "codex",
+                            "workspaceKind": "worktree",
+                            "worktreeId": "42",
+                            "updatedAt": "2026-06-20T02:00:00Z",
+                        }
+                    ],
+                },
+                {
+                    "workspacePath": "/workspace/Wegent",
+                    "label": "Second cloud project",
+                    "projectKey": "second-runtime-project",
+                    "workspaceSource": "local",
+                    "workspaceKind": "workspace",
                     "tasks": [],
-                }
+                },
             ]
         }
 
@@ -1052,16 +1095,36 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
         user_id=test_user.id,
     )
 
-    assert len(response.projects) == 1
-    project = response.projects[0]
+    project, second = response.projects
     assert project.project.name == "Authoritative cloud workspace"
+    assert project.project.model_dump(by_alias=True)["ownerProjectKey"] == (
+        "owning-runtime-project"
+    )
+    assert second.project.name == "Second cloud project"
+    assert second.project.owner_project_key == "second-runtime-project"
+    assert project.project.key != second.project.key
+    assert second.device_workspaces[0].tasks == []
     workspace = project.device_workspaces[0]
     assert workspace.device_id == "cloud-device"
     assert workspace.device_name == "Cloud Device"
     assert workspace.device_status == "online"
     assert workspace.workspace_source == "local"
+    assert workspace.workspace_kind == "workspace"
+    assert workspace.tasks[0].workspace_kind == "worktree"
+    assert response.total_tasks == 1
     assert workspace.remote_host_id is None
     assert workspace.available is True
+    scoped_search = await runtime_work_service.search_runtime_work(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeWorkSearchRequest(
+            query="task",
+            projectId=runtime_work_service._runtime_project_ui_id(project.project),
+        ),
+    )
+    assert [item.address.local_task_id for item in scoped_search.items] == [
+        "cloud-worktree"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1486,25 +1549,29 @@ async def test_list_runtime_work_queries_online_devices_concurrently(
         ),
     )
 
-    async def rpc_side_effect(**_kwargs):
-        await asyncio.sleep(0.2)
+    started_devices = set()
+    both_started = asyncio.Event()
+
+    async def rpc_side_effect(*, device_id, **_kwargs):
+        started_devices.add(device_id)
+        if started_devices == {"device-1", "device-2"}:
+            both_started.set()
+        await both_started.wait()
         return {"workspaces": []}
 
     rpc = AsyncMock(side_effect=rpc_side_effect)
     monkeypatch.setattr(runtime_work_service.runtime_rpc_service, "call", rpc)
 
-    started_at = time.perf_counter()
-    response = await runtime_work_service.list_runtime_work(
-        db=test_db,
-        user_id=test_user.id,
+    response = await asyncio.wait_for(
+        runtime_work_service.list_runtime_work(db=test_db, user_id=test_user.id),
+        timeout=5,
     )
-    elapsed = time.perf_counter() - started_at
 
     assert response.projects == []
     assert response.chats == []
     assert response.total_tasks == 0
     assert rpc.await_count == 2
-    assert elapsed < 0.35
+    assert started_devices == {"device-1", "device-2"}
 
 
 @pytest.mark.asyncio
@@ -1760,13 +1827,17 @@ async def test_runtime_file_changes_revert_preserves_device_failure_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projection", ["conversationContextOnly", "interactionHistoryOnly"]
+)
 async def test_runtime_transcript_dispatches_full_content_payload(
     test_db,
     test_user,
     monkeypatch,
     runtime_transcript_sessions,
+    projection: str,
 ):
-    """Forward explicit full-content and navigation options to the device read."""
+    """Forward the requested history projection to the device read."""
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
 
@@ -1796,7 +1867,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             workspacePath="/repo/Wegent",
             afterCursor="offset:10",
             includeFullContent=True,
-            conversationContextOnly=True,
+            **{projection: True},
         ),
     )
 
@@ -1811,7 +1882,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             "taskId": "codex-1",
             "afterCursor": "offset:10",
             "includeFullContent": True,
-            "conversationContextOnly": True,
+            projection: True,
             "transcriptProtocolVersion": 2,
         },
         timeout_seconds=30,
@@ -1964,6 +2035,8 @@ async def test_list_archived_conversations_dispatches_to_online_device(
                     "taskId": "codex-1",
                     "threadId": "thread-1",
                     "title": "Archived thread",
+                    "modelName": "gpt-6.1-sol",
+                    "modelProvider": "custom-provider",
                     "workspacePath": "/repo/Wegent",
                     "runtime": "codex",
                     "runtimeHandle": {
@@ -1989,6 +2062,9 @@ async def test_list_archived_conversations_dispatches_to_online_device(
     assert response.items[0].id == "device-1:codex-1"
     assert response.items[0].task_id == "codex-1"
     assert response.items[0].thread_id == "thread-1"
+    archived_item = response.model_dump(by_alias=True)["items"][0]
+    assert archived_item["modelName"] == "gpt-6.1-sol"
+    assert archived_item["modelProvider"] == "custom-provider"
     assert response.items[0].project_id == project.id
     assert response.items[0].project_name == project.name
     assert response.items[0].source == "local"
@@ -2259,11 +2335,13 @@ async def test_delete_archived_conversations_bulk_groups_by_device(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("queue_if_busy", [False, True])
+@pytest.mark.parametrize("via_control_task", [False, True])
 async def test_send_runtime_message_preserves_executor_queue_status(
     test_db,
     test_user,
     monkeypatch,
     queue_if_busy,
+    via_control_task,
     runtime_send_history,
 ):
     from app.schemas.runtime_work import RuntimeSendRequest, RuntimeTaskAddress
@@ -2304,13 +2382,15 @@ async def test_send_runtime_message_preserves_executor_queue_status(
             message="continue",
             queueIfBusy=queue_if_busy,
         ),
+        via_control_task=via_control_task,
     )
 
     assert response.accepted is True
     assert response.status == "queued"
     assert response.queue_position == 2
-    payload = runtime_work_service.runtime_rpc_service.call.await_args.kwargs["payload"]
-    assert payload.get("queueIfBusy", False) is queue_if_busy
+    rpc = runtime_work_service.runtime_rpc_service.call.await_args.kwargs
+    assert rpc["payload"].get("queueIfBusy", False) is queue_if_busy
+    assert rpc["via_control_task"] is via_control_task
 
 
 @pytest.mark.parametrize("snake_case", [False, True])
@@ -2335,6 +2415,24 @@ def test_runtime_send_response_preserves_async_guidance_receipts(snake_case):
     ).model_dump(by_alias=True)
     assert rejected["accepted"] is False
     assert rejected["code"] == "stale_request_user_input"
+
+
+def test_runtime_send_response_distinguishes_persisted_message_sequences():
+    from app.services.runtime_work_service import _runtime_send_response
+
+    response = _runtime_send_response(
+        {
+            "accepted": True,
+            "status": "queued",
+            "sequenceQueued": True,
+            "sequenceRevision": 7,
+        },
+        "task-1",
+    ).model_dump(by_alias=True)
+
+    assert response["status"] == "queued"
+    assert response["sequenceQueued"] is True
+    assert response["sequenceRevision"] == 7
 
 
 @pytest.mark.asyncio
@@ -2435,6 +2533,8 @@ async def test_send_runtime_message_normalizes_runtime_rpc_failure_without_task_
         },
         timeout_seconds=600,
         allow_app_device_task_messaging=False,
+        via_control_task=False,
+        compiled_continuation=True,
     )
     assert test_db.query(TaskResource).count() == 0
 
@@ -3215,6 +3315,104 @@ def test_team_create_v3_keeps_executor_wire_protocol_at_v2(
     assert "wegentTeamId" not in payload
 
 
+def test_runtime_create_resolves_owned_attachments_for_all_sequence_steps(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    resolve = Mock(return_value=[{"id": 17, "original_filename": "verification.txt"}])
+    monkeypatch.setattr(runtime_work_service, "_runtime_attachment_payloads", resolve)
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Start",
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {"id": "first", "mode": "normal", "content": "Start"},
+                {
+                    "id": "second",
+                    "mode": "normal",
+                    "content": "Review",
+                    "attachmentIds": [17],
+                },
+                {
+                    "id": "third",
+                    "mode": "normal",
+                    "content": "Summarize",
+                    "attachmentIds": [17],
+                },
+            ],
+        },
+    )
+    db = Mock()
+    payload = runtime_work_service._runtime_task_create_payload(
+        db=db,
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+        execution_request=SimpleNamespace(attachments=[], to_dict=lambda: {}),
+    )
+
+    resolve.assert_called_once_with(db, 9, [17])
+    assert [
+        step.get("attachments", [])
+        for step in payload["initialMessageSequence"]["steps"]
+    ] == [
+        [],
+        resolve.return_value,
+        resolve.return_value,
+    ]
+
+
+def test_runtime_create_preserves_inline_attachments_from_both_sources(monkeypatch):
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service
+
+    top = {"id": 17, "original_filename": "summary.txt"}
+    first = {"id": 18, "original_filename": "evidence.txt"}
+    request = RuntimeTaskCreateRequest(
+        runtime="codex",
+        message="Review the attachments",
+        attachments=[top],
+        initialMessageSequence={
+            "id": "batch",
+            "steps": [
+                {
+                    "id": "first",
+                    "mode": "normal",
+                    "content": "Review the attachments",
+                    "attachments": [top, first],
+                }
+            ],
+        },
+    )
+
+    def build_execution_request(*, db, user_id, request, **_):
+        return SimpleNamespace(
+            attachments=runtime_work_service._runtime_create_attachment_payloads(
+                db, user_id, request
+            ),
+            to_dict=lambda: {},
+        )
+
+    monkeypatch.setattr(
+        runtime_work_service,
+        "_build_runtime_execution_request",
+        build_execution_request,
+    )
+    compiled = runtime_work_service._compile_runtime_task_create(
+        db=Mock(),
+        user_id=9,
+        request=request,
+        target=runtime_work_service.RuntimeTaskTarget(
+            device_id="cloud-device", workspace_path=None
+        ),
+    )
+
+    assert compiled.payload["attachments"] == [top, first]
+
+
 @pytest.mark.parametrize(
     ("requested_runtime", "shell_type", "expected_runtime"),
     [("claude_code", "Codex", "codex"), ("codex", "ClaudeCode", "claude_code")],
@@ -3385,6 +3583,7 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
 ) -> None:
     from app.schemas.runtime_work import RuntimeTaskMaterializeRequest
     from app.services import runtime_work_service
+    from app.services.auth import verify_task_token
 
     owned = MagicMock(return_value=object())
     monkeypatch.setattr(
@@ -3406,6 +3605,7 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
             message="Run the default assistant",
             modelId="device-owned-model",
             modelType="runtime",
+            origin={"personalRuntimeControl": True},
         ),
     )
     owned.assert_called_once_with(test_db, test_user.id, "local-device-1")
@@ -3414,6 +3614,8 @@ def test_materialize_owned_direct_task_without_remote_dispatch(
     assert compiled.payload["taskId"] == "direct-local-task"
     assert compiled.payload["executionRequest"]["new_session"] is new_session
     assert compiled.payload["executionRequest"]["model_config"] == {}
+    token_info = verify_task_token(compiled.payload["executionRequest"]["auth_token"])
+    assert token_info is not None and not token_info.personal_runtime_control
     dispatch.assert_not_awaited()
 
 
@@ -3722,13 +3924,13 @@ async def test_open_runtime_workspace_dispatches_to_owned_device_without_task_ro
 
     assert response.accepted is True
     assert response.thread_id is None
+    assert response.runtime == "codex"
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.open",
         payload={
-            "runtime": "codex",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
         timeout_seconds=60,
@@ -3821,19 +4023,20 @@ async def test_rename_runtime_workspace_dispatches_to_owned_device(
         request=RuntimeWorkspaceRenameRequest(
             deviceId="device-1",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
+            projectKey=" remote-project-id ",
             name="  Hello project  ",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.rename",
         payload={
-            "runtime": "codex",
+            "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
             "label": "Hello project",
         },
@@ -3872,18 +4075,17 @@ async def test_remove_runtime_workspace_dispatches_to_owned_device(
             deviceId="device-1",
             projectKey=" remote-project-id ",
             workspacePath="/Users/crystal/Documents/hello-0/",
-            runtime="codex",
         ),
     )
 
     assert response.accepted is True
+    assert response.runtime is None
     assert response.workspace_path == "/Users/crystal/Documents/hello-0"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
         device_id="device-1",
         method="runtime.workspaces.remove",
         payload={
-            "runtime": "codex",
             "projectKey": "remote-project-id",
             "workspacePath": "/Users/crystal/Documents/hello-0",
         },
@@ -5959,9 +6161,22 @@ async def test_send_preserves_desktop_task_binding_and_compiles_continuation(
     }
 
 
+@pytest.mark.parametrize(
+    ("handle", "personal_control"),
+    [
+        ({}, False),
+        ({"personalRuntimeControl": True}, True),
+        (
+            {"personalRuntimeControl": True, "origin": {"projectStore": "backend"}},
+            False,
+        ),
+    ],
+)
 def test_build_runtime_send_execution_request_includes_valid_task_token(
     test_db,
     test_user,
+    handle,
+    personal_control,
 ):
     from app.schemas.runtime_work import RuntimeTaskAddress
     from app.services import runtime_work_service
@@ -5974,6 +6189,7 @@ def test_build_runtime_send_execution_request_includes_valid_task_token(
             deviceId="device-1",
             localTaskId="codex-1",
             workspacePath="/repo/Wegent",
+            runtimeHandle=handle,
         ),
         message="continue",
         attachment_ids=[],
@@ -5984,6 +6200,7 @@ def test_build_runtime_send_execution_request_includes_valid_task_token(
     assert token_info.task_id == 0
     assert token_info.subtask_id == 0
     assert token_info.user_id == test_user.id
+    assert token_info.personal_runtime_control is personal_control
 
 
 def test_build_runtime_send_execution_request_refreshes_task_token(
@@ -6342,3 +6559,31 @@ async def test_create_runtime_task_unbinds_when_dispatch_is_rejected(
     dispatch.assert_awaited_once()
     unbind.assert_called_once()
     assert response.accepted is False
+
+
+def test_acp_create_payload_carries_instance_and_native_model():
+    from app.schemas.runtime_work import RuntimeTaskCreateRequest
+    from app.services import runtime_work_service as service
+
+    request = RuntimeTaskCreateRequest(
+        schemaVersion=2,
+        runtime="acp",
+        message="Resume native conversation",
+        modelId="model/shared",
+        modelType="runtime",
+        modelOptions={"providerInstanceId": "acp-other"},
+    )
+
+    payload = service._runtime_task_create_payload(
+        db=None,
+        user_id=1,
+        request=request,
+        target=SimpleNamespace(workspace_path="/workspace"),
+        execution_request=SimpleNamespace(
+            to_dict=lambda: {"model_config": {"model_id": "model/shared"}}
+        ),
+    )
+
+    assert payload["runtime"] == "acp"
+    assert payload["providerInstanceId"] == "acp-other"
+    assert payload["modelId"] == "model/shared"

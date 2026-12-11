@@ -1,10 +1,15 @@
 //! Account-owned personal assistant definitions and atomic first-time initialization.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use brz_http_server::StatusCode;
+use brz_http_server::{Query, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wegent_protocol::StandInTaskPermissions;
+
+mod definition_settings;
+pub(crate) mod execution_placement;
+use definition_settings::DefinitionSettings;
 
 use crate::{
     attachments::upload::Param,
@@ -32,6 +37,73 @@ struct Definition {
     role_id: String,
     name: String,
     prompt: String,
+    #[serde(default, deserialize_with = "definition_model_change")]
+    model: Option<Option<NativeModel>>,
+    task_permissions: Option<StandInTaskPermissions>,
+    settings: Option<DefinitionSettings>,
+    stopped: Option<bool>,
+    stop_pending: Option<bool>,
+    start_pending: Option<bool>,
+    stopped_device_ids: Option<Vec<String>>,
+    activation_pending_device_ids: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NativeModel {
+    runtime: NativeRuntime,
+    provider: String,
+    model_id: String,
+    #[serde(default)]
+    source: NativeModelSource,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeRuntime {
+    Codex,
+    ClaudeCode,
+    Acp,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum NativeModelSource {
+    #[default]
+    Native,
+}
+
+impl NativeModel {
+    fn shell(&self) -> &'static str {
+        match self.runtime {
+            NativeRuntime::Codex => "Codex",
+            NativeRuntime::ClaudeCode => "ClaudeCode",
+            NativeRuntime::Acp => "ACP",
+        }
+    }
+
+    fn valid(&self) -> bool {
+        [&self.provider, &self.model_id]
+            .into_iter()
+            .all(|value| !value.is_empty() && value.len() <= 512 && value.trim() == value)
+    }
+}
+
+fn definition_model_change<'de, D>(source: D) -> Result<Option<Option<NativeModel>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(source).map(Some)
+}
+
+fn set_definition_model(bot: &mut Value, model: Option<&NativeModel>) {
+    bot["spec"]["model_policy"] = match model {
+        Some(model) => {
+            bot["spec"]["shellRef"] = json!({"name":model.shell(),"namespace":"default"});
+            json!({"mode":"fixed","model":model})
+        }
+        None => json!({"mode":"user_select"}),
+    };
 }
 
 #[derive(Deserialize)]
@@ -45,6 +117,7 @@ struct Initialize {
 struct DefinitionChange {
     revision: String,
     desired: Initialize,
+    retire_role_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +188,14 @@ fn valid_stop_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+pub(crate) fn valid_role_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn stop_intent_states(spec: &Value) -> MysqlResult<StopIntentStates> {
     match spec.get("stopIntentStates") {
         Some(value) => {
@@ -133,24 +214,44 @@ impl Initialize {
             && self
                 .definitions
                 .iter()
-                .map(|definition| definition.prompt.len())
+                .map(|definition| {
+                    definition.prompt.len()
+                        + definition
+                            .settings
+                            .as_ref()
+                            .map_or(0, |settings| settings.preferences().len())
+                })
                 .sum::<usize>()
                 <= 2 * 1024 * 1024
             && self.definitions.iter().all(|definition| {
                 let id = definition.role_id.as_str();
                 ids.insert(id)
-                    && (id == "@primary"
-                        || (!id.is_empty()
-                            && id.len() <= 64
-                            && id.bytes().all(|byte| {
-                                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-                            })))
+                    && (id == "@primary" || valid_role_id(id))
                     && definition
                         .execution_device_id
                         .as_ref()
                         .is_none_or(|id| !id.is_empty() && id.len() <= 255)
+                    && definition
+                        .model
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .is_none_or(|model| {
+                            definition.execution_device_id.is_some() && model.valid()
+                        })
+                    && definition
+                        .stopped_device_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
+                    && definition
+                        .activation_pending_device_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().all(|id| !id.is_empty() && id.len() <= 255))
                     && definition.name.chars().count() <= 255
                     && definition.prompt.len() <= 256 * 1024
+                    && definition
+                        .settings
+                        .as_ref()
+                        .is_none_or(DefinitionSettings::valid)
             })
             && ids.contains("@primary")
     }
@@ -175,6 +276,22 @@ pub(crate) async fn owns_role_team(
     Ok(identity.is_some())
 }
 
+fn definition_generation(spec: &Value) -> MysqlResult<Option<u64>> {
+    spec.get("definitionGeneration")
+        .map(|value| {
+            value.as_u64().ok_or_else(|| MysqlError::InvalidQuery {
+                reason: "Invalid personal assistant definition generation".into(),
+            })
+        })
+        .transpose()
+}
+
+fn stored_task_permissions(value: &Value) -> MysqlResult<StandInTaskPermissions> {
+    StandInTaskPermissions::deserialize(value).map_err(|_| MysqlError::InvalidQuery {
+        reason: "Invalid personal assistant task permissions".into(),
+    })
+}
+
 fn view(rows: &[Row]) -> MysqlResult<Value> {
     let resources: HashMap<_, _> = rows
         .iter()
@@ -187,7 +304,7 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
     let identities = spec["identities"]
         .as_array()
         .ok_or(MysqlError::RowNotFound)?;
-    let definitions = identities
+    let mut definitions = identities
         .iter()
         .map(|identity| {
             let resolve = |kind, reference: &Value| {
@@ -205,14 +322,43 @@ fn view(rows: &[Row]) -> MysqlResult<Value> {
             let primary = members.iter().find(|entry| entry["member"]["role"] == "leader").or_else(|| members.first()).ok_or(MysqlError::RowNotFound)?;
             let bot = &primary["bot"];
             let ghost = &primary["ghost"];
-            Ok(json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members}))
+            let mut definition = json!({"roleId":identity["roleId"],"bot":bot,"ghost":ghost,"team":team,"members":members});
+            if let Some(value) = identity.get("taskPermissions") {
+                definition["taskPermissions"] = json!(stored_task_permissions(value)?);
+            }
+            for key in ["stopped", "stopPending", "startPending", "stoppedDeviceIds", "activationPendingDeviceIds"] {
+                if let Some(value) = identity.get(key) {
+                    definition[key] = value.clone();
+                }
+            }
+            if let Some(value) = identity.get("settings") {
+                let settings = DefinitionSettings::deserialize(value)
+                    .ok()
+                    .filter(DefinitionSettings::valid)
+                    .ok_or_else(|| MysqlError::InvalidQuery {
+                        reason: "Invalid portable personal assistant settings".into(),
+                    })?;
+                definition["settings"] = json!(settings);
+            }
+            Ok(definition)
         })
         .collect::<MysqlResult<Vec<_>>>()?;
     let retired = spec["retiredRoleIds"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let revision = crate::hex_sha256(json!([definitions, retired]).to_string().as_bytes());
+    let revision_document = match definition_generation(spec)? {
+        Some(generation) => json!([definitions, retired, generation]),
+        None => json!([definitions, retired]),
+    };
+    let revision = crate::hex_sha256(revision_document.to_string().as_bytes());
+    // Placement receipts and stop intents share the account lock. A new receipt
+    // must appear in the next stop response without invalidating unrelated edits.
+    for (definition, identity) in definitions.iter_mut().zip(identities) {
+        if let Some(history) = identity.get("executionDeviceHistory") {
+            definition["executionDeviceHistory"] = history.clone();
+        }
+    }
     let mut result = json!({"assistant":{"defaultTeamRef":spec["defaultTeamRef"],"revision":revision,"definitions":definitions,"retiredRoleIds":retired}});
     let states = stop_intent_states(spec)?;
     if !states.is_empty() {
@@ -258,7 +404,68 @@ fn solo_team(bot: &Value, reference: &Value) -> Value {
     )
 }
 
+fn definition_identity(
+    role_id: String,
+    team_ref: Value,
+    permissions: Option<Value>,
+    settings: Option<Value>,
+    lifecycle: Value,
+) -> Value {
+    let mut identity = json!({"roleId":role_id,"teamRef":team_ref});
+    if let Some(permissions) = permissions {
+        identity["taskPermissions"] = permissions;
+    }
+    if let Some(settings) = settings {
+        identity["settings"] = settings;
+    }
+    if let Value::Object(fields) = lifecycle {
+        identity.as_object_mut().unwrap().extend(fields);
+    }
+    identity
+}
+
+fn definition_lifecycle(desired: &Definition, previous: &Value) -> Value {
+    let stopped = desired.stopped.unwrap_or(previous["stopped"] == true);
+    let starting = !stopped
+        && desired
+            .start_pending
+            .unwrap_or(previous["startPending"] == true);
+    let mut lifecycle = json!({});
+    if stopped {
+        lifecycle["stopped"] = json!(true);
+        if desired
+            .stop_pending
+            .unwrap_or(previous["stopPending"] == true)
+        {
+            lifecycle["stopPending"] = json!(true);
+        }
+    } else if starting {
+        lifecycle["startPending"] = json!(true);
+    }
+    for (key, devices) in [
+        ("stoppedDeviceIds", &desired.stopped_device_ids),
+        (
+            "activationPendingDeviceIds",
+            &desired.activation_pending_device_ids,
+        ),
+    ] {
+        let devices = devices
+            .as_ref()
+            .map(|devices| json!(devices))
+            .or_else(|| previous.get(key).cloned());
+        if let Some(devices) = devices.filter(|devices| {
+            devices
+                .as_array()
+                .is_some_and(|devices| !devices.is_empty())
+        }) {
+            lifecycle[key] = devices;
+        }
+    }
+    lifecycle
+}
+
 fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
+    let lifecycle = definition_lifecycle(&definition, &Value::Null);
     let name = if definition.role_id == "@primary" {
         DEFAULT_NAME.to_string()
     } else {
@@ -284,9 +491,20 @@ fn definition_documents(definition: Definition) -> (Value, [Value; 3]) {
     if let Some(device) = definition.execution_device_id {
         bot["spec"]["execution_policy"] = json!({"mode":"fixed","environment_id":device});
     }
+    if let Some(model) = definition.model.as_ref() {
+        set_definition_model(&mut bot, model.as_ref());
+    }
     let team = solo_team(&bot, &reference);
     (
-        json!({"roleId":definition.role_id,"teamRef":reference}),
+        definition_identity(
+            definition.role_id,
+            reference,
+            definition
+                .task_permissions
+                .map(|permissions| json!(permissions)),
+            definition.settings.map(|settings| json!(settings)),
+            lifecycle,
+        ),
         [ghost, bot, team],
     )
 }
@@ -346,7 +564,10 @@ async fn insert_documents(
     Ok(())
 }
 
-async fn lock_account_owner(tx: &mut impl MysqlTransaction, user: i64) -> MysqlResult<()> {
+pub(crate) async fn lock_account_owner(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+) -> MysqlResult<()> {
     let _: (i64,) = tx
         .fetch_optional(
             "SELECT id FROM users WHERE id=? AND is_active=true FOR UPDATE",
@@ -357,14 +578,71 @@ async fn lock_account_owner(tx: &mut impl MysqlTransaction, user: i64) -> MysqlR
     Ok(())
 }
 
+/// Call under the account owner lock before enabling a personal endpoint.
+pub(crate) async fn role_is_retired(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    role: &str,
+) -> MysqlResult<bool> {
+    let found: Option<(i64,)> = tx.fetch_optional(
+        "SELECT 1 FROM kinds WHERE user_id=? AND namespace=? AND kind=? AND name=? AND is_active=true AND JSON_CONTAINS(json, JSON_QUOTE(?), '$.spec.retiredRoleIds')",
+        (user, NAMESPACE, ACCOUNT_KIND, DEFAULT_NAME, role),
+    ).await?;
+    Ok(found.is_some())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AccountQuery {
+    role_id: Option<String>,
+}
+
 #[brz_http_server::get("/api/v1/personal-assistant")]
 async fn get(
     #[inject(state)] state: &AppState,
     #[auth] user: RuntimeAccount,
+    query: Query<AccountQuery>,
 ) -> Result<Value, FastApiError> {
-    read_account(&state.mysql, i64::from(user.id))
-        .await
-        .map_err(internal)
+    let user = i64::from(user.id);
+    if let Some(role) = query.0.role_id {
+        if role != "@primary" && !valid_role_id(&role) {
+            return Err(FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid personal assistant role ID",
+            ));
+        }
+        let permissions = read_role_task_permissions(&state.mysql, user, &role)
+            .await
+            .map_err(internal)?;
+        return Ok(json!({"roleId": role, "taskPermissions": permissions}));
+    }
+    read_account(&state.mysql, user).await.map_err(internal)
+}
+
+async fn read_role_task_permissions(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    role: &str,
+) -> MysqlResult<Option<StandInTaskPermissions>> {
+    // Read the committed owner grant from the writer, including revocations.
+    let row: Option<(Option<Json<Value>>,)> = mysql
+        .with_transaction(async |tx| {
+            tx.fetch_optional(
+                "SELECT JSON_EXTRACT(account.json, CONCAT('$.spec.identities[', identity_ref.role_position - 1, '].taskPermissions')) AS task_permissions
+                 FROM kinds account
+                 JOIN JSON_TABLE(account.json, '$.spec.identities[*]' COLUMNS(
+                     role_position FOR ORDINALITY, role_id VARCHAR(64) PATH '$.roleId'
+                 )) identity_ref ON BINARY identity_ref.role_id = ?
+                 WHERE account.user_id = ? AND account.namespace = ? AND account.kind = ?
+                   AND account.name = ? AND account.is_active = TRUE",
+                (role, user, NAMESPACE, ACCOUNT_KIND, DEFAULT_NAME),
+            )
+            .await
+        })
+        .await?;
+    row.and_then(|(permissions,)| permissions)
+        .map(|permissions| stored_task_permissions(&permissions.0))
+        .transpose()
 }
 
 async fn read_account(mysql: &brz_mysql::MysqlService, user: i64) -> MysqlResult<Value> {
@@ -398,7 +676,7 @@ async fn initialize(
     }
     initialize_for(&state.mysql, i64::from(user.id), body)
         .await
-        .map_err(internal)
+        .map_err(definition_storage_error)
 }
 
 fn needs_migration(rows: &[Row]) -> bool {
@@ -458,7 +736,7 @@ async fn account_rows(tx: &mut impl MysqlTransaction, user: i64) -> MysqlResult<
 async fn initialize_for(
     mysql: &brz_mysql::MysqlService,
     user: i64,
-    body: Initialize,
+    mut body: Initialize,
 ) -> MysqlResult<Value> {
     mysql
         .with_transaction(async |tx| {
@@ -469,6 +747,7 @@ async fn initialize_for(
             if !current["assistant"].is_null() {
                 return Ok(current);
             }
+            bind_native_model_devices(tx, user, &mut body, &HashMap::new()).await?;
             create_definitions(tx, user, body).await?;
             view(&tx.fetch_all(SELECT, (user, NAMESPACE)).await?)
         })
@@ -495,7 +774,16 @@ async fn update_definition(
     user: i64,
     body: DefinitionChange,
 ) -> Result<Value, FastApiError> {
-    if !body.desired.valid() {
+    if !body.desired.valid()
+        || body.retire_role_id.as_deref().is_some_and(|id| {
+            !valid_role_id(id)
+                || body
+                    .desired
+                    .definitions
+                    .iter()
+                    .any(|definition| definition.role_id == id)
+        })
+    {
         return Err(FastApiError::detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid assistant instructions",
@@ -503,7 +791,7 @@ async fn update_definition(
     }
     let outcome = replace_definitions(&state.mysql, user, body)
         .await
-        .map_err(internal)?;
+        .map_err(definition_storage_error)?;
     outcome.ok_or_else(|| {
         FastApiError::detail(
             StatusCode::CONFLICT,
@@ -646,10 +934,105 @@ async fn set_stop_intent(
         .await
 }
 
+fn definition_storage_error(error: MysqlError) -> FastApiError {
+    match &error {
+        MysqlError::InvalidQuery { reason } if reason == "assistant_model_device" => {
+            FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Assistant model requires an owned device",
+            )
+        }
+        MysqlError::InvalidQuery { reason } if reason == "assistant_model_shared_bot" => {
+            FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Edit the shared assistant Team to change its execution device or model",
+            )
+        }
+        MysqlError::InvalidQuery { reason } if reason == "assistant_acp_model_required" => {
+            FastApiError::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Select a model for the assistant execution tool",
+            )
+        }
+        _ => internal(error),
+    }
+}
+
+async fn bind_native_model_devices(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    body: &mut Initialize,
+    current: &HashMap<&str, &Value>,
+) -> MysqlResult<()> {
+    let devices = body
+        .definitions
+        .iter()
+        .filter(|definition| {
+            if definition.model.as_ref().and_then(Option::as_ref).is_some() {
+                return true;
+            }
+            let Some(entry) = current.get(definition.role_id.as_str()) else {
+                return false;
+            };
+            let spec = &entry["bot"]["spec"];
+            let model = &spec["model_policy"]["model"];
+            spec["model_policy"]["mode"] == "fixed"
+                && model["cloud_model"].is_null()
+                && definition
+                    .execution_device_id
+                    .as_deref()
+                    .is_some_and(|device| {
+                        spec["execution_policy"]["environment_id"].as_str() != Some(device)
+                    })
+        })
+        .filter_map(|definition| definition.execution_device_id.as_deref())
+        .collect();
+    let Some(routes) = crate::device_identity::DeviceIdentitySnapshot::binding_routes_on(
+        &mut &mut *tx,
+        user,
+        devices,
+    )
+    .await?
+    else {
+        return Err(MysqlError::InvalidQuery {
+            reason: "assistant_model_device".into(),
+        });
+    };
+    for definition in &mut body.definitions {
+        if let Some(route) = definition
+            .execution_device_id
+            .as_ref()
+            .and_then(|device| routes.get(device))
+        {
+            definition.execution_device_id = Some(route.clone());
+        }
+    }
+    Ok(())
+}
+
+fn account_bot_references(rows: &[Row]) -> HashMap<&str, usize> {
+    let mut references = HashMap::new();
+    for member in rows
+        .iter()
+        .filter(|row| row.kind == "Team")
+        .flat_map(|row| {
+            row.document.0["spec"]["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+    {
+        if let Some(name) = member["botRef"]["name"].as_str() {
+            *references.entry(name).or_insert(0) += 1;
+        }
+    }
+    references
+}
+
 async fn replace_definitions(
     mysql: &brz_mysql::MysqlService,
     user: i64,
-    body: DefinitionChange,
+    mut body: DefinitionChange,
 ) -> MysqlResult<Option<Value>> {
     mysql.with_transaction(async |tx| {
         lock_account_owner(tx,user).await?;
@@ -658,22 +1041,50 @@ async fn replace_definitions(
         if current["assistant"]["revision"] != body.revision {
             return Ok(None);
         }
+        let bot_references = std::cell::OnceCell::new();
         let existing = current["assistant"]["definitions"].as_array().ok_or(MysqlError::RowNotFound)?;
         let mut previous: HashMap<_, _> = existing.iter()
             .filter_map(|entry| Some((entry["roleId"].as_str()?, entry)))
             .collect();
+        bind_native_model_devices(tx, user, &mut body.desired, &previous).await?;
         let mut identities = Vec::with_capacity(body.desired.definitions.len());
         let mut additions = Vec::new();
         let mut retired: BTreeSet<String> = current["assistant"]["retiredRoleIds"]
             .as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect();
+        let previous_primary = previous.get("@primary").copied().and_then(|entry| {
+            entry["bot"]["spec"]["execution_policy"]["environment_id"].as_str()
+        });
+        let next_primary = body.desired.definitions.iter()
+            .find(|definition| definition.role_id == "@primary")
+            .and_then(|definition| definition.execution_device_id.clone())
+            .or_else(|| previous_primary.map(str::to_owned));
         for desired in body.desired.definitions {
             retired.remove(&desired.role_id);
             if let Some(entry) = previous.remove(desired.role_id.as_str()) {
+                let lifecycle = definition_lifecycle(&desired, entry);
                 let mut team = entry["team"].clone();
                 let mut bot = entry["bot"].clone();
                 let mut ghost = entry["ghost"].clone();
                 if let Some(device) = desired.execution_device_id {
                     bot["spec"]["execution_policy"] = json!({"mode":"fixed","environment_id":device});
+                }
+                if let Some(model) = desired.model.as_ref().map(Option::as_ref) {
+                    if model.is_none() && bot["spec"]["shellRef"]["name"] == "ACP" {
+                        return Err(MysqlError::InvalidQuery { reason: "assistant_acp_model_required".into() });
+                    }
+                    set_definition_model(&mut bot, model);
+                }
+                let previous_spec = &entry["bot"]["spec"];
+                let next_spec = &bot["spec"];
+                let model_changed = next_spec["model_policy"] != previous_spec["model_policy"]
+                    || next_spec["shellRef"] != previous_spec["shellRef"];
+                let device_changed = next_spec["execution_policy"] != previous_spec["execution_policy"];
+                if (model_changed && entry["members"].as_array().is_none_or(|members| members.len() != 1))
+                    || ((device_changed || model_changed)
+                        && bot_references.get_or_init(|| account_bot_references(&rows))
+                            .get(bot["metadata"]["name"].as_str().unwrap_or_default()) != Some(&1))
+                {
+                    return Err(MysqlError::InvalidQuery { reason: "assistant_model_shared_bot".into() });
                 }
                 team["metadata"]["displayName"] = json!(desired.name);
                 bot["metadata"]["displayName"] = team["metadata"]["displayName"].clone();
@@ -688,10 +1099,40 @@ async fn replace_definitions(
                 if ghost != entry["ghost"] {
                     update_document(tx, user, &ghost).await?;
                 }
-                identities.push(json!({
-                    "roleId":desired.role_id,
-                    "teamRef":{"name":team["metadata"]["name"],"namespace":NAMESPACE}
-                }));
+                let permissions = desired.task_permissions.map(|permissions| json!(permissions))
+                    .or_else(|| entry.get("taskPermissions").cloned());
+                let settings = desired.settings.map(|settings| json!(settings))
+                    .or_else(|| entry.get("settings").cloned());
+                let mut identity = definition_identity(
+                    desired.role_id,
+                    json!({"name":team["metadata"]["name"],"namespace":NAMESPACE}),
+                    permissions,
+                    settings,
+                    lifecycle,
+                );
+                let mut history: BTreeSet<String> = entry["executionDeviceHistory"]
+                    .as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect();
+                let previous_device = entry["bot"]["spec"]["execution_policy"]["environment_id"]
+                    .as_str().or(previous_primary);
+                let next_device = bot["spec"]["execution_policy"]["environment_id"].as_str()
+                    .or(next_primary.as_deref());
+                if next_device != previous_device {
+                    if identity["stopped"] != true && next_device.is_some_and(|device| {
+                        ["stoppedDeviceIds", "activationPendingDeviceIds"].into_iter().any(|key| {
+                            identity[key].as_array().is_some_and(|ids| ids.iter().any(|id| id == device))
+                        })
+                    }) {
+                        identity["startPending"] = json!(true);
+                    }
+                    if let Some(device) = previous_device {
+                        history.insert(device.to_owned());
+                    }
+                }
+                if !history.is_empty() {
+                    identity["executionDeviceHistory"] = json!(history);
+                }
+                identities.push(identity);
             } else {
                 let (identity, documents) = definition_documents(desired);
                 identities.push(identity);
@@ -702,9 +1143,10 @@ async fn replace_definitions(
         let retained_bots: HashSet<_> = rows.iter().filter(|row| row.kind=="Team" && !retired_teams.contains(row.name.as_str()))
             .flat_map(|row|row.document.0["spec"]["members"].as_array().into_iter().flatten())
             .filter_map(|member|member["botRef"]["name"].as_str()).collect();
+        let mut removed_roles: HashSet<&str> = previous.keys().copied().collect();
+        removed_roles.extend(body.retire_role_id.as_deref());
+        retired.extend(removed_roles.iter().map(|id| (*id).to_owned()));
         for entry in previous.into_values() {
-            let role_id = entry["roleId"].as_str().ok_or(MysqlError::RowNotFound)?;
-            retired.insert(role_id.to_string());
             for resource in ["bot", "ghost", "team"] {
                 if resource != "team" && retained_bots.contains(entry["bot"]["metadata"]["name"].as_str().unwrap_or_default()) {continue;}
                 let document = &entry[resource];
@@ -715,16 +1157,46 @@ async fn replace_definitions(
                 ).await?;
             }
         }
+        disable_retired_project_roster_entries(tx, user, removed_roles).await?;
         if !additions.is_empty() {
             insert_documents(tx, user, additions).await?;
         }
         let account = rows.iter_mut().find(|row| row.kind == ACCOUNT_KIND && row.name == DEFAULT_NAME)
             .ok_or(MysqlError::RowNotFound)?;
-        account.document.0["spec"]["identities"] = json!(identities);
-        account.document.0["spec"]["retiredRoleIds"] = json!(retired);
+        let spec = &mut account.document.0["spec"];
+        let generation = definition_generation(spec)?
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| MysqlError::InvalidQuery {
+                reason: "Personal assistant definition generation exhausted".into(),
+            })?;
+        spec["identities"] = json!(identities);
+        spec["retiredRoleIds"] = json!(retired);
+        spec["definitionGeneration"] = json!(generation);
         update_document(tx, user, &account.document.0).await?;
         view(&tx.fetch_all(SELECT, (user, NAMESPACE)).await?).map(Some)
     }).await
+}
+
+async fn disable_retired_project_roster_entries(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+    roles: HashSet<&str>,
+) -> MysqlResult<()> {
+    if roles.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE loop_items
+         SET status='disabled',version=version+1,updated_at=UTC_TIMESTAMP(6)
+         WHERE user_id=? AND resource_type='project_assistant_roster' AND status='active'
+         AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         AND metadata->>'$.endpoint_kind' IN ('local_wework','cloud_device')
+         AND JSON_CONTAINS(?, JSON_EXTRACT(metadata,'$.role_id'))",
+        (user, Json(roles)),
+    )
+    .await?;
+    Ok(())
 }
 
 fn document_key(document: &Value) -> MysqlResult<(&str, &str)> {
