@@ -66,7 +66,7 @@ pub async fn prepare_process_catalog(
     if config.get("model_catalog_json").is_some() || profile_catalog.is_some() {
         return Ok(None);
     }
-    let native = export_bundled_catalog(binary, home).await?;
+    let native = load_bundled_catalog(binary, home).await?;
     let custom_models = read_custom_models();
     let mut models = builtin_model_entries();
     models.extend(custom_models.iter().cloned());

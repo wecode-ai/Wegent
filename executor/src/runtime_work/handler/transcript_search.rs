@@ -21,23 +21,27 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn search_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        if let Some(link) = self
-            .local_task_link(&task_id)
-            .filter(super::super::conversation_sessions::is_identity_conversation)
+        self.require_device_task_address(
+            &task_id,
+            runtime_session_id_from_payload(&payload).as_deref(),
+        )?;
+        let link = self.local_task_link(&task_id);
+        if let Some(link) = link
+            .as_ref()
+            .filter(|link| super::super::conversation_sessions::is_identity_conversation(link))
         {
-            return self.search_conversation_sessions(payload, &link).await;
+            return self.search_conversation_sessions(payload, link).await;
         }
-        self.search_thread_transcript(payload).await
+        self.search_thread_transcript(&payload, link.as_ref()).await
     }
 
     pub(super) async fn search_thread_transcript(
         &self,
-        payload: Value,
+        payload: &Value,
+        link: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
-        let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let query = string_field(&payload, "query").unwrap_or_default();
-        let limit = integer_field(&payload, "limit")
+        let query = string_field(payload, "query").unwrap_or_default();
+        let limit = integer_field(payload, "limit")
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| *value > 0)
             .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
@@ -45,50 +49,49 @@ impl RuntimeWorkRpcHandler {
         if query.trim().is_empty() {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         }
-        let link = self.local_task_link(&task_id).map(|link| {
-            runtime_session_id_from_payload(&payload)
-                .filter(|thread| {
-                    super::super::conversation_sessions::is_closed_thread(&link, thread)
-                })
-                .map(|thread| super::super::conversation_sessions::history_link(&link, &thread))
-                .unwrap_or(link)
-        });
-        let linked_session_id = link.as_ref().and_then(runtime_session_id_from_link);
-        let requested_session_id = runtime_session_id_from_payload(&payload);
+        let linked_session_id = link.and_then(runtime_session_id_from_link);
+        let requested_session_id = runtime_session_id_from_payload(payload);
+        if link.is_some_and(super::super::conversation_sessions::is_identity_conversation)
+            && requested_session_id
+                .as_ref()
+                .is_some_and(|requested| Some(requested) != linked_session_id.as_ref())
+        {
+            return Err(AppIpcError::new(
+                "history_cursor_invalid",
+                "Session does not belong to this conversation",
+            ));
+        }
         let direct_thread_override = requested_session_id
             .as_deref()
             .zip(linked_session_id.as_deref())
             .is_some_and(|(requested, linked)| requested != linked);
         let session_id = requested_session_id.or(linked_session_id);
-        let cached_only = link.as_ref().is_some_and(|link| {
+        let cached_only = link.is_some_and(|link| {
             link.ephemeral
                 || !runtime_has_provider_transcript_reader(&link.runtime)
                 || session_id.is_none()
                 || (!direct_thread_override && provider_transcript_is_unmaterialized(link))
         });
         if cached_only {
-            let link = link.as_ref().expect("cached search requires a local task");
-            let messages = cached_search_messages(link);
+            let link = link.expect("cached search requires a local task");
+            let revision_sources = self.store.shell_revision_sources(link).map_err(|error| {
+                AppIpcError::new("runtime_storage_unavailable", error.to_string())
+            })?;
+            let messages = cached_search_messages(link, &revision_sources);
             return Ok(search_cached_transcript(&messages, &query, limit));
         }
         let Some(thread_id) = session_id else {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         };
         let client = link
-            .as_ref()
-            .map(|link| {
-                self.codex_app_server
-                    .for_request(&runtime_event_request_from_link(link))
-            })
+            .map(|link| self.conversation_history_client(link))
             .unwrap_or_else(|| Ok(self.codex_app_server.clone()))
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let excluded_turn_ids = link
-            .as_ref()
             .filter(|_| !direct_thread_override)
             .map(|link| superseded_transcript_turn_ids(&link.runtime_handle))
             .unwrap_or_default();
         let user_content_by_client_id = link
-            .as_ref()
             .filter(|_| !direct_thread_override)
             .map(search_user_content_by_client_id)
             .unwrap_or_default();
@@ -114,14 +117,14 @@ fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, S
             let content = string_field(presentation, "content").unwrap_or_default();
             user_presentation_restores_content(
                 &content,
-                !normalized_attachments(presentation.get("attachments")).is_empty(),
+                !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
             )
             .then_some((id, content))
         })
         .collect()
 }
 
-fn cached_search_messages(link: &RuntimeTaskLink) -> Vec<Value> {
+fn cached_search_messages(link: &RuntimeTaskLink, revision_sources: &[String]) -> Vec<Value> {
     let mut messages = if link.ephemeral {
         cached_temporary_transcript_messages(link)
     } else {
@@ -130,7 +133,9 @@ fn cached_search_messages(link: &RuntimeTaskLink) -> Vec<Value> {
         messages
     };
     normalize_overload_recovery_messages(&mut messages, &link.runtime_handle);
-    remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
+    let mut superseded = superseded_transcript_turn_ids(&link.runtime_handle);
+    superseded.extend(revision_sources.iter().cloned());
+    retain_visible_transcript_turns(&mut messages, &superseded);
     let mut presentations = user_message_presentations(link);
     if !link.ephemeral {
         for presentation in &mut presentations {
@@ -151,6 +156,7 @@ fn cached_search_messages(link: &RuntimeTaskLink) -> Vec<Value> {
 
 pub(super) fn cached_search_match_response(
     link: &RuntimeTaskLink,
+    revision_sources: &[String],
     cursor: &str,
     limit: Option<usize>,
     running: bool,
@@ -167,7 +173,7 @@ pub(super) fn cached_search_match_response(
             format!("Invalid cached search cursor: {error}"),
         )
     })?;
-    let all_messages = cached_search_messages(link);
+    let all_messages = cached_search_messages(link, revision_sources);
     let index = all_messages
         .iter()
         .position(|message| string_field(message, "id").as_deref() == Some(&id))
@@ -524,7 +530,7 @@ mod tests {
             }),
             ..RuntimeTaskLink::default()
         };
-        let messages = cached_search_messages(&link);
+        let messages = cached_search_messages(&link, &[]);
         assert_eq!(
             search_cached_transcript(&messages, "markdown", 250)["totalMatches"],
             0
@@ -533,6 +539,7 @@ mod tests {
         assert_eq!(result["totalMatches"], 2);
         let response = cached_search_match_response(
             &link,
+            &[],
             result["matches"][1]["cursor"].as_str().unwrap(),
             Some(5),
             false,
@@ -700,6 +707,33 @@ mod tests {
     }
 
     #[test]
+    fn revised_messages_are_removed_from_results_and_cannot_anchor_a_search_page() {
+        let link = RuntimeTaskLink {
+            runtime_handle: json!({"messages": [
+                {"id":"original","role":"assistant","turnId":"source","content":"needle before edit"},
+                {"id":"edited","role":"assistant","turnId":"replacement","content":"needle after edit"},
+            ]}),
+            ..RuntimeTaskLink::default()
+        };
+        let sources = ["source".to_owned()];
+        let messages = cached_search_messages(&link, &sources);
+        assert_eq!(
+            search_cached_transcript(&messages, "needle", 250)["totalMatches"],
+            1
+        );
+        assert_eq!(messages[0]["id"], "edited");
+        assert!(cached_search_match_response(
+            &link,
+            &sources,
+            r#"wework-cached-search:"original""#,
+            Some(3),
+            false,
+            false,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn cached_search_context_pages_continue_without_repeating_the_anchor() {
         let link = RuntimeTaskLink {
             runtime_handle: json!({"messages": (0..9).map(|index| json!({
@@ -710,6 +744,7 @@ mod tests {
         };
         let initial = cached_search_match_response(
             &link,
+            &[],
             "wework-cached-search:\"message-4\"",
             Some(3),
             false,
@@ -736,6 +771,7 @@ mod tests {
         ] {
             let page = cached_search_match_response(
                 &link,
+                &[],
                 initial[field].as_str().unwrap(),
                 Some(3),
                 false,

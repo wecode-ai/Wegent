@@ -10,6 +10,10 @@ export function runtimeExecutionSnapshot(
   if (response.historyUnavailable || response.parseError) return undefined
   if (response.taskId && response.taskId !== address.taskId) return undefined
   const transcript = projectRuntimePaneTranscript(response)
+  const originalTurns = new Map<string, RuntimeTranscriptResponse['turns'][number]>()
+  for (const turn of response.turns) {
+    if (turn.id && !originalTurns.has(turn.id)) originalTurns.set(turn.id, turn)
+  }
   const turns: RuntimeExecutionSnapshot['turns'] = transcript.turns.flatMap(
     (turn) => {
       if (!turn.id) return []
@@ -24,9 +28,7 @@ export function runtimeExecutionSnapshot(
               ),
             ]),
           ],
-          status: executionStatus(
-            response.turns.find((candidate) => candidate.id === turn.id),
-          ),
+          status: executionStatus(originalTurns.get(turn.id)),
           completedAt: turn.completedAt,
         },
       ]

@@ -26,12 +26,13 @@ import {
 } from './messageTextSelectionState'
 import { createMessageListViewportPort } from './messageListViewportPort'
 import { defaultRangeExtractor, type Range as VirtualRange } from '@tanstack/react-virtual'
-import type { CSSProperties, ReactNode, RefObject } from 'react'
+import type { CSSProperties, ReactNode, RefCallback, RefObject } from 'react'
 import type { RequestUserInputResponse, TurnFileChangesSummary } from '@wegent/chat-core/runtime'
-import type {
-  RuntimeConversationTurn,
-  SubagentBlock,
-  WorkbenchMessage,
+import {
+  isFailedClaudeEdit,
+  type RuntimeConversationTurn,
+  type SubagentBlock,
+  type WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
 import type { MarkdownFileOpenOptions as WorkspaceFileOpenOptions } from '../markdown/MarkdownServices'
 import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-workspace-result'
@@ -85,6 +86,7 @@ export interface MessageListProps {
   conversationKey?: string | number | null
   isWaitingForAssistant?: boolean
   waitingIndicatorStyle?: 'dots'
+  animatedUserMessage?: { id: string; ref: RefCallback<HTMLElement> }
   disableContentVisibility?: boolean
   forceVirtualMessageId?: string | null
   searchMessageId?: string
@@ -118,7 +120,7 @@ export interface MessageListProps {
     message: WorkbenchMessage,
     content: string
   ) => Promise<boolean | void> | boolean | void
-  canEditLastUserMessage?: boolean
+  canEditLastUserMessage?: boolean | ((message: WorkbenchMessage) => boolean)
   onForkMessage?: (message: WorkbenchMessage) => Promise<void> | void
   hideRequestUserInputBlocks?: boolean
   hiddenRequestUserInputIds?: ReadonlySet<string>
@@ -174,6 +176,7 @@ export const MessageList = memo(function MessageList({
   conversationKey,
   isWaitingForAssistant = false,
   waitingIndicatorStyle,
+  animatedUserMessage,
   disableContentVisibility = false,
   forceVirtualMessageId = null,
   searchMessageId,
@@ -306,14 +309,17 @@ export const MessageList = memo(function MessageList({
     })
     return result
   }, [visibleMessages])
-  const editableLastUserMessageId = useMemo(
-    () =>
-      editableLastUserMessage(
-        visibleMessages,
-        canEditLastUserMessage && Boolean(onEditLastUserMessage)
-      )?.id ?? null,
-    [canEditLastUserMessage, onEditLastUserMessage, visibleMessages]
-  )
+  const editableUserMessageIndex = useMemo(() => {
+    const index = editableLastUserMessageIndex(
+      visibleMessages,
+      Boolean(canEditLastUserMessage && onEditLastUserMessage)
+    )
+    const message = visibleMessages[index]
+    if (message && typeof canEditLastUserMessage === 'function' && !canEditLastUserMessage(message))
+      return -1
+    return index
+  }, [canEditLastUserMessage, onEditLastUserMessage, visibleMessages])
+  const editableLastUserMessageId = visibleMessages[editableUserMessageIndex]?.id ?? null
   const activeEditingMessageId =
     editingMessageId === editableLastUserMessageId ? editingMessageId : null
   const activeSubmittingEditMessageId =
@@ -369,6 +375,7 @@ export const MessageList = memo(function MessageList({
         : visibleMessages.findIndex(message => message.id === forceVirtualMessageId),
     [forceVirtualMessageId, visibleMessages]
   )
+  const editingVirtualMessageIndex = activeEditingMessageId ? editableUserMessageIndex : -1
   const streamingVirtualMessageIndex = useMemo(
     () => findLastIndex(visibleMessages, message => message.status === 'streaming'),
     [visibleMessages]
@@ -411,11 +418,11 @@ export const MessageList = memo(function MessageList({
     (range: VirtualRange) => {
       const indexes = defaultRangeExtractor(range)
       const forcedIndexes = [
-        ...new Set([forcedVirtualMessageIndex, streamingVirtualMessageIndex]),
+        ...new Set([forcedVirtualMessageIndex, streamingVirtualMessageIndex, editingVirtualMessageIndex]),
       ].filter(index => index >= 0 && !indexes.includes(index))
       return [...indexes, ...forcedIndexes].sort((left, right) => left - right)
     },
-    [forcedVirtualMessageIndex, streamingVirtualMessageIndex]
+    [forcedVirtualMessageIndex, streamingVirtualMessageIndex, editingVirtualMessageIndex]
   )
   const [viewportPort] = useState(createMessageListViewportPort)
   const recordMeasurement = useCallback(
@@ -660,6 +667,7 @@ export const MessageList = memo(function MessageList({
             </article>
           )
         const nextMessage = visibleMessages[index + 1]
+        const failedClaudeEdit = isFailedClaudeEdit(message)
         const isHistoricalTurn = Boolean(
           message.turnId && latestNativeTurnId && message.turnId !== latestNativeTurnId
         )
@@ -674,6 +682,11 @@ export const MessageList = memo(function MessageList({
                 '[content-visibility:auto]',
               message.role === 'user' && 'flex justify-end'
             )}
+            ref={
+              message.role === 'user' && animatedUserMessage?.id === message.id
+                ? animatedUserMessage.ref
+                : undefined
+            }
             data-message-id={message.id}
             data-testid={`message-${message.role}`}
           >
@@ -706,7 +719,13 @@ export const MessageList = memo(function MessageList({
               onOpenLocalSkillFile={onOpenLocalSkillFile}
               onEditLastUserMessage={onEditLastUserMessage}
               onContinueInNewConversation={onContinueInNewConversation}
-              onRetryFailedMessage={onRetryFailedMessage}
+              onRetryFailedMessage={
+                failedClaudeEdit
+                  ? !nextMessage && editableLastUserMessageId
+                    ? () => setEditingMessageId(editableLastUserMessageId)
+                    : undefined
+                  : onRetryFailedMessage
+              }
               onSwitchModelForFailedMessage={onSwitchModelForFailedMessage}
               onLoadFileChangesDiff={onLoadFileChangesDiff}
               onRevertFileChanges={onRevertFileChanges}
@@ -785,21 +804,21 @@ function shouldRenderMessage(message: WorkbenchMessage, allowEmptyStreaming = tr
   return getDisplayProcessingBlocks(message.blocks).length > 0
 }
 
-function editableLastUserMessage(
+function editableLastUserMessageIndex(
   messages: WorkbenchMessage[],
   canEdit: boolean
-): WorkbenchMessage | null {
-  if (!canEdit) return null
+): number {
+  if (!canEdit) return -1
 
   const lastUserIndex = findLastIndex(messages, message => message.role === 'user')
-  if (lastUserIndex === -1) return null
+  if (lastUserIndex === -1) return -1
 
   const followingMessages = messages.slice(lastUserIndex + 1)
-  if (followingMessages.length === 0) return null
-  if (followingMessages.some(message => message.status === 'streaming')) return null
-  if (!followingMessages.some(message => message.role === 'assistant')) return null
+  if (followingMessages.length === 0) return -1
+  if (followingMessages.some(message => message.status === 'streaming')) return -1
+  if (!followingMessages.some(message => message.role === 'assistant')) return -1
 
-  return messages[lastUserIndex] ?? null
+  return lastUserIndex
 }
 
 function findLastIndex<T>(items: T[], predicate: (item: T) => boolean): number {

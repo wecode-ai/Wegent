@@ -57,7 +57,7 @@ Workbench first-paint gating requires the local executor and the current route's
 An idle task starts only when all of these conditions hold:
 
 - The workbench first paint is available.
-- There has been no recent keyboard, pointer, touch, or wheel input, and the renderer receives a sufficiently large idle-callback slice.
+- There has been no recent keyboard, pointer, touch, or wheel input, and the renderer idle callback still has time to start an asynchronous pressure probe.
 - CPU utilization, available memory, and system idle time sampled by the Electron main process remain below the configured pressure limits.
 
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.

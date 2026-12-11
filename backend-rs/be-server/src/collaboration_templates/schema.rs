@@ -255,7 +255,10 @@ pub(super) fn validate(value: &Value) -> Result<(), FastApiError> {
                 false,
                 2000,
             )?;
-            if agent["runtime"] != "codex" && agent["runtime"] != "claude_code" {
+            if !matches!(
+                agent["runtime"].as_str(),
+                Some("codex" | "claude_code" | "acp")
+            ) {
                 return Err(invalid("agent.runtime"));
             }
         }
@@ -354,6 +357,16 @@ mod tests {
         {
             validate(&value).unwrap();
         }
+    }
+
+    #[test]
+    fn accepts_portable_acp_agents_without_carrying_device_provider_ids() {
+        let mut value = builtin();
+        value["spec"]["resources"]["collaboration"]["agents"][0]["runtime"] = "acp".into();
+        validate(&value).unwrap();
+        value["spec"]["resources"]["collaboration"]["agents"][0]["providerInstanceId"] =
+            "antigravity".into();
+        assert!(validate(&value).is_err());
     }
 
     #[test]

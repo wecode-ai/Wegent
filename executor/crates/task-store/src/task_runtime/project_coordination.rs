@@ -79,9 +79,21 @@ impl LocalTaskStore {
             collaboration_agent(&transaction, project_id, leader)?;
         }
         let previous = project.metadata["projectCoordination"][group_id].clone();
-        let binding = transition_binding(&previous, actor, device, input)?;
+        let mut binding = transition_binding(&previous, actor, device, input)?;
         if binding == previous {
             return Ok(binding);
+        }
+        if binding["enabled"] == true
+            && task_provider(&project).ok() == Some(TaskProviderKind::Local)
+        {
+            if previous["enabled"] != true {
+                binding["sourceStartSeq"] = json!(project_coordination_source::watermark(
+                    &transaction,
+                    project_id
+                )?);
+            } else if let Some(start) = previous.get("sourceStartSeq") {
+                binding["sourceStartSeq"] = start.clone();
+            }
         }
         if !project.metadata["projectCoordination"].is_object() {
             project.metadata["projectCoordination"] = json!({});
@@ -118,6 +130,126 @@ mod tests {
             collaboration_groups: Some(json!([{"id":"group","name":"Team","leader":{"kind":"agent","id":agent.id},"members":[]}])),
             ..Default::default()
         }).unwrap()
+    }
+
+    #[test]
+    fn source_pages_use_commit_order_and_fence_the_binding() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("tasks.sqlite");
+        let store = LocalTaskStore::open(&path).unwrap();
+        let project = project(&store);
+        let insert = "INSERT INTO loop_items(id, resource_type, cloud_project_id, title,
+            created_at, updated_at) VALUES (?1, 'task', ?2, 'Issue',
+            '2026-12-04T05:00:00Z', '2026-12-04T05:00:00Z')";
+        store
+            .connection()
+            .unwrap()
+            .execute(insert, params!["old", project.id])
+            .unwrap();
+        let binding = store
+            .set_project_coordination_binding(
+                &project.id,
+                "group",
+                7,
+                "device",
+                &json!({"enabled":true,"expectedGeneration":null}),
+            )
+            .unwrap();
+        assert_eq!(binding["sourceStartSeq"], 1);
+        {
+            let mut connection = store.connection().unwrap();
+            let transaction = connection.transaction().unwrap();
+            transaction
+                .execute(insert, params!["rolled-back", project.id])
+                .unwrap();
+        }
+        {
+            let mut connection = store.connection().unwrap();
+            let transaction = connection.transaction().unwrap();
+            transaction
+                .execute(insert, params!["new", project.id])
+                .unwrap();
+            transaction
+                .execute(
+                    "UPDATE loop_items SET title='Edit', version=version+1 WHERE id='new'",
+                    [],
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "INSERT INTO loop_item_comments(message_id, project_id, task_id, sender_type,
+                    sender_id, sender_name, content, created_at, updated_at)
+                 VALUES ('comment', ?1, 'new', 'user', '7', 'user', 'Initial',
+                    '2026-12-04T05:00:00Z', '2026-12-04T05:00:00Z')",
+                    [&project.id],
+                )
+                .unwrap();
+            transaction
+                .execute(
+                    "UPDATE loop_item_comments SET content='Edit' WHERE message_id='comment'",
+                    [],
+                )
+                .unwrap();
+            transaction.commit().unwrap();
+        }
+        let reopened = LocalTaskStore::open(&path).unwrap();
+        let changes = reopened
+            .project_coordination_changes(&project.id, "group", &binding, 0)
+            .unwrap();
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| (
+                    change.sequence,
+                    change.kind.as_str(),
+                    change.entity_id.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            vec![(3, "issue", "new"), (5, "comment", "comment")]
+        );
+        assert!(reopened
+            .project_coordination_changes(&project.id, "group", &binding, 5)
+            .unwrap()
+            .is_empty());
+
+        let newer = store
+            .set_project_coordination_binding(
+                &project.id,
+                "group",
+                7,
+                "next-device",
+                &json!({"enabled":true,"takeover":true,"expectedGeneration":binding["generation"]}),
+            )
+            .unwrap();
+        assert_eq!(newer["sourceStartSeq"], binding["sourceStartSeq"]);
+        assert!(matches!(
+            store.project_coordination_changes(&project.id, "group", &binding, 0),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
+        {
+            let mut connection = store.connection().unwrap();
+            let transaction = connection.transaction().unwrap();
+            for id in 0..105 {
+                transaction
+                    .execute(insert, params![format!("batch-{id}"), project.id])
+                    .unwrap();
+            }
+            transaction.commit().unwrap();
+        }
+        let page = store
+            .project_coordination_changes(&project.id, "group", &newer, 5)
+            .unwrap();
+        assert_eq!(page.len(), 100);
+        let next = store
+            .project_coordination_changes(
+                &project.id,
+                "group",
+                &newer,
+                page.last().unwrap().sequence,
+            )
+            .unwrap();
+        assert_eq!(next.len(), 5);
+        assert_eq!(next.last().unwrap().entity_id, "batch-104");
     }
 
     #[test]

@@ -10,7 +10,7 @@
       "name": "wework-docs",
       "description": "Answers Wework usage, setup, settings, and troubleshooting questions from bundled documentation.",
       "source": "./plugins/wework-docs",
-      "version": "0.1.9",
+      "version": "0.1.10",
       "category": "Built-in Plugins"
     },
     {

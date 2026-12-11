@@ -88,6 +88,7 @@ export async function finishFailedUpgradeRetry(control, options) {
     assertSelectedComposition,
     captureScreenshot,
     routeCurrentUpdateRequests,
+    afterStartupConfirmed,
   } = options
   const history = await readRollbackHistory(root, pair.to, 'startup-failed')
   assert.equal(
@@ -143,6 +144,7 @@ export async function finishFailedUpgradeRetry(control, options) {
   assert.equal(await installedVersion(), pair.to.version)
   await assertSelectedComposition(pair.to.version)
   await continueTask(control, send, 'after a confirmed retry', workbenchReadyTimeoutMs)
+  await afterStartupConfirmed?.()
   const confirmedHistory = JSON.parse(
     await readFile(join(root, 'update-rollback-history.json'), 'utf8')
   )

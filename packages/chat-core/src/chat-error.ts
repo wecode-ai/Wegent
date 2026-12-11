@@ -25,6 +25,7 @@ export type ChatErrorType =
   | "invalid_message_history"
   | "invalid_role"
   | "permission_denied"
+  | "team_tool_permissions_conflict"
   | "authentication_expired"
   | "skills_unmanaged_entries"
   | "skill_deploy_failed"
@@ -95,6 +96,7 @@ const BACKEND_TYPE_MAP: Record<string, ChatErrorType> = {
   invalid_message_history: "invalid_message_history",
   invalid_role: "invalid_role",
   permission_denied: "permission_denied",
+  team_tool_permissions_conflict: "team_tool_permissions_conflict",
   authentication_expired: "authentication_expired",
   skills_unmanaged_entries: "skills_unmanaged_entries",
   skill_deploy_failed: "skill_deploy_failed",
@@ -139,6 +141,7 @@ const ERROR_METADATA: Record<
   invalid_message_history: { category: "input", retryPolicy: "after_change" },
   invalid_role: { category: "input", retryPolicy: "after_change" },
   permission_denied: { category: "access", retryPolicy: "after_change" },
+  team_tool_permissions_conflict: { category: "access", retryPolicy: "after_change" },
   authentication_expired: { category: "access", retryPolicy: "after_change" },
   skills_unmanaged_entries: {
     category: "runtime",
@@ -163,6 +166,10 @@ const ERROR_METADATA: Record<
 export const CHAT_ERROR_TYPES = Object.freeze(Object.keys(ERROR_METADATA) as ChatErrorType[]);
 
 const CLASSIFICATION_RULES: Array<[ChatErrorType, Array<string | RegExp>]> = [
+  [
+    "team_tool_permissions_conflict",
+    ["native subagents cannot isolate distinct bot tool grants (member:"],
+  ],
   [
     "skills_unmanaged_entries",
     [

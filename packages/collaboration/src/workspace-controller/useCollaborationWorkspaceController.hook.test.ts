@@ -468,7 +468,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
       view: 'board',
     })
     expect(controller.state.selectedIssue).toBeNull()
-    expect(controller.state.attachments).toEqual([])
+    expect(api.attachments.list).not.toHaveBeenCalled()
     expect(controller.state.comments).toEqual([])
 
     RenderControllerFixture(api, {

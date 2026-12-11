@@ -151,6 +151,8 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
 ])
 
 const BACKGROUND_EXECUTOR_METHODS = new Set([
+  'runtime.codex.models.list',
+  'runtime.runner.catalog',
   'runtime.tasks.list',
   'runtime.stand_in.work.list',
   'runtime.stand_in.telemetry.list',

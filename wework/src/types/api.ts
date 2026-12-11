@@ -502,7 +502,6 @@ export interface RuntimeSupervisorResponse {
 export interface RuntimeWorkspaceOpenRequest {
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
   label?: string | null
 }
 
@@ -510,7 +509,7 @@ export interface RuntimeWorkspaceOpenResponse {
   accepted: boolean
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
+  runtime?: RuntimeName | null
   threadId?: string | null
   error?: string | null
 }
@@ -821,6 +820,7 @@ export interface RuntimeTaskMaterializeResponse {
 
 export interface RuntimeModelPrepareRequest {
   deviceId: string
+  runtime?: RuntimeName
   modelId?: string
 }
 

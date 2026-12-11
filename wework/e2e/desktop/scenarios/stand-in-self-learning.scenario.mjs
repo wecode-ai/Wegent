@@ -542,6 +542,7 @@ export function createDesktopScenario(options) {
           },
           { keepOpen: true }
         )
+        await control.command('waitFor', testId('stand-in-history-review'), { visible: false })
         await control.command('clickWhenEnabled', testId('stand-in-ghost-revision-undo'))
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',

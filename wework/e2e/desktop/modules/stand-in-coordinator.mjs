@@ -389,8 +389,10 @@ export function createStandInCoordinatorVerification({
         'policy:user_select',
         uiTimeoutMs
       )
-      await control.command('waitFor', '[data-testid="cloud-project-chat-agent-model"]:enabled')
-      await control.command('select', '[data-testid="cloud-project-chat-agent-model"]', {
+      const modelSelector = '[data-testid="cloud-project-chat-agent-model"]'
+      await control.command('scrollIntoView', modelSelector)
+      await control.command('waitFor', `${modelSelector}:enabled`)
+      await control.command('select', modelSelector, {
         value: 'user_select',
       })
       await control.command('clickWhenEnabled', '[data-testid="cloud-project-chat-agent-save"]')

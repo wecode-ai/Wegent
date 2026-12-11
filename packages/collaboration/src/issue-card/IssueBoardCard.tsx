@@ -9,9 +9,8 @@ import { Button as ControlButton } from '../markdown/Button'
 import { useCollaborationPortalTheme } from '../theme'
 import { CollaborationIssueCard, type CollaborationIssueCardProps } from './CollaborationIssueCard'
 import { createIssueBoardCardPreview } from './issueBoardCardPreview'
-import { IssueExecutionConfigurationBadge } from './IssueBoardCardContent'
+import { IssueExecutionHint } from './IssueBoardCardContent'
 import { IssueCardGoalSummary } from './IssueCardTaskSummary'
-import { issueNeedsExecutionConfiguration } from './model'
 import { useIssueBoardCardDrag } from './useIssueBoardCardDrag'
 
 export interface IssueBoardCardTask {
@@ -81,7 +80,6 @@ export function IssueBoardCard<T extends IssueBoardCardTask>({
   const { setElement: setDragElement, ...drag } = useIssueBoardCardDrag(item.id, dragEnabled)
   const dragging = draggingOverride || drag.dragging
   const portalTheme = useCollaborationPortalTheme()
-  const needsExecutionConfiguration = issueNeedsExecutionConfiguration(item)
   const [preview] = useState(createIssueBoardCardPreview)
   const setPreviewOpen = preview.setOpen
   const popupRef = useRef<HTMLDivElement>(null)
@@ -141,11 +139,7 @@ export function IssueBoardCard<T extends IssueBoardCardTask>({
           />
         ) : null
       }
-      afterContent={
-        needsExecutionConfiguration ? (
-          <IssueExecutionConfigurationBadge itemId={item.id} translate={t} />
-        ) : null
-      }
+      afterContent={<IssueExecutionHint item={item} translate={t} />}
       summary={
         summary || hasProgress ? (
           <>

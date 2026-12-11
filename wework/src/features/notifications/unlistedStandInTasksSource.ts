@@ -94,8 +94,19 @@ export function createUnlistedStandInTasksSource(
       else schedule(candidate, attempt + 1, Date.now() + 500 * (attempt + 1))
     }
   }
+  const discover = (candidates: Iterable<UnlistedTaskCandidate>) => {
+    if (reader) {
+      for (const candidate of candidates) {
+        if (ordinary.has(candidate.key) || attempted.get(candidate.key) === candidate.signature)
+          continue
+        attempted.set(candidate.key, candidate.signature)
+        void read(candidate, 0, generation)
+      }
+    }
+  }
   return {
     getSnapshot: () => loaded,
+    discover,
     subscribe(listener: () => void, pending: UnlistedTaskCandidate[]) {
       listeners.add(listener)
       for (const retry of suspended) {
@@ -103,14 +114,7 @@ export function createUnlistedStandInTasksSource(
           schedule(retry.candidate, retry.attempt, retry.dueAt)
       }
       suspended = []
-      if (reader) {
-        for (const candidate of pending) {
-          if (ordinary.has(candidate.key) || attempted.get(candidate.key) === candidate.signature)
-            continue
-          attempted.set(candidate.key, candidate.signature)
-          void read(candidate, 0, generation)
-        }
-      }
+      discover(pending)
       return () => {
         listeners.delete(listener)
         if (listeners.size) return

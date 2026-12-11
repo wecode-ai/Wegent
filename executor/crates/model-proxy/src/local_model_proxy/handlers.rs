@@ -53,7 +53,6 @@ pub(super) async fn handle_harness_messages(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
-    let request_started_at = Instant::now();
     let upstream = {
         let mut registry = registry()
             .lock()
@@ -66,6 +65,15 @@ pub(super) async fn handle_harness_messages(
         registered.last_used = Instant::now();
         registered.upstream.clone()
     };
+    forward_harness_messages(&upstream, headers, body).await
+}
+
+pub(super) async fn forward_harness_messages(
+    upstream: &LocalModelProxyUpstream,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, HttpError> {
+    let request_started_at = Instant::now();
     let request_url = upstream.resolved_request_url();
     let request_body = harness_protocol::adapt_messages_request(
         &body,
@@ -83,7 +91,7 @@ pub(super) async fn handle_harness_messages(
     let client = proxy_client(upstream.proxy_url.as_deref())?;
     let upstream_response = send_upstream_request_with_rate_limit_retry(
         &client,
-        &upstream,
+        upstream,
         None,
         &request_url,
         &request_body,
@@ -159,7 +167,7 @@ pub(super) async fn handle_harness_messages(
         if let Some(value) = content_type.and_then(|value| HeaderValue::from_str(&value).ok()) {
             response.headers_mut().insert(header::CONTENT_TYPE, value);
         }
-        forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+        forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
         return Ok(response);
     }
     if upstream.api_format == "anthropic-messages" {
@@ -190,7 +198,7 @@ pub(super) async fn handle_harness_messages(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+        forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
         return Ok(response);
     }
     let stream = diagnostic_upstream_stream(
@@ -207,7 +215,7 @@ pub(super) async fn handle_harness_messages(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream"),
     );
-    forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
+    forward_official_response_headers(upstream, &upstream_headers, response.headers_mut());
     Ok(response)
 }
 

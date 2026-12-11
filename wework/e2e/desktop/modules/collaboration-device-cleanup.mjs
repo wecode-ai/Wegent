@@ -107,9 +107,24 @@ export async function verifyCollaborationDeviceCleanup({
     }
   )
   assert.equal(onlineDelete.status, 409, 'The server accepted deletion of a live runner')
-  // Retention expiry is covered through the real MySQL/Redis job tests. Exercise the
-  // existing record removal contract directly because offline rows have no UI actions.
-  await request(`/api/devices/records/${historyId}?offline_only=true`, { method: 'DELETE' })
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-task"]')
+  await control.command('navigate', 'body', { value: '/cloud-work' })
+  const historyCard = scoped(`[data-testid="connection-device-app-record-${historyId}"]`)
+  const otherCard = scoped(`[data-testid="connection-device-app-record-${unknownId}"]`)
+  const deleteButton = scoped(`[data-testid="connection-delete-button-app-record-${historyId}"]`)
+  const dialog = '[data-testid="confirm-delete-device-dialog"]'
+  await control.command('waitFor', historyCard)
+  await control.command('waitFor', otherCard)
+  await control.command('clickWhenEnabled', deleteButton)
+  await control.command('waitFor', dialog)
+  await control.command('clickWhenEnabled', '[data-testid="cancel-delete-device-button"]')
+  await control.command('waitFor', dialog, { visible: false })
+  await control.command('waitFor', historyCard)
+  await control.command('clickWhenEnabled', deleteButton)
+  await control.command('clickWhenEnabled', '[data-testid="confirm-delete-device-button"]')
+  await control.command('waitFor', historyCard, { visible: false })
+  await control.command('waitFor', otherCard)
+  await control.command('clickWhenEnabled', '[data-testid="workspace-tab-select-fixed-board"]')
   assert.equal(
     (await cloud.queryDatabase('SELECT is_active FROM kinds WHERE id = %s', [historyId]))[0]
       .is_active,

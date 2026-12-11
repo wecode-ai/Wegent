@@ -1,4 +1,7 @@
 import type { UnifiedModel } from '@/types/api'
+import { ApiError } from '../http'
+
+type LoadResult = { error: unknown } | null
 
 /** Publish one model source independently, refreshing only on explicit requests. */
 export function createModelCatalog(
@@ -7,13 +10,13 @@ export function createModelCatalog(
 ) {
   let models: UnifiedModel[] = []
   let loadStarted = false
-  let loadCompleted = false
+  let lastResult: LoadResult | undefined
   let request: AbortController | null = null
-  let requestPromise: Promise<void> | null = null
+  let requestPromise: Promise<LoadResult> | null = null
   const listeners = new Set<() => void>()
 
   function loadCatalog(forceRefresh: boolean) {
-    if (request) return requestPromise
+    if (requestPromise) return requestPromise
     loadStarted = true
     const controller = new AbortController()
     request = controller
@@ -23,15 +26,22 @@ export function createModelCatalog(
         return load(controller.signal, forceRefresh)
       })
       .then(nextModels => {
-        if (controller.signal.aborted || request !== controller) return
+        controller.signal.throwIfAborted()
         models = nextModels
-        loadCompleted = true
+        lastResult = null
         listeners.forEach(listener => listener())
+        return null
       })
       .catch(error => {
-        if (request !== controller) return
-        loadCompleted = true
+        const failed = { error }
+        if (request !== controller) return failed
+        lastResult = failed
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          models = []
+        }
         console.warn(`[Wework] Failed to refresh ${source} models`, error)
+        listeners.forEach(listener => listener())
+        return failed
       })
       .finally(() => {
         if (request !== controller) return
@@ -46,13 +56,21 @@ export function createModelCatalog(
       if (options?.invalidate) {
         const previous = request
         request = null
+        requestPromise = null
         previous?.abort()
       }
       return loadCatalog(true)
     },
     loadIfNeeded() {
       if (!loadStarted) loadCatalog(false)
-      return loadCompleted ? Promise.resolve() : (requestPromise ?? Promise.resolve())
+      return lastResult !== undefined ? Promise.resolve() : requestPromise
+    },
+    async read(forceRefresh = false) {
+      const result = await (forceRefresh || !loadStarted
+        ? loadCatalog(forceRefresh)
+        : (requestPromise ?? lastResult))
+      if (result) throw result.error
+      return models
     },
     getModels(): UnifiedModel[] {
       return models
@@ -65,6 +83,7 @@ export function createModelCatalog(
           if (listeners.size || !request) return
           const controller = request
           request = null
+          requestPromise = null
           loadStarted = false
           controller.abort()
         })

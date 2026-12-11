@@ -45,10 +45,85 @@ test('refreshes the owning catalog after committed local model settings change',
   act(() => window.dispatchEvent(new Event(LOCAL_MODEL_SETTINGS_CHANGED_EVENT)))
   await waitFor(() => expect(hook.result.current.models).toEqual([after]))
   expect(api.refresh).toHaveBeenCalledOnce()
-  expect(api.refresh).toHaveBeenCalledWith({ invalidateLocal: true })
+  expect(api.refresh).toHaveBeenCalledWith({ scope: 'local' })
   hook.unmount()
   window.dispatchEvent(new Event(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
   expect(api.refresh).toHaveBeenCalledOnce()
+})
+
+test('refreshes model metadata when addressing a background selection without reconciling every scope', async () => {
+  const active: UnifiedModel = { name: 'active', type: 'runtime' }
+  const backgroundConfigRead = vi.fn(() => ({}))
+  const background: UnifiedModel = {
+    name: 'background',
+    type: 'runtime',
+    get config() {
+      return backgroundConfigRead()
+    },
+  }
+  const updated = {
+    name: 'background',
+    type: 'runtime',
+    contextWindow: 8192,
+  } satisfies UnifiedModel
+  const api = { listModels: vi.fn().mockResolvedValue({ data: [active] }) }
+  const { result } = renderHook(() =>
+    useWorkbenchModels({
+      api,
+      locked: false,
+      selectionConfig: { modelName: active.name, modelType: active.type },
+    })
+  )
+
+  await waitFor(() => expect(result.current.selectedModel).toBe(active))
+  act(() => result.current.setSelectedModelForScope('background-task', background))
+  backgroundConfigRead.mockClear()
+
+  api.listModels.mockResolvedValue({ data: [active, updated] })
+  act(() => result.current.refreshModels())
+  await waitFor(() => expect(result.current.models).toContain(updated))
+
+  expect(backgroundConfigRead).not.toHaveBeenCalled()
+  expect(result.current.getSelectedModelForScope('background-task')).toBe(updated)
+  expect(result.current.getSelectedModelForScope('default')).toBe(active)
+})
+
+test('keeps the native ACP reasoning ID when refreshing the model family', async () => {
+  const representative: UnifiedModel = {
+    name: 'acp:["antigravity","hydrogen-high"]',
+    modelId: 'hydrogen-high',
+    type: 'runtime',
+    runtime: { family: 'acp' },
+    config: {
+      providerInstanceId: 'antigravity',
+      providerModelFamilyId: 'antigravity:hydrogen',
+      nativeModelId: 'hydrogen-high',
+      providerModelAliases: ['hydrogen-low'],
+      providerReasoningByModelId: { 'hydrogen-low': 'low', 'hydrogen-high': 'high' },
+      ui: { reasoningEfforts: ['low', 'high'] },
+    },
+  }
+  const api = { listModels: vi.fn().mockResolvedValue({ data: [representative] }) }
+  const { result } = renderHook(() =>
+    useWorkbenchModels({
+      api,
+      locked: false,
+      selectionConfig: {
+        modelName: 'hydrogen-low',
+        modelType: 'runtime',
+        options: { providerInstanceId: 'antigravity', nativeModelId: 'hydrogen-low' },
+      },
+    })
+  )
+
+  await waitFor(() => expect(result.current.selectedModel?.modelId).toBe('hydrogen-low'))
+  expect(result.current.selectedModelOptions.reasoning).toBe('low')
+  const updated = { ...representative, contextWindow: 8192 }
+  api.listModels.mockResolvedValueOnce({ data: [updated] })
+  act(() => result.current.refreshModels())
+  await waitFor(() => expect(result.current.selectedModel?.contextWindow).toBe(8192))
+  expect(result.current.selectedModel?.modelId).toBe('hydrogen-low')
+  expect(result.current.selectedModelOptions.reasoning).toBe('low')
 })
 
 test('keeps an initialized draft model when another source changes the default', async () => {

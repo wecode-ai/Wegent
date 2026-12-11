@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 import type { StandInExecutorApi, StandInInboxWork } from '@/api/standIn'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { inboxRuntimeItem, useStandInInbox } from './useStandInInbox'
+import { mergeStandInWorkItems } from './standInWork'
 
 function inboxWork(id: string): StandInInboxWork {
   return {
@@ -66,6 +67,30 @@ it('prefers the backend-filtered task summary over a stale runtime snapshot', ()
   )
   expect(fallback.task.title).toBe('Incoming work')
   expect(fallback.task.error).toBeUndefined()
+})
+
+it('excludes automatic memory reviews from merged assistant activity', () => {
+  const runtimeWork = { ...inboxWork('runtime-review'), messageCount: 1 }
+  const inboxOnly = { ...inboxWork('inbox-review'), messageCount: 1 }
+  const ordinary = { ...inboxWork('ordinary'), title: '分身记忆整理', messageCount: 1 }
+  const taggedTask = (work: StandInInboxWork) => ({
+    ...inboxRuntimeItem(work, 'mac').task,
+    runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview: true } },
+  })
+  const runtimeItem = { ...inboxRuntimeItem(runtimeWork, 'mac'), task: taggedTask(runtimeWork) }
+
+  const visible = mergeStandInWorkItems(
+    [runtimeItem, inboxRuntimeItem(inboxOnly, 'mac')],
+    [
+      runtimeWork,
+      { ...inboxOnly, task: taggedTask(inboxOnly) },
+      { ...inboxOnly, id: 'duplicate' },
+      ordinary,
+    ],
+    'mac'
+  )
+
+  expect(visible.map(item => item.task.taskId)).toEqual([ordinary.taskId])
 })
 
 it('retains same-scope inbox data on failures and owns polling only while enabled', async () => {

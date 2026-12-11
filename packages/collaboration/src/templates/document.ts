@@ -6,7 +6,12 @@ import type { CollaborationGroup, CollaborationGroupMember, CollaborationProject
 import type { ProjectCreateCollaborationGroupDraft } from '../project-create/types'
 import type { CollaborationLocale } from '../i18n'
 import type { WorkspaceProjectAgent } from '../ports/SharedWorkspaceApi'
-import type { CollaborationTemplate, TemplateRoleAssignments, TemplateGroup } from './types'
+import type {
+  CollaborationTemplate,
+  TemplateAgent,
+  TemplateRoleAssignments,
+  TemplateGroup,
+} from './types'
 import { isTagNameTooLong } from '../tagging'
 import { defaultBoardViewId } from '../project-board/projectBoardViews'
 
@@ -162,7 +167,7 @@ export function validateTemplate(value: unknown): CollaborationTemplate {
   const agents =
     collaboration.agents === undefined
       ? undefined
-      : array(collaboration.agents, 'agents', 100).map(value => {
+      : array(collaboration.agents, 'agents', 100).map<TemplateAgent>(value => {
           const agent = object(value, 'agent', [
             'key',
             'name',
@@ -173,7 +178,8 @@ export function validateTemplate(value: unknown): CollaborationTemplate {
             'workspacePolicy',
             'maxConcurrentExecutions',
           ])
-          if (agent.runtime !== 'codex' && agent.runtime !== 'claude_code')
+          const runtime = agent.runtime
+          if (runtime !== 'codex' && runtime !== 'claude_code' && runtime !== 'acp')
             throw new Error('agent.runtime')
           if (
             agent.executionMode !== undefined &&
@@ -206,7 +212,7 @@ export function validateTemplate(value: unknown): CollaborationTemplate {
               : { maxConcurrentExecutions: Number(agent.maxConcurrentExecutions) }),
             key: key(agent.key, 'agent.key'),
             name: text(agent.name, 'agent.name', true, 100),
-            runtime: agent.runtime as 'codex' | 'claude_code',
+            runtime,
             systemPrompt: text(agent.systemPrompt, 'agent.systemPrompt', false),
             capabilityDescription: text(
               agent.capabilityDescription,

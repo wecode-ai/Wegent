@@ -15,7 +15,7 @@ import type { DeviceInfo, RuntimeProjectWork } from '@/types/api'
 import type { DeviceInfo as ManagedDeviceInfo } from '@/types/devices'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Cloud, FolderGit2, Monitor, Plus, Settings } from 'lucide-react'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
 function projectInventory(devices: DeviceInfo[], projects: RuntimeProjectWork[] | undefined) {
   const cloudDevices = devices.flatMap(device => {
@@ -80,19 +80,28 @@ export function CloudWorkPage() {
   const deviceCheck = cloudWorkStatus.deviceInventory
   const loadingDevices =
     cloudConnection.isConnected && (deviceCheck === 'idle' || deviceCheck === 'syncing')
-  const refreshCloudDevices = async () => {
+  const refreshCloudDevices = useCallback(async () => {
     try {
       await refreshDevices({ cloudOnly: true })
     } catch (error) {
       console.warn('[Wework] Failed to refresh cloud devices.', error)
     }
-  }
+  }, [refreshDevices])
   const computerCollection = useMemo(
     () => createSettingsDeviceCollection(cloudConnection),
     [cloudConnection]
   )
+  const subscribeToDevices = useCallback(
+    (listener: () => void) => {
+      const unsubscribe = computerCollection.subscribe(listener)
+      // Read cloud presence when the device page opens, even if an online event was missed.
+      if (cloudConnection.isConnected) void refreshCloudDevices()
+      return unsubscribe
+    },
+    [cloudConnection.isConnected, computerCollection, refreshCloudDevices]
+  )
   const computerSnapshot = useSyncExternalStore(
-    computerCollection.subscribe,
+    subscribeToDevices,
     computerCollection.getSnapshot,
     computerCollection.getServerSnapshot
   )
@@ -246,7 +255,11 @@ export function CloudWorkPage() {
                         title={t('workbench.cloud_work_registered_computers')}
                         devices={registeredComputers}
                         currentRuntimeInstanceId={currentRuntimeInstanceId}
-                        onChanged={computerCollection.reload}
+                        onChanged={deletedRegistrationId =>
+                          deletedRegistrationId === undefined
+                            ? computerCollection.reload()
+                            : computerCollection.removeRegistration(deletedRegistrationId)
+                        }
                         icon={Monitor}
                       />
                     </div>

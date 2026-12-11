@@ -81,6 +81,46 @@ async function closeOpenerMenu(control) {
   })
 }
 
+async function verifyMacFileOpenerPicker(control, fileOpeners) {
+  const menu = '[data-testid="workspace-file-open-file-picker-menu"]'
+  const optionPrefix = 'workspace-file-open-file-option-'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="workspace-file-open-file-picker-button"]',
+    {
+      timeoutMs,
+    }
+  )
+  await control.command('waitFor', menu + ' [data-testid^="' + optionPrefix + '"]', { timeoutMs })
+  const testIds = JSON.parse(await control.command('getTestIdOrder', menu))
+  assert.deepEqual(
+    testIds.filter(testId => testId.startsWith(optionPrefix)),
+    fileOpeners.applications.map(application => optionPrefix + application.path),
+    'The file picker must display the system candidates in system order'
+  )
+  const icons = menu + ' img[src^="data:image/png;base64,"]'
+  await control.command('waitFor', icons, { timeoutMs })
+  const iconCount = Number(await control.command('getElementCount', icons))
+  assert.equal(iconCount, fileOpeners.applications.length, 'Each system app must show its icon')
+  if (fileOpeners.default_path) {
+    const selected = menu + ' [data-testid^="' + optionPrefix + '"][aria-current="true"]'
+    const defaultApplication = fileOpeners.applications.find(
+      app => app.path === fileOpeners.default_path
+    )
+    assert.equal(await control.command('getText', selected), defaultApplication?.name)
+    const buttonIcon = '[data-testid="workspace-file-open-file-button"] img'
+    await control.command('waitFor', buttonIcon, { timeoutMs })
+    assert.equal(
+      await control.command('getAttribute', buttonIcon, { value: 'src' }),
+      await control.command('getAttribute', selected + ' img', { value: 'src' }),
+      'Open must show the same icon as the system default application in the picker'
+    )
+  }
+  await control.command('press', menu, { key: 'Escape' })
+  await control.command('waitFor', menu, { visible: false, timeoutMs })
+}
+
 async function orderOf(control, id) {
   return Number(
     await control.command('getAttribute', `[data-testid="workspace-opener-row-${id}"]`, {
@@ -203,6 +243,16 @@ export function createDesktopScenario(options) {
         text: RECOVERY_FILE_CONTENT,
         timeoutMs: options.uiTimeoutMs,
       })
+      if (process.platform === 'darwin') {
+        const fileOpeners = await invokeLocalHost(control, 'workspace.listFileOpeners', {
+          path: recoveryPath,
+        })
+        assert.ok(
+          fileOpeners.applications.length > 0,
+          'macOS must provide apps for the text fixture'
+        )
+        await verifyMacFileOpenerPicker(control, fileOpeners)
+      }
       await rm(recoveryPath, { force: true })
       await control.command('clickWhenEnabled', '[data-testid="workspace-file-open-file-button"]', {
         timeoutMs: options.uiTimeoutMs,
