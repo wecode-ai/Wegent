@@ -26,6 +26,7 @@
   ],
   "workers": 4,
   "cloudProvisionalCosts": {
+    "stand-in-assistant-messages": "Reserve the existing stand-in-notifications cost (550 seconds) for notification delivery, reload, follow-up context and assistant navigation until an independent Cloud duration is recorded; this is a provisional scheduling estimate, not a measured observation.",
     "async-turn-hooks": "Core observation (40 seconds) plus 40 seconds for Cloud setup.",
     "claude-runtime-message-sequence": "Use the Cloud Goal lifecycle observation (218 seconds) for the two-turn Claude queue flow until measured independently.",
     "cloud-executor-restart": "Reserve two Core quota recovery observations (248 seconds) for the Cloud restart flows until measured independently.",
@@ -355,6 +356,7 @@
       "stand-in-action-confirmation": 152,
       "stand-in-alternate-source": 168,
       "stand-in-assignment-notifications": 399,
+      "stand-in-assistant-messages": 550,
       "stand-in-cli": 486,
       "stand-in-cloud": 163,
       "stand-in-cloud-default-entry": 212,
