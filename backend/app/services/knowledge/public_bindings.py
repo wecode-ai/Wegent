@@ -16,22 +16,14 @@ from app.services.knowledge.knowledge_visibility_query import (
 _KNOWLEDGE_REFS = TypeAdapter(list[KnowledgeBaseDefaultRef])
 
 
-def validate_public_knowledge_bindings(
-    db: Session, refs: object, *, additional_refs: object = None
-) -> list[dict] | None:
+def validate_public_knowledge_bindings(db: Session, refs: object) -> list[dict] | None:
     try:
         parsed = _KNOWLEDGE_REFS.validate_python(refs) if refs is not None else None
-        additional = (
-            _KNOWLEDGE_REFS.validate_python(additional_refs)
-            if additional_refs is not None
-            else []
-        )
     except ValidationError as exc:
         raise HTTPException(
             status_code=400, detail="Invalid default knowledge bases"
         ) from exc
     ids = {ref.id for ref in parsed or []}
-    ids.update(ref.id for ref in additional)
     if (
         ids
         and get_acl_accessible_knowledge_base_ids(

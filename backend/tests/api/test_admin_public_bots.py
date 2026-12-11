@@ -74,28 +74,44 @@ async def test_public_raw_bot_validates_bindings_without_writing_the_referenced_
     test_db.add(ghost)
     test_db.flush()
     config = {"spec": {"ghostRef": {"name": ghost.name}}}
-    with pytest.raises(HTTPException, match="only bind organization"):
-        await create_public_bot(
-            PublicBotCreate(
-                name="declined", json=config, default_knowledge_base_refs=personal
-            ),
-            test_db,
-            test_user,
-        )
     bot = await create_public_bot(
-        PublicBotCreate(name="public", json=config, default_knowledge_base_refs=[]),
+        PublicBotCreate(name="public", json=config),
         test_db,
         test_user,
     )
     assert bot.default_knowledge_base_refs == organization
+    for refs in (organization, []):
+        with pytest.raises(
+            HTTPException, match="only supported in form mode"
+        ) as create:
+            await create_public_bot(
+                PublicBotCreate(
+                    name="declined", json=config, default_knowledge_base_refs=refs
+                ),
+                test_db,
+                test_user,
+            )
+        assert create.value.status_code == 400
+        with pytest.raises(
+            HTTPException, match="only supported in form mode"
+        ) as update:
+            await update_public_bot(
+                PublicBotUpdate(json=config, default_knowledge_base_refs=refs),
+                bot.id,
+                test_db,
+                test_user,
+            )
+        assert update.value.status_code == 400
+    assert ghost.json["spec"]["defaultKnowledgeBaseRefs"] == organization
     ghost.json = {"spec": {"defaultKnowledgeBaseRefs": personal}}
     test_db.commit()
     with pytest.raises(HTTPException, match="only bind organization"):
+        await create_public_bot(
+            PublicBotCreate(name="declined", json=config), test_db, test_user
+        )
+    with pytest.raises(HTTPException, match="only bind organization"):
         await update_public_bot(
-            PublicBotUpdate(json=config, default_knowledge_base_refs=[]),
-            bot.id,
-            test_db,
-            test_user,
+            PublicBotUpdate(json=config), bot.id, test_db, test_user
         )
 
 

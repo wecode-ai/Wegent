@@ -94,8 +94,22 @@ def _validate_ghost_bindings(db: Session, ghost: Kind | None) -> None:
         )
 
 
+def _reject_raw_bot_binding_fields(bot_data: PublicBotCreate | PublicBotUpdate) -> None:
+    if (
+        bot_data.bot_json is not None
+        and bot_data.default_knowledge_base_refs is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "default_knowledge_base_refs is only supported in form mode. "
+                "For raw JSON, edit defaultKnowledgeBaseRefs on the referenced public Ghost."
+            ),
+        )
+
+
 def _validate_bot_resource_references(
-    db: Session, bot_json: dict, *, requested_refs: object = None
+    db: Session, bot_json: dict
 ) -> tuple[bool, Optional[str]]:
     """
     Validate that all resources referenced by the bot (Ghost, Shell, Model) are public.
@@ -129,9 +143,7 @@ def _validate_bot_resource_references(
                     f"Ghost '{ghost_namespace}/{ghost_name}' is not a public resource. Please create it as a public ghost first.",
                 )
             effective_refs = get_public_ghost_knowledge_refs(ghost.json)
-    validate_public_knowledge_bindings(
-        db, effective_refs, additional_refs=requested_refs
-    )
+    validate_public_knowledge_bindings(db, effective_refs)
 
     # Validate shellRef
     shell_ref = spec.get("shellRef", {})
@@ -623,11 +635,12 @@ async def create_public_bot(
             detail=f"Public bot '{bot_data.name}' already exists in namespace '{bot_data.namespace}'",
         )
 
+    _reject_raw_bot_binding_fields(bot_data)
     # Determine which mode to use
     if bot_data.bot_json:
         # Raw JSON mode - validate resource references
         is_valid, error_message = _validate_bot_resource_references(
-            db, bot_data.bot_json, requested_refs=bot_data.default_knowledge_base_refs
+            db, bot_data.bot_json
         )
         if not is_valid:
             raise HTTPException(
@@ -819,11 +832,12 @@ async def update_public_bot(
                 detail=f"Public bot '{bot_data.name}' already exists in namespace '{new_namespace}'",
             )
 
+    _reject_raw_bot_binding_fields(bot_data)
     # Determine which mode to use
     if bot_data.bot_json:
         # Raw JSON mode - validate resource references
         is_valid, error_message = _validate_bot_resource_references(
-            db, bot_data.bot_json, requested_refs=bot_data.default_knowledge_base_refs
+            db, bot_data.bot_json
         )
         if not is_valid:
             raise HTTPException(

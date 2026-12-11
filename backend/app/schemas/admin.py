@@ -457,7 +457,7 @@ class PublicBotCreate(BaseModel):
         None, description="Namespace for the secondary model"
     )
     default_knowledge_base_refs: Optional[List[dict]] = Field(
-        None, description="Default knowledge base refs for Ghost"
+        None, description="Default knowledge base refs for Ghost in form mode only"
     )
 
     class Config:
@@ -497,7 +497,7 @@ class PublicBotUpdate(BaseModel):
         None, description="Namespace for the secondary model"
     )
     default_knowledge_base_refs: Optional[List[dict]] = Field(
-        None, description="Default knowledge base refs for Ghost"
+        None, description="Default knowledge base refs for Ghost in form mode only"
     )
 
     class Config:
