@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { runInNewContext } from 'node:vm'
-import { expect, test } from 'vitest'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test, vi } from 'vitest'
 import {
   formatRendererThreadTiming,
   isForegroundPresentation,
@@ -14,6 +17,10 @@ import {
   peakTenSecondCpuWindow,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
+import {
+  readTaskStoreSqliteEvents,
+  summarizeTaskStoreSqlite,
+} from './profile-renderer-bound-refresh.mjs'
 import { sanitizeRendererAllocations } from './renderer-allocation-sampling.mjs'
 import { resolveRendererLongFrames } from './renderer-profile-diagnostics.mjs'
 
@@ -720,6 +727,8 @@ test('separates executor CPU from multiple renderers regardless of ps row order'
     userSeconds: 2.5,
     systemSeconds: 1,
     executorSeconds: 60.25,
+    executorUserSeconds: 50,
+    executorSystemSeconds: 10.25,
   })
   expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
     'Missing CPU sample for PID(s): 30'
@@ -887,4 +896,51 @@ test('includes long frames that overlap either end of the measured CPU window', 
     { atUnixMs: 2000 },
   ])
   expect(frames.map(frame => frame.startedAtUnixMs)).toEqual([900, 1900])
+})
+
+test('waits for every completed SQLite profile in the asynchronous log', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-sqlite-profile-'))
+  const log = join(directory, 'executor.log')
+  const profile = (id, count) =>
+    'app IPC local Issue SQLite profile request_id=' +
+    id +
+    ' method=runtime.tasks.list sqlite_statements=' +
+    count +
+    ' sqlite_vm_steps=' +
+    count * 10 +
+    '\n'
+  try {
+    const prefix = '上次测量\n' + profile('missing', 1)
+    // Split a UTF-8 character across the default 64 KiB read boundary.
+    const leading = 'x'.repeat(64 * 1024 - 1) + '测量\r\n'
+    await writeFile(log, prefix + leading + profile('first', 2) + profile('second', 3).slice(0, -2))
+    const start = Buffer.byteLength(prefix)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const expired = expect(readTaskStoreSqliteEvents(log, start, ['first'], 1)).rejects.toThrow(
+        'Timed out waiting for SQLite profiles: first'
+      )
+      vi.advanceTimersByTime(1)
+      await expired
+    } finally {
+      vi.useRealTimers()
+    }
+    await expect(readTaskStoreSqliteEvents(log, start, ['second'], 50)).rejects.toThrow(
+      'Timed out waiting for SQLite profiles: second'
+    )
+    const completion = readTaskStoreSqliteEvents(log, start, ['first', 'second'])
+    await appendFile(log, profile('second', 3).slice(-2))
+    const contents = await completion
+    expect(contents).toBe(leading + profile('first', 2) + profile('second', 3))
+    expect(summarizeTaskStoreSqlite(contents, ['first', 'second'])).toEqual({
+      total: 5,
+      maxPerRequest: 3,
+      vmSteps: 50,
+    })
+    await expect(readTaskStoreSqliteEvents(log, start, ['missing'], 50)).rejects.toThrow(
+      'Timed out waiting for SQLite profiles: missing'
+    )
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })

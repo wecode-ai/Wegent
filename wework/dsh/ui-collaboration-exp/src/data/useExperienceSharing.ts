@@ -19,7 +19,10 @@ async function readCollaborators({ source, key }: ExperienceReadOwner) {
 export function useExperienceSharing(
   sources: ExperienceSource[],
   catalog: readonly { source: ExperienceSource; projects: CollaborationProject[] }[],
-  work: readonly { api: SharedWorkspaceApi; items: WorkspaceMyWorkItem[] }[],
+  work: readonly {
+    api: SharedWorkspaceApi
+    pages: Iterable<readonly WorkspaceMyWorkItem[]>
+  }[],
   viewerIds: readonly (string | number)[],
   active: boolean,
   revision: number
@@ -29,17 +32,19 @@ export function useExperienceSharing(
       const projects = catalog.find(row => row.source === source)?.projects ?? []
       return [
         ...new Set(
-          (work.find(row => row.api === source.api)?.items ?? []).flatMap(issue => {
-            const project = projects.find(candidate => candidate.id === issue.cloud_project_id)
-            return project &&
-              issue.can_view_detail !== false &&
-              !isExperienceIssueRelatedToViewer(
-                issue,
-                projectViewer(project, viewerIds, source.participationViewer)
-              )
-              ? [JSON.stringify([project.id, issue.id])]
-              : []
-          })
+          Array.from(work.find(row => row.api === source.api)?.pages ?? []).flatMap(page =>
+            page.flatMap(issue => {
+              const project = projects.find(candidate => candidate.id === issue.cloud_project_id)
+              return project &&
+                issue.can_view_detail !== false &&
+                !isExperienceIssueRelatedToViewer(
+                  issue,
+                  projectViewer(project, viewerIds, source.participationViewer)
+                )
+                ? [JSON.stringify([project.id, issue.id])]
+                : []
+            })
+          )
         ),
       ].sort()
     })

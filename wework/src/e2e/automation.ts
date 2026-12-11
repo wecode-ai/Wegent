@@ -3638,7 +3638,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         })
       )
       element.scrollIntoView({
-        block: command.value === 'start' ? 'start' : 'center',
+        block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
         inline: 'nearest',
       })
       return text

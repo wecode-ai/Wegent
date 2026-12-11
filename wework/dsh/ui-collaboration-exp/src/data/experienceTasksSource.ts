@@ -152,15 +152,14 @@ export function createExperienceTasksSource(
         .resource.getSnapshot()
         .data?.map(project => project.id)
     )
-    return [
-      ...new Set(
-        personal
-          .getSnapshot()
-          .rows.find(row => row.api === source.api)
-          ?.items.map(issue => issue.cloud_project_id)
-          .filter(id => id && !known.has(id)) ?? []
-      ),
-    ]
+    const pages = personal.getSnapshot().rows.find(row => row.api === source.api)?.pages ?? []
+    const missingIds = new Set<string>()
+    for (const page of pages) {
+      for (const { cloud_project_id: id } of page) {
+        if (id && !known.has(id)) missingIds.add(id)
+      }
+    }
+    return [...missingIds]
   }
   const hydratedSnapshot = (): HydratedProject[] =>
     sources.flatMap(source =>
@@ -229,32 +228,34 @@ export function createExperienceTasksSource(
       if (!row || row.loading || row.error) continue
       const seen = consumed.get(source) ?? new WeakMap<WorkspaceMyWorkItem, string>()
       consumed.set(source, seen)
-      for (const issue of row.items) {
-        const owner = projects.find(
-          project => project.source === source && project.project.id === issue.cloud_project_id
-        )
-        if (
-          !owner ||
-          owner.project.project_store !== source.store ||
-          !issue.task_bindings ||
-          !canStartWorkOnCollaborationIssue(issue)
-        )
-          continue
-        const fresh = seen.get(issue) !== row.queryKey
-        seen.set(issue, row.queryKey)
-        for (const binding of issue.task_bindings) {
+      for (const page of row.pages) {
+        for (const issue of page) {
+          const owner = projects.find(
+            project => project.source === source && project.project.id === issue.cloud_project_id
+          )
           if (
-            binding.projectId !== owner.project.id ||
-            binding.issueId !== issue.id ||
-            !binding.deviceId ||
-            !binding.taskId
+            !owner ||
+            owner.project.project_store !== source.store ||
+            !issue.task_bindings ||
+            !canStartWorkOnCollaborationIssue(issue)
           )
             continue
-          bindings.push({
-            fresh,
-            task: { deviceId: binding.deviceId, taskId: binding.taskId },
-            project: { projectStore: source.store, projectId: owner.project.id },
-          })
+          const fresh = seen.get(issue) !== row.queryKey
+          seen.set(issue, row.queryKey)
+          for (const binding of issue.task_bindings) {
+            if (
+              binding.projectId !== owner.project.id ||
+              binding.issueId !== issue.id ||
+              !binding.deviceId ||
+              !binding.taskId
+            )
+              continue
+            bindings.push({
+              fresh,
+              task: { deviceId: binding.deviceId, taskId: binding.taskId },
+              project: { projectStore: source.store, projectId: owner.project.id },
+            })
+          }
         }
       }
     }

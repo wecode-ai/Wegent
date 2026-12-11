@@ -30,6 +30,7 @@ export interface CommandEnvironment {
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled: boolean
   preloadHomeSnapshots: boolean
+  loadDefaultIssueCollections?: boolean
   dispatch(action: CollaborationWorkspaceControllerAction): void
   getProjects(): CollaborationProject[]
   getProjectSnapshot(projectId: string): WorkspaceBoardSnapshot | null
@@ -60,6 +61,7 @@ export function createCollaborationWorkspaceControllerCommands(
     messages,
     myWorkEnabled,
     preloadHomeSnapshots = true,
+    loadDefaultIssueCollections = true,
     getProjects,
     getProjectSnapshot,
     getSelectedIssue,
@@ -555,7 +557,8 @@ export function createCollaborationWorkspaceControllerCommands(
       dispatch({ type: 'issue-load-started', issueId, summary })
 
       const isCurrent = () => ownerIsCurrent() && revision === selectedIssueLoadRevision
-      const activity = Promise.allSettled([api.comments.list(issueId)])
+      const loadActivity = () => Promise.allSettled([api.comments.list(issueId)])
+      const activity = loadDefaultIssueCollections || summary?.invited_only ? loadActivity() : null
       let issue: CollaborationIssue
       try {
         const detail = await api.issues.get(issueId)
@@ -574,12 +577,13 @@ export function createCollaborationWorkspaceControllerCommands(
       }
 
       try {
-        const [comments] = await activity
+        const needsCollections = loadDefaultIssueCollections || issue.invited_only === true
+        const [comments] = needsCollections ? await (activity ?? loadActivity()) : []
         if (!isCurrent()) return null
-        if (comments.status === 'rejected') throw comments.reason
+        if (comments?.status === 'rejected') throw comments.reason
         const [loadedAssignments, executions] = await Promise.all([
           api.assignments ? api.assignments.list(issueId) : Promise.resolve([]),
-          api.executions && !issue.invited_only
+          needsCollections && api.executions && !issue.invited_only
             ? api.executions.list(issue.cloud_project_id, { includeTerminal: true, issueId })
             : Promise.resolve([]),
         ])
@@ -587,7 +591,7 @@ export function createCollaborationWorkspaceControllerCommands(
         dispatch({
           type: 'issue-collections-loaded',
           issueId,
-          comments: comments.value,
+          comments: comments?.value ?? [],
           assignments: loadedAssignments,
           executions,
           preserveComments:

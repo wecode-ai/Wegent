@@ -21,6 +21,7 @@ export function IssueDetailWorkSummary({
     props,
     item,
     isCreate,
+    isAITableEdit,
     canStartWork,
     personalTaskAction,
     hasExecutionDetails,
@@ -80,23 +81,10 @@ export function IssueDetailWorkSummary({
   }
   const addChild = editable ? editProps?.onAddChild : undefined
   const activeTask = taskSummary?.task ? taskSummary : undefined
-  const idleTask =
-    desktopIssueLayout && !taskSummary && props.onOpenTaskConversation
-      ? (displayedTasks.find(task => task.task_id === props.selectedTaskId) ?? displayedTasks[0])
-      : undefined
-  const startAction = idleTask ? (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      data-testid="issue-work-summary-continue-conversation"
-      className="desktop-issue-open-conversation desktop-issue-primary-action"
-      onClick={() => props.onOpenTaskConversation?.(idleTask)}
-    >
-      {t('todo.issue_continue_conversation', '在当前会话中继续')}
-    </ControlButton>
-  ) : desktopIssueLayout ? (
-    personalTaskAction
-  ) : null
+  const startAction =
+    desktopIssueLayout && opened !== 'tasks' && opened !== 'children'
+      ? personalTaskAction
+      : null
   const showIdle = desktopIssueLayout && (startAction || (editable && !taskSummary))
   const activeTitle =
     activeTask?.status === 'waiting_approval'
@@ -251,7 +239,8 @@ export function IssueDetailWorkSummary({
             onOpenChildTask={props.onOpenChildTask}
             translate={t}
           />
-          {desktopIssueLayout && (visibleChildren.length > 0 || addChild) ? (
+          {desktopIssueLayout &&
+          (visibleChildren.length > 0 || (isAITableEdit && Boolean(addChild))) ? (
             <IssueLinkedTasks
               key={`children-${item.id}`}
               compact={compactPanel('children')}
@@ -262,7 +251,7 @@ export function IssueDetailWorkSummary({
               statusDotClasses={columnDotClasses}
               onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
               onCreateTask={addChild}
-              createTaskLabel={t('todo.parent_board_add_child')}
+              createTaskLabel={t('todo.sub_issues_short', '子 Issue')}
               translate={t}
             />
           ) : null}

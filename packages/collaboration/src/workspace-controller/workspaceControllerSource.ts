@@ -77,6 +77,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
     options.messages.conflict,
     options.myWorkEnabled ?? api?.myWork !== undefined,
     options.preloadHomeSnapshots ?? true,
+    options.loadDefaultIssueCollections ?? true,
   ]
   let config = configuration(initial)
   const changed = (previous: unknown[] | undefined, next: unknown[]) =>
@@ -90,6 +91,7 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
       messages: observation.messages,
       myWorkEnabled: observation.myWorkEnabled ?? api.myWork !== undefined,
       preloadHomeSnapshots: observation.preloadHomeSnapshots ?? true,
+      loadDefaultIssueCollections: observation.loadDefaultIssueCollections ?? true,
       isCurrent,
       getNavigationRevision: () => locationRevision,
       dispatch(action) {

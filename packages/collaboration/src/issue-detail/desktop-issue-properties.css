@@ -21,7 +21,6 @@
   min-height: var(--issue-control-height);
   max-width: min(230px, 100%);
   align-items: center;
-  box-shadow: inset 0 0 0 1px var(--issue-line);
   border-radius: 8px;
   color: rgb(var(--color-text-primary));
   font-size: var(--text-sm);
@@ -30,6 +29,7 @@
 
 .desktop-issue-primary-chips .desktop-issue-property-chip:first-child {
   order: -2;
+  margin-inline-start: -8px;
 }
 
 .desktop-issue-primary-chips .desktop-issue-assignee {
@@ -71,7 +71,7 @@
 }
 
 .desktop-issue-property-chip:has(button:enabled:hover, input:enabled:hover) {
-  background: var(--issue-hover);
+  background: color-mix(in srgb, rgb(var(--color-text-primary)) 5%, transparent);
 }
 
 :where(html:not([data-input-modality='pointer'])) .desktop-issue-property-chip:has(:focus-visible) {
@@ -104,6 +104,7 @@
 }
 
 .desktop-issue-property-chip .desktop-issue-property-label {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   color: inherit;
@@ -127,13 +128,17 @@
 }
 
 .issue-assignment-receipt-badge,
-.desktop-issue-property-chip .issue-assignment-receipt-icon {
+.desktop-issue-property-chip .issue-assignment-receipt-icon,
+.desktop-issue-property-chip .issue-assignment-receipt-secondary {
   display: none;
 }
 
 .desktop-issue-property-chip .issue-assignment-receipt-badge,
 .desktop-issue-property-chip .desktop-issue-status-duration {
-  display: inline-block;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
@@ -246,6 +251,10 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, max-content));
     justify-items: start;
+  }
+
+  .desktop-issue-primary-chips:not([data-compact-empty]) .desktop-issue-property-chip:first-child {
+    margin-inline-start: 0;
   }
 }
 

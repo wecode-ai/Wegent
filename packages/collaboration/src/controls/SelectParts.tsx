@@ -30,12 +30,16 @@ export function SelectRoot<T = string, Multiple extends boolean | undefined = fa
 type TriggerProps = Omit<ComponentProps<typeof UiSelectTrigger>, 'className' | 'children'> & {
   className?: string
   children?: ReactNode
+  leadingIcon?: ReactNode
+  hideChevron?: boolean
   density?: ControlDensity
   appearance?: SelectionTriggerAppearance
 }
 export function SelectTrigger({
   className,
   children,
+  leadingIcon,
+  hideChevron = false,
   density = 'default',
   appearance = 'outline',
   ...props
@@ -45,6 +49,7 @@ export function SelectTrigger({
       {...props}
       className={cn(selectionTriggerClasses(appearance, density), className)}
     >
+      {leadingIcon}
       {children ?? (
         <SelectValue
           className="min-w-0 flex-1 truncate"
@@ -56,7 +61,7 @@ export function SelectTrigger({
           )}
         />
       )}
-      {appearance !== 'chip' && (
+      {appearance !== 'chip' && !hideChevron && (
         <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />
       )}
     </UiSelectTrigger>
