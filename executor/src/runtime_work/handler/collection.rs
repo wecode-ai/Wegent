@@ -276,13 +276,13 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
-pub(super) struct WorktreeLifecycleGuard {
+pub(super) struct KeyedOperationGuard {
     key: String,
     gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
-impl Drop for WorktreeLifecycleGuard {
+impl Drop for KeyedOperationGuard {
     fn drop(&mut self) {
         drop(self.guard.take());
         if let Ok(mut map) = self.gates.lock() {
@@ -297,10 +297,28 @@ impl Drop for WorktreeLifecycleGuard {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn lock_assistant_delivery(&self, key: String) -> KeyedOperationGuard {
+        let gate = {
+            let mut gates = self.task_send_gates.lock().expect("task send gate lock");
+            if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
+                gate
+            } else {
+                let gate = Arc::new(AsyncMutex::new(()));
+                gates.insert(key.clone(), Arc::downgrade(&gate));
+                gate
+            }
+        };
+        KeyedOperationGuard {
+            key,
+            gates: self.task_send_gates.clone(),
+            guard: Some(gate.lock_owned().await),
+        }
+    }
+
     pub(super) async fn lock_worktree_lifecycle_paths(
         &self,
         paths: &[String],
-    ) -> Vec<WorktreeLifecycleGuard> {
+    ) -> Vec<KeyedOperationGuard> {
         let mut keys: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -336,7 +354,7 @@ impl RuntimeWorkRpcHandler {
         let mut guards = Vec::with_capacity(gates.len());
         for (key, gate) in gates {
             let guard = gate.lock_owned().await;
-            guards.push(WorktreeLifecycleGuard {
+            guards.push(KeyedOperationGuard {
                 key,
                 gates: self.worktree_lifecycle_gates.clone(),
                 guard: Some(guard),

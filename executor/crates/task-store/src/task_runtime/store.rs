@@ -104,6 +104,10 @@ mod stand_in_memories;
 #[path = "stand_in_memory_progress.rs"]
 mod stand_in_memory_progress;
 
+#[path = "assistant_message_delivery.rs"]
+mod assistant_message_delivery;
+#[path = "assistant_message_history.rs"]
+mod assistant_message_history;
 #[path = "stand_in_collected_observations.rs"]
 mod stand_in_collected_observations;
 #[path = "stand_in_inbox.rs"]

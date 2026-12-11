@@ -671,6 +671,11 @@ impl RuntimeWorkRpcHandler {
             local_link.as_ref(),
             before_cursor.as_deref().or(after_cursor.as_deref()),
         ) {
+            if let Some(response) =
+                self.assistant_history_continuation(link, session_id.as_deref(), cursor)?
+            {
+                return Ok(response);
+            }
             if let Some(response) = super::transcript_search::cached_search_match_response(
                 link,
                 cursor,

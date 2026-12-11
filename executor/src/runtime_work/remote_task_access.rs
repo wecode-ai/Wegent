@@ -31,6 +31,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
     "runtime.tasks.sequence.get",
     "runtime.tasks.sequence.append",
     "runtime.tasks.sequence.change",
+    "runtime.stand_in.assistant_message",
     "runtime.tasks.goal.get",
     "runtime.tasks.goal.set",
     "runtime.tasks.goal.clear",

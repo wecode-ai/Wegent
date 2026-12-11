@@ -94,6 +94,37 @@ pub(crate) async fn verify_concurrent_initialization(
         assistant["definitions"][0]["team"]["metadata"]["name"]
     );
     assert_eq!(view(&rows)?, first);
+    assert_eq!(
+        role_device(mysql, user, None).await?,
+        Some(RoleDevice {
+            execution_device_id: None
+        })
+    );
+    assert_eq!(
+        role_device(mysql, user, Some("support")).await?,
+        Some(RoleDevice {
+            execution_device_id: None
+        })
+    );
+    assert_eq!(role_device(mysql, user, Some("missing")).await?, None);
+    assert_eq!(role_device(mysql, user + 1, None).await?, None);
+    let mut routed_bot = first["assistant"]["definitions"][0]["bot"].clone();
+    routed_bot["spec"]["execution_policy"] = json!({"mode":"fixed","environment_id":"device-a"});
+    mysql
+        .with_transaction(async |tx| update_document(tx, user, &routed_bot).await)
+        .await?;
+    assert_eq!(
+        role_device(mysql, user, None).await?,
+        Some(RoleDevice {
+            execution_device_id: Some("device-a".into())
+        })
+    );
+    mysql
+        .with_transaction(async |tx| {
+            update_document(tx, user, &first["assistant"]["definitions"][0]["bot"]).await
+        })
+        .await?;
+
     // Recreate the pre-Team account shape and race two upgrades on its owner row.
     mysql
         .execute(

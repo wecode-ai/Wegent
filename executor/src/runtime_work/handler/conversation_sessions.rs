@@ -479,7 +479,7 @@ impl RuntimeWorkRpcHandler {
             page["running"] = json!(self.is_active_local_task(&link.local_task_id));
             page["contextUsage"] = Value::Null;
         }
-        for key in ["messages", "turns", "turnNavigation"] {
+        for key in ["messages", "turns", "turnNavigation", "runtimeTurns"] {
             if let Some(items) = page[key].as_array_mut() {
                 for item in items {
                     item["sessionThreadId"] = json!(thread);
@@ -499,6 +499,7 @@ impl RuntimeWorkRpcHandler {
         let mut messages = Vec::new();
         let mut turns = Vec::new();
         let mut navigation = Vec::new();
+        let mut runtime_turns = Vec::new();
         for thread in ids {
             let mut page = self
                 .read_session_page(payload.clone(), link, thread)
@@ -506,6 +507,7 @@ impl RuntimeWorkRpcHandler {
             for (key, target) in [
                 ("messages", &mut messages),
                 ("turns", &mut turns),
+                ("runtimeTurns", &mut runtime_turns),
                 ("turnNavigation", &mut navigation),
             ] {
                 if let Some(rows) = page[key].as_array_mut() {
@@ -518,6 +520,7 @@ impl RuntimeWorkRpcHandler {
         result["messages"] = json!(messages);
         result["turns"] = json!(turns);
         result["turnNavigation"] = json!(navigation);
+        result["runtimeTurns"] = json!(runtime_turns);
         Ok(result)
     }
 

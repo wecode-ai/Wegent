@@ -136,6 +136,29 @@ pub(crate) fn valid_role_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, FromMysqlRow)]
+pub(crate) struct RoleDevice {
+    pub execution_device_id: Option<String>,
+}
+
+pub(crate) async fn role_device(
+    mysql: &brz_mysql::MysqlService,
+    user: i64,
+    role: Option<&str>,
+) -> MysqlResult<Option<RoleDevice>> {
+    // Resolve only the selected role and its leader; prompts and account revisions are not needed.
+    mysql.fetch_optional(
+        "SELECT CASE WHEN JSON_TYPE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id'))='STRING' THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id')),'') ELSE NULL END AS execution_device_id
+         FROM kinds account
+         JOIN JSON_TABLE(account.json,'$.spec.identities[*]' COLUMNS(role_id VARCHAR(64) PATH '$.roleId',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.namespace')) identity_ref
+         JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.namespace=account.namespace AND team.namespace=identity_ref.namespace AND team.name=identity_ref.name AND team.is_active=TRUE
+         JOIN LATERAL (SELECT members.name,members.namespace FROM JSON_TABLE(team.json,'$.spec.members[*]' COLUMNS(position FOR ORDINALITY,role VARCHAR(64) PATH '$.role',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.botRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.botRef.namespace')) members ORDER BY (members.role='leader') DESC,members.position ASC LIMIT 1) member_ref ON TRUE
+         JOIN kinds bot ON bot.user_id=account.user_id AND bot.kind='Bot' AND bot.namespace=account.namespace AND bot.namespace=member_ref.namespace AND bot.name=member_ref.name AND bot.is_active=TRUE
+         WHERE account.kind=? AND account.name=? AND account.namespace=? AND account.user_id=? AND account.is_active=TRUE AND BINARY identity_ref.role_id=? LIMIT 1",
+        (ACCOUNT_KIND,DEFAULT_NAME,NAMESPACE,user,role.unwrap_or("@primary")),
+    ).await
+}
+
 fn stop_intent_states(spec: &Value) -> MysqlResult<StopIntentStates> {
     match spec.get("stopIntentStates") {
         Some(value) => {

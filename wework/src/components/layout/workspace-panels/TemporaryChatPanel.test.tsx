@@ -136,7 +136,10 @@ const mocks = vi.hoisted(() => ({
   readCatalog: vi.fn(),
   readTask: vi.fn(),
   mainListApps: vi.fn(),
-  usageHandlers: [] as Array<{ onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }>,
+  usageHandlers: [] as Array<{
+    onRuntimeWorkChanged?: (event: { taskId: string; transcriptChanged?: boolean }) => void
+    onContextUsageUpdated?: (usage: RuntimeContextUsage) => void
+  }>,
   resetAttachments: vi.fn(),
   busy: false,
   realComposer: false,
@@ -1775,6 +1778,52 @@ describe('TemporaryChatPanel', () => {
     ).toBeTruthy()
     rerender(<TemporaryChatPanel {...props} active={false} />)
     expect(screen.queryByTestId('pending-configuration')).not.toBeInTheDocument()
+  })
+
+  it('shows an external assistant notification without reloading the page', async () => {
+    let finishInitial!: (value: { messages: never[]; turns: never[] }) => void
+    mocks.loadRuntimeTranscriptForPane
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishInitial = resolve
+          })
+      )
+      .mockImplementationOnce(async () => {
+        mocks.conversationMessages = [
+          {
+            id: 'external-note',
+            role: 'assistant',
+            content: 'Meeting minutes arrived',
+            status: 'done',
+            createdAt: '',
+          },
+        ]
+        return { messages: mocks.conversationMessages, turns: [] }
+      })
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="live-notification"
+        sendEphemeral={false}
+      />
+    )
+    await waitFor(() => expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(1))
+    act(() =>
+      mocks.usageHandlers.forEach(handler =>
+        handler.onRuntimeWorkChanged?.({ taskId: address.taskId, transcriptChanged: true })
+      )
+    )
+    act(() =>
+      mocks.usageHandlers.forEach(handler =>
+        handler.onRuntimeWorkChanged?.({ taskId: address.taskId, transcriptChanged: true })
+      )
+    )
+    await act(async () => finishInitial({ messages: [], turns: [] }))
+    expect(await screen.findByText('Meeting minutes arrived')).toBeInTheDocument()
+    expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(2)
   })
 
   it('loads earlier pages, keeps messages on failure and retries the same cursor', async () => {

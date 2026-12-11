@@ -433,6 +433,7 @@ function AssistantMessageContent({
       <AssistantMarkdown
         content={contentBySource.get(content) ?? content}
         isStreaming={isStreaming}
+        preserveLineBreaks={message.source?.source === 'assistant_message'}
         onOpenFile={onOpenWorkspaceFile}
         renderVisualization={renderMessageVisualization}
       />

@@ -29,6 +29,7 @@ import { isRecord } from "./runtime-transcript-blocks";
 import type {
   ChatStreamHandlers,
   RuntimeTransportReplacedPayload,
+  RuntimeWorkChangedPayload,
 } from "./runtime-stream-types";
 
 import type {
@@ -67,6 +68,7 @@ export type RuntimePaneMessageAction = WorkbenchMessageAction<
 >;
 
 export interface RuntimeTaskStreamHandlers {
+  onRuntimeWorkChanged?: (payload: RuntimeWorkChangedPayload) => void;
   onMessageAction: (action: RuntimePaneMessageAction) => void;
   onAssistantStart?: (turnId: string) => void;
   onAssistantFirstToken?: (turnId: string) => void;
@@ -752,7 +754,8 @@ export function createRuntimeTaskStreamHandlers(
           fileChanges,
         );
       }
-      const snapshotBlock = snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
+      const snapshotBlock =
+        snapshot && normalizeChatBlock(identity.subtaskId, snapshot);
       handlers.onMessageAction({
         type: "block_updated",
         subtaskId: identity.subtaskId,
@@ -819,6 +822,10 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       handlers.onSubagentActivity?.(payload);
+    },
+    onRuntimeWorkChanged: (payload) => {
+      if (!isRuntimeTaskStreamPayload(address, payload)) return;
+      handlers.onRuntimeWorkChanged?.(payload);
     },
     onRuntimeTaskTitleUpdated: (payload) => {
       if (!isRuntimeTaskStreamPayload(address, payload)) return;

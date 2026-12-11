@@ -26,6 +26,9 @@ export function mergeRuntimeConversationTurn(
   local: RuntimeConversationTurn,
   snapshot: RuntimeConversationTurn,
 ): RuntimeConversationTurn {
+  if (snapshot.orderOnly) return local;
+  if (local.orderOnly) return snapshot;
+
   // A user-only read can finish after turn/start. It cannot retract the native
   // identity or lifecycle already observed by the live stream.
   if (snapshot.id === null && local.id !== null) {
@@ -82,6 +85,7 @@ export function mergeRuntimeConversationTurn(
   return {
     ...local,
     ...snapshot,
+    source: snapshot.source ?? local.source,
     clientUserMessageId:
       snapshot.clientUserMessageId ?? local.clientUserMessageId,
     runtimeMessageIndex: earliestRuntimeMessageIndex(local, snapshot),

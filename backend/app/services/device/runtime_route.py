@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.kind import Kind
 from app.schemas.device import DeviceType
 from app.services.device.identity import (
+    device_connection_route_id,
     device_kind_type,
     record_route_id,
     resolve_owned_device_alias,
@@ -74,15 +75,7 @@ def runtime_device_route_id(device: Kind) -> str:
     identifies a single Wework desktop; every other type keeps its logical id.
     """
 
-    if device_kind_type(device) == DeviceType.APP:
-        return record_route_id(device)
-    spec = _device_spec(device)
-    cloud_config = spec.get("cloudConfig")
-    if not isinstance(cloud_config, dict):
-        cloud_config = {}
-    return str(
-        spec.get("deviceId") or cloud_config.get("deviceId") or device.name or ""
-    ).strip()
+    return str(device_connection_route_id(device) or "").strip()
 
 
 def _runtime_instance_id(device: Kind) -> str | None:

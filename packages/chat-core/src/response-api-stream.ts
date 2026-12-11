@@ -254,6 +254,7 @@ export function emitDecodedResponseApiEvent(
     handlers.onRuntimeWorkChanged?.({
       taskId,
       ...(base.deviceId ? { deviceId: base.deviceId } : {}),
+      ...(data.transcriptChanged === true ? { transcriptChanged: true } : {}),
       ...(typeof data.archived === "boolean"
         ? { archived: data.archived }
         : {}),

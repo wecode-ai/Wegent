@@ -1241,11 +1241,13 @@ export function createStandInExecutorApi(
     },
     readTask: async (deviceId, taskId, options) => {
       try {
-        return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
+        const result = await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
           { taskId, ...options },
           deviceId
         )
+        // The selected transport route owns this read. Runtime-local IDs are not routable aliases.
+        return { ...result, deviceId }
       } catch (error) {
         // A missing first conversation is an empty lookup on both transports.
         if (

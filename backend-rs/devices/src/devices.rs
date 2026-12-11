@@ -637,8 +637,8 @@ async fn list_mget_devices(
         let status = online_status(online);
         // Source `LocalDeviceProvider.list_devices` sets execution_target_id and
         // socket_device_id to `record_route_id` for App devices, None otherwise.
-        // `RemoteDeviceProvider.list_devices` overrides socket_device_id to
-        // `spec.get("deviceId") or device_kind.name`.
+        // Remote registrations route by the persisted record name, which can
+        // differ from the reported deviceId after an identity collision.
         let (execution_target_id, socket_device_id, cloud_config, remote_config) = match device_type
         {
             DeviceType::App => {
@@ -647,7 +647,7 @@ async fn list_mget_devices(
             }
             DeviceType::Remote => (
                 None,
-                Some(spec.device_id.clone().unwrap_or_else(|| row.name.clone())),
+                Some(row.name.clone()),
                 None,
                 spec.remote_config.as_ref().map(OpaqueJson::to_raw_value),
             ),
