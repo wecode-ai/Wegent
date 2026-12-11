@@ -115,7 +115,7 @@ pub(super) fn directory(home: &Path, scope: &Value) -> PathBuf {
 }
 
 mod projection;
-pub(super) use projection::{project_inventory, project_root, Projection};
+pub(super) use projection::{project_inventory, project_root};
 mod io;
 pub(crate) use io::{blocking, blocking_target, reserve_cleanup, CleanupPermit};
 mod cleanup;

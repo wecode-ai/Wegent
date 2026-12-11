@@ -15,7 +15,6 @@ from .diagnostics import PUBLIC_AUTH_CODES
 from .transport import AuthError
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-_INSTALLATION_CACHE: dict[tuple[str, str], tuple[tuple[int, int, int], int]] = {}
 # Match the desktop transport envelope: 16m preparation, 5m native request
 # headroom, and 5s transport overhead. Individual action deadlines stay unchanged.
 BROKER_REQUEST_TIMEOUT_SECONDS = 21 * 60 + 5
@@ -95,12 +94,6 @@ def _installed_id(plugin_root: Path) -> int:
     if manifest.is_symlink() or manifest.stat().st_size > 8 * 1024 * 1024:
         raise AuthError("plugin_auth_package_sync_required")
     root = plugin_root.resolve(strict=True)
-    info = manifest.stat()
-    signature = (info.st_mtime_ns, info.st_size, info.st_ino)
-    key = (str(manifest), str(root))
-    cached = _INSTALLATION_CACHE.get(key)
-    if cached is not None and cached[0] == signature:
-        return cached[1]
     entries = json.loads(manifest.read_text(encoding="utf-8"))["plugins"]
     matches = []
     for entry in entries.values():
@@ -110,9 +103,6 @@ def _installed_id(plugin_root: Path) -> int:
             matches.append(entry["installed_plugin_id"])
     if len(matches) != 1 or type(matches[0]) is not int or matches[0] <= 0:
         raise AuthError("plugin_auth_package_sync_required")
-    if len(_INSTALLATION_CACHE) >= 64:
-        _INSTALLATION_CACHE.pop(next(iter(_INSTALLATION_CACHE)))
-    _INSTALLATION_CACHE[key] = (signature, matches[0])
     return matches[0]
 
 

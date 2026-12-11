@@ -3,7 +3,7 @@ use super::{directory, write, AuthError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -168,9 +168,9 @@ pub(in crate::plugin_account_auth) fn project_inventory(
     scope: Option<Value>,
     inventory: &HashMap<u64, Value>,
     current: Option<&dyn Fn() -> Result<(), AuthError>>,
-) -> Result<Projection, AuthError> {
+) -> Result<bool, AuthError> {
     let Some(scope) = scope else {
-        return Ok(Projection::default());
+        return Ok(true);
     };
     let (mut roots, failed) = discover_roots(home, &scope, inventory);
     let directory = directory(home, &scope).join("bindings");
@@ -184,9 +184,7 @@ pub(in crate::plugin_account_auth) fn project_inventory(
         roots.insert(*id, owned(&directory, *id)?);
     }
     reconcile_partial(&directory, &roots, &failed, current)?;
-    let mut projection = Projection::from_roots(roots);
-    projection.deferred = failed;
-    Ok(projection)
+    Ok(failed.is_empty())
 }
 
 fn discover_roots(
@@ -222,168 +220,6 @@ fn discover_roots(
         }
     }
     (roots, failed)
-}
-
-#[derive(Default)]
-pub(in crate::plugin_account_auth) struct Projection {
-    owners: HashMap<u64, Vec<String>>,
-    targets: HashMap<String, BTreeSet<u64>>,
-    dirty_owners: BTreeSet<u64>,
-    dirty_roots: BTreeSet<String>,
-    deferred: HashSet<u64>,
-}
-
-impl Projection {
-    pub(in crate::plugin_account_auth) fn is_complete(&self) -> bool {
-        self.deferred.is_empty()
-    }
-
-    fn from_roots(owners: HashMap<u64, Vec<String>>) -> Self {
-        let mut projection = Self {
-            owners,
-            ..Default::default()
-        };
-        for (id, keys) in &projection.owners {
-            for key in keys {
-                projection
-                    .targets
-                    .entry(key.clone())
-                    .or_default()
-                    .insert(*id);
-            }
-        }
-        projection
-    }
-
-    pub(in crate::plugin_account_auth) fn apply(
-        &mut self,
-        home: &Path,
-        scope: &Value,
-        changes: &BTreeMap<u64, Option<Value>>,
-        current: Option<&dyn Fn() -> Result<(), AuthError>>,
-    ) -> Result<(), AuthError> {
-        let entries = changes
-            .iter()
-            .filter_map(|(id, value)| {
-                value
-                    .as_ref()
-                    .filter(|entry| entry["managed"] == true && entry["enabled"] == true)
-                    .map(|entry| (*id, entry.clone()))
-            })
-            .collect();
-        let (mut roots, failed) = discover_roots(home, scope, &entries);
-        for id in changes.keys() {
-            self.deferred.remove(id);
-        }
-        self.deferred.extend(failed.iter().copied());
-        let directory = directory(home, scope).join("bindings");
-        // Compute the entire next ownership before publishing any shared root.
-        for id in changes.keys() {
-            let disk_roots = {
-                let _guard = WRITER
-                    .lock()
-                    .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-                if let Some(current) = current {
-                    current()?;
-                }
-                owned(&directory, *id)?
-            };
-            self.dirty_roots.extend(disk_roots.iter().cloned());
-            for old in self.owners.remove(id).unwrap_or_default() {
-                if let Some(owners) = self.targets.get_mut(&old) {
-                    owners.remove(id);
-                    if owners.is_empty() {
-                        self.targets.remove(&old);
-                    }
-                }
-                self.dirty_roots.insert(old);
-            }
-            // Failed reads preserve the latest disk projection, including foreground writes.
-            let next = if failed.contains(id) {
-                disk_roots
-            } else {
-                roots.remove(id).unwrap_or_default()
-            };
-            for root in &next {
-                self.targets.entry(root.clone()).or_default().insert(*id);
-                self.dirty_roots.insert(root.clone());
-            }
-            self.owners.insert(*id, next);
-            self.dirty_owners.insert(*id);
-        }
-        self.flush(&directory, &failed, current)
-    }
-
-    fn flush(
-        &mut self,
-        directory: &Path,
-        failed: &HashSet<u64>,
-        current: Option<&dyn Fn() -> Result<(), AuthError>>,
-    ) -> Result<(), AuthError> {
-        while let Some(id) = self.dirty_owners.first().copied() {
-            let _guard = WRITER
-                .lock()
-                .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-            if let Some(current) = current {
-                current()?;
-            }
-            let roots = &self.owners[&id];
-            if failed.contains(&id) {
-                self.dirty_owners.remove(&id);
-                continue;
-            } else if roots.is_empty() {
-                remove(&owner_path(directory, id))?;
-            } else {
-                changed(&owner_path(directory, id), &json!(roots))?;
-            }
-            if roots.is_empty() {
-                self.owners.remove(&id);
-            }
-            self.dirty_owners.remove(&id);
-        }
-        while let Some(root) = self.dirty_roots.first() {
-            let _guard = WRITER
-                .lock()
-                .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-            if let Some(current) = current {
-                current()?;
-            }
-            let path = root_path(directory, root);
-            let existing = read(&path)?;
-            let preserve = existing.as_ref().is_some_and(|value| {
-                value["installed_plugin_id"]
-                    .as_u64()
-                    .is_some_and(|id| failed.contains(&id))
-                    || !failed.is_empty() && value["ambiguous"] == true
-            });
-            match self.targets.get(root) {
-                None if !preserve => {
-                    remove(&path)?;
-                }
-                Some(ids) if ids.len() == 1 => {
-                    let id = *ids.first().unwrap();
-                    if !failed.contains(&id) {
-                        let value = if preserve
-                            && existing
-                                .as_ref()
-                                .is_some_and(|value| value["installed_plugin_id"] != id)
-                        {
-                            json!({"ambiguous":true})
-                        } else {
-                            json!({"installed_plugin_id":id})
-                        };
-                        changed(&path, &value)?;
-                    }
-                }
-                Some(_) => {
-                    changed(&path, &json!({"ambiguous":true}))?;
-                }
-                None => {}
-            }
-            self.dirty_roots.pop_first();
-        }
-        Ok(())
-    }
 }
 
 /// Enumerate only the durable installation registry during inventory maintenance.
@@ -570,35 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn removing_one_owner_restores_a_shared_root_without_reading_unrelated_owners() {
-        let home = tempfile::tempdir().unwrap();
-        let scope = json!({"user_id":1});
-        let directory = directory(home.path(), &scope).join("bindings");
-        let shared = "a".repeat(64);
-        let unrelated = "b".repeat(64);
-        let owners = HashMap::from([
-            (1, vec![shared.clone()]),
-            (2, vec![shared.clone()]),
-            (3, vec![unrelated]),
-        ]);
-        reconcile(&directory, &owners, None).unwrap();
-        let mut projection = Projection::from_roots(owners);
-        fs::write(owner_path(&directory, 3), "unreadable unrelated owner").unwrap();
-        projection
-            .apply(home.path(), &scope, &BTreeMap::from([(1, None)]), None)
-            .unwrap();
-        assert_eq!(
-            read(&root_path(&directory, &shared)).unwrap(),
-            Some(json!({"installed_plugin_id":2}))
-        );
-        assert!(!owner_path(&directory, 1).exists());
-        assert_eq!(
-            fs::read_to_string(owner_path(&directory, 3)).unwrap(),
-            "unreadable unrelated owner"
-        );
-    }
-
-    #[test]
     fn a_changed_batch_never_publishes_a_shared_root_as_uniquely_owned() {
         let home = tempfile::tempdir().unwrap();
         let scope = json!({"userId":7});
@@ -612,25 +419,23 @@ mod tests {
             &key(&root).unwrap(),
         );
         let entry = json!({"managed":true,"enabled":true,"checksum":format!("sha256:{}", "a".repeat(64)),"store_path":root});
-        let mut projection = Projection::default();
         let current = || {
             assert_ne!(read(&path)?, Some(json!({"installed_plugin_id":1})));
             assert_ne!(read(&path)?, Some(json!({"installed_plugin_id":2})));
             Ok(())
         };
-        projection
-            .apply(
-                home.path(),
-                &scope,
-                &BTreeMap::from([(1, Some(entry.clone())), (2, Some(entry))]),
-                Some(&current),
-            )
-            .unwrap();
+        project_inventory(
+            home.path(),
+            Some(scope),
+            &HashMap::from([(1, entry.clone()), (2, entry)]),
+            Some(&current),
+        )
+        .unwrap();
         assert_eq!(read(&path).unwrap(), Some(json!({"ambiguous":true})));
     }
 
     #[test]
-    fn stale_full_and_incremental_jobs_check_the_epoch_under_the_writer_before_mutation() {
+    fn stale_projection_checks_the_epoch_under_the_writer_before_mutation() {
         let home = tempfile::tempdir().unwrap();
         let scope = json!({"user_id":1});
         let directory = directory(home.path(), &scope).join("bindings");
@@ -644,16 +449,6 @@ mod tests {
             );
             Err(AuthError("plugin_auth_execution_cancelled"))
         };
-        let mut projection = Projection::from_roots(owners);
-        assert_eq!(
-            projection.apply(
-                home.path(),
-                &scope,
-                &BTreeMap::from([(1, None)]),
-                Some(&current)
-            ),
-            Err(AuthError("plugin_auth_execution_cancelled"))
-        );
         assert_eq!(
             reconcile(&directory, &HashMap::new(), Some(&current)),
             Err(AuthError("plugin_auth_execution_cancelled"))
@@ -702,9 +497,7 @@ mod tests {
             (43, healthy_entry),
             (45, missing_entry),
         ]);
-        let mut projection =
-            project_inventory(home.path(), Some(scope.clone()), &inventory, None).unwrap();
-        assert!(!projection.is_complete());
+        assert!(!project_inventory(home.path(), Some(scope.clone()), &inventory, None).unwrap());
         assert_eq!(
             installed_id(home.path(), &scope, &missing),
             Err(AuthError("plugin_auth_package_sync_required"))
@@ -716,14 +509,7 @@ mod tests {
             Some(json!({"installed_plugin_id":42}))
         );
         assert_eq!(owned(&directory, 42).unwrap().len(), 1);
-        projection
-            .apply(
-                home.path(),
-                &scope,
-                &BTreeMap::from([(42, Some(entry.clone()))]),
-                None,
-            )
-            .unwrap();
+        project_inventory(home.path(), Some(scope.clone()), &inventory, None).unwrap();
         assert_eq!(installed_id(home.path(), &scope, &root), Ok(42));
         let shared_entry = json!({"installed_plugin_id":44,"managed":true,"enabled":true,
             "checksum":format!("sha256:{}", "b".repeat(64)),"store_path":root});
@@ -742,7 +528,7 @@ mod tests {
         fs::write(home.path().join("codex/config.toml"), "[plugins]\n").unwrap();
         let repaired =
             project_inventory(home.path(), Some(scope.clone()), &inventory, None).unwrap();
-        assert!(repaired.is_complete());
+        assert!(repaired);
         assert_eq!(installed_id(home.path(), &scope, &missing), Ok(45));
     }
 

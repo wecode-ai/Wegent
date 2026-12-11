@@ -4,7 +4,6 @@
 
 //! Transaction probes used by the gateway's real HTTP and MySQL fixture.
 
-pub use crate::plugin_account_auth::local_http::status_discovery_query;
 pub use crate::plugin_account_auth::local_http::{CONTENTION_HEADER, PATH};
 pub use crate::plugin_account_auth::local_lifecycle::set_policy;
 pub use crate::plugin_account_auth::route::DeviceBinding;

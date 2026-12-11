@@ -5,13 +5,10 @@ import json
 import re
 from pathlib import Path
 
-from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.dialects.mysql import dialect
-from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app.db.base import Base
-from app.models.kind import Kind
 
 ROOT = Path(__file__).resolve().parents[3]
 ASSETS = ROOT / "backend-rs" / "migrations"
@@ -30,7 +27,6 @@ def normalize_table_options(statement: str) -> tuple[str, tuple[str, ...]]:
 
 def test_latest_rust_schema_matches_sqlalchemy_mysql_metadata() -> None:
     schema = json.loads((ASSETS / "schema.json").read_text())
-    assert schema["before_create"] == list(Base.metadata.info["mysql_before_create"])
     expected = {}
     for table in Base.metadata.sorted_tables:
         statements = [str(CreateTable(table).compile(dialect=dialect())).strip()]
@@ -38,47 +34,12 @@ def test_latest_rust_schema_matches_sqlalchemy_mysql_metadata() -> None:
             str(CreateIndex(index).compile(dialect=dialect())).strip()
             for index in sorted(table.indexes, key=lambda item: item.name)
         )
-        statements.extend(table.info.get("mysql_after_create", ()))
         expected[table.name] = [normalize_table_options(sql) for sql in statements]
     actual = {
         item["table"]: [normalize_table_options(sql) for sql in item["statements"]]
         for item in schema["tables"]
     }
     assert actual == expected
-
-
-def test_internal_plugin_auth_key_preserves_sqlite_and_legacy_kind_attributes() -> None:
-    engine = create_engine("sqlite:///:memory:")
-    try:
-        Kind.__table__.create(engine)
-        for column in ("plugin_auth_target_hash", "plugin_auth_disconnected"):
-            assert column not in Kind.__mapper__.attrs
-            assert not hasattr(Kind, column)
-            assert column not in str(select(Kind))
-        assert "idx_plugin_auth_target" not in {
-            item["name"] for item in inspect(engine).get_indexes("kinds")
-        }
-        payload = {"spec": {"credential": "legacy-fixture"}}
-        with Session(engine) as db:
-            row = Kind(
-                user_id=7,
-                kind="ConnectorConnection",
-                name="legacy",
-                namespace="plugin-auth",
-                json=payload,
-            )
-            db.add(row)
-            db.commit()
-            row.json = {**payload, "metadata": {"updated": True}}
-            db.commit()
-            db.refresh(row)
-            assert row.json == {**payload, "metadata": {"updated": True}}
-            assert "plugin_auth_target_hash" not in vars(row)
-            db.delete(row)
-            db.commit()
-            assert db.scalar(select(Kind)) is None
-    finally:
-        engine.dispose()
 
 
 def test_native_revision_graph_preserves_all_alembic_dependencies() -> None:

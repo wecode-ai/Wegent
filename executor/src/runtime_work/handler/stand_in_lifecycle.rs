@@ -40,20 +40,6 @@ pub(super) struct ExecutionPlacements {
     roles: std::collections::BTreeSet<String>,
 }
 
-fn same_execution_connection(
-    current: Option<&ConnectionConfig>,
-    expected: &ConnectionConfig,
-) -> bool {
-    // Runtime relay credentials rotate independently of the authenticated desktop session.
-    current.is_some_and(|current| {
-        current.backend_url == expected.backend_url
-            && current.socket_url == expected.socket_url
-            && current.auth_token == expected.auth_token
-            && current.authenticated_user_id == expected.authenticated_user_id
-            && current.authenticated_user_name == expected.authenticated_user_name
-    })
-}
-
 pub(super) fn stand_in_owner(origin: &Value) -> Option<i64> {
     assistant_task_owner(origin).map(|(user, _)| user)
 }
@@ -169,7 +155,7 @@ impl RuntimeWorkRpcHandler {
                 "Assistant placement receipt is missing",
             )
         })?;
-        if !same_execution_connection(self.backend_connection_snapshot()?.as_ref(), &connection)
+        if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
             || self.cloud_device_id()? != device
         {
             return Err(AppIpcError::new(
@@ -194,7 +180,7 @@ impl RuntimeWorkRpcHandler {
         device: Option<&str>,
     ) -> Result<(), AppIpcError> {
         let account = Self::cloud_assistant_account_on(connection, true).await?;
-        if !same_execution_connection(self.backend_connection_snapshot()?.as_ref(), connection) {
+        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Assistant execution account changed",

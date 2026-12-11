@@ -115,11 +115,10 @@ pub(crate) async fn isolated(test: impl AsyncFnOnce(&MysqlService) -> Result<()>
 }
 
 async fn verify(mysql: &MysqlService) -> Result<()> {
-    verify_auth_index_privilege_preflight(mysql).await?;
     upgrade(mysql).await?;
     check(mysql).await?;
     let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-    assert_eq!(tables.len(), 51);
+    assert_eq!(tables.len(), 50);
     assert!(
         !tables
             .iter()
@@ -145,37 +144,6 @@ async fn verify(mysql: &MysqlService) -> Result<()> {
     crate::stand_in_issue_events::verify_mentions(mysql).await?;
     crate::stand_in_account::verify_concurrent_initialization(mysql).await?;
     Ok(())
-}
-
-async fn verify_auth_index_privilege_preflight(mysql: &MysqlService) -> Result<()> {
-    let schema: Name = mysql.fetch_one("SELECT DATABASE() AS name", ()).await?;
-    let user = format!(
-        "auth_probe_{}",
-        &wegent_database_migrations::test_support::uuid().replace('-', "")[..12]
-    );
-    mysql
-        .execute(format!("CREATE USER '{user}'@'%' IDENTIFIED BY ''"), ())
-        .await?;
-    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")?;
-    let limited = super::connect(&format!(
-        "mysql://{user}@{address}/{}?ssl-mode=disabled",
-        schema.name
-    ))?;
-    let outcome = async {
-        mysql.execute(format!("GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,DROP,ALTER,INDEX ON `{}`.* TO '{user}'@'%'", schema.name), ()).await?;
-        let error = upgrade(&limited).await.expect_err("bootstrap must check trigger privileges before creating formal tables");
-        eprintln!("auth grant bootstrap privilege rejection: {error:#}");
-        let tables: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
-        assert!(tables.iter().all(|table| table.name == "plugin_auth_grant_bootstrap_probe"), "no sentinel or formal table may precede privilege preflight");
-        upgrade(mysql).await?;
-        check(mysql).await?;
-        let (triggers,): (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME IN ('trg_plugin_auth_grant_insert','trg_plugin_auth_grant_update','trg_plugin_auth_grant_delete')", ()).await?;
-        assert_eq!(triggers, 3);
-        Ok(())
-    }.await;
-    limited.close().await;
-    mysql.execute(format!("DROP USER '{user}'@'%'"), ()).await?;
-    outcome
 }
 
 async fn verify_initialization(mysql: &MysqlService) -> Result<()> {

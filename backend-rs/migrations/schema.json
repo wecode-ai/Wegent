@@ -1,5 +1,5 @@
 {
-  "revision": "f53b8da62e11",
+  "revision": "d91c4a7e2b50",
   "tables": [
     {
       "table": "background_executions",
@@ -28,23 +28,12 @@
     {
       "table": "kinds",
       "statements": [
-        "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tplugin_auth_target_hash BINARY(32) GENERATED ALWAYS AS (CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' THEN CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) ELSE NULL END) VIRTUAL, \n\tplugin_auth_disconnected BOOL GENERATED ALWAYS AS (CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' AND JSON_UNQUOTE(JSON_EXTRACT(json,_utf8mb4'$.spec.status'))=_utf8mb4'disconnected' THEN 1 ELSE 0 END) VIRTUAL, \n\tPRIMARY KEY (id)\n)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci",
+        "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
         "CREATE INDEX idx_kinds_name_kind_ns_active ON kinds (name, kind, namespace, is_active)",
-        "CREATE INDEX idx_plugin_auth_target ON kinds (user_id, plugin_auth_target_hash, is_active, plugin_auth_disconnected)",
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",
         "CREATE INDEX ix_kinds_user_kind_ns_active ON kinds (user_id, kind, namespace, is_active)"
-      ]
-    },
-    {
-      "table": "plugin_auth_local_grant_index",
-      "statements": [
-        "CREATE TABLE plugin_auth_local_grant_index (\n\tconnection_kind_id INTEGER NOT NULL, \n\tprincipal_hash BINARY(32) NOT NULL, \n\tuser_id INTEGER NOT NULL, \n\ttarget_hash BINARY(32) NOT NULL, \n\tPRIMARY KEY (connection_kind_id, principal_hash)\n)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci",
-        "CREATE INDEX idx_plugin_auth_local_grant ON plugin_auth_local_grant_index (user_id, target_hash, principal_hash, connection_kind_id)",
-        "CREATE TRIGGER trg_plugin_auth_grant_insert AFTER INSERT ON kinds FOR EACH ROW BEGIN IF NEW.kind='ConnectorConnection' AND NEW.namespace='plugin-auth' AND NEW.is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(NEW.json,'$.spec.status'))='connected' THEN INSERT INTO plugin_auth_local_grant_index(connection_kind_id,principal_hash,user_id,target_hash) SELECT NEW.id,UNHEX(SHA2(CAST(grantee.principal AS CHAR CHARACTER SET utf8mb4),256)),NEW.user_id,CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) FROM JSON_TABLE(COALESCE(JSON_KEYS(JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.localGrants')),JSON_ARRAY()),'$[*]' COLUMNS(principal LONGTEXT PATH '$')) AS grantee WHERE JSON_TYPE(JSON_EXTRACT(NEW.json,CONCAT(_utf8mb4'$.spec.localGrants.',JSON_QUOTE(grantee.principal))))=_utf8mb4'BOOLEAN' AND JSON_EXTRACT(NEW.json,CONCAT(_utf8mb4'$.spec.localGrants.',JSON_QUOTE(grantee.principal)))=CAST(_utf8mb4'true' AS JSON); END IF; END",
-        "CREATE TRIGGER trg_plugin_auth_grant_update AFTER UPDATE ON kinds FOR EACH ROW BEGIN IF ((OLD.kind='ConnectorConnection' AND OLD.namespace='plugin-auth') OR (NEW.kind='ConnectorConnection' AND NEW.namespace='plugin-auth')) AND NOT ((OLD.id<=>NEW.id) AND (OLD.user_id<=>NEW.user_id) AND (OLD.kind<=>NEW.kind) AND (OLD.namespace<=>NEW.namespace) AND (OLD.is_active<=>NEW.is_active) AND (JSON_EXTRACT(OLD.json,'$.spec.sourceIdentity','$.spec.connectorSlug','$.spec.status','$.spec.localGrants')<=>JSON_EXTRACT(NEW.json,'$.spec.sourceIdentity','$.spec.connectorSlug','$.spec.status','$.spec.localGrants'))) THEN DELETE FROM plugin_auth_local_grant_index WHERE connection_kind_id=OLD.id; IF NEW.kind='ConnectorConnection' AND NEW.namespace='plugin-auth' AND NEW.is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(NEW.json,'$.spec.status'))='connected' THEN INSERT INTO plugin_auth_local_grant_index(connection_kind_id,principal_hash,user_id,target_hash) SELECT NEW.id,UNHEX(SHA2(CAST(grantee.principal AS CHAR CHARACTER SET utf8mb4),256)),NEW.user_id,CAST(UNHEX(SHA2(CAST(JSON_ARRAY(JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.sourceIdentity'),JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.connectorSlug')) AS CHAR CHARACTER SET utf8mb4),256)) AS BINARY(32)) FROM JSON_TABLE(COALESCE(JSON_KEYS(JSON_EXTRACT(NEW.json,_utf8mb4'$.spec.localGrants')),JSON_ARRAY()),'$[*]' COLUMNS(principal LONGTEXT PATH '$')) AS grantee WHERE JSON_TYPE(JSON_EXTRACT(NEW.json,CONCAT(_utf8mb4'$.spec.localGrants.',JSON_QUOTE(grantee.principal))))=_utf8mb4'BOOLEAN' AND JSON_EXTRACT(NEW.json,CONCAT(_utf8mb4'$.spec.localGrants.',JSON_QUOTE(grantee.principal)))=CAST(_utf8mb4'true' AS JSON); END IF; END IF; END",
-        "CREATE TRIGGER trg_plugin_auth_grant_delete AFTER DELETE ON kinds FOR EACH ROW BEGIN IF OLD.kind='ConnectorConnection' AND OLD.namespace='plugin-auth' THEN DELETE FROM plugin_auth_local_grant_index WHERE connection_kind_id=OLD.id; END IF; END"
       ]
     },
     {
@@ -57,7 +46,7 @@
     {
       "table": "knowledge_document_external_sources",
       "statements": [
-        "CREATE TABLE knowledge_document_external_sources (\n\tdocument_id INTEGER NOT NULL COMMENT '\u77e5\u8bc6\u6587\u6863ID\uff0c\u5173\u8054knowledge_documents.id', \n\tkind_id INTEGER NOT NULL COMMENT '\u6240\u5c5e\u77e5\u8bc6\u5e93ID\uff0c\u4e0e\u77e5\u8bc6\u6587\u6863\u7684kind_id\u4e00\u81f4' DEFAULT '0', \n\texternal_provider VARCHAR(32) NOT NULL COMMENT '\u5916\u90e8\u6587\u6863\u6765\u6e90\u6807\u8bc6\uff0c\u5982dingtalk\uff1b\u4e1a\u52a1\u5199\u5165\u65f6\u4e0d\u80fd\u4e3a\u7a7a' DEFAULT '', \n\texternal_resource_id VARCHAR(255) NOT NULL COMMENT '\u5916\u90e8\u6765\u6e90\u4e2d\u7684\u6587\u6863\u8d44\u6e90ID\uff1b\u4e1a\u52a1\u5199\u5165\u65f6\u4e0d\u80fd\u4e3a\u7a7a' DEFAULT '', \n\tPRIMARY KEY (document_id), \n\tCONSTRAINT uniq_knowledge_documents_external UNIQUE (kind_id, external_provider, external_resource_id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='\u77e5\u8bc6\u6587\u6863\u5916\u90e8\u8eab\u4efd\u8868\uff0c\u4ec5\u5916\u90e8\u5bfc\u5165\u6587\u6863\u6709\u8bb0\u5f55'"
+        "CREATE TABLE knowledge_document_external_sources (\n\tdocument_id INTEGER NOT NULL COMMENT '知识文档ID，关联knowledge_documents.id', \n\tkind_id INTEGER NOT NULL COMMENT '所属知识库ID，与知识文档的kind_id一致' DEFAULT '0', \n\texternal_provider VARCHAR(32) NOT NULL COMMENT '外部文档来源标识，如dingtalk；业务写入时不能为空' DEFAULT '', \n\texternal_resource_id VARCHAR(255) NOT NULL COMMENT '外部来源中的文档资源ID；业务写入时不能为空' DEFAULT '', \n\tPRIMARY KEY (document_id), \n\tCONSTRAINT uniq_knowledge_documents_external UNIQUE (kind_id, external_provider, external_resource_id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COMMENT='知识文档外部身份表，仅外部导入文档有记录'"
       ]
     },
     {
@@ -481,11 +470,5 @@
         "CREATE INDEX ix_wiki_contents_type ON wiki_contents (type)"
       ]
     }
-  ],
-  "before_create": [
-    "DROP TABLE IF EXISTS plugin_auth_grant_bootstrap_probe",
-    "CREATE TABLE plugin_auth_grant_bootstrap_probe (id INTEGER NOT NULL PRIMARY KEY) ENGINE=InnoDB",
-    "CREATE TRIGGER trg_plugin_auth_grant_bootstrap_probe AFTER INSERT ON plugin_auth_grant_bootstrap_probe FOR EACH ROW BEGIN END",
-    "DROP TABLE plugin_auth_grant_bootstrap_probe"
   ]
 }

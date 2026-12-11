@@ -121,7 +121,6 @@ pub(super) struct ActivationRevision<'a> {
     before: Option<Result<Snapshot, CapabilitySyncError>>,
     detection_time: Duration,
     digests: FileDigests,
-    inventory_changes: Option<(Value, BTreeMap<u64, Option<Value>>)>,
 }
 
 impl<'a> ActivationRevision<'a> {
@@ -226,19 +225,7 @@ impl<'a> ActivationRevision<'a> {
             before: Some(before),
             detection_time: started.elapsed(),
             digests,
-            inventory_changes: None,
         })
-    }
-
-    pub fn record_plugin_inventory(&mut self, scope: Value, before: &Value, after: &Value) {
-        let mut entries = BTreeMap::new();
-        if let Some(id) = before["installed_plugin_id"].as_u64().filter(|id| *id > 0) {
-            entries.insert(id, None);
-        }
-        if let Some(id) = after["installed_plugin_id"].as_u64().filter(|id| *id > 0) {
-            entries.insert(id, Some(after.clone()));
-        }
-        self.inventory_changes = Some((scope, entries));
     }
 
     pub fn finish(&mut self) -> Changes {
@@ -331,11 +318,7 @@ impl<'a> ActivationRevision<'a> {
         changes.hashed_bytes = self.digests.hashed_bytes;
         changes.reused_hashes = self.digests.reused_hashes;
         if changes.requires_restart {
-            if let Some((scope, entries)) = self.inventory_changes.take() {
-                crate::services::capability_activation::mark_plugins_changed(scope, entries);
-            } else {
-                crate::services::capability_activation::mark_changed();
-            }
+            crate::services::capability_activation::mark_changed();
         }
         if changes.changed {
             crate::logging::log_executor_event(

@@ -93,58 +93,41 @@ fn an_unmanaged_installation_keeps_the_shared_root_local() {
 }
 
 #[test]
-fn target_lookup_reuses_a_manifest_snapshot_without_reading_other_plugin_paths() {
-    for count in [1, 64, 512] {
-        let home = tempfile::tempdir().unwrap();
-        let codex_plugins = home.path().join("agent/plugins");
-        let (manifest, shared, root, entry) = relocated_fixture(home.path());
-        let scope = json!({"backendUrl":"https://backend.example", "userId":7});
-        let mut plugins = serde_json::Map::from_iter([("mail".to_owned(), entry)]);
-        for id in 0..count {
-            plugins.insert(format!("unavailable-{id}"), json!({
-                "name":format!("unavailable-{id}"),"marketplace":"wework-personal",
-                "materialization":"author_source","installed_plugin_id":1000+id,
-                "managed":true,"enabled":true,"account_scope":scope,"personal_source_owner":true,
-                "store_path":home.path().join("unreadable-other-plugin")
-            }));
-        }
-        fs::write(&manifest, json!({"plugins":plugins}).to_string()).unwrap();
-        fs::create_dir_all(codex_plugins.parent().unwrap()).unwrap();
-        fs::write(
-            codex_plugins.parent().unwrap().join("config.toml"),
-            "[invalid",
-        )
-        .unwrap();
-        let cold = target_index::load(&manifest, &shared, &codex_plugins, Some(&scope)).unwrap();
-        let warm = target_index::load(&manifest, &shared, &codex_plugins, Some(&scope)).unwrap();
-        assert!(Arc::ptr_eq(&cold, &warm));
-        assert_eq!(
-            cold.target(&root.canonicalize().unwrap()).unwrap().unwrap()["installed_plugin_id"],
-            42
-        );
-        assert_eq!(
-            installed_id_at_in_scope(
-                &manifest,
-                &shared,
-                &codex_plugins,
-                &root,
-                "mail",
-                false,
-                true,
-                Some(&scope)
-            ),
-            Ok(Some(42))
-        );
-        // An account change gets a separate authority view even with the same manifest.
-        let other = target_index::load(
+fn target_lookup_ignores_unrelated_unreadable_author_configuration() {
+    let home = tempfile::tempdir().unwrap();
+    let codex_plugins = home.path().join("agent/plugins");
+    let (manifest, shared, root, entry) = relocated_fixture(home.path());
+    let scope = json!({"backendUrl":"https://backend.example", "userId":7});
+    let unrelated = json!({
+        "name":"unrelated","marketplace":"wework-personal",
+        "materialization":"author_source","installed_plugin_id":99,
+        "managed":true,"enabled":true,"account_scope":scope,"personal_source_owner":true,
+        "store_path":home.path().join("unreadable-other-plugin")
+    });
+    fs::write(
+        &manifest,
+        json!({"plugins":{"mail":entry,"unrelated":unrelated}}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(codex_plugins.parent().unwrap()).unwrap();
+    fs::write(
+        codex_plugins.parent().unwrap().join("config.toml"),
+        "[invalid",
+    )
+    .unwrap();
+    assert_eq!(
+        installed_id_at_in_scope(
             &manifest,
             &shared,
             &codex_plugins,
-            Some(&json!({"userId":8})),
-        )
-        .unwrap();
-        assert!(!Arc::ptr_eq(&cold, &other));
-    }
+            &root,
+            "mail",
+            false,
+            true,
+            Some(&scope)
+        ),
+        Ok(Some(42))
+    );
 }
 
 #[test]

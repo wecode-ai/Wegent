@@ -188,31 +188,14 @@ uses the existing transfer abort operation with `expected_unstaged: true` and th
 `authorization_attempt_id`. Backend retires that Export intent under its installation write lease
 only when no escrow exists; only then may the host remove the source and allow a new authorization.
 Existing escrow, mismatched proof, and unknown outcomes preserve the source. Legacy abort requests
-containing only `migration_id` retain their existing behavior. Foreground installation lookup does
-not wait for the background disk projection. An initial or changed manifest builds an in-memory
-index; subsequent lookups select one target. Unbound discovery selects at most four candidates
-through strict boolean device-grant and connection-state indexes, independently of the account
-count for that Connector. Same-manifest requests queue asynchronously before shared disk admission;
-reading and building do not hold the global cache lock. Sources are atomically moved into
-`retired` under the target lock, then removed separately; startup recovers leftover cleanup.
+containing only `migration_id` retain their existing behavior. Foreground installation lookup
+reads the current manifest without waiting for background disk bindings and validates the original
+account scope before and after the read. Unbound discovery reuses the existing connection lookup.
+An explicit account is read by identity and validated against its user, source and Connector.
+Manifest and authorization file reads use bounded blocking tasks. Sources are atomically moved
+into `retired` under the target lock, then removed separately; startup recovers leftover cleanup.
 
 ## Backend configuration
-
-The target index in `e42a7c9b5d10` and the appended grant-index migration `f53b8da62e11`
-support prepared discovery queries on MySQL 8.0.25. Upgrade the database before Backend rollout;
-both migration entry points are supported. Three triggers maintain a derived table containing
-connection IDs, users and hashes in the Kind write transaction. Only strict boolean `true` grants
-are indexed; final authorization still checks the original JSON. Old clients and Backend writers
-need no additional fields. Neither migration rewrites credential or grant JSON. Downgrading to
-`e42a7c9b5d10` removes the derived table, triggers and status virtual column and restores the
-original target index. Roll back Backend before rolling back the index.
-
-The migration identity needs trigger privileges and, with binlog enabled, must satisfy the
-server's trigger-creation privilege requirements. A temporary no-op trigger checks privileges
-before altering existing tables. Use the authorized migration identity through normal database
-administration, retaining its definer identity and required privileges while the triggers exist.
-Do not automatically change global privileges or server configuration. Verify actual production
-identity privileges before rollout.
 
 - `WEWORK_PLUGIN_CREDENTIAL_KEYS`: JSON mapping key IDs to Base64-encoded random 32-byte keys.
 - `WEWORK_PLUGIN_CREDENTIAL_ACTIVE_KEY_ID`: key ID used for new writes.

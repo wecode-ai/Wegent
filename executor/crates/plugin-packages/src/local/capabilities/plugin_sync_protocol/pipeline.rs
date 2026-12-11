@@ -268,8 +268,6 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                     Default::default(),
                 ));
             }
-            let previous_entry = manifest["plugins"][&spec.key].clone();
-            let published_entry;
             let publication_generation =
                 coalescing::publication_generation(&manifest, spec, generation, removing);
             if removing {
@@ -279,7 +277,6 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                     &mut manifest,
                     &mut activation,
                 )?;
-                published_entry = manifest["plugins"][&spec.key].clone();
             } else {
                 let prepared = prepared.expect("upsert has preparation result");
                 result = match prepared {
@@ -330,14 +327,8 @@ impl<P: CapabilityPackageProvider> CapabilitySyncHandler<P> {
                 ) {
                     record_generation(&mut manifest, spec, generation, false);
                 }
-                published_entry = manifest["plugins"][&spec.key].clone();
                 self.store.manifest.save_with_revision_bump(manifest)?;
             }
-            activation.record_plugin_inventory(
-                json!(self.store.account_scope.lock().unwrap().clone()),
-                &previous_entry,
-                &published_entry,
-            );
         }
         let mut result = result;
         result["generation"] = json!(generation);

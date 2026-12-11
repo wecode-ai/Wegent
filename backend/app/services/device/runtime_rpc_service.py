@@ -222,7 +222,6 @@ class RuntimeRpcService:
     ) -> dict[str, Any]:
         """Call `runtime:rpc` on an online local executor and return its result."""
 
-        dispatch_started = time.perf_counter()
         normalized_timeout = self._normalize_timeout(timeout_seconds)
         try:
             route = await runtime_route_resolver.resolve(
@@ -237,7 +236,6 @@ class RuntimeRpcService:
                 details=exc.details,
             ) from exc
 
-        route_finished = time.perf_counter()
         app_task_messaging_allowed = (
             allow_app_device_task_messaging
             and route.device_type == DeviceType.APP
@@ -405,8 +403,7 @@ class RuntimeRpcService:
         logger.info(
             "[RuntimeRpcService] Sending runtime RPC: user_id=%s "
             "logical_device_id=%s runtime_device_id=%s method=%s "
-            "request_id=%s socket_ref=%s timeout_seconds=%s payload_keys=%s "
-            "pre_dispatch_ms=%d route_ms=%d post_route_ms=%d",
+            "request_id=%s socket_ref=%s timeout_seconds=%s payload_keys=%s",
             user_id,
             route.logical_device_id,
             route.runtime_device_id,
@@ -415,9 +412,6 @@ class RuntimeRpcService:
             socket_ref,
             normalized_timeout + SOCKET_ACK_GRACE_SECONDS,
             sorted(payload.keys()),
-            (started_at - dispatch_started) * 1000,
-            (route_finished - dispatch_started) * 1000,
-            (started_at - route_finished) * 1000,
         )
         try:
             result = await sio.call(

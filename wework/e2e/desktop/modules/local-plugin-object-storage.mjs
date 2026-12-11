@@ -41,8 +41,6 @@ export class LocalPluginObjectStorage {
         response.end()
       })
     })
-    // Keep pooled S3 connections alive until fixture teardown, including idle gaps.
-    this.server.keepAliveTimeout = 0
     this.server.on('connection', socket => {
       const connection = { id: ++this.connectionSequence, lastRequestAt: Date.now() }
       this.connections.set(socket, connection)

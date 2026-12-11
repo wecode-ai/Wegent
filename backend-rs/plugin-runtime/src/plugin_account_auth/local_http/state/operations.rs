@@ -644,23 +644,7 @@ async fn lifecycle_connections_target(
             .map(|account| credentials::digest(&json!([pkg.source(), pkg.slug, account])))
     });
     let Some(name) = name else {
-        let source = pkg.source();
-        let grant = format!(
-            "$.spec.localGrants.{}",
-            serde_json::to_string(&p.thumbprint).map_err(|_| invalid())?
-        );
-        return tx
-            .fetch_all(
-                status_discovery_query(),
-                (
-                    p.user_id,
-                    source.as_str(),
-                    pkg.slug.as_str(),
-                    p.thumbprint.as_str(),
-                    grant,
-                ),
-            )
-            .await;
+        return lifecycle_connections(tx, p, pkg).await;
     };
     let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
     let Some(row) = row else { return Ok(vec![]) };
@@ -676,12 +660,6 @@ async fn lifecycle_connections_target(
         return Err(fail("plugin_auth_account_mismatch"));
     }
     Ok(vec![row])
-}
-
-/// Discover only the selected connector's accounts through its internal lookup key.
-pub(crate) fn status_discovery_query() -> String {
-    // Naming the virtual key keeps MySQL 8.0 prepared requests on the target index.
-    include_str!("status_discovery.sql").trim().to_owned()
 }
 
 async fn lifecycle_connections(

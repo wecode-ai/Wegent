@@ -3,9 +3,6 @@
 mod enrollment;
 mod operations;
 
-#[cfg(feature = "test-support")]
-pub(super) use operations::status_discovery_query;
-
 use super::{credentials, fail, session::Principal, *};
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde::de::DeserializeOwned;

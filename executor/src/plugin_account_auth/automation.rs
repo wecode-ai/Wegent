@@ -44,7 +44,6 @@ pub(super) struct Reconciler {
     inventory_revision: u64,
     inventory_initialized: bool,
     projected_inventory: bool,
-    projection: Option<super::authorization::Projection>,
     inventory_updates: Option<tokio::sync::watch::Sender<super::recovery::Inventory>>,
     retry_signal: Option<PathBuf>,
     retry_signal_value: Option<Vec<u8>>,
@@ -68,7 +67,6 @@ impl Reconciler {
             inventory_revision: 0,
             inventory_initialized: false,
             projected_inventory: false,
-            projection: None,
             inventory_updates: None,
             retry_signal: super::e2e_retry_signal(),
             retry_signal_value: None,
@@ -193,10 +191,7 @@ impl Reconciler {
                 "plugin auth routing projection deferred",
                 &[("code", error.0.to_owned())],
             ),
-            Ok(projection) => {
-                self.projected_inventory = projection.is_complete();
-                self.projection = Some(projection);
-            }
+            Ok(complete) => self.projected_inventory = complete,
         }
         Ok(inventory)
     }
@@ -257,81 +252,6 @@ impl Reconciler {
         Ok(())
     }
 
-    pub async fn reconcile_published<T: super::PluginAuthTransport>(
-        &mut self,
-        transport: T,
-        home: &Path,
-        changes: Vec<crate::services::capability_activation::PluginInventoryChange>,
-    ) -> Result<(), AuthError> {
-        self.sync_owner();
-        if !self.projected_inventory
-            || changes
-                .first()
-                .is_none_or(|change| change.revision != self.inventory_revision + 1)
-        {
-            return self.reconcile_changes(transport, home).await;
-        }
-        let activation = changes.last().expect("nonempty changes").revision;
-        if activation != crate::services::capability_activation::inventory_revision()
-            || changes
-                .iter()
-                .any(|change| change.account_scope != json!(transport.account_scope()))
-        {
-            return Err(AuthError("plugin_auth_package_sync_required"));
-        }
-        let mut entries = BTreeMap::new();
-        for change in changes {
-            entries.extend(change.entries);
-        }
-        let ids: Vec<_> = entries.keys().copied().collect();
-        self.inventory.apply(&entries);
-        self.inventory_revision = activation;
-        self.publish_inventory();
-        self.projected_inventory = false;
-        let mut projection = self.projection.take().expect("projected inventory");
-        let owned_home = home.to_owned();
-        let scope = transport.account_scope();
-        let owner = self.owner_revision;
-        let logins = self.pending_logins.clone();
-        let (projection, result) = tokio::task::spawn_blocking(move || {
-            let result = scope.as_ref().map_or(Ok(()), |scope| {
-                projection.apply(
-                    &owned_home,
-                    scope,
-                    &entries,
-                    Some(&|| ensure_projection_current(&logins, owner, activation)),
-                )
-            });
-            (projection, result)
-        })
-        .await
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-        self.projection = Some(projection);
-        match result {
-            Ok(()) => {
-                self.projected_inventory = self
-                    .projection
-                    .as_ref()
-                    .is_some_and(|projection| projection.is_complete())
-            }
-            Err(error) => crate::logging::log_executor_event(
-                "plugin auth routing projection deferred",
-                &[("code", error.0.to_owned())],
-            ),
-        }
-        if self.owner_revision != self.pending_logins.revision() {
-            return Err(AuthError("plugin_auth_execution_cancelled"));
-        }
-        for id in &ids {
-            self.invalidate(*id);
-        }
-        let enabled = ids
-            .into_iter()
-            .filter(|id| self.inventory.get(id).is_some())
-            .collect::<Vec<_>>();
-        self.reconcile_indexed(transport, home, &enabled).await
-    }
-
     pub async fn reconcile_logins<T: super::PluginAuthTransport>(
         &mut self,
         transport: T,
@@ -380,7 +300,6 @@ impl Reconciler {
             self.inventory = Default::default();
             self.inventory_initialized = false;
             self.projected_inventory = false;
-            self.projection = None;
             self.owner_revision = revision;
         }
     }

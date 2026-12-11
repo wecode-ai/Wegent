@@ -18,8 +18,6 @@ use tokio::{
     task::JoinHandle,
 };
 
-mod target_index;
-
 pub(super) struct Request {
     payload: Value,
     account_scope: Option<Value>,
@@ -354,45 +352,65 @@ fn installed_id_at_in_scope(
     {
         return Ok(None);
     }
-    let index = target_index::load(path, shared_plugins, codex_plugins, scope)?;
-    let Some(entry) = index.target(&root)? else {
-        return Ok(None);
-    };
-    let package_matches =
-        crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
-            .ok()
-            .as_ref()
-            == Some(&root);
-    let runtime_matches =
-        !package_matches && registered_runtime(entry, codex_plugins).as_ref() == Some(&root);
-    let author_matches = !package_matches
-        && author_source_matches(
-            path,
-            shared_plugins,
-            codex_plugins,
-            entry,
-            &root,
-            &plugin,
-            slug,
-        )?;
-    if !package_matches && !runtime_matches && !author_matches {
-        return Ok(None);
+    let manifest = read_json(path)?;
+    let entries = manifest["plugins"]
+        .as_object()
+        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let mut matched = None;
+    for entry in entries.values() {
+        // An author source remains local when this account does not own its link.
+        if entry["materialization"] == "author_source"
+            && super::author_source::require_scope(entry, scope).is_err()
+        {
+            continue;
+        }
+        let package_matches =
+            crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry)
+                .ok()
+                .as_ref()
+                == Some(&root);
+        let runtime_matches =
+            !package_matches && registered_runtime(entry, codex_plugins).as_ref() == Some(&root);
+        let author_matches = !package_matches
+            && author_source_matches(
+                path,
+                shared_plugins,
+                codex_plugins,
+                entry,
+                &root,
+                &plugin,
+                slug,
+            )?;
+        if !package_matches && !runtime_matches && !author_matches {
+            continue;
+        }
+        if author_matches && entry["enabled"] != true {
+            continue;
+        }
+        if entry["managed"] != true {
+            return Ok(None);
+        }
+        if (!revoking && entry["enabled"] != true) || matched.is_some() {
+            return Err(AuthError("plugin_auth_invalid_package"));
+        }
+        matched = Some(
+            entry["installed_plugin_id"]
+                .as_u64()
+                .filter(|id| *id > 0)
+                .ok_or(AuthError("plugin_auth_invalid_package"))?,
+        );
     }
-    if author_matches && entry["enabled"] != true {
-        return Ok(None);
+    if let Some(id) = matched {
+        if entries
+            .values()
+            .filter(|entry| entry["installed_plugin_id"].as_u64() == Some(id))
+            .count()
+            != 1
+        {
+            return Err(AuthError("plugin_auth_invalid_package"));
+        }
     }
-    if entry["managed"] != true {
-        return Ok(None);
-    }
-    if !revoking && entry["enabled"] != true {
-        return Err(AuthError("plugin_auth_invalid_package"));
-    }
-    Ok(Some(
-        entry["installed_plugin_id"]
-            .as_u64()
-            .filter(|id| *id > 0)
-            .ok_or(AuthError("plugin_auth_invalid_package"))?,
-    ))
+    Ok(matched)
 }
 
 fn author_source_matches(

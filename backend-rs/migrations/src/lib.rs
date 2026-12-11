@@ -78,7 +78,6 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
     }
     #[derive(serde::Deserialize)]
     struct Schema {
-        before_create: Vec<String>,
         revision: String,
         tables: Vec<Table>,
     }
@@ -87,7 +86,6 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
         schema.revision == graph.head,
         "latest schema must be updated together with migration head"
     );
-    let before_create = schema.before_create;
     let tables = schema.tables;
     let existing: Vec<Name> = mysql.fetch_all("SELECT CAST(TABLE_NAME AS CHAR) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()", ()).await?;
     let existing: BTreeSet<_> = existing.into_iter().map(|r| r.name).collect();
@@ -95,9 +93,6 @@ async fn initialize(mysql: &MysqlService, graph: &graph::Graph) -> Result<()> {
     // DDL can implicitly commit. Never stamp until every table/index succeeded.
     mysql
         .with_transaction(async |tx| {
-            for statement in &before_create {
-                tx.execute(statement, ()).await?;
-            }
             for table in &tables {
                 if existing.contains(&table.table) {
                     continue;
