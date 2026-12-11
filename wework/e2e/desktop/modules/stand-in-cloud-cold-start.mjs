@@ -17,36 +17,40 @@ export const COLD_START_CLOUD_COMPLETE = 'CLOUD_COLD_START_DEVICE_KEY_MODEL_COMP
 
 export function createCloudDeviceRpcClient({ getCloud, deviceId, timeoutMs }) {
   let socket
-  return {
-    async call(method, params) {
-      const cloud = getCloud()
-      if (!socket) {
-        const { io } = createRequire(
-          new URL('../../../../packages/chat-core/package.json', import.meta.url)
-        )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-        socket = io(`${cloud.backendUrl}/wework-runtime`, {
-          path: '/socket.io',
-          transports: ['websocket'],
-          auth: { token: cloud.authToken },
-          autoConnect: false,
-          forceNew: true,
-          reconnection: false,
-          timeout: timeoutMs,
-        })
-        await new Promise((resolve, reject) => {
-          socket.once('connect', resolve)
-          socket.once('connect_error', reject)
-          socket.connect()
-        })
-      }
-      const ack = await socket.timeout(timeoutMs).emitWithAck('runtime:request', {
-        type: 'request',
-        id: randomUUID(),
-        method,
-        params,
-        device_id: deviceId,
-        timeout_seconds: timeoutMs / 1000,
+  async function request(method, params) {
+    const cloud = getCloud()
+    if (!socket) {
+      const { io } = createRequire(
+        new URL('../../../../packages/chat-core/package.json', import.meta.url)
+      )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
+      socket = io(`${cloud.backendUrl}/wework-runtime`, {
+        path: '/socket.io',
+        transports: ['websocket'],
+        auth: { token: cloud.authToken },
+        autoConnect: false,
+        forceNew: true,
+        reconnection: false,
+        timeout: timeoutMs,
       })
+      await new Promise((resolve, reject) => {
+        socket.once('connect', resolve)
+        socket.once('connect_error', reject)
+        socket.connect()
+      })
+    }
+    return socket.timeout(timeoutMs).emitWithAck('runtime:request', {
+      type: 'request',
+      id: randomUUID(),
+      method,
+      params,
+      device_id: deviceId,
+      timeout_seconds: timeoutMs / 1000,
+    })
+  }
+  return {
+    request,
+    async call(method, params) {
+      const ack = await request(method, params)
       assert.equal(ack.ok, true, `${method}: ${ack.error?.message}`)
       return ack.result
     },

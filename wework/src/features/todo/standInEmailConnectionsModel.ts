@@ -44,10 +44,23 @@ async function requestLocal<T>(method: string, params: Record<string, unknown> =
   return host.backend.scope('wework-connection-runtime').request(method, params) as Promise<T>
 }
 
+const ACCOUNT_PAGE_LIMIT = 50
+const MAX_ACCOUNT_PAGES = 20
+
 async function listDeviceAccounts(input: EmailInput): Promise<EmailAccount[]> {
   if (input.api?.emailAccounts && input.deviceId) {
-    const result = await input.api.emailAccounts(input.deviceId)
-    return result.items ?? []
+    const items: EmailAccount[] = []
+    let cursor: string | undefined
+    for (let pageIndex = 0; pageIndex < MAX_ACCOUNT_PAGES; pageIndex++) {
+      const page = await input.api.emailAccounts(input.deviceId, {
+        ...(cursor ? { cursor } : {}),
+        limit: ACCOUNT_PAGE_LIMIT,
+      })
+      items.push(...(page.items ?? []))
+      if (!page.hasMore || !page.nextCursor) break
+      cursor = page.nextCursor
+    }
+    return items
   }
   if (!input.local) throw new Error('email_unavailable')
   return requestLocal<EmailAccount[]>('emailAccounts')

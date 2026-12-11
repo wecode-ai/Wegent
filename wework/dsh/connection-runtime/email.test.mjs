@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants as osConstants, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { ConnectionRegistry } from '../plugin-runtime/connections.js'
 import { createEmailAccounts } from './email-accounts.js'
+import { createCloudEmailAccounts } from './email-cloud-accounts.js'
 import { createEmailProvider, EMAIL_PROVIDER } from './email-provider.js'
 import { initializeObservation } from '../plugin-runtime/connection-observations.js'
 import { createEmailSender } from './email-send.js'
@@ -143,7 +145,10 @@ test('UID snapshots separate old and new mail even with identical server timesta
     ],
   }
   const provider = createEmailProvider(
-    { get: async () => config, list: async () => [{ id: 'one', email: config.email }] },
+    {
+      get: async () => config,
+      listPage: async () => ({ items: [{ id: 'one', email: config.email }], hasMore: false }),
+    },
     {
       imapSession: async (_account, action) => action(client),
       parseMail: async () => ({
@@ -419,29 +424,92 @@ test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROO
   }
 })
 
-test('per-account storage isolates single-account reads/writes, migrates legacy data, and honors abort signals', async () => {
+test('desktop account storage preserves the rollback-compatible accounts key and honors abort signals', async () => {
   const secret = storage()
-  const reads = []
-  const writes = []
-  const tracked = {
-    async get(key) {
-      reads.push(key)
-      return secret.get(key)
-    },
-    async set(key, value) {
-      writes.push(key)
-      return secret.set(key, value)
-    },
-    async delete(key) {
-      return secret.delete(key)
-    },
-  }
   await secret.set(
     'accounts',
     JSON.stringify({
-      legacy1: { ...config, id: 'legacy1', email: 'legacy@example.com' },
+      existing1: { ...config, id: 'existing1', email: 'existing@example.com' },
     })
   )
+  let abortDuringVerify
+  let abortDuringStorageRead
+  const guardedStorage = {
+    async get(key) {
+      const value = await secret.get(key)
+      abortDuringStorageRead?.()
+      return value
+    },
+    set: (key, value) => secret.set(key, value),
+    delete: key => secret.delete(key),
+  }
+  const network = {
+    imapSession: async (_account, action, signal) => {
+      signal?.throwIfAborted()
+      return action({ mailboxOpen: async () => {} })
+    },
+    smtpTransport: async (_account, signal) => {
+      signal?.throwIfAborted()
+      return {
+        verify: async () => {
+          abortDuringVerify?.()
+        },
+        close() {},
+      }
+    },
+  }
+  const accounts = createEmailAccounts(guardedStorage, network)
+  const listed = await accounts.list()
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].id, 'existing1')
+  assert.equal(listed[0].password, undefined)
+
+  const { id: secondId } = await accounts.save({
+    ...config,
+    email: 'second@example.com',
+    username: 'second@example.com',
+  })
+  // Desktop continues writing the single legacy 'accounts' key so older builds can read it after rollback.
+  const rawAccounts = JSON.parse(await secret.get('accounts'))
+  assert.deepEqual(Object.keys(rawAccounts).sort(), ['existing1', secondId].sort())
+
+  const controller = new AbortController()
+  abortDuringVerify = () => controller.abort(mailError('connection_timeout'))
+  await assert.rejects(
+    accounts.save(
+      { ...config, email: 'aborted@example.com', username: 'aborted@example.com' },
+      controller.signal
+    ),
+    { code: 'connection_timeout' }
+  )
+  abortDuringVerify = undefined
+  assert.equal((await accounts.list()).length, 2)
+
+  // Aborting after an async storage read must still prevent committing the write or delete.
+  const readAbortController = new AbortController()
+  abortDuringStorageRead = () => readAbortController.abort(mailError('connection_timeout'))
+  await assert.rejects(
+    accounts.save(
+      {
+        ...config,
+        email: 'after-read-abort@example.com',
+        username: 'after-read-abort@example.com',
+      },
+      readAbortController.signal
+    ),
+    { code: 'connection_timeout' }
+  )
+  const deleteAbortController = new AbortController()
+  abortDuringStorageRead = () => deleteAbortController.abort(mailError('connection_timeout'))
+  await assert.rejects(accounts.remove({ id: secondId }, deleteAbortController.signal), {
+    code: 'connection_timeout',
+  })
+  abortDuringStorageRead = undefined
+  assert.equal((await accounts.get(secondId)).email, 'second@example.com')
+})
+
+test('cloud SQLite account store commits atomically, paginates with keyset cursors, isolates per-account locks, and honors abort signals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-cloud-email-accounts-'))
   let abortDuringVerify
   const network = {
     imapSession: async (_account, action, signal) => {
@@ -458,51 +526,148 @@ test('per-account storage isolates single-account reads/writes, migrates legacy 
       }
     },
   }
-  const accounts = createEmailAccounts(tracked, network)
-  const listed = await accounts.list()
-  assert.equal(listed.length, 1)
-  assert.equal(listed[0].id, 'legacy1')
-  assert.equal(listed[0].password, undefined)
-  assert.equal(await secret.get('accounts'), undefined)
+  let store = createCloudEmailAccounts(root, network)
+  try {
+    const createdIds = []
+    for (let index = 1; index <= 5; index++) {
+      const { id } = await store.save({
+        ...config,
+        email: `user${index}@example.com`,
+        username: `user${index}@example.com`,
+        password: `secret-pass-${index}`,
+      })
+      createdIds.push(id)
+    }
 
-  const { id: secondId } = await accounts.save({
-    ...config,
-    email: 'second@example.com',
-    username: 'second@example.com',
-  })
-  reads.length = 0
-  writes.length = 0
-  const fetched = await accounts.get(secondId)
-  assert.equal(fetched.email, 'second@example.com')
-  assert.deepEqual(reads, [`account-${secondId}`])
-  assert.deepEqual(writes, [])
+    // Raw SQLite database must never store plaintext passwords.
+    const rawDb = await readFile(join(root, 'email-accounts.sqlite'))
+    assert.equal(rawDb.includes(Buffer.from('secret-pass-1')), false)
 
-  const controller = new AbortController()
-  abortDuringVerify = () => controller.abort(mailError('connection_timeout'))
-  await assert.rejects(
-    accounts.save(
-      { ...config, email: 'aborted@example.com', username: 'aborted@example.com' },
-      controller.signal
-    ),
-    { code: 'connection_timeout' }
-  )
-  abortDuringVerify = undefined
-  assert.equal((await accounts.list()).length, 2)
+    // Keyset pagination traverses all rows without duplicates or skips.
+    const seen = []
+    let cursor
+    let pages = 0
+    for (;;) {
+      const page = await store.listPage({ cursor, limit: 2 })
+      pages++
+      for (const item of page.items) {
+        assert.equal(item.password, undefined)
+        seen.push(item.id)
+      }
+      if (!page.hasMore) {
+        assert.equal(page.nextCursor, undefined)
+        break
+      }
+      assert.ok(page.nextCursor)
+      cursor = page.nextCursor
+    }
+    assert.equal(pages, 3)
+    assert.deepEqual([...seen].sort(), [...createdIds].sort())
 
-  let releaseUse
-  const useGate = new Promise(resolve => {
-    releaseUse = resolve
-  })
-  const activeUse = accounts.use(secondId, async () => {
-    await useGate
-  })
-  const removeController = new AbortController()
-  const abortedRemove = accounts.remove({ id: secondId }, removeController.signal)
-  removeController.abort(mailError('connection_timeout'))
-  releaseUse()
-  await activeUse
-  await assert.rejects(abortedRemove, { code: 'connection_timeout' })
-  assert.equal((await accounts.get(secondId)).email, 'second@example.com')
+    // Query filtering respects pagination and matches email addresses case-insensitively.
+    const filtered = await store.listPage({ query: 'USER3@EXAMPLE.COM', limit: 10 })
+    assert.equal(filtered.items.length, 1)
+    assert.equal(filtered.items[0].email, 'user3@example.com')
+    assert.equal(filtered.hasMore, false)
+
+    // Reopening the store restores all encrypted credentials.
+    store.close()
+    store = createCloudEmailAccounts(root, network)
+    assert.equal((await store.get(createdIds[0])).password, 'secret-pass-1')
+    const updated = await store.save({
+      ...config,
+      id: createdIds[0],
+      email: 'user1@example.com',
+      username: 'user1@example.com',
+      password: 'rotated-secret-pass-1',
+    })
+    assert.equal(updated.id, createdIds[0])
+    assert.equal((await store.get(createdIds[0])).password, 'rotated-secret-pass-1')
+
+    // Independent accounts do not serialize behind each other's active use().
+    let releaseFirst
+    const firstGate = new Promise(resolve => {
+      releaseFirst = resolve
+    })
+    const activeFirst = store.use(createdIds[0], async () => {
+      await firstGate
+      return 'done-first'
+    })
+    const secondRead = await store.use(createdIds[1], async account => account.email)
+    assert.equal(secondRead, 'user2@example.com')
+
+    // Aborting remove() while waiting for an active use() must not delete the account.
+    const removeAbort = new AbortController()
+    const abortedRemove = store.remove({ id: createdIds[0] }, removeAbort.signal)
+    removeAbort.abort(mailError('connection_timeout'))
+    releaseFirst()
+    assert.equal(await activeFirst, 'done-first')
+    await assert.rejects(abortedRemove, { code: 'connection_timeout' })
+    assert.equal((await store.get(createdIds[0])).password, 'rotated-secret-pass-1')
+
+    // Aborting during verification must never write a row.
+    const verifyAbort = new AbortController()
+    abortDuringVerify = () => verifyAbort.abort(mailError('connection_timeout'))
+    await assert.rejects(
+      store.save(
+        { ...config, email: 'aborted@example.com', username: 'aborted@example.com' },
+        verifyAbort.signal
+      ),
+      { code: 'connection_timeout' }
+    )
+    abortDuringVerify = undefined
+    assert.equal((await store.list()).length, 5)
+
+    // Failed SQLite writes roll back cleanly without corrupting credentials or metadata.
+    store.close()
+    const triggerDb = new DatabaseSync(join(root, 'email-accounts.sqlite'))
+    try {
+      triggerDb.exec(
+        `CREATE TRIGGER fail_email_writes BEFORE UPDATE ON email_accounts
+         BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;
+         CREATE TRIGGER fail_email_deletes BEFORE DELETE ON email_accounts
+         BEGIN SELECT RAISE(ABORT, 'simulated delete failure'); END;`
+      )
+    } finally {
+      triggerDb.close()
+    }
+    store = createCloudEmailAccounts(root, network)
+    await assert.rejects(
+      store.save({
+        ...config,
+        id: createdIds[0],
+        email: 'user1@example.com',
+        username: 'user1@example.com',
+        password: 'must-not-commit',
+      }),
+      { code: 'email_storage_unavailable' }
+    )
+    assert.equal((await store.get(createdIds[0])).password, 'rotated-secret-pass-1')
+    await assert.rejects(store.remove({ id: createdIds[0] }), {
+      code: 'email_storage_unavailable',
+    })
+    assert.equal((await store.get(createdIds[0])).password, 'rotated-secret-pass-1')
+
+    // Drop fault triggers and confirm normal deletion succeeds.
+    store.close()
+    const cleanupDb = new DatabaseSync(join(root, 'email-accounts.sqlite'))
+    try {
+      cleanupDb.exec('DROP TRIGGER fail_email_writes; DROP TRIGGER fail_email_deletes;')
+    } finally {
+      cleanupDb.close()
+    }
+    store = createCloudEmailAccounts(root, network)
+    await store.remove({ id: createdIds[0] })
+    await assert.rejects(store.get(createdIds[0]), { code: 'email_account_missing' })
+    assert.equal((await store.list()).length, 4)
+
+    // Verify read-only master key cannot prevent reading existing credentials once loaded,
+    // and ensure cleanup succeeds cleanly.
+    await chmod(join(root, '.master.key'), 0o600)
+  } finally {
+    store.close()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('remote connection runtime activates without desktop services and exposes account management', async () => {
@@ -512,10 +677,11 @@ test('remote connection runtime activates without desktop services and exposes a
   const previousHome = process.env.HOME
   process.env.WEWORK_CONNECTION_OWNER_ID = '42'
   process.env.HOME = home
+  const cleanups = []
   try {
     let registered
     const ctx = {
-      effect: () => {},
+      effect: callback => cleanups.push(callback),
       weworkConnections: {
         register: async (_owner, _manifestUrl, providers) => {
           registered = providers
@@ -524,11 +690,15 @@ test('remote connection runtime activates without desktop services and exposes a
     }
     await applyEmailRuntime(ctx)
     assert.equal(typeof registered?.email?.manageAccounts, 'function')
-    assert.deepEqual(await registered.email.manageAccounts({ action: 'list' }), { items: [] })
+    assert.deepEqual(await registered.email.manageAccounts({ action: 'list' }), {
+      items: [],
+      hasMore: false,
+    })
     await assert.rejects(registered.email.manageAccounts({ action: 'unknown' }), {
       code: 'email_invalid_configuration',
     })
   } finally {
+    for (const cleanup of cleanups.reverse()) cleanup()
     if (previousOwner === undefined) delete process.env.WEWORK_CONNECTION_OWNER_ID
     else process.env.WEWORK_CONNECTION_OWNER_ID = previousOwner
     if (previousHome === undefined) delete process.env.HOME

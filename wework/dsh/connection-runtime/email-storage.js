@@ -48,7 +48,7 @@ async function publishNewMasterKey(rootDir, keyPath) {
     await handle.sync()
     await handle.close()
     handle = undefined
-    // Hard-link publishes the fully synced file atomically and fails with EEXIST if another
+    // Hard-link publishes the fully synced key atomically and fails with EEXIST if another
     // writer won the race, preventing either a partial key or a silent overwrite.
     await link(tempPath, keyPath)
     return generated
@@ -66,11 +66,10 @@ async function publishNewMasterKey(rootDir, keyPath) {
 }
 
 /**
- * Device-local AES-256-GCM key-value storage for headless/remote connection runtimes
- * where Electron safeStorage is unavailable. Mirrors `weworkSecureStorage.scope(...)`
- * and runs encryption/decryption asynchronously via WebCrypto.
+ * Shared device-local AES-256-GCM master key vault using atomic key publication
+ * and asynchronous WebCrypto operations off the event loop.
  */
-export function createFileSecureStorage(rootDir) {
+export function createMasterKeyVault(rootDir) {
   if (typeof rootDir !== 'string' || !rootDir.trim()) {
     throw mailError('email_storage_unavailable')
   }
@@ -102,6 +101,70 @@ export function createFileSecureStorage(rootDir) {
   }
 
   return Object.freeze({
+    async seal(aad, plaintext) {
+      if (typeof plaintext !== 'string') throw mailError('email_storage_invalid_value')
+      const secret = await masterKey()
+      const iv = randomBytes(IV_BYTES)
+      const sealed = Buffer.from(
+        await subtle.encrypt(
+          {
+            name: 'AES-GCM',
+            iv,
+            additionalData: Buffer.from(aad, 'utf8'),
+            tagLength: AUTH_TAG_BYTES * 8,
+          },
+          secret,
+          Buffer.from(plaintext, 'utf8')
+        )
+      )
+      return {
+        v: SCHEMA_VERSION,
+        iv: iv.toString('base64'),
+        tag: sealed.subarray(sealed.length - AUTH_TAG_BYTES).toString('base64'),
+        data: sealed.subarray(0, sealed.length - AUTH_TAG_BYTES).toString('base64'),
+      }
+    },
+    async open(aad, record) {
+      const secret = await masterKey()
+      try {
+        if (
+          record?.v !== SCHEMA_VERSION ||
+          typeof record.iv !== 'string' ||
+          typeof record.tag !== 'string' ||
+          typeof record.data !== 'string'
+        )
+          throw mailError('email_storage_corrupt')
+        const iv = Buffer.from(record.iv, 'base64')
+        const tag = Buffer.from(record.tag, 'base64')
+        const data = Buffer.from(record.data, 'base64')
+        if (iv.length !== IV_BYTES || tag.length !== AUTH_TAG_BYTES)
+          throw mailError('email_storage_corrupt')
+        const decrypted = await subtle.decrypt(
+          {
+            name: 'AES-GCM',
+            iv,
+            additionalData: Buffer.from(aad, 'utf8'),
+            tagLength: AUTH_TAG_BYTES * 8,
+          },
+          secret,
+          Buffer.concat([data, tag])
+        )
+        return Buffer.from(decrypted).toString('utf8')
+      } catch (error) {
+        if (error?.code === 'email_storage_corrupt') throw error
+        throw mailError('email_storage_corrupt')
+      }
+    },
+  })
+}
+
+/**
+ * Device-local AES-256-GCM key-value storage for headless/remote connection runtimes
+ * where Electron safeStorage is unavailable. Mirrors `weworkSecureStorage.scope(...)`.
+ */
+export function createFileSecureStorage(rootDir) {
+  const vault = createMasterKeyVault(rootDir)
+  return Object.freeze({
     scope(namespace) {
       validateSegment(namespace, 'namespace')
       const entryInfo = key => {
@@ -119,62 +182,17 @@ export function createFileSecureStorage(rootDir) {
             if (error?.code === 'ENOENT') return undefined
             throw mailError('email_storage_unavailable')
           }
-          const secret = await masterKey()
+          let parsed
           try {
-            const parsed = JSON.parse(raw)
-            if (
-              parsed?.v !== SCHEMA_VERSION ||
-              typeof parsed.iv !== 'string' ||
-              typeof parsed.tag !== 'string' ||
-              typeof parsed.data !== 'string'
-            )
-              throw mailError('email_storage_corrupt')
-            const iv = Buffer.from(parsed.iv, 'base64')
-            const tag = Buffer.from(parsed.tag, 'base64')
-            const data = Buffer.from(parsed.data, 'base64')
-            if (iv.length !== IV_BYTES || tag.length !== AUTH_TAG_BYTES)
-              throw mailError('email_storage_corrupt')
-            const decrypted = await subtle.decrypt(
-              {
-                name: 'AES-GCM',
-                iv,
-                additionalData: Buffer.from(aad, 'utf8'),
-                tagLength: AUTH_TAG_BYTES * 8,
-              },
-              secret,
-              Buffer.concat([data, tag])
-            )
-            return Buffer.from(decrypted).toString('utf8')
-          } catch (error) {
-            if (error?.code === 'email_storage_corrupt') throw error
+            parsed = JSON.parse(raw)
+          } catch {
             throw mailError('email_storage_corrupt')
           }
+          return vault.open(aad, parsed)
         },
         async set(key, value) {
-          if (typeof value !== 'string') throw mailError('email_storage_invalid_value')
           const { aad, path } = entryInfo(key)
-          const secret = await masterKey()
-          const iv = randomBytes(IV_BYTES)
-          const sealed = Buffer.from(
-            await subtle.encrypt(
-              {
-                name: 'AES-GCM',
-                iv,
-                additionalData: Buffer.from(aad, 'utf8'),
-                tagLength: AUTH_TAG_BYTES * 8,
-              },
-              secret,
-              Buffer.from(value, 'utf8')
-            )
-          )
-          const data = sealed.subarray(0, sealed.length - AUTH_TAG_BYTES)
-          const tag = sealed.subarray(sealed.length - AUTH_TAG_BYTES)
-          const payload = JSON.stringify({
-            v: SCHEMA_VERSION,
-            iv: iv.toString('base64'),
-            tag: tag.toString('base64'),
-            data: data.toString('base64'),
-          })
+          const payload = JSON.stringify(await vault.seal(aad, value))
           try {
             await writeAtomicFile(path, payload, 'utf8')
           } catch {

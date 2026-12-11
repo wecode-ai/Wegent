@@ -171,6 +171,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       const catalogParams = { catalogSource: 'device', checkAccounts: false }
       const catalogDenied = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogDenied.error?.code, 'remote_control_disabled')
+      const emailDenied = await rpc('runtime.connections.email.accounts', { action: 'list' })
+      assert.equal(emailDenied.error?.code, 'remote_control_disabled')
       const calendarDenied = await rpc('runtime.automations.list')
       assert.equal(calendarDenied.error?.code, 'remote_control_disabled')
       const denied = await rpc('runtime.tasks.list')
@@ -207,11 +209,25 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
         peer.execution_target_id
       )
       assert.equal(peerCatalog.error?.code, 'remote_control_disabled')
+      const emailList = await rpc('runtime.connections.email.accounts', { action: 'list' })
+      assert.equal(emailList.ok, true, JSON.stringify(emailList.error))
+      assert.ok(Array.isArray(decode(emailList.result).items))
+      const peerEmail = await rpc(
+        'runtime.connections.email.accounts',
+        { action: 'list' },
+        peer.execution_target_id
+      )
+      assert.equal(peerEmail.error?.code, 'remote_control_disabled')
       const ownerResponse = await fetch(`${cloud.backendUrl}/api/users/me`, {
         headers: { Authorization: `Bearer ${cloud.authToken}` },
       })
       assert.equal(ownerResponse.status, 200)
       const { id: userId } = await ownerResponse.json()
+      const foreignEmail = await rpc('runtime.connections.email.accounts', {
+        action: 'list',
+        userId: userId + 1,
+      })
+      assert.equal(foreignEmail.error?.code, 'permission_denied')
       const profile = await rpc('runtime.stand_in.personal.get', { userId })
       assert.equal(profile.ok, true, JSON.stringify(profile.error))
       const settings = decode(profile.result)
@@ -435,6 +451,8 @@ export function createDesktopScenario({ workspacePath, uiTimeoutMs, workbenchRea
       )
       const catalogRevoked = await rpc('runtime.connections.catalog', catalogParams)
       assert.equal(catalogRevoked.error?.code, 'remote_control_disabled')
+      const emailRevoked = await rpc('runtime.connections.email.accounts', { action: 'list' })
+      assert.equal(emailRevoked.error?.code, 'remote_control_disabled')
       const calendarRevoked = await rpc('runtime.automations.list')
       assert.equal(calendarRevoked.error?.code, 'remote_control_disabled')
       const revoked = await rpc('runtime.tasks.transcript', address)

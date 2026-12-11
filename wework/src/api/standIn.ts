@@ -502,6 +502,12 @@ export interface StandInEmailAccountInput {
   smtp: StandInEmailServerConfig
 }
 
+export interface StandInEmailAccountPage {
+  items: StandInEmailAccount[]
+  hasMore?: boolean
+  nextCursor?: string
+}
+
 export interface StandInExecutorApi {
   sharing: StandInShareApi
   deviceIdentity(deviceId: string): Promise<{ deviceId: string; backendDeviceId: string }>
@@ -593,7 +599,10 @@ export interface StandInExecutorApi {
     providerId: string,
     aliases: string[]
   ): Promise<unknown>
-  emailAccounts?(deviceId: string): Promise<{ items: StandInEmailAccount[] }>
+  emailAccounts?(
+    deviceId: string,
+    options?: { cursor?: string; limit?: number }
+  ): Promise<StandInEmailAccountPage>
   saveEmailAccount?(deviceId: string, account: StandInEmailAccountInput): Promise<{ id: string }>
   removeEmailAccount?(deviceId: string, id: string): Promise<{ removed: boolean }>
   organizeWork(
@@ -948,8 +957,16 @@ export function createStandInExecutorApi(
             deviceId
           ),
       }),
-    emailAccounts: deviceId =>
-      request('runtime.connections.email.accounts', { action: 'list' }, deviceId),
+    emailAccounts: (deviceId, options) =>
+      request(
+        'runtime.connections.email.accounts',
+        {
+          action: 'list',
+          ...(options?.cursor ? { cursor: options.cursor } : {}),
+          ...(options?.limit ? { limit: options.limit } : {}),
+        },
+        deviceId
+      ),
     saveEmailAccount: (deviceId, account) =>
       request('runtime.connections.email.accounts', { action: 'save', account }, deviceId),
     removeEmailAccount: (deviceId, id) =>

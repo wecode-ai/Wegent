@@ -75,18 +75,21 @@ export function createEmailProvider(accounts, network = { imapSession, parseMail
     async check() {
       return { status: 'ready' }
     },
-    async listResources(_ctx, { kind, query }) {
+    async listResources(ctx, { kind, query, cursor }) {
       if (kind !== 'inbox') throw mailError()
-      const items = (await accounts.list())
-        .filter(account => account.email.toLowerCase().includes(query.toLowerCase()))
-        .map(account => ({
-          providerId: EMAIL_PROVIDER,
-          id: 'INBOX',
-          kind: 'inbox',
-          profile: account.id,
-          name: account.email,
-        }))
-      return { items, hasMore: false }
+      const page = await accounts.listPage({ cursor, query }, ctx.signal)
+      const items = page.items.map(account => ({
+        providerId: EMAIL_PROVIDER,
+        id: 'INBOX',
+        kind: 'inbox',
+        profile: account.id,
+        name: account.email,
+      }))
+      return {
+        items,
+        hasMore: page.hasMore,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      }
     },
     async validate(_ctx, source) {
       if (source.kind !== 'inbox' || source.id !== 'INBOX') throw mailError()

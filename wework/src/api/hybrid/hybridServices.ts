@@ -2115,7 +2115,7 @@ export function createHybridWorkbenchServices(
         return (await standInApiForDevice(deviceId)).retrySource(userId, deviceId, source)
       },
       async connectionProviders(deviceId, options) {
-        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId, options)
+        return (await standInApiForDevice(deviceId, true)).connectionProviders(deviceId, options)
       },
       async connectionReadiness(deviceId, providerId, profile, sources) {
         return (await standInApiForDevice(deviceId)).connectionReadiness(
@@ -2132,18 +2132,18 @@ export function createHybridWorkbenchServices(
           aliases
         )
       },
-      async emailAccounts(deviceId) {
-        const api = await standInApiForDevice(deviceId)
+      async emailAccounts(deviceId, options) {
+        const api = await standInApiForDevice(deviceId, true)
         if (!api.emailAccounts) throw new Error('email_unavailable')
-        return api.emailAccounts(deviceId)
+        return api.emailAccounts(deviceId, options)
       },
       async saveEmailAccount(deviceId, account) {
-        const api = await standInApiForDevice(deviceId)
+        const api = await standInApiForDevice(deviceId, true)
         if (!api.saveEmailAccount) throw new Error('email_unavailable')
         return api.saveEmailAccount(deviceId, account)
       },
       async removeEmailAccount(deviceId, id) {
-        const api = await standInApiForDevice(deviceId)
+        const api = await standInApiForDevice(deviceId, true)
         if (!api.removeEmailAccount) throw new Error('email_unavailable')
         return api.removeEmailAccount(deviceId, id)
       },
