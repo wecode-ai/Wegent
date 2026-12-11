@@ -39,6 +39,9 @@ fn append_external_assistant_turns(
     mut turns: Vec<Value>,
     assistant_messages: &[Value],
 ) -> Vec<Value> {
+    if assistant_messages.is_empty() {
+        return turns;
+    }
     let synthetic_ids = assistant_messages
         .iter()
         .filter_map(|message| message["turnId"].as_str())
