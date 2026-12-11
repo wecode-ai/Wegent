@@ -105,6 +105,7 @@ export function createDesktopScenario({
 }) {
   let cloud
   const appEnvironment = {}
+  let remoteDingTalkEnv
   let faultProxy
   let electronUserDataDir
   const remoteClient = createCloudDeviceRpcClient({
@@ -641,8 +642,16 @@ export function createDesktopScenario({
     setCloudEnvironment(value) {
       cloud = value
     },
-    prepareRemoteEnvironment: support.prepareEnvironment,
+    async prepareRemoteEnvironment(environment) {
+      await support.prepareEnvironment(environment)
+      remoteDingTalkEnv = {
+        DWS_BINARY_PATH: environment.appEnvironment.DWS_BINARY_PATH,
+        WEWORK_E2E_DINGTALK_AUTH_STATE: environment.appEnvironment.WEWORK_E2E_DINGTALK_AUTH_STATE,
+        WEWORK_E2E_DINGTALK_OPERATIONS: environment.appEnvironment.WEWORK_E2E_DINGTALK_OPERATIONS,
+      }
+    },
     async prepareApp(context) {
+      if (remoteDingTalkEnv) Object.assign(context.appEnvironment, remoteDingTalkEnv)
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)
     },

@@ -6,11 +6,14 @@ import {
   assertStandInAccountDevice,
   chooseStandInExecutionDevice,
 } from './stand-in-instance-flows.mjs'
+import { openStandInSettings } from './stand-in-profile-navigation.mjs'
+import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 
 const DINGTALK_PROVIDER_ID = '@wegent/dsh-connection-dingtalk/dingtalk'
+const testId = id => `[data-testid=${JSON.stringify(id)}]`
 
 export function createCloudDingTalkStory(options, remoteRpc, userId) {
-  const { resultDir, uiTimeoutMs } = options
+  const { resultDir, uiTimeoutMs, workbenchReadyTimeoutMs } = options
   const support = createWelcomeStory({
     ...options,
     workspacePath: join(resultDir, 'cloud-executor-home'),
@@ -42,6 +45,65 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
         modelId: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
       })
+      // Verify cross-device inline login preparation failure recovery and remote sync to ready.
+      const gates = runtimeTransportGates(control)
+      try {
+        await support.publishDingTalk(cloud)
+        await support.setDingTalkAuthState('expired')
+        await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
+        await openStandInSettings(control)
+        await control.command('clickWhenEnabled', testId('stand-in-primary-connections-open'))
+        await control.command('clickWhenEnabled', testId('stand-in-add-dingtalk-connection'), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', testId('stand-in-dingtalk-authorization'), {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', testId('stand-in-dingtalk-connect'), {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await gates.arm({
+          id: 'remote-auth-local-catalog-failure',
+          kind: 'request',
+          name: 'runtime.connections.catalog',
+          where: [
+            { path: 'params.providerId', equals: DINGTALK_PROVIDER_ID },
+            { path: 'params.catalogSource', equals: 'device' },
+            { path: 'params.checkAccounts', equals: false },
+          ],
+          rejectRequest: 'Simulated local catalog failure',
+        })
+        await control.command('clickWhenEnabled', testId('stand-in-dingtalk-connect'))
+        await control.command('waitFor', testId('stand-in-dingtalk-prepare-error'), {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', testId('stand-in-dingtalk-prepare-retry'), {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await control.command('getElementCount', testId('local-connector-auth-dialog')),
+          '0',
+          'Local catalog preparation failure must not open the login dialog'
+        )
+        await gates.reset()
+        await control.command('clickWhenEnabled', testId('stand-in-dingtalk-prepare-retry'))
+        await control.command('waitFor', testId('stand-in-dingtalk-add-scope'), {
+          visible: true,
+          timeoutMs: workbenchReadyTimeoutMs,
+        })
+        assert.ok(
+          (await support.dingTalkOperations()).includes('login'),
+          'Cross-device inline login must execute local connector login and sync remote readiness'
+        )
+        await control.command('clickWhenEnabled', testId('stand-in-primary-profile-close'))
+      } finally {
+        await gates.reset()
+        await support.setDingTalkAuthState('scoped-ready')
+      }
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(firstUseDevice)
     },
   }

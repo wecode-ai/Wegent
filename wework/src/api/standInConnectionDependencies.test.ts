@@ -92,3 +92,79 @@ test('falls back to native Codex config enable for local or native disabled depe
 
   expect(enableNative).toHaveBeenCalledExactlyOnceWith('plugins."mail@company".enabled')
 })
+
+test('deduplicates aliases sharing one plugin and bounds marketplace query concurrency', async () => {
+  const provider = (status: string): ConnectionProviderDescriptor => ({
+    id: '@wegent/dsh-connection-multi/multi',
+    displayName: 'Multi',
+    resourceKinds: ['item'],
+    availability: { status: status === 'ready' ? 'unchecked' : `dependency_${status}` },
+    dependencies: [
+      {
+        alias: 'dup-a',
+        status,
+        source: { marketplaceId: 'wework', pluginId: 'shared@wework' },
+        resolved: { marketplaceId: 'wework', pluginId: 'shared@wework' },
+      },
+      {
+        alias: 'dup-b',
+        status,
+        source: { marketplaceId: 'wework', pluginId: 'shared@wework' },
+        resolved: { marketplaceId: 'wework', pluginId: 'shared@wework' },
+      },
+      ...Array.from({ length: 5 }, (_, index) => ({
+        alias: `extra-${index}`,
+        status,
+        source: { marketplaceId: 'wework', pluginId: `plugin-${index}@wework` },
+        resolved: { marketplaceId: 'wework', pluginId: `plugin-${index}@wework` },
+      })),
+    ],
+  })
+  const catalog = vi
+    .fn<() => Promise<{ items: ConnectionProviderDescriptor[] }>>()
+    .mockResolvedValueOnce({ items: [provider('disabled')] })
+    .mockResolvedValueOnce({ items: [provider('ready')] })
+
+  let inFlight = 0
+  let maxInFlight = 0
+  const listMarketplacePlugins = vi.fn(async ({ q }: { q?: string }) => {
+    inFlight += 1
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    inFlight -= 1
+    return {
+      items: [
+        {
+          id: q === 'shared' ? 1 : 10 + Number(q?.split('-')[1] ?? 0),
+          name: q ?? '',
+          visibility: 'public',
+          sourceProvider: 'wegent',
+          installed: true,
+          installedPluginId: q === 'shared' ? 100 : 200 + Number(q?.split('-')[1] ?? 0),
+          enabled: false,
+        },
+      ],
+    }
+  })
+  const updateInstalledPlugin = vi.fn().mockResolvedValue({})
+  const enableNative = vi.fn()
+  const plugins = {
+    listMarketplacePlugins,
+    installMarketplacePlugin: vi.fn(),
+    updateInstalledPlugin,
+  } as unknown as ConnectionDependencyPluginApi
+
+  await enableStandInConnectionDependencies({
+    providerId: '@wegent/dsh-connection-multi/multi',
+    aliases: ['dup-a', 'dup-b', 'extra-0', 'extra-1', 'extra-2', 'extra-3', 'extra-4'],
+    deviceId: 'cloud-1',
+    catalog,
+    enableNative,
+    plugins,
+  })
+
+  expect(listMarketplacePlugins).toHaveBeenCalledTimes(6)
+  expect(updateInstalledPlugin).toHaveBeenCalledTimes(6)
+  expect(maxInFlight).toBeLessThanOrEqual(4)
+  expect(enableNative).not.toHaveBeenCalled()
+})

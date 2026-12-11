@@ -6697,6 +6697,8 @@
       "enabling_plugin": "Enabling…",
       "connection_auth_prompt": "Sign in to authorize this account",
       "connection_preparing_auth": "Preparing authorization…",
+      "connection_prepare_auth_failed": "Failed to prepare sign-in: {{reason}}",
+      "connection_prepare_retry": "Retry preparation",
       "connection_syncing_to_device": "Signed in. Syncing to the execution device…",
       "connection_syncing": "Syncing…",
       "connect_source_remote_description": "Authorize on this device; the execution device will sync automatically.",

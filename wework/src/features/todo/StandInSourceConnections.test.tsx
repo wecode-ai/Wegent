@@ -313,3 +313,116 @@ test('remote refresh clears a stored connector_auth_required error and restores 
   expect(screen.queryByTestId('stand-in-dingtalk-authorization')).not.toBeInTheDocument()
   expect(screen.getByTestId('stand-in-dingtalk-connections')).toBeInTheDocument()
 })
+
+test('remote sync awaits each slow check before refreshing and keeps syncing until the final check settles', async () => {
+  const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
+  const { services } = personalStandInFixture()
+  const firstCheck = Promise.withResolvers<void>()
+  const secondCheck = Promise.withResolvers<void>()
+  const onReady = vi
+    .fn<() => Promise<void>>()
+    .mockImplementationOnce(() => firstCheck.promise)
+    .mockImplementationOnce(() => secondCheck.promise)
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const input = {
+    role,
+    provider: {
+      id: STAND_IN_DINGTALK_PROVIDER,
+      displayName: 'DingTalk',
+      resourceKinds: ['group', 'direct'],
+      allResourceKinds: ['group', 'direct'],
+      dependencies: [],
+      authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+      availability: { status: 'auth_required' },
+    },
+    api: services.standInApi!,
+    deviceId: 'cloud-1',
+    localDeviceId: 'local',
+    disabled: false,
+    onChange: () => {},
+    onReady,
+    allResourcesLabel: 'All',
+    allMessagesLabel: 'All messages',
+    remoteSyncIntervalMs: 15,
+    remoteSyncMaxAttempts: 2,
+  }
+  const model = createSourceConnectionsModel(input)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    model.authorized()
+    expect(model.getSnapshot().syncing).toBe(true)
+    expect(onReady).toHaveBeenCalledTimes(1)
+
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(model.getSnapshot().syncing).toBe(true)
+
+    firstCheck.resolve()
+    await waitFor(() => expect(onReady).toHaveBeenCalledTimes(2))
+    expect(model.getSnapshot().syncing).toBe(true)
+
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(model.getSnapshot().syncing).toBe(true)
+
+    secondCheck.resolve()
+    await waitFor(() => expect(model.getSnapshot().syncing).toBe(false))
+  } finally {
+    firstCheck.resolve()
+    secondCheck.resolve()
+    unsubscribe()
+  }
+})
+
+test('remote login surfaces local catalog read failure with retry instead of opening auth dialog', async () => {
+  const { services } = personalStandInFixture()
+  const connectionProviders = vi
+    .fn()
+    .mockRejectedValueOnce(Object.assign(new Error('device offline'), { code: 'device_offline' }))
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [{ alias: 'dingtalk', status: 'ready' }],
+          availability: { status: 'ready' },
+        },
+      ],
+    })
+  const api = {
+    ...services.standInApi!,
+    connectionProviders,
+  }
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  render(
+    <StandInSourceConnections
+      role={role}
+      provider={{
+        id: STAND_IN_DINGTALK_PROVIDER,
+        displayName: 'DingTalk',
+        resourceKinds: ['group', 'direct'],
+        allResourceKinds: ['group', 'direct'],
+        dependencies: [{ alias: 'dingtalk', status: 'ready' }],
+        authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+        availability: { status: 'auth_required' },
+      }}
+      deviceId="cloud-1"
+      localDeviceId="local"
+      disabled={false}
+      api={api}
+      onChange={() => {}}
+      onReady={() => {}}
+    />
+  )
+
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-connect'))
+  await waitFor(() =>
+    expect(screen.getByTestId('stand-in-dingtalk-prepare-error')).toBeInTheDocument()
+  )
+  expect(screen.getByTestId('stand-in-dingtalk-prepare-retry')).toBeInTheDocument()
+  expect(screen.queryByTestId('local-connector-auth-dialog')).not.toBeInTheDocument()
+
+  fireEvent.click(screen.getByTestId('stand-in-dingtalk-prepare-retry'))
+  await waitFor(() => expect(screen.getByTestId('local-connector-auth-dialog')).toBeInTheDocument())
+  expect(connectionProviders).toHaveBeenCalledTimes(2)
+})

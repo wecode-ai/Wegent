@@ -6678,6 +6678,8 @@
       "enabling_plugin": "正在启用…",
       "connection_auth_prompt": "请先完成账号授权",
       "connection_preparing_auth": "正在准备授权…",
+      "connection_prepare_auth_failed": "准备登录失败：{{reason}}",
+      "connection_prepare_retry": "重试准备",
       "connection_syncing_to_device": "已登录，正在同步到执行设备…",
       "connection_syncing": "正在同步…",
       "connect_source_remote_description": "扫码完成本机授权，云端设备将自动同步",

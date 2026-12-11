@@ -141,11 +141,40 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  const pendingOperations = new Map<string, PendingConnectionOperation>()
-  const operationKey = (deviceId: string, providerId: string | null) =>
-    JSON.stringify([deviceId, providerId])
+  const pendingOperationsByDevice = new Map<string, Map<string, PendingConnectionOperation>>()
+  const pendingSnapshotsByDevice = new Map<
+    string,
+    ReadonlyMap<string, PendingConnectionOperation>
+  >()
+  const hasPendingOperation = (deviceId: string, providerId: string) =>
+    pendingOperationsByDevice.get(deviceId)?.has(providerId) ?? false
+  const setPendingOperation = (
+    deviceId: string,
+    providerId: string,
+    kind: PendingConnectionOperation
+  ) => {
+    let deviceMap = pendingOperationsByDevice.get(deviceId)
+    if (!deviceMap) {
+      deviceMap = new Map()
+      pendingOperationsByDevice.set(deviceId, deviceMap)
+    }
+    deviceMap.set(providerId, kind)
+    pendingSnapshotsByDevice.set(deviceId, new Map(deviceMap))
+  }
+  const deletePendingOperation = (deviceId: string, providerId: string) => {
+    const deviceMap = pendingOperationsByDevice.get(deviceId)
+    if (!deviceMap) return
+    deviceMap.delete(providerId)
+    if (deviceMap.size === 0) {
+      pendingOperationsByDevice.delete(deviceId)
+      pendingSnapshotsByDevice.delete(deviceId)
+    } else {
+      pendingSnapshotsByDevice.set(deviceId, new Map(deviceMap))
+    }
+  }
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
+  const internalWaiters = new Set<() => void>()
   const catalogSources = ['device', 'account'] as const
   type CatalogSource = (typeof catalogSources)[number] | 'temporary'
   function createCatalog(
@@ -197,13 +226,28 @@ export function createConnectionSettingsModel(
   let detailSource: CatalogSource = 'device'
   const inactiveDeviceProvider = (provider: ConnectionProviderDescriptor) =>
     ['plugin_disabled', 'plugin_unavailable'].includes(provider.availability.status)
-  function directoryProviders() {
+  let directoryCache:
+    | {
+        dataRefs: readonly (ConnectionProviderDescriptor[] | undefined)[]
+        available: Map<string, { provider: ConnectionProviderDescriptor; source: CatalogSource }>
+        providers: ConnectionProviderDescriptor[]
+      }
+    | undefined
+  function readDirectoryCatalog() {
+    const dataRefs = directories.map(({ query }) => query.getSnapshot().data)
+    if (
+      directoryCache &&
+      directoryCache.dataRefs.length === dataRefs.length &&
+      directoryCache.dataRefs.every((ref, index) => ref === dataRefs[index])
+    ) {
+      return directoryCache
+    }
     const available = new Map<
       string,
       { provider: ConnectionProviderDescriptor; source: CatalogSource }
     >()
-    for (const { source, query } of directories) {
-      for (const provider of query.getSnapshot().data ?? []) {
+    directories.forEach(({ source }, index) => {
+      for (const provider of dataRefs[index] ?? []) {
         const previous = available.get(provider.id)
         if (
           !previous ||
@@ -214,16 +258,20 @@ export function createConnectionSettingsModel(
           available.set(provider.id, { provider, source })
         }
       }
+    })
+    directoryCache = {
+      dataRefs,
+      available,
+      providers: [...available.values()].map(({ provider }) => provider),
     }
-    return available
+    return directoryCache
   }
   function readSnapshot() {
     const queries = directories.map(({ query }) => query.getSnapshot())
     const detailQuery = detail?.getSnapshot()
     const accountQuery = account?.getSnapshot()
     const candidateQuery = accountCandidate?.getSnapshot()
-    const available = directoryProviders()
-    const providers = [...available.values()].map(({ provider }) => provider)
+    const { available, providers } = readDirectoryCatalog()
     const installedProvider = detailQuery?.data?.find(item => item.id === view)
     const provider =
       accountQuery?.data?.find(item => item.id === view) ??
@@ -240,19 +288,9 @@ export function createConnectionSettingsModel(
         : view === 'projects'
           ? input.projectsTitle
           : (provider?.displayName ?? (view ? input.unavailableTitle : null))
-    const currentPending = view
-      ? pendingOperations.get(operationKey(input.deviceId, view))
-      : undefined
-    const devicePendingOperations = pendingOperations.size
-      ? new Map(
-          [...pendingOperations.entries()].flatMap(([key, operation]) => {
-            const [entryDeviceId, entryProviderId] = JSON.parse(key) as [string, string | null]
-            return entryDeviceId === input.deviceId && entryProviderId
-              ? [[entryProviderId, operation] as const]
-              : []
-          })
-        )
-      : EMPTY_PENDING_OPERATIONS
+    const devicePendingOperations =
+      pendingSnapshotsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
+    const currentPending = view ? devicePendingOperations.get(view) : undefined
     return {
       view,
       scheduleDirty,
@@ -313,9 +351,14 @@ export function createConnectionSettingsModel(
       input.onDetailTitleChange?.(next.title, view, next.scopeTitle)
     notification = next
   }
+  function notifyInternalWaiters() {
+    if (!internalWaiters.size) return
+    for (const waiter of [...internalWaiters]) waiter()
+  }
   function publish() {
     snapshot = readSnapshot()
     listeners.forEach(listener => listener())
+    notifyInternalWaiters()
     notifyOwner()
   }
   function observeCatalog() {
@@ -390,16 +433,43 @@ export function createConnectionSettingsModel(
       })
     }
   }
-  const reload = () => {
-    mutationError = null
-    if (account) void account.reload()
-    else if (detail) observeAccount()
-    else if (!view && input.api) {
-      for (const { query } of directories) {
-        if (query.getSnapshot().status === 'error') void query.reload()
+  const waitForDetailSettlement = (targetView: string | null) =>
+    new Promise<void>(resolve => {
+      const isSettled = () => {
+        if (!listeners.size || view !== targetView) return true
+        const busyStatus = (status: string | undefined) => status === 'idle' || status === 'loading'
+        return (
+          !busyStatus(detail?.getSnapshot().status) &&
+          !busyStatus(accountCandidate?.getSnapshot().status) &&
+          !busyStatus(account?.getSnapshot().status)
+        )
       }
+      if (isSettled()) {
+        resolve()
+        return
+      }
+      const onUpdate = () => {
+        if (!isSettled()) return
+        internalWaiters.delete(onUpdate)
+        resolve()
+      }
+      internalWaiters.add(onUpdate)
+    })
+  const reload = (): Promise<void> => {
+    mutationError = null
+    let pending: Promise<void> = Promise.resolve()
+    if (account) pending = account.reload()
+    else if (detail) {
+      observeAccount()
+      pending = waitForDetailSettlement(view)
+    } else if (!view && input.api) {
+      const failedQueries = directories.filter(
+        ({ query }) => query.getSnapshot().status === 'error'
+      )
+      pending = Promise.all(failedQueries.map(({ query }) => query.reload())).then(() => undefined)
     }
     publish()
+    return pending
   }
   async function runOperation(
     item: ConnectionProviderDescriptor,
@@ -407,23 +477,24 @@ export function createConnectionSettingsModel(
     action: (api: StandInExecutorApi, deviceId: string) => Promise<unknown>
   ) {
     const owner = input
-    const key = operationKey(owner.deviceId, item.id)
-    if (!owner.api || pendingOperations.has(key)) return
-    const isSelected = () =>
-      listeners.size > 0 &&
-      input.api === owner.api &&
-      input.deviceId === owner.deviceId &&
-      view === item.id
-    pendingOperations.set(key, kind)
+    if (!owner.api || hasPendingOperation(owner.deviceId, item.id)) return
+    const sameOwner = () =>
+      listeners.size > 0 && input.api === owner.api && input.deviceId === owner.deviceId
+    const isSelected = () => sameOwner() && view === item.id
+    setPendingOperation(owner.deviceId, item.id, kind)
     mutationError = null
     publish()
     try {
       await action(owner.api, owner.deviceId)
-      if (isSelected()) observeAccount()
+      if (isSelected()) {
+        observeAccount()
+      } else if (sameOwner() && !view) {
+        void directories.find(({ source }) => source === 'device')?.query.reload()
+      }
     } catch (cause) {
       if (isSelected()) mutationError = getStandInErrorMessage(cause)
     } finally {
-      pendingOperations.delete(key)
+      deletePendingOperation(owner.deviceId, item.id)
       publish()
     }
   }
@@ -436,6 +507,7 @@ export function createConnectionSettingsModel(
         stopDirectories.forEach(stop => stop())
         stopDirectories = []
         directories = createDirectories(next)
+        directoryCache = undefined
         if (input.api !== next.api || input.deviceId !== next.deviceId) {
           detailSource = view?.startsWith('temporary-connection:') ? 'temporary' : 'device'
         }
@@ -445,6 +517,7 @@ export function createConnectionSettingsModel(
       listeners.add(listener)
       if (changed || listeners.size === 1) observeAccount()
       snapshot = readSnapshot()
+      if (changed) notifyInternalWaiters()
       observeCatalog()
       notifyOwner(true)
       return () => {
@@ -456,13 +529,14 @@ export function createConnectionSettingsModel(
           next.onDetailTitleChange?.(null, null, null)
           observeCatalog()
           observeAccount()
+          notifyInternalWaiters()
         })
       }
     },
     setView(next: string | null) {
       if (next === view) return
       detailSource =
-        directoryProviders().get(next ?? '')?.source ??
+        readDirectoryCatalog().available.get(next ?? '')?.source ??
         (next?.startsWith('temporary-connection:') ? 'temporary' : 'device')
       view = next
       scopeTitle = null

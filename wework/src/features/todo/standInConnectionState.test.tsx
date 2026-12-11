@@ -276,6 +276,67 @@ it('enables disabled dependencies and disabled local connection plugins inline',
   }
 })
 
+it('refreshes the catalog directory when returning to the list before an enable completes', async () => {
+  const pendingEnable = Promise.withResolvers<unknown>()
+  let enabled = false
+  const makeProvider = () => ({
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: enabled ? 'ready' : 'plugin_disabled' },
+    dependencies: [],
+  })
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { catalogSource?: string }) => ({
+      items: options?.catalogSource === 'account' ? [] : [makeProvider()],
+    })),
+    enableConnectionPlugin: vi.fn(async () => {
+      await pendingEnable.promise
+      enabled = true
+      return { success: true }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() =>
+      expect(model.getSnapshot().providers[0]?.availability.status).toBe('plugin_disabled')
+    )
+    const provider = model.getSnapshot().providers[0]
+    model.setView(provider.id)
+    const attempt = model.enablePlugin(provider)
+    model.setView(null)
+    expect(model.getSnapshot().pendingOperations.get(provider.id)).toBe('enabling')
+    const stopOther = model.subscribe(() => {}, { ...input, deviceId: 'cloud-1' })
+    expect(model.getSnapshot().pendingOperations.size).toBe(0)
+    stopOther()
+    const stopBack = model.subscribe(() => {}, input)
+    try {
+      expect(model.getSnapshot().pendingOperations.get(provider.id)).toBe('enabling')
+      pendingEnable.resolve(undefined)
+      await attempt
+      await waitFor(() =>
+        expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready')
+      )
+      expect(model.getSnapshot().pendingOperations.size).toBe(0)
+    } finally {
+      stopBack()
+    }
+  } finally {
+    pendingEnable.resolve(undefined)
+    stop()
+  }
+})
+
 it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {
   const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
   const connectionProviders = vi.fn(async () => ({

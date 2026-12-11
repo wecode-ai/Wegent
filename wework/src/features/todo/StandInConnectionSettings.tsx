@@ -507,7 +507,7 @@ export function StandInConnectionSettings({
                     localDeviceId={localDeviceId}
                     disabled={disabled || loading}
                     onChange={onChange}
-                    onReady={() => model.reload()}
+                    onReady={model.reload}
                   />
                 ) : null}
                 {provider.id !== EMAIL_PROVIDER &&

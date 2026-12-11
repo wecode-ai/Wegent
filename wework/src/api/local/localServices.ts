@@ -8,7 +8,8 @@ import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/s
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
 import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDependencies'
 import { createStandInExecutorApi } from '@/api/standIn'
-import { restartCoreDsh, setCoreDshPluginEnabled } from '@/features/dsh-plugins/coreDshPlugins'
+import { setCoreDshPluginEnabled } from '@/features/dsh-plugins/coreDshPlugins'
+import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
 import {
   modelInterfaceRuntimeConfig,
   modelHarnessUpstream,
@@ -4462,7 +4463,15 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
       {
         enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {
           await setCoreDshPluginEnabled(packageName, true)
-          await restartCoreDsh()
+          const host = getDshExtensionHost()
+          if (!host) {
+            throw Object.assign(new Error('connection_unavailable'), {
+              code: 'connection_unavailable',
+            })
+          }
+          await host.backend
+            .scope('wework-connection-host')
+            .request('activateInstalledPlugin', { packageName })
           return { success: true }
         },
       }

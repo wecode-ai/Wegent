@@ -40,7 +40,7 @@ type SourceConnectionsProps = {
   localDeviceId: string
   disabled: boolean
   onChange(role: StandInRole): void
-  onReady?(): void
+  onReady?(): void | Promise<unknown>
 }
 
 export function StandInSourceConnections(props: SourceConnectionsProps) {
@@ -435,9 +435,31 @@ function StandInSourceConnectionsContent({
                 )}
               </div>
               {error && error.code !== 'connector_auth_required' && (
-                <p role="alert" className="text-sm text-error">
-                  {error.message}
-                </p>
+                <div
+                  role="alert"
+                  data-testid={`${prefix}-prepare-error`}
+                  className="flex flex-col items-start gap-2"
+                >
+                  <p className="text-sm text-error">
+                    {error.source === 'prepare'
+                      ? t('standIn.workspace.connection_prepare_auth_failed', {
+                          reason: error.message,
+                        })
+                      : error.message}
+                  </p>
+                  {error.source === 'prepare' && provider.authTarget && (
+                    <ControlButton
+                      variant="outline"
+                      size="sm"
+                      type="button"
+                      data-testid={`${prefix}-prepare-retry`}
+                      disabled={disabled || syncing || preparingLocalAuth}
+                      onClick={() => void model.openAuth()}
+                    >
+                      {t('standIn.workspace.connection_prepare_retry')}
+                    </ControlButton>
+                  )}
+                </div>
               )}
             </div>
           }
