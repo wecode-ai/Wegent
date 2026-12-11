@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { toolOutputText } from './response-protocol.mjs'
 import {
+  ACTIVE_WORKBENCH_SELECTOR,
   DEFAULT_STEP_TIMEOUT_MS,
   LATE_BOUND_PROJECT_SPACE_COMPLETION_TEXT,
   LATE_BOUND_PROJECT_SPACE_PROMPT,
@@ -31,6 +32,22 @@ export async function verifyLateBoundIssueTools(control, composerSelector, expec
   })
   await control.command('click', '[data-testid="work-item-guide-open-summary"]')
   await control.command('waitFor', '[data-testid="work-item-context-panel"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const detailsButton = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="work-item-open-details"]`
+  const panelShell = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+  await control.command('click', `${detailsButton}[aria-expanded="true"]`)
+  await control.command('waitFor', `${panelShell}[data-panel-present="false"]`, {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('click', `${detailsButton}[aria-expanded="false"]`)
+  await control.command(
+    'waitFor',
+    `${panelShell}[aria-hidden="false"] [data-testid="work-item-context-panel"]`,
+    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
+  await control.command('waitFor', `${detailsButton}[aria-expanded="true"]`, {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

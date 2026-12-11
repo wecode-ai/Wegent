@@ -26,6 +26,8 @@ interface WorkItemComposerGuideProps {
   onSelectProject?: (project: CloudProject) => void
   onRemoveProject?: () => void
   onOpen?: () => void
+  detailsOpen?: boolean
+  onToggleDetails?: () => void
   onOpenBoard?: () => void
 }
 
@@ -55,6 +57,8 @@ function WorkItemComposerGuideContent({
   onSelectProject,
   onRemoveProject,
   onOpen,
+  detailsOpen = false,
+  onToggleDetails,
   onOpenBoard,
 }: WorkItemComposerGuideProps) {
   const { t } = useTranslation('common')
@@ -101,14 +105,17 @@ function WorkItemComposerGuideContent({
   const resolvedItem = item ?? null
 
   const taskCount = taskBindings?.length ?? null
-  const otherTaskCount =
-    taskBindings == null
-      ? null
-      : Math.max(
-          0,
-          taskBindings.length -
-            (taskBindings.some(binding => isCurrentBinding(binding, currentTask)) ? 1 : 0)
-        )
+  const otherTaskCount = useMemo(
+    () =>
+      taskBindings == null
+        ? null
+        : Math.max(
+            0,
+            taskBindings.length -
+              (taskBindings.some(binding => isCurrentBinding(binding, currentTask)) ? 1 : 0)
+          ),
+    [taskBindings, currentTask]
+  )
 
   const readFailedText = t('workbench.runtime_work_load_failed')
   const taskSummary =
@@ -197,18 +204,19 @@ function WorkItemComposerGuideContent({
               {t('workbench.task_count_load_failed_retry', '任务数加载失败，重试')}
             </Button>
           ) : null}
-          {onOpen ? (
+          {onToggleDetails ? (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="work-item-open-details"
               onClick={() => {
                 closeMenu()
-                onOpen()
+                onToggleDetails()
               }}
               title={t('workbench.view_work_item_details', '查看 Issue 详情')}
               aria-label={t('workbench.view_work_item_details', '查看 Issue 详情')}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition hover:bg-background/70 hover:text-text-primary"
+              aria-expanded={detailsOpen}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-muted transition hover:bg-background/70 hover:text-text-primary aria-expanded:bg-muted aria-expanded:text-text-primary"
             >
               <ListChecks className="h-3.5 w-3.5" />
             </ControlButton>

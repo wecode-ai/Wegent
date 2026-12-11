@@ -9,9 +9,12 @@ import {
 } from '@/api/deliveries'
 import type { useDesktopPaneContext } from './useDesktopPaneContext'
 import type { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
+import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 export function useDesktopPaneProjectGuide(
   paneContext: ReturnType<typeof useDesktopPaneContext>,
-  openRightPanelTab: ReturnType<typeof useDesktopPanePanelActions>['openRightPanelTab']
+  openRightPanelTab: ReturnType<typeof useDesktopPanePanelActions>['openRightPanelTab'],
+  panelState: DesktopPaneWorkspaceState,
+  detailsOpen: boolean
 ) {
   const taskOwnerKey = useRuntimeTaskOwnerKey(
     paneContext.currentRuntimeTask,
@@ -61,12 +64,15 @@ export function useDesktopPaneProjectGuide(
   const refreshKey = item
     ? `${status.taskExecution.running}:${status.taskExecution.status ?? ''}`
     : undefined
+  const projects = useMemo(() => {
+    if (!currentWorkItemGuideProject) return []
+    return (cloudProjects.length ? cloudProjects : [currentWorkItemGuideProject]).filter(
+      candidate => !isDefaultWorkItemProject(candidate)
+    )
+  }, [cloudProjects, currentWorkItemGuideProject])
   return useMemo(() => {
     const project = currentWorkItemGuideProject
     if (!project) return null
-    const projects = (cloudProjects.length ? cloudProjects : [project]).filter(
-      candidate => !isDefaultWorkItemProject(candidate)
-    )
     return (
       <WorkItemComposerGuide
         taskOwnerKey={taskOwnerKey}
@@ -82,12 +88,26 @@ export function useDesktopPaneProjectGuide(
         goalPresent={goalPresent}
         refreshKey={refreshKey}
         onOpen={item ? () => openRightPanelTab('work-item') : undefined}
+        detailsOpen={detailsOpen}
+        onToggleDetails={
+          item
+            ? () => {
+                const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
+                if (rightPanelOpen && rightPanelView === 'work-item') {
+                  panelState.setRightPanelExpanded(false)
+                  panelState.setRightPanelOpen(false)
+                } else {
+                  openRightPanelTab('work-item')
+                }
+              }
+            : undefined
+        }
         onOpenBoard={onOpenBoard}
       />
     )
   }, [
     currentWorkItemGuideProject,
-    cloudProjects,
+    projects,
     taskOwnerKey,
     task,
     item,
@@ -97,6 +117,8 @@ export function useDesktopPaneProjectGuide(
     goalPresent,
     refreshKey,
     openRightPanelTab,
+    panelState,
+    detailsOpen,
     onOpenBoard,
   ])
 }

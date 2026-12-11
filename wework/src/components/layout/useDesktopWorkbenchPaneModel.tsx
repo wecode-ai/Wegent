@@ -758,7 +758,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const workspaceLaunchPath = workspaceTargets.composerWorkspaceTarget?.path
   const projectSpaceContext = useDesktopPaneProjectGuide(
     paneContext,
-    panelActions.openRightPanelTab
+    panelActions.openRightPanelTab,
+    panelState,
+    panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'work-item'
   )
   const fileActions = useDesktopPaneFileActions({
     captureScope: panelSession.captureScope,
