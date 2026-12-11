@@ -1152,6 +1152,21 @@ class HybridWeights(BaseModel):
             raise ValueError(f"Weights must sum to 1.0, got {total}")
 
 
+def has_indexable_retrieval_config(config: object) -> bool:
+    """Check the resource references required to dispatch indexing."""
+    if not isinstance(config, dict):
+        return False
+    embedding = config.get("embedding_config")
+    model = embedding.get("model_name") if isinstance(embedding, dict) else None
+    retriever = config.get("retriever_name")
+    return bool(
+        isinstance(retriever, str)
+        and retriever.strip()
+        and isinstance(model, str)
+        and model.strip()
+    )
+
+
 class RetrievalConfig(BaseModel):
     """Complete retrieval configuration for a RAG-enabled knowledge base."""
 
@@ -1287,7 +1302,10 @@ class KnowledgeBaseSpec(BaseModel):
     @model_validator(mode="after")
     def validate_call_limits(self):
         """Validate knowledge base settings that depend on other fields."""
-        if self.webAutoUpdateEnabled and self.retrievalConfig is None:
+        if self.webAutoUpdateEnabled and (
+            self.retrievalConfig is None
+            or not has_indexable_retrieval_config(self.retrievalConfig.model_dump())
+        ):
             raise ValueError("Web auto update requires a retrieval configuration")
         if (
             self.exemptCallsBeforeCheck is not None

@@ -20,14 +20,13 @@ _REDIRECTS = {301, 302, 303, 307, 308}
 @dataclass(frozen=True)
 class WebProbe:
     status: int | None = None
-    validators: dict | None = None
 
 
 async def probe_web_page(url: str, validators: dict) -> WebProbe:
     """Read response headers with a deadline, without downloading the body."""
     try:
         return await asyncio.wait_for(_probe(url, validators), timeout=5)
-    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL):
+    except (asyncio.TimeoutError, httpx.HTTPError, httpx.InvalidURL):
         return WebProbe()
 
 
@@ -55,27 +54,25 @@ async def _probe(url: str, validators: dict) -> WebProbe:
                     continue
                 if status == 304 and not headers:
                     return WebProbe()
-                if status != 200:
-                    return WebProbe(status)
-                return WebProbe(
-                    status,
-                    {
-                        "url": current,
-                        "etag": response.headers.get("etag"),
-                        "last_modified": response.headers.get("last-modified"),
-                    },
-                )
+                return WebProbe(status)
     return WebProbe()
 
 
 def _conditional_headers(url: str, validators: dict) -> dict[str, str]:
     if validators.get("url") != url:
         return {}
-    return {
-        header: validators[key]
-        for key, header in (
-            ("etag", "If-None-Match"),
-            ("last_modified", "If-Modified-Since"),
-        )
-        if validators.get(key)
-    }
+    headers = {}
+    for key, header in (
+        ("etag", "If-None-Match"),
+        ("last_modified", "If-Modified-Since"),
+    ):
+        value = validators.get(key)
+        if (
+            isinstance(value, str)
+            and value
+            and value.isascii()
+            and value.isprintable()
+            and value.strip() == value
+        ):
+            headers[header] = value
+    return headers

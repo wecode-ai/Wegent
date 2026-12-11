@@ -152,13 +152,20 @@ def test_create_discards_user_supplied_conversion_ref(
 ) -> None:
     source = attachment(test_db, test_user.id, bodies)
     foreign = attachment(test_db, test_admin_user.id, bodies)
-    config = {"converted_attachment_id": foreign.id, "client_note": "keep this"}
+    config = {
+        "converted_attachment_id": foreign.id,
+        "_client_tag": "keep this",
+        "_pending_external_refresh": {"staged_attachment_id": foreign.id},
+        "_web_http_validators": {"etag": "untrusted"},
+    }
+    original_config = dict(config)
 
     created = create(test_db, test_user, kb, source.id, source_config=config)
     stored = test_db.get(KnowledgeDocument, created.id)
 
-    assert stored.source_config == {"client_note": "keep this"}
-    assert config == {"converted_attachment_id": foreign.id, "client_note": "keep this"}
+    assert stored.source_config == {"_client_tag": "keep this"}
+    assert created.source_config["_client_tag"] == "keep this"
+    assert config == original_config
     assert test_db.get(SubtaskContext, stored.attachment_id).user_id == test_user.id
     assert test_db.get(SubtaskContext, foreign.id).user_id == test_admin_user.id
 
@@ -255,13 +262,14 @@ def test_committed_document_keeps_copy_when_dispatch_fails(
     enqueue.assert_called_once()
 
 
-@pytest.mark.parametrize("source_type", ["text", "file"])
+@pytest.mark.parametrize("source_type", ["text", "file", "web"])
 def test_dedicated_content_upload_creates_one_attachment(
     test_db,
     test_user,
     kb,
     bodies,
     source_type,
+    monkeypatch,
 ) -> None:
     arguments = (
         {"content": "original"}
@@ -271,6 +279,13 @@ def test_dedicated_content_upload_creates_one_attachment(
             "file_extension": "md",
         }
     )
+    url = "https://example.com/page"
+    if source_type == "web":
+        monkeypatch.setattr(
+            knowledge_orchestrator, "_scrape_url_content", lambda _: (b"original", "md")
+        )
+        arguments = {"url": url}
+
     document = knowledge_orchestrator.create_document_with_content(
         test_db,
         test_user,
@@ -282,6 +297,8 @@ def test_dedicated_content_upload_creates_one_attachment(
     )
 
     assert test_db.query(SubtaskContext).count() == 1
+    if source_type == "web":
+        assert document.source_config["url"] == url
     body = context_service.get_context(test_db, document.attachment_id)
     assert context_service.get_attachment_binary_data(test_db, body) == b"original"
     assert "source_attachment_id" not in body.type_data
@@ -429,6 +446,7 @@ async def test_manager_web_refresh_preserves_document_attachment_ownership(
         scrape_url=AsyncMock(
             return_value=SimpleNamespace(
                 success=True,
+                http_validators=None,
                 content=scraped_content,
                 url="https://example.com/page",
                 title="Page",
@@ -645,6 +663,7 @@ def test_document_mutation_preserves_source_and_sibling_content(
 def test_web_refresh_publishes_staged_attachment_only_on_success(
     test_db, test_user, kb, bodies, outcome, monkeypatch
 ):
+    from app.core.config import settings
     from app.services.knowledge.attachment_cleanup import WEB_ATTACHMENT_LIFECYCLE_OWNER
     from app.services.knowledge.external_refresh_snapshot import StagedWebRefresh
     from app.services.knowledge.index_state_machine import (
@@ -690,13 +709,22 @@ def test_web_refresh_publishes_staged_attachment_only_on_success(
     test_db.commit()
     dispatch = MagicMock(return_value=SimpleNamespace(id="web-index"))
     monkeypatch.setattr(index_document_task, "delay", dispatch)
+    monkeypatch.setattr(settings, "KNOWLEDGE_CONVERSION_ENABLED", True)
+    monkeypatch.setattr(settings, "KNOWLEDGE_CONVERSION_FILE_TYPES", "md")
+    assert settings.needs_conversion("md")
+    published = MagicMock()
+    monkeypatch.setattr(
+        "app.services.knowledge.index_state_machine.emit_manual_web_refresh", published
+    )
     result = knowledge_orchestrator._schedule_indexing_celery(
         test_db,
         kb,
         document,
         test_user,
         expected_generation=0,
-        staged_web_refresh=StagedWebRefresh(candidate.id, 7, {"title": "Updated"}),
+        staged_web_refresh=StagedWebRefresh(
+            candidate.id, 7, {"title": "Updated"}, manual=True
+        ),
     )
     assert result["scheduled"]
     generation = result["index_generation"]
@@ -706,12 +734,14 @@ def test_web_refresh_publishes_staged_attachment_only_on_success(
     assert "_pending_external_refresh" not in public_config
     assert mark_document_index_started(test_db, document.id, generation).should_execute
 
+    published.assert_not_called()
     if outcome in {"success", "disabled_before_success"}:
         if outcome == "disabled_before_success":
             document.status = DocumentStatus.DISABLED
             test_db.commit()
         assert mark_document_index_succeeded(test_db, document.id, generation)
         assert document.attachment_id == candidate.id
+        published.assert_called_once_with(kb.id, document.id, 7, reindexed=True)
         assert document.status == (
             DocumentStatus.DISABLED
             if outcome == "disabled_before_success"
@@ -733,6 +763,7 @@ def test_web_refresh_publishes_staged_attachment_only_on_success(
             )
         assert mark_document_index_failed(test_db, document.id, generation)
         assert document.attachment_id == original.id
+        published.assert_not_called()
         assert document.source_config["web_auto_update"]["last_error"]
         assert document.source_config["web_auto_update"]["consecutive_failures"] == 1
         assert document.index_status == (

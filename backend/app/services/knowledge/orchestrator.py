@@ -1725,6 +1725,7 @@ class KnowledgeOrchestrator:
         doc_data = KnowledgeDocumentCreate(
             name=name,
             source_type=source_type,
+            source_config={"url": url} if source_type == "web" else {},
             attachment_id=attachment.id,
             file_extension=normalized_ext,
             file_size=len(binary_data),
@@ -2603,7 +2604,8 @@ class KnowledgeOrchestrator:
                 converted_id = None
                 source_attachment_id = staged_web_refresh.attachment_id
             dispatched_attachment_id = source_attachment_id
-            pipeline = conversion_pipeline(normalized_extension, settings)
+            if staged_web_refresh is None:
+                pipeline = conversion_pipeline(normalized_extension, settings)
 
             if converted_id and not (force_reconvert and pipeline == "multimodal"):
                 # Already converted — index directly using the converted attachment,
@@ -2670,7 +2672,9 @@ class KnowledgeOrchestrator:
                 )
                 dispatched_attachment_id = document.attachment_id
 
-            elif settings.needs_conversion(normalized_extension):
+            elif staged_web_refresh is None and settings.needs_conversion(
+                normalized_extension
+            ):
                 dispatch_event_type = "knowledge.conversion.dispatch.finished"
                 # File type requires conversion before indexing
                 # Task is dispatched to knowledge_doc_converter microservice

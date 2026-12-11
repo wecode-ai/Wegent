@@ -20,6 +20,8 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import ValidationException
 from app.models.kind import Kind
 from app.models.knowledge import (
+    PRIVATE_SOURCE_CONFIG_KEYS,
+    WEB_CHECK_KEY,
     ContentOrigin,
     DocumentIndexStatus,
     DocumentSourceType,
@@ -37,7 +39,11 @@ from app.models.resource_member import (
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.kind import KnowledgeBase as KnowledgeBaseCRD
-from app.schemas.kind import KnowledgeBaseSpec, ObjectMeta
+from app.schemas.kind import (
+    KnowledgeBaseSpec,
+    ObjectMeta,
+    has_indexable_retrieval_config,
+)
 from app.schemas.knowledge import (
     AccessibleKnowledgeBase,
     AccessibleKnowledgeResponse,
@@ -999,7 +1005,9 @@ class KnowledgeService:
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
         if data.web_auto_update_enabled is not None:
-            if data.web_auto_update_enabled and not spec.get("retrievalConfig"):
+            if data.web_auto_update_enabled and not has_indexable_retrieval_config(
+                spec.get("retrievalConfig")
+            ):
                 raise ValueError("Web auto update requires a retrieval configuration")
             spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
@@ -1715,8 +1723,6 @@ class KnowledgeService:
             )
             validated_folder_id = target_folder.id
 
-        from app.services.knowledge.web_refresh_state import WEB_CHECK_KEY
-
         # Persist the optional per-document multimodal analysis prompt override
         # into source_config under the same key the reindex path and re-analyze
         # dialog read. Blank clears the override (inherit KB default); None
@@ -1724,7 +1730,7 @@ class KnowledgeService:
         source_config = {
             key: value
             for key, value in (data.source_config or {}).items()
-            if not str(key).startswith("_") and key != WEB_CHECK_KEY
+            if key not in PRIVATE_SOURCE_CONFIG_KEYS and key != WEB_CHECK_KEY
         }
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:

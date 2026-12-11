@@ -6,10 +6,8 @@
 
 from datetime import datetime, timedelta, timezone
 
-from app.models.knowledge import KnowledgeDocument
-
-WEB_CHECK_KEY = "web_auto_update"
-WEB_HTTP_KEY = "_web_http_validators"
+from app.models.knowledge import WEB_CHECK_KEY, WEB_HTTP_KEY, KnowledgeDocument
+from shared.event_reporting.catalogs.knowledge import observe
 
 
 def web_check_due(state: dict | None, now: datetime) -> bool:
@@ -55,3 +53,20 @@ def apply_web_refresh(
         document.file_extension = "md"
         document.converted_attachment_id = None
     record_web_check(document, datetime.now(timezone.utc))
+
+
+def emit_manual_web_refresh(
+    kb_id: int | None, document_id: int, file_size: int, *, reindexed: bool
+) -> None:
+    observe(
+        "knowledge.document.content.updated",
+        lambda: {
+            "kb_id": kb_id,
+            "document_id": document_id,
+            "data": {
+                "trigger": "web_refresh",
+                "content_bytes": file_size,
+                "reindex_requested": reindexed,
+            },
+        },
+    )

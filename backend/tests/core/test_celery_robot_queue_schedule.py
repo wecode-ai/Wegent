@@ -68,6 +68,7 @@ def test_dingtalk_sync_runs_daily_at_0200_beijing_time(monkeypatch) -> None:
 
 def test_web_refresh_runs_daily_at_0300_beijing_time_when_enabled(monkeypatch) -> None:
     monkeypatch.setattr(settings, "SCHEDULED_TASKS_ENABLED", True)
+    monkeypatch.setattr(settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", False)
     assert "refresh-web-documents" not in build_beat_schedule()
 
     monkeypatch.setattr(settings, "WEB_AUTO_UPDATE_SCHEDULE_ENABLED", True)

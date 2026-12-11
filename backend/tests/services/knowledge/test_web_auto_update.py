@@ -2,7 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,6 +13,7 @@ from app.models.kind import Kind
 from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
 from app.services.knowledge import web_refresh
 from app.services.web_scraper.conditional_probe import WebProbe
+from app.services.web_scraper.scraper_service import ScrapedContent
 from app.tasks import web_auto_update_tasks
 
 
@@ -25,7 +28,10 @@ def test_scan_skips_deferred_documents_without_spending_dispatch_budget(
         json={
             "spec": {
                 "webAutoUpdateEnabled": True,
-                "retrievalConfig": {"retriever_name": "rag"},
+                "retrievalConfig": {
+                    "retriever_name": "rag",
+                    "embedding_config": {"model_name": "embedding"},
+                },
             }
         },
         is_active=True,
@@ -43,17 +49,20 @@ def test_scan_skips_deferred_documents_without_spending_dispatch_budget(
             status=DocumentStatus.ENABLED,
             index_status=DocumentIndexStatus.SUCCESS,
             is_active=True,
-            source_config=(
-                {"web_auto_update": {"next_check_at": future.isoformat()}}
-                if idx == 0
-                else {}
-            ),
+            source_config={
+                **({"url": "https://example.com"} if idx != 1 else {}),
+                **(
+                    {"web_auto_update": {"next_check_at": future.isoformat()}}
+                    if idx == 0
+                    else {}
+                ),
+            },
         )
-        for idx in range(3)
+        for idx in range(4)
     ]
     test_db.add_all(docs)
     test_db.commit()
-    _, first_due, second_due = [doc.id for doc in docs]
+    _, _, first_due, second_due = [doc.id for doc in docs]
 
     values = {}
     redis = MagicMock()
@@ -65,7 +74,7 @@ def test_scan_skips_deferred_documents_without_spending_dispatch_budget(
         web_auto_update_tasks.refresh_web_document_task, "apply_async", dispatch
     )
     monkeypatch.setattr(web_auto_update_tasks, "MAX_DISPATCHED", 1)
-    monkeypatch.setattr(web_auto_update_tasks, "BATCH_SIZE", 2)
+    monkeypatch.setattr(web_auto_update_tasks, "BATCH_SIZE", 3)
 
     assert web_auto_update_tasks._dispatch_due(test_db, redis) == 1
     assert dispatch.call_args.kwargs["args"][0] == first_due
@@ -139,6 +148,13 @@ def test_setting_requires_retrieval_config_and_persists_on_read(test_db, test_us
         KnowledgeService.update_knowledge_base(test_db, kb.id, test_user.id, enabled)
 
     kb.json = {
+        "spec": {"name": "Web settings", "retrievalConfig": {"retriever_name": "rag"}}
+    }
+    test_db.commit()
+    with pytest.raises(ValueError, match="requires a retrieval configuration"):
+        KnowledgeService.update_knowledge_base(test_db, kb.id, test_user.id, enabled)
+
+    kb.json = {
         "spec": {
             "name": "Web settings",
             "retrievalConfig": {
@@ -181,7 +197,10 @@ async def test_auto_refresh_keeps_body_and_records_check_result(
         is_active=True,
         json={
             "spec": {
-                "retrievalConfig": {"retriever_name": "rag"},
+                "retrievalConfig": {
+                    "retriever_name": "rag",
+                    "embedding_config": {"model_name": "embedding"},
+                },
                 "webAutoUpdateEnabled": True,
             }
         },
@@ -269,3 +288,59 @@ def test_disabled_schedule_skips_scan_and_queued_refresh(monkeypatch):
     )
     lock.assert_not_called()
     session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_refresh_releases_lease_acquired_in_worker_thread(monkeypatch):
+    lock = MagicMock()
+    started = asyncio.Event()
+    allow_acquire = Event()
+    loop = asyncio.get_running_loop()
+
+    def acquire(*, blocking):
+        assert not blocking
+        loop.call_soon_threadsafe(started.set)
+        return allow_acquire.wait(2)
+
+    lock.acquire.side_effect = acquire
+    monkeypatch.setattr(
+        web_refresh.distributed_lock, "owned_lock", lambda *args, **kwargs: lock
+    )
+
+    async def refresh():
+        async with web_refresh._lease("example"):
+            pytest.fail("A cancelled refresh must not use the lease")
+
+    task = asyncio.create_task(refresh())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+    finally:
+        allow_acquire.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    lock.release.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("etag", [None, '"scraped-version"'])
+async def test_web_check_uses_only_validators_from_scraped_response(monkeypatch, etag):
+    url = "https://example.com/page"
+    response = ScrapedContent(
+        content="body",
+        url=url,
+        http_validators={"url": url, "etag": etag} if etag else None,
+    )
+    monkeypatch.setattr(
+        web_refresh, "_fetch", AsyncMock(return_value=(WebProbe(200), response))
+    )
+
+    now = datetime.now(timezone.utc)
+    error, content, metadata = await web_refresh._check_page(url, {}, now, auto=True)
+
+    assert (error, content) == (None, b"body")
+    assert metadata["_web_http_validators"] == (
+        {"url": url, "etag": etag, "checked_at": now.isoformat()} if etag else None
+    )

@@ -29,6 +29,7 @@ from app.models.knowledge import (
     DocumentStatus,
     KnowledgeDocument,
 )
+from app.schemas.kind import has_indexable_retrieval_config
 from app.schemas.knowledge import DocumentSourceType
 from app.services.knowledge.web_refresh import WebRefreshDeferred, refresh_web_page
 from app.services.knowledge.web_refresh_state import WEB_CHECK_KEY, web_check_due
@@ -98,8 +99,13 @@ def _dispatch_due(db: Session, redis: Redis) -> int:
             cursor = high_water
             break
         examined += count
-        for document_id, generation, state, retrieval_config in page:
-            if retrieval_config and web_check_due(state, now):
+        for document_id, generation, state, retrieval_config, url in page:
+            if (
+                isinstance(url, str)
+                and url.strip()
+                and has_indexable_retrieval_config(retrieval_config)
+                and web_check_due(state, now)
+            ):
                 refresh_web_document_task.apply_async(
                     args=[document_id, generation, now.isoformat()],
                     expires=EXPIRES_SECONDS,
@@ -142,6 +148,7 @@ def _scan_page(db: Session, cursor: int, high_water: int, maximum: int):
             KnowledgeDocument.index_generation,
             KnowledgeDocument.source_config[WEB_CHECK_KEY],
             Kind.json["spec"]["retrievalConfig"],
+            KnowledgeDocument.source_config["url"],
         )
         .join(Kind, Kind.id == KnowledgeDocument.kind_id)
         .filter(

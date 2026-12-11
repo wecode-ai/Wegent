@@ -307,7 +307,9 @@ export function EditKnowledgeBaseDialog({
         direct_access_requirement: directAccessRequirement,
         allow_document_download: allowDocumentDownload,
         dingtalk_auto_sync_enabled: dingtalkAutoSyncEnabled,
-        ...(kb.retrieval_config ? { web_auto_update_enabled: webAutoUpdateEnabled } : {}),
+        ...(webAutoUpdateEnabled !== (kb.web_auto_update_enabled ?? false)
+          ? { web_auto_update_enabled: webAutoUpdateEnabled }
+          : {}),
         summary_enabled: summaryEnabled,
         summary_model_ref: summaryEnabled ? summaryModelRef : null,
         ...multimodalFields,
@@ -565,7 +567,7 @@ export function EditKnowledgeBaseDialog({
                 ) : undefined
               }
               documentSyncSetting={
-                !isCodeWiki || kb?.retrieval_config ? (
+                !isCodeWiki || kb?.retrieval_config || kb?.web_auto_update_enabled ? (
                   <>
                     {!isCodeWiki && (
                       <DingtalkAutoSyncSetting
@@ -573,7 +575,7 @@ export function EditKnowledgeBaseDialog({
                         onCheckedChange={setDingtalkAutoSyncEnabled}
                       />
                     )}
-                    {kb?.retrieval_config && (
+                    {(kb?.retrieval_config || kb?.web_auto_update_enabled) && (
                       <SimpleConfigRow
                         label={tKnowledge('document.webAutoUpdate.label')}
                         description={tKnowledge('document.webAutoUpdate.description')}

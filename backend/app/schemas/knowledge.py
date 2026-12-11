@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.models.knowledge import ContentOrigin
+from app.models.knowledge import PRIVATE_SOURCE_CONFIG_KEYS, ContentOrigin
 from app.schemas.base_role import BaseRole
 
 # Import shared types from kind.py to avoid duplication
@@ -30,6 +30,7 @@ from app.schemas.kind import (
     RetrievalConfig,
     RetrieverRef,
     SummaryModelRef,
+    has_indexable_retrieval_config,
 )
 from app.schemas.knowledge_multimodal import (
     DocumentReindexRequest,
@@ -1039,11 +1040,7 @@ class KnowledgeBaseResponse(MultimodalAnalysisResponseFieldsMixin):
         if not isinstance(config, dict):
             return None
 
-        embedding_config = config.get("embedding_config") or {}
-        if not isinstance(embedding_config, dict):
-            embedding_config = {}
-
-        if config.get("retriever_name") and embedding_config.get("model_name"):
+        if has_indexable_retrieval_config(config):
             return config
 
         logger.warning(
@@ -1307,7 +1304,7 @@ class KnowledgeDocumentResponse(BaseModel):
         source_config = {
             key: value
             for key, value in (self.source_config or {}).items()
-            if not str(key).startswith("_")
+            if key not in PRIVATE_SOURCE_CONFIG_KEYS
         }
         raw_error = source_config.pop("processing_error", None)
         self.source_config = source_config

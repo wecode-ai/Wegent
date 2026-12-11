@@ -6,16 +6,22 @@
 
 import asyncio
 import logging
+from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
 import httpx
 from redis.exceptions import RedisError
+from redis.lock import Lock
 from sqlalchemy.orm import Session, defer, lazyload, load_only
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.core.distributed_lock import LOCK_KEY_PREFIX, distributed_lock
+from app.core.distributed_lock import (
+    LOCK_KEY_PREFIX,
+    DistributedLockUnavailableError,
+    distributed_lock,
+)
 from app.models.kind import Kind
 from app.models.knowledge import (
     ContentOrigin,
@@ -25,6 +31,7 @@ from app.models.knowledge import (
 )
 from app.models.subtask_context import ContextType, SubtaskContext
 from app.models.user import User
+from app.schemas.kind import has_indexable_retrieval_config
 from app.schemas.knowledge import DocumentSourceType, KnowledgeDocumentResponse
 from app.services.context import context_service
 from app.services.knowledge.attachment_cleanup import (
@@ -40,6 +47,7 @@ from app.services.knowledge.web_refresh_state import (
     WEB_CHECK_KEY,
     WEB_HTTP_KEY,
     apply_web_refresh,
+    emit_manual_web_refresh,
     record_web_check,
     web_check_due,
 )
@@ -65,25 +73,63 @@ class WebRefreshDeferred(Exception):
 
 @asynccontextmanager
 async def _lease(key: str):
-    lock = distributed_lock.owned_lock(
-        f"{LOCK_KEY_PREFIX}web-refresh:{key}", expire_seconds=LEASE_SECONDS
-    )
-    if not await asyncio.to_thread(lock.acquire, blocking=False):
+    acquisition = asyncio.create_task(asyncio.to_thread(_acquire_lease, key))
+    try:
+        lock = await asyncio.shield(acquisition)
+    except asyncio.CancelledError:
+        await _finish_lease_cleanup(_release_after_cancelled_acquire(acquisition))
+        raise
+    if lock is None:
         raise WebRefreshDeferred("A refresh is already running")
     try:
         yield
     finally:
+        await _finish_lease_cleanup(_release_lease(lock))
+
+
+def _acquire_lease(key: str) -> Lock | None:
+    lock = distributed_lock.owned_lock(
+        f"{LOCK_KEY_PREFIX}web-refresh:{key}", expire_seconds=LEASE_SECONDS
+    )
+    return lock if lock.acquire(blocking=False) else None
+
+
+async def _finish_lease_cleanup(cleanup: Coroutine[None, None, None]) -> None:
+    task = asyncio.create_task(cleanup)
+    cancelled = False
+    while not task.done():
         try:
-            await asyncio.to_thread(lock.release)
-        except RedisError:
-            logger.warning("Could not release a web refresh Redis lease", exc_info=True)
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def _release_after_cancelled_acquire(
+    acquisition: asyncio.Task[Lock | None],
+) -> None:
+    try:
+        lock = await acquisition
+    except (DistributedLockUnavailableError, RedisError):
+        logger.warning("Could not acquire a cancelled web refresh lease", exc_info=True)
+        return
+    if lock is not None:
+        await _release_lease(lock)
+
+
+async def _release_lease(lock: Lock) -> None:
+    try:
+        await asyncio.to_thread(lock.release)
+    except RedisError:
+        logger.warning("Could not release a web refresh Redis lease", exc_info=True)
 
 
 def is_web_auto_update_enabled(kb: Kind) -> bool:
     spec = (kb.json or {}).get("spec") or {}
     return bool(
         kb.is_active
-        and spec.get("retrievalConfig")
+        and has_indexable_retrieval_config(spec.get("retrievalConfig"))
         and spec.get("webAutoUpdateEnabled")
     )
 
@@ -103,9 +149,13 @@ def _identity(document: KnowledgeDocument) -> tuple:
 def _auto_eligible(
     document: KnowledgeDocument, kb: Kind, scheduled_at: datetime
 ) -> bool:
-    state = (document.source_config or {}).get(WEB_CHECK_KEY) or {}
+    config = document.source_config or {}
+    state = config.get(WEB_CHECK_KEY) or {}
+    url = config.get("url")
     return (
-        is_web_auto_update_enabled(kb)
+        isinstance(url, str)
+        and bool(url.strip())
+        and is_web_auto_update_enabled(kb)
         and document.origin == ContentOrigin.USER.value
         and document.status == DocumentStatus.ENABLED
         and document.is_active
@@ -309,7 +359,7 @@ async def _check_page(url: str | None, config: dict, now: datetime, auto: bool):
         return None, None, {}
     if not scraped.success:
         return scraped.error_code or ERROR_FETCH_FAILED, None, {}
-    validators = probe.validators
+    validators = scraped.http_validators
     if validators:
         validators = {**validators, "checked_at": now.isoformat()}
     return (
@@ -392,7 +442,9 @@ def _land_check(
     return _apply_change(
         db,
         *target,
-        StagedWebRefresh(replacement_id, len(body), metadata),
+        StagedWebRefresh(
+            replacement_id, len(body), metadata, manual=caller is not None
+        ),
         caller=caller,
         trigger_indexing=trigger_indexing,
         trigger_summary=trigger_summary,
@@ -429,7 +481,12 @@ def _apply_change(
             owner_user_id=document.user_id,
             published_attachment_id=staged.attachment_id,
         )
+        kb_id, document_id = document.kind_id, document.id
         db.commit()
+        if staged.manual:
+            emit_manual_web_refresh(
+                kb_id, document_id, staged.file_size, reindexed=False
+            )
         return _result(document=document if caller is not None else None)
 
     from app.services.knowledge.orchestrator import knowledge_orchestrator

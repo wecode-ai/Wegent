@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, defer, lazyload, load_only
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
 from app.models.knowledge import (
+    INDEX_REPLACEMENT_GENERATION_KEY,
     INDEX_SUBMISSION_KEY,
     DocumentIndexStatus,
     DocumentStatus,
@@ -40,7 +41,11 @@ from app.services.knowledge.external_refresh_snapshot import (
     stage_web_refresh,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
-from app.services.knowledge.web_refresh_state import apply_web_refresh, record_web_check
+from app.services.knowledge.web_refresh_state import (
+    apply_web_refresh,
+    emit_manual_web_refresh,
+    record_web_check,
+)
 from shared.knowledge_module import (
     CONVERSION_COMPLETE_STATUSES,
     IndexStateSnapshot,
@@ -53,19 +58,17 @@ from shared.knowledge_module.index_state import (
 )
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
 
-_INDEX_REPLACEMENT_GENERATION = "_index_replacement_generation"
-
 
 def _index_replacement_started(document: KnowledgeDocument, generation: int) -> bool:
     return (document.source_config or {}).get(
-        _INDEX_REPLACEMENT_GENERATION
+        INDEX_REPLACEMENT_GENERATION_KEY
     ) == generation
 
 
 def _clear_index_replacement(document: KnowledgeDocument) -> None:
-    if _INDEX_REPLACEMENT_GENERATION in (document.source_config or {}):
+    if INDEX_REPLACEMENT_GENERATION_KEY in (document.source_config or {}):
         config = dict(document.source_config)
-        config.pop(_INDEX_REPLACEMENT_GENERATION)
+        config.pop(INDEX_REPLACEMENT_GENERATION_KEY)
         document.source_config = config
 
 
@@ -97,7 +100,7 @@ def update_running_index(
     if event == "replace":
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
-            config[_INDEX_REPLACEMENT_GENERATION] = generation
+            config[INDEX_REPLACEMENT_GENERATION_KEY] = generation
             document.source_config = config
             document.is_active = False
     elif event == "check" and not _index_replacement_started(document, generation):
@@ -675,6 +678,14 @@ def mark_document_index_succeeded(
             published_attachment_id=document.attachment_id,
         )
     db.commit()
+    if (
+        snapshot
+        and snapshot.get("web_manual")
+        and snapshot["staged_attachment_id"] != snapshot["previous_attachment_id"]
+    ):
+        emit_manual_web_refresh(
+            event_kb_id, document_id, snapshot["staged_file_size"], reindexed=True
+        )
     if cleanup_attachment_ids and not web_refresh:
         _cleanup_external_refresh_attachments(
             db,

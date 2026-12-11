@@ -10,13 +10,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.models.knowledge import (
+    EXTERNAL_REFRESH_SNAPSHOT_KEY,
     DocumentIndexStatus,
     DocumentSourceType,
     DocumentStatus,
     KnowledgeDocument,
 )
-
-EXTERNAL_REFRESH_SNAPSHOT_KEY = "_pending_external_refresh"
 
 
 @dataclass(frozen=True)
@@ -24,6 +23,7 @@ class StagedWebRefresh:
     attachment_id: int
     file_size: int
     metadata: dict
+    manual: bool = False
 
 
 def get_external_refresh_snapshot(
@@ -207,7 +207,9 @@ def stage_web_refresh(
     ):
         raise RuntimeError("Web refresh attachment requires a pending snapshot")
     config[EXTERNAL_REFRESH_SNAPSHOT_KEY].update(
-        web_metadata=refresh.metadata, staged_file_size=refresh.file_size
+        web_metadata=refresh.metadata,
+        staged_file_size=refresh.file_size,
+        web_manual=refresh.manual,
     )
     document.source_config = config
 

@@ -109,8 +109,10 @@ def prepare_service(monkeypatch: pytest.MonkeyPatch) -> WebScraperService:
     return service
 
 
+@pytest.mark.parametrize("vary", ["Accept-Encoding", "User-Agent"])
 async def test_scrape_url_preserves_public_success_contract(
     monkeypatch: pytest.MonkeyPatch,
+    vary: str,
 ) -> None:
     service = prepare_service(monkeypatch)
     service._crawl4ai_strategy = FakeCrawlStrategy(
@@ -119,6 +121,12 @@ async def test_scrape_url_preserves_public_success_contract(
             final_url="https://example.com/final",
             title="Example",
             description="Description",
+            status_code=200,
+            response_headers={
+                "ETag": '"content-version"',
+                "Set-Cookie": "private",
+                "Vary": vary,
+            },
             markdown="This is enough markdown content for the scraper to accept.",
         )
     )
@@ -131,6 +139,12 @@ async def test_scrape_url_preserves_public_success_contract(
     assert result.description == "Description"
     assert result.url == "https://example.com/final"
     assert result.content_length == len(result.content)
+    assert result.http_validators == (
+        {"url": result.url, "etag": '"content-version"'}
+        if vary == "Accept-Encoding"
+        else None
+    )
+    assert "http_validators" not in result.model_dump()
 
 
 async def test_pdf_extractor_uses_primary_final_url(

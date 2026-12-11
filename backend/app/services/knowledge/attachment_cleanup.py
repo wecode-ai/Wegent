@@ -14,16 +14,14 @@ from sqlalchemy import Integer, cast, exists, or_
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.orm.attributes import flag_modified
 
-from app.models.knowledge import KnowledgeDocument
+from app.models.knowledge import EXTERNAL_REFRESH_SNAPSHOT_KEY, KnowledgeDocument
 from app.models.subtask_context import ContextType, SubtaskContext
-from app.services.knowledge.external_refresh_snapshot import (
-    EXTERNAL_REFRESH_SNAPSHOT_KEY,
-)
 
 logger = logging.getLogger(__name__)
 
 EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER = "external_wiki_sync"
 WEB_ATTACHMENT_LIFECYCLE_OWNER = "web_refresh"
+WEB_ATTACHMENT_UNLINKED_AT_KEY = "knowledge_unlinked_at"
 
 
 @dataclass(frozen=True)
@@ -61,18 +59,22 @@ def mark_attachments_for_orphan_cleanup(
             SubtaskContext.context_type == ContextType.ATTACHMENT.value,
             SubtaskContext.subtask_id == 0,
         )
+    unlinked_at = int(datetime.now(timezone.utc).timestamp())
     for context in query.all():
         data = dict(context.type_data or {})
         if context.id == published_attachment_id:
             if data.get("lifecycle_owner") != WEB_ATTACHMENT_LIFECYCLE_OWNER:
                 continue
             data.pop("lifecycle_owner")
+            data.pop(WEB_ATTACHMENT_UNLINKED_AT_KEY, None)
         else:
             data["lifecycle_owner"] = (
                 WEB_ATTACHMENT_LIFECYCLE_OWNER
                 if owner_user_id is not None
                 else EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER
             )
+            if owner_user_id is not None:
+                data[WEB_ATTACHMENT_UNLINKED_AT_KEY] = unlinked_at
         context.type_data = data
         flag_modified(context, "type_data")
 
@@ -106,6 +108,13 @@ def cleanup_orphaned_knowledge_attachments(
             SubtaskContext.context_type == ContextType.ATTACHMENT.value,
             SubtaskContext.subtask_id == 0,
             SubtaskContext.created_at < cutoff,
+            or_(
+                SubtaskContext.type_data[WEB_ATTACHMENT_UNLINKED_AT_KEY]
+                .as_integer()
+                .is_(None),
+                SubtaskContext.type_data[WEB_ATTACHMENT_UNLINKED_AT_KEY].as_integer()
+                < int(cutoff.replace(tzinfo=timezone.utc).timestamp()),
+            ),
             SubtaskContext.type_data["lifecycle_owner"]
             .as_string()
             .in_(

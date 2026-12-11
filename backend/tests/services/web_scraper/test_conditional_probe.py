@@ -2,6 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
+from unittest.mock import AsyncMock
+
 import httpx
 import pytest
 
@@ -42,9 +45,6 @@ async def test_probe_sends_validators_only_to_the_recorded_redirect_target(
 
     assert result.status == status
     assert requested == [SOURCE, DESTINATION]
-    assert (result.validators or {}).get("etag") == (
-        '"latest"' if status == 200 else None
-    )
 
 
 @pytest.mark.asyncio
@@ -66,3 +66,19 @@ async def test_probe_does_not_request_blocked_redirect(monkeypatch):
         await conditional_probe.probe_web_page(SOURCE, {})
 
     assert requested == [SOURCE]
+
+
+@pytest.mark.asyncio
+async def test_probe_deadline_allows_scraper_to_continue(monkeypatch):
+    monkeypatch.setattr(
+        conditional_probe, "_probe", AsyncMock(side_effect=asyncio.TimeoutError)
+    )
+    assert (await conditional_probe.probe_web_page(SOURCE, {})).status is None
+
+
+@pytest.mark.parametrize("etag", ['"donné"', '"bad\nheader"', ' "trailing-space" '])
+def test_unsafe_validator_is_omitted_from_probe_headers(etag):
+    assert (
+        conditional_probe._conditional_headers(SOURCE, {"url": SOURCE, "etag": etag})
+        == {}
+    )

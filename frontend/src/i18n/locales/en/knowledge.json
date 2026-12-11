@@ -79,7 +79,7 @@
   "document": {
     "webAutoUpdate": {
       "label": "Automatic web document updates",
-      "description": "Check indexed web documents daily and reindex them when their content changes."
+      "description": "When daily scheduling is enabled for this deployment, check indexed web documents and reindex changed content."
     },
     "dingtalkAutoSync": {
       "label": "Automatically update DingTalk documents",
@@ -615,6 +615,7 @@
         "refetching": "Fetching...",
         "refetchSuccess": "Web page content updated",
         "refetchFailed": "Failed to re-fetch web page",
+        "refetchBusy": "A refresh is in progress or this website was checked recently. Try again shortly.",
         "refetchConfirm": "Re-fetch this web page? This will retrieve the latest content from the URL and update the document."
       },
       "dingtalk": {
