@@ -319,10 +319,6 @@ impl WorktreeManager {
         })
     }
 
-    pub fn source_path_for(&self, workspace_path: &str) -> Option<String> {
-        self.source_path_resolver()(workspace_path)
-    }
-
     pub(super) fn source_path_resolver(&self) -> impl Fn(&str) -> Option<String> {
         let state = self.load();
         move |workspace_path| {
@@ -4491,7 +4487,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            manager.source_path_for(&worktree_path.display().to_string()),
+            manager.source_path_resolver()(&worktree_path.display().to_string()),
             Some(source_path.display().to_string())
         );
         let _ = fs::remove_dir_all(root);
