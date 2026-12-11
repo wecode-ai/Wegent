@@ -683,7 +683,10 @@ class SandboxManager(metaclass=SingletonMeta):
                 return SANDBOX_LIFECYCLE_LOCK_LOST
 
         if result.get("status") != "success":
-            return result.get("error_msg", "Unknown error creating container")
+            error = result.get("error_msg", "Unknown error creating container")
+            if result.get("retryable"):
+                return SandboxLifecycleUnavailable(error)
+            return error
 
         # Get container name
         container_name = result.get("executor_name", sandbox.container_name)

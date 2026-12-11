@@ -419,6 +419,44 @@ class TestDockerExecutor:
         mock_dispatch.assert_called_once_with(task, "existing-executor", {"port": 8080})
         mock_register.assert_called_once()
 
+    @pytest.mark.parametrize("inspect_times_out", [True, False])
+    @patch("executor_manager.executors.docker.utils.subprocess.run")
+    def test_submit_sandbox_restore_retry_checks_reserved_name(
+        self, mock_run, executor, mocker, inspect_times_out
+    ):
+        name = "reserved-sandbox-retry"
+        if inspect_times_out:
+            mock_run.side_effect = subprocess.TimeoutExpired("docker inspect", 10)
+        else:
+            mock_run.return_value = subprocess.CompletedProcess(
+                args=[], returncode=1, stdout="", stderr=f"No such object: {name}"
+            )
+        create = mocker.patch.object(executor, "_create_new_container")
+        delete = mocker.patch.object(docker_executor_module, "delete_container")
+
+        result = executor.submit_executor(
+            {
+                "type": "sandbox",
+                "task_id": 123,
+                "executor_name": name,
+                "prepare_only": True,
+            }
+        )
+
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0][:2] == ["docker", "inspect"]
+        assert mock_run.call_args.args[0][-1] == name
+        assert mock_run.call_args.kwargs["timeout"] == 10
+        assert result["executor_name"] == name
+        delete.assert_not_called()
+        if inspect_times_out:
+            assert result["status"] == "failed"
+            assert result["retryable"] is True
+            create.assert_not_called()
+        else:
+            assert result["status"] == "success"
+            create.assert_called_once()
+
     def test_submit_executor_injects_generated_executor_name_into_openai_metadata(
         self, executor
     ):

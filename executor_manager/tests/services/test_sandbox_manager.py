@@ -838,21 +838,33 @@ class TestSandboxManager:
         assert len(set(runtime_names)) == len(runtime_names)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("retryable", [False, True])
     async def test_restore_retry_prepares_its_reserved_runtime_name(
-        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker
+        self, sandbox_manager_with_mock_redis, sample_sandbox, mocker, retryable
     ):
+        from executor_manager.services.sandbox.manager import (
+            SandboxLifecycleUnavailable,
+        )
+
         manager = sandbox_manager_with_mock_redis
         sample_sandbox.metadata["workspace_restore_pending"] = True
         executor = mocker.Mock()
-        executor.submit_executor.side_effect = lambda task, _: {
-            "status": "success",
-            "executor_name": task["executor_name"],
-        }
+        if retryable:
+            executor.submit_executor.return_value = {
+                "status": "failed",
+                "retryable": True,
+                "error_msg": "Retry sandbox activation",
+            }
+        else:
+            executor.submit_executor.return_value = {
+                "status": "success",
+                "executor_name": sample_sandbox.container_name,
+            }
         mocker.patch(
             "executor_manager.services.sandbox.manager.ExecutorDispatcher.get_executor",
             return_value=executor,
         )
-        mocker.patch.object(
+        wait_ready = mocker.patch.object(
             manager,
             "_wait_for_container_ready",
             return_value="http://sandbox.example:8080",
@@ -860,7 +872,13 @@ class TestSandboxManager:
         mocker.patch.object(manager._runtime_binder, "bind")
         mocker.patch.object(manager._skill_synchronizer, "sync")
 
-        assert await manager._start_sandbox_container(sample_sandbox) is None
+        error = await manager._start_sandbox_container(sample_sandbox)
+        if retryable:
+            assert isinstance(error, SandboxLifecycleUnavailable)
+            assert error == "Retry sandbox activation"
+            wait_ready.assert_not_called()
+        else:
+            assert error is None
         task = executor.submit_executor.call_args.args[0]
         assert task["executor_name"] == sample_sandbox.container_name
         assert task["prepare_only"] is True

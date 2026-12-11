@@ -75,6 +75,7 @@ STOPPED_CONTAINER_STATUSES = frozenset({"exited", "dead", "removing", "created"}
 #: connection waits briefly for Docker to mark the container stopped.
 CANCEL_STOP_WAIT_SECONDS = 3.0
 CANCEL_STOP_POLL_SECONDS = 0.25
+DOCKER_INSPECT_TIMEOUT_SECONDS = 10
 
 
 class DockerExecutor(Executor):
@@ -215,9 +216,26 @@ class DockerExecutor(Executor):
                     execution_status["executor_name"],
                     execution_status.get("executor_namespace"),
                 )
-                # Check if container needs to be recreated (not running or doesn't exist)
-                if self._should_recreate_container(executor_name, task_id):
-                    execution_status["executor_name"] = executor_name
+                if is_sandbox_task and prepare_only:
+                    # Restore retries reserve a fresh runtime name under the task lease.
+                    status = self.get_container_status(
+                        executor_name, timeout=DOCKER_INSPECT_TIMEOUT_SECONDS
+                    )
+                    if status.get("status") != "not_found":
+                        return {
+                            "status": "failed",
+                            "executor_name": executor_name,
+                            "executor_namespace": execution_status[
+                                "executor_namespace"
+                            ],
+                            "error_msg": (
+                                "Could not confirm the reserved Docker container "
+                                "name is available; retry sandbox activation"
+                            ),
+                            "retryable": True,
+                        }
+                    self._create_new_container(task_dict, task_info, execution_status)
+                elif self._should_recreate_container(executor_name, task_id):
                     self._create_new_container(task_dict, task_info, execution_status)
                 elif prepare_only:
                     self.wait_instance_ready(executor_name)
@@ -1471,9 +1489,9 @@ class DockerExecutor(Executor):
                     "error_msg": "Docker container changed; retry deletion",
                 }
             if container_id is None:
-                status = self.get_container_status(executor_name, timeout=10).get(
-                    "status"
-                )
+                status = self.get_container_status(
+                    executor_name, timeout=DOCKER_INSPECT_TIMEOUT_SECONDS
+                ).get("status")
                 if status == "not_found":
                     return {"status": "not_found"}
                 if status in {"error", "unknown", None}:
