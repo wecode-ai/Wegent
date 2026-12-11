@@ -56,6 +56,10 @@ impl AppState {
     }
 }
 
+pub(crate) async fn dispatch_group_run(state: &AppState, run_id: &str) -> Result<()> {
+    scheduler::dispatch_group(&AutomationGateway(state).scheduler(), run_id).await
+}
+
 struct AutomationGateway<'a>(&'a AppState);
 
 impl AutomationGateway<'_> {

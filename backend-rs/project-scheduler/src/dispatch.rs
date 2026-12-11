@@ -28,7 +28,7 @@ pub(super) async fn run(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Resul
     Ok(())
 }
 
-async fn dispatch(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
+pub(super) async fn dispatch(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> {
     let project = store::get(state.mysql, "project", &rule.cloud_project_id)
         .await?
         .context("Automation owner or project is unavailable")?;
@@ -130,6 +130,7 @@ async fn dispatch(state: &Scheduler<'_>, rule: &Node, run: &Node) -> Result<()> 
                 .await?;
         }
         "collaboration_group" => {
+            context["automation_instruction"] = json!(instruction(rule, &run));
             state
                 .host
                 .assign_group(&project, rule, &run, &target_id, context)
