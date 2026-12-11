@@ -285,7 +285,6 @@ async fn marketplace_uninstall_uses_only_opted_in_connectors_from_the_installed_
         }
     }
 
-    let _env_lock = crate::test_env::lock();
     let _broker_lock = broker::test_lock().lock().await;
     let home = tempfile::tempdir().unwrap();
     let _running = broker::start(
