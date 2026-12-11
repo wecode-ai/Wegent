@@ -564,26 +564,21 @@ fn remove_restored_transcript_at(
         )
         .optional()
         .map_err(|error| format!("failed to read restored Codex thread: {error}"))?;
-    let rollout_path = match thread {
-        Some((rollout, cwd)) => {
-            let rollout = PathBuf::from(rollout);
-            if Path::new(&cwd) != workspace_path
-                || !rollout.starts_with(target.codex_home.join("sessions"))
-                || !rollout
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.ends_with(&format!("-{thread_id}.jsonl")))
-            {
-                return Ok(false);
-            }
-            Some(rollout)
-        }
-        None => None,
+    let Some((rollout, _)) = thread.filter(|(_, cwd)| Path::new(cwd) == workspace_path) else {
+        // The restored thread is already gone or now owns a different workspace.
+        return Ok(true);
     };
-    if let Some(rollout_path) = rollout_path {
-        remove_restore_artifact(&rollout_path)?;
+    let rollout_path = PathBuf::from(rollout);
+    if !rollout_path.starts_with(target.codex_home.join("sessions"))
+        || rollout_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !name.ends_with(&format!("-{thread_id}.jsonl")))
+    {
+        return Ok(false);
     }
-    remove_restore_artifact(workspace_path)?;
+    remove_restore_artifact(fs::remove_file(&rollout_path))?;
+    remove_restore_artifact(fs::remove_dir_all(workspace_path))?;
     transaction
         .execute(
             "DELETE FROM thread_dynamic_tools WHERE thread_id = ?",
@@ -599,14 +594,7 @@ fn remove_restored_transcript_at(
     Ok(true)
 }
 
-fn remove_restore_artifact(path: &Path) -> Result<(), String> {
-    let result = fs::symlink_metadata(path).and_then(|entry| {
-        if entry.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
-        }
-    });
+fn remove_restore_artifact(result: std::io::Result<()>) -> Result<(), String> {
     match result {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

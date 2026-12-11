@@ -874,10 +874,9 @@ impl RuntimeWorkRpcHandler {
                 );
             }
             if recovered {
-                settle_local_execution_link(link, Some(thread_id.clone()), status);
-                false
-            } else {
                 apply_terminal_execution_state(link, Some(thread_id.clone()), status)
+            } else {
+                complete_local_execution_link(link, Some(thread_id.clone()), status)
             }
         })
     }
