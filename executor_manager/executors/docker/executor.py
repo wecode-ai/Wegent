@@ -27,6 +27,7 @@ from executor_manager.clients.executor_binding import (
     ObsoleteExecutorDispatch,
     bind_executor_for_dispatch,
     generate_callback_token,
+    require_callback_token,
 )
 from executor_manager.config.config import EXECUTOR_ENV, PORT_RANGE_MAX, PORT_RANGE_MIN
 from executor_manager.executors.base import Executor
@@ -220,6 +221,9 @@ class DockerExecutor(Executor):
                     execution_status["executor_name"] = executor_name
                     self._create_new_container(task_dict, task_info, execution_status)
                 elif prepare_only:
+                    require_callback_token(
+                        int(task_id), executor_name, sandbox=task_type == "sandbox"
+                    )
                     self.wait_instance_ready(executor_name)
                 else:
                     self._execute_in_existing_container(task_dict, execution_status)
@@ -670,6 +674,11 @@ class DockerExecutor(Executor):
             raise RuntimeError(
                 f"Ready info for {executor_name} does not contain mapped port"
             )
+        require_callback_token(
+            int(get_metadata_field(task, "task_id")),
+            executor_name,
+            sandbox=get_metadata_field(task, "type") == "sandbox",
+        )
         namespace = get_metadata_field(task, "executor_namespace") or ""
         task = bind_executor_for_dispatch(task, executor_name, namespace)
         return self._dispatch_initial_task_to_new_container(task, executor_name, port)

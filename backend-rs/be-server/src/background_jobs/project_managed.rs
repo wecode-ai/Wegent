@@ -460,7 +460,15 @@ async fn dispatch_inner(
             }
             let payload = create::dispatch::assemble(request, false, true);
             create::executor_client::ExecutorClient::new(http)
-                .dispatch(target_url, &payload)
+                .dispatch(
+                    target_url,
+                    &payload,
+                    state
+                        .internal_chat
+                        .internal_service_token
+                        .as_deref()
+                        .context("Executor Manager service credential is not configured")?,
+                )
                 .await?;
         }
         CommunicationMode::Polling => {

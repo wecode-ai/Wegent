@@ -19,6 +19,10 @@ from typing import Any, Optional
 
 from shared.telemetry.context.large_data import log_json_body
 
+_SENSITIVE_HTTP_HEADERS = frozenset(
+    {"authorization", "x-wegent-internal-authorization", "cookie", "set-cookie"}
+)
+
 
 def _should_capture_http_client_body(request: Any) -> bool:
     """Exclude write-only or potentially sensitive environment values from traces."""
@@ -206,7 +210,7 @@ def _create_server_request_hook(capture_settings: dict, logger: logging.Logger):
                         else header_value
                     )
                     # Skip sensitive headers
-                    if name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if name.lower() in _SENSITIVE_HTTP_HEADERS:
                         value = "[REDACTED]"
                     span.set_attribute(f"http.request.header.{name}", value)
 
@@ -277,7 +281,7 @@ def _create_client_response_hook(capture_settings: dict, logger: logging.Logger)
                         else header_value
                     )
                     # Skip sensitive headers
-                    if name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if name.lower() in _SENSITIVE_HTTP_HEADERS:
                         value = "[REDACTED]"
                     span.set_attribute(f"http.response.header.{name}", value)
 
@@ -480,7 +484,7 @@ def _create_httpx_request_hook(capture_settings: dict, logger: logging.Logger):
             if capture_settings.get("capture_request_headers"):
                 for header_name, header_value in request.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.request.header.{header_name}", header_value
@@ -517,7 +521,7 @@ def _create_httpx_response_hook(capture_settings: dict, logger: logging.Logger):
             if capture_settings.get("capture_response_headers"):
                 for header_name, header_value in response.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.response.header.{header_name}", header_value
@@ -554,7 +558,7 @@ def _create_httpx_async_request_hook(capture_settings: dict, logger: logging.Log
             if capture_settings.get("capture_request_headers"):
                 for header_name, header_value in request.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.request.header.{header_name}", header_value
@@ -695,7 +699,7 @@ def _create_httpx_async_response_hook(capture_settings: dict, logger: logging.Lo
             if capture_settings.get("capture_response_headers"):
                 for header_name, header_value in response.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.response.header.{header_name}", header_value
@@ -733,7 +737,7 @@ def _create_requests_request_hook(capture_settings: dict, logger: logging.Logger
             if capture_settings.get("capture_request_headers"):
                 for header_name, header_value in request.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.request.header.{header_name}", header_value
@@ -768,7 +772,7 @@ def _create_requests_response_hook(capture_settings: dict, logger: logging.Logge
             if capture_settings.get("capture_response_headers"):
                 for header_name, header_value in response.headers.items():
                     # Skip sensitive headers
-                    if header_name.lower() in ("authorization", "cookie", "set-cookie"):
+                    if header_name.lower() in _SENSITIVE_HTTP_HEADERS:
                         header_value = "[REDACTED]"
                     span.set_attribute(
                         f"http.response.header.{header_name}", header_value

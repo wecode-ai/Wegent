@@ -97,6 +97,10 @@ def test_obsolete_binding_is_dropped_without_runtime_dispatch_or_failure_callbac
     executor = DockerExecutor.__new__(DockerExecutor)
     mocker.patch.object(executor, "_should_recreate_container", return_value=False)
     mocker.patch.object(executor, "wait_instance_ready", return_value={"port": 8080})
+    repository = mocker.patch(
+        "executor_manager.services.sandbox.repository.get_sandbox_repository"
+    ).return_value
+    repository.load_executor_callback_token.return_value = "callback-token"
     dispatch = mocker.patch.object(executor, "_dispatch_initial_task_to_new_container")
     mocker.patch(
         "executor_manager.tasks.task_processor.ExecutorDispatcher.get_executor",

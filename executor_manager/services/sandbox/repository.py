@@ -1006,6 +1006,26 @@ class SandboxRepository(metaclass=SingletonMeta):
                 type(error).__name__,
             )
 
+    async def load_callback_auth_tokens(
+        self, task_id: int, executor_name: str | None
+    ) -> tuple[str | None, ...]:
+        """Read active credentials for the regular and eligible sandbox scopes."""
+        client = await self._get_async_client()
+        if client is None:
+            raise redis.RedisError("Executor callback binding storage is unavailable")
+        keys = [self._executor_binding_key(task_id, False)]
+        if executor_name:
+            keys.append(self._executor_binding_key(task_id, True))
+        tokens = []
+        for position, value in enumerate(await client.mget(keys)):
+            binding = json.loads(value) if value else None
+            token = None
+            if isinstance(binding, dict) and not binding.get("revoked"):
+                if position == 0 or binding.get("executor_name") == executor_name:
+                    token = binding.get("callback_token")
+            tokens.append(token if isinstance(token, str) else None)
+        return tuple(tokens)
+
     def load_executor_callback_token(
         self,
         task_id: int,

@@ -24,6 +24,18 @@ class ObsoleteExecutorDispatch(Exception):
     """The backend no longer admits this queued execution turn."""
 
 
+def require_callback_token(
+    task_id: int, executor_name: str, *, sandbox: bool = False
+) -> None:
+    """Refuse reuse when the runtime's active callback lease is unavailable."""
+    from executor_manager.services.sandbox.repository import get_sandbox_repository
+
+    if not get_sandbox_repository().load_executor_callback_token(
+        task_id, expected_executor_name=executor_name, sandbox=sandbox
+    ):
+        raise RuntimeError("Executor has no callback credential provisioned")
+
+
 def bind_executor_for_dispatch(
     task: dict[str, Any], executor_name: str, executor_namespace: str
 ) -> dict[str, Any]:

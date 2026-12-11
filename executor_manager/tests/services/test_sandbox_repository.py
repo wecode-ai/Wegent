@@ -46,6 +46,33 @@ def _create_repository(mocker, mock_redis_client) -> SandboxRepository:
     return SandboxRepository()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("executor_name", "sandbox_token"),
+    [("sandbox-42", "sandbox-token"), ("replacement-42", None)],
+)
+async def test_callback_auth_reads_only_live_matching_leases(
+    mocker, mock_redis_client, executor_name, sandbox_token
+):
+    repository = _create_repository(mocker, mock_redis_client)
+    client = mocker.Mock()
+    client.mget = AsyncMock(
+        return_value=[
+            json.dumps({"callback_token": "revoked-token", "revoked": True}),
+            json.dumps(
+                {"executor_name": "sandbox-42", "callback_token": "sandbox-token"}
+            ),
+        ]
+    )
+    mocker.patch.object(repository, "_get_async_client", return_value=client)
+
+    assert await repository.load_callback_auth_tokens(42, executor_name) == (
+        None,
+        sandbox_token,
+    )
+    client.mget.assert_awaited_once_with(["task_executor:42", "sandbox_executor:42"])
+
+
 @pytest.mark.parametrize("ttl", ["0", "-1"])
 def test_repository_rejects_non_positive_binding_ttl(
     monkeypatch, mocker, mock_redis_client, ttl
