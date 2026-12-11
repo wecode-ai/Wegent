@@ -18,10 +18,11 @@ import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from httpx import ConnectError, ReadTimeout
+from httpx import ConnectError, ReadTimeout, RemoteProtocolError
 from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
-from mcp.types import CallToolResult, TextContent
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, CallToolResult, ErrorData, TextContent
 
 from chat_shell.tools.mcp.call_errors import MCPCallError, handle_tool_call
 from chat_shell.tools.mcp.client import (
@@ -220,14 +221,23 @@ class TestMCPClientToolNamePrefix:
     """Tests that MCPClient uses the adapter's official server-name prefix."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("uncertain", [False, True])
+    @pytest.mark.parametrize(
+        "uncertain",
+        [
+            None,
+            ReadTimeout("private request data"),
+            RemoteProtocolError("private server response"),
+            McpError(ErrorData(code=CONNECTION_CLOSED, message="private session")),
+            McpError(ErrorData(code=408, message="private session")),
+        ],
+    )
     async def test_grouped_transport_error_classifies_connection_and_unknown_result(
-        self, uncertain: bool
+        self, uncertain: Exception | None
     ) -> None:
         async def call() -> str:
-            errors = [ConnectError("private server address")]
-            if uncertain:
-                errors.append(ReadTimeout("private request data"))
+            errors: list[Exception] = [ConnectError("private server address")]
+            if uncertain is not None:
+                errors.append(uncertain)
             raise ExceptionGroup("streamable HTTP transport", errors)
 
         tool = wrap_tool_with_protection(
@@ -240,8 +250,8 @@ class TestMCPClientToolNamePrefix:
         )
         assert result.status == "error"
         assert "private" not in result.content
-        assert ("result is unknown" in result.content) == uncertain
-        assert tool._wegent_mcp_unavailable.is_set() == (not uncertain)
+        assert ("result is unknown" in result.content) == (uncertain is not None)
+        assert tool._wegent_mcp_unavailable.is_set() == (uncertain is None)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

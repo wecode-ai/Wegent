@@ -25,9 +25,18 @@ import inspect
 import logging
 import threading
 from collections.abc import Iterator
+from http import HTTPStatus
 from typing import Any, Optional
 
-from httpx import ConnectError, ConnectTimeout, ReadTimeout, WriteTimeout
+from httpx import (
+    ConnectError,
+    ConnectTimeout,
+    ReadError,
+    ReadTimeout,
+    RemoteProtocolError,
+    WriteError,
+    WriteTimeout,
+)
 from langchain_core.tools import BaseTool, ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import (
@@ -35,6 +44,8 @@ from langchain_mcp_adapters.sessions import (
     StdioConnection,
     StreamableHttpConnection,
 )
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED
 
 from shared.models.execution import ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
@@ -64,7 +75,16 @@ _CONNECTION_ERRORS = (
     ConnectTimeout,
     asyncio.CancelledError,
 )
-_UNKNOWN_TRANSPORT_RESULTS = (ReadTimeout, WriteTimeout)
+_UNKNOWN_TRANSPORT_RESULTS = (
+    BrokenPipeError,
+    ConnectionResetError,
+    ReadError,
+    ReadTimeout,
+    RemoteProtocolError,
+    WriteError,
+    WriteTimeout,
+)
+_UNKNOWN_MCP_RESULTS = frozenset({CONNECTION_CLOSED, HTTPStatus.REQUEST_TIMEOUT})
 
 
 def _transport_errors(error: BaseException) -> Iterator[BaseException]:
@@ -83,7 +103,9 @@ def _tool_invocation_error(
     connection_failed = True
     for leaf in _transport_errors(error):
         if isinstance(leaf, _UNKNOWN_TRANSPORT_RESULTS):
-            return _unknown_result(tool_name)
+            return _unknown_result(tool_name, type(leaf).__name__)
+        if isinstance(leaf, McpError) and leaf.error.code in _UNKNOWN_MCP_RESULTS:
+            return _unknown_result(tool_name, type(leaf).__name__)
         if not isinstance(leaf, _CONNECTION_ERRORS):
             connection_failed = False
     if connection_failed:
@@ -97,11 +119,22 @@ def _tool_invocation_error(
     return MCPCallError(message)
 
 
-def _unknown_result(tool_name: str, timeout: float | None = None) -> MCPCallError:
-    logger.warning("[MCP] Tool timed out: tool=%s timeout_s=%s", tool_name, timeout)
-    duration = f" after {timeout}s" if timeout is not None else ""
+def _unknown_result(
+    tool_name: str, error_type: str, *, timeout: float | None = None
+) -> MCPCallError:
+    logger.warning(
+        "[MCP] Tool result unknown: tool=%s error_type=%s timeout_s=%s",
+        tool_name,
+        error_type,
+        timeout,
+    )
+    failure = (
+        f"timed out after {timeout}s"
+        if timeout is not None
+        else "stopped before receiving a confirmed result"
+    )
     return MCPCallError(
-        f"MCP tool '{tool_name}' timed out{duration}. The original request's "
+        f"MCP tool '{tool_name}' {failure}. The original request's "
         "result is unknown. Check its status before submitting a new request."
     )
 
@@ -166,8 +199,10 @@ def wrap_tool_with_protection(
                     future = executor.submit(original_run, *args, **kwargs)
                     try:
                         return future.result(timeout=timeout)
-                    except concurrent.futures.TimeoutError:
-                        raise _unknown_result(tool.name, timeout) from None
+                    except concurrent.futures.TimeoutError as error:
+                        raise _unknown_result(
+                            tool.name, type(error).__name__, timeout=timeout
+                        ) from None
                 finally:
                     executor.shutdown(wait=False, cancel_futures=True)
 
@@ -192,8 +227,10 @@ def wrap_tool_with_protection(
                     original_arun(*args, **kwargs), timeout=timeout
                 )
             raise MCPCallError(f"MCP tool '{tool.name}' has no async implementation.")
-        except asyncio.TimeoutError:
-            raise _unknown_result(tool.name, timeout) from None
+        except asyncio.TimeoutError as error:
+            raise _unknown_result(
+                tool.name, type(error).__name__, timeout=timeout
+            ) from None
         except (Exception, asyncio.CancelledError) as e:
             if isinstance(e, asyncio.CancelledError):
                 task = asyncio.current_task()
