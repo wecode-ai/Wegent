@@ -103,6 +103,8 @@ def verify(engine, url):
                 "sort_order INTEGER NOT NULL DEFAULT 0,"
                 "user_id INTEGER,"
                 "metadata JSON,"
+                "task_user_id INTEGER,"
+                "task_id VARCHAR(255),"
                 "loop_item_id VARCHAR(64))"
             )
             db.exec_driver_sql(
@@ -110,6 +112,7 @@ def verify(engine, url):
                 "id VARCHAR(36) NOT NULL PRIMARY KEY,"
                 "user_id INTEGER NOT NULL,"
                 "kind VARCHAR(64) NOT NULL,"
+                "payload JSON NOT NULL,"
                 "is_read BOOL NOT NULL,"
                 "created_at DATETIME NOT NULL)"
             )
