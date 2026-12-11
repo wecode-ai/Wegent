@@ -2125,10 +2125,10 @@ async fn fork_resolves_the_requested_turn_even_when_the_source_is_running() {
         }
 
         let response = handler
-            .fork_task_at_turn(json!({
-                "taskId": "task-1",
-                "lastTurnId": "missing-turn",
-            }))
+            .fork_task_at_turn(
+                json!({"taskId": "task-1", "lastTurnId": "missing-turn"}),
+                false,
+            )
             .await
             .expect("running task fork should continue to turn resolution");
 

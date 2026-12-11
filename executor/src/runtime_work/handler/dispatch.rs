@@ -379,7 +379,10 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.cancel_text_generation(payload) })
             }
             "runtime.tasks.fork_at_turn" => {
-                boxed_rpc(move || async move { self.fork_task_at_turn(payload).await })
+                boxed_rpc(move || async move { self.fork_task_at_turn(payload, false).await })
+            }
+            "runtime.tasks.replay_fork_at_turn" => {
+                boxed_rpc(move || async move { self.fork_task_at_turn(payload, true).await })
             }
             "runtime.tasks.commands.get" => {
                 boxed_rpc(move || async move { self.review_command_receipt(payload).await })

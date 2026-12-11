@@ -3995,7 +3995,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     )
   })
 
-  test('releases only a fresh fork attempt after local model preparation fails', async () => {
+  test('replays a received fork even when its saved model cannot be prepared', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const request: RuntimeTaskForkRequest = {
       source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
@@ -4014,9 +4014,21 @@ describe('WorkbenchProvider runtime tasks', () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('Model is unavailable again'))
     let loseReply = true
+    let waitForModel = true
     const requestExecutor = vi.fn().mockImplementation(async (method, operation) => {
-      if (method !== 'runtime.tasks.fork_at_turn') return { success: true }
-      if (!operation.forkReceiptAckChildId && loseReply) {
+      if (method === 'runtime.tasks.replay_fork_at_turn' && waitForModel) {
+        waitForModel = false
+        return {
+          accepted: false,
+          code: 'fork_model_required',
+          forkOperationId: operation.forkOperationId,
+        }
+      }
+      if (
+        method === 'runtime.tasks.fork_at_turn' &&
+        !operation.forkReceiptAckChildId &&
+        loseReply
+      ) {
         loseReply = false
         throw new Error('Fork response was lost')
       }
@@ -4053,16 +4065,77 @@ describe('WorkbenchProvider runtime tasks', () => {
     ).rejects.toThrow('Model is unavailable again')
     expect(nativeForks()).toHaveLength(1)
     await runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
-    expect(nativeForks()).toHaveLength(2)
-    expect(nativeForks()[1]![1]).toMatchObject({
-      forkOperationId: original.forkOperationId,
-      modelSelection: changedModel.modelSelection,
-    })
+    expect(nativeForks()).toHaveLength(1)
+    expect(prepareLocalModelCatalog).toHaveBeenCalledTimes(3)
+    expect(requestExecutor).toHaveBeenLastCalledWith(
+      'runtime.tasks.fork_at_turn',
+      expect.objectContaining({
+        forkOperationId: original.forkOperationId,
+        forkReceiptAckChildId: 'child',
+      }),
+      'device-1'
+    )
+    expect(consume).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        forkOperationId: original.forkOperationId,
+        modelSelection: changedModel.modelSelection,
+      }),
+      expect.objectContaining({ accepted: true })
+    )
     await waitFor(() =>
       expect(
         Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
       ).toEqual([])
     )
+  })
+
+  test('releases only the operation certified as rejected before native dispatch', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const request: RuntimeTaskForkRequest = {
+      source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+      modelSelection: { modelName: 'original-model', modelType: 'runtime' },
+    }
+    const changed = {
+      ...request,
+      modelSelection: { modelName: 'changed-model', modelType: 'runtime' as const },
+    }
+    const send = vi.fn().mockImplementation(async operation => ({
+      accepted: false,
+      code: 'fork_not_dispatched',
+      error: 'fork turn was not found',
+      forkOperationId: operation.forkOperationId,
+    }))
+    send.mockResolvedValueOnce({
+      accepted: false,
+      code: 'bad_request',
+      error: 'Outcome unavailable',
+    })
+    send.mockResolvedValueOnce({
+      accepted: false,
+      code: 'fork_not_dispatched',
+      error: 'Different operation',
+      forkOperationId: crypto.randomUUID(),
+    })
+    const transport = { forkRuntimeTask: send, supportsTurnReceipts: true }
+    const consume = vi.fn(async (_operation, result) => {
+      throw new Error(result.error)
+    })
+    for (const error of ['Outcome unavailable', 'Different operation', 'fork turn was not found']) {
+      await expect(
+        runRuntimeTaskFork('fork-predispatch-test', request, transport, consume)
+      ).rejects.toThrow(error)
+    }
+    const original = send.mock.calls[0]![0]
+    expect(send.mock.calls.slice(0, 3).map(([operation]) => operation.forkOperationId)).toEqual(
+      Array(3).fill(original.forkOperationId)
+    )
+    await expect(
+      runRuntimeTaskFork('fork-predispatch-test', changed, transport, consume)
+    ).rejects.toThrow('fork turn was not found')
+    expect(send.mock.calls[3]![0].forkOperationId).not.toBe(original.forkOperationId)
+    expect(send.mock.calls[3]![0].modelSelection).toEqual(changed.modelSelection)
   })
 
   test('repairs a damaged fork record only after the exact confirmation and keeps its bytes', async () => {

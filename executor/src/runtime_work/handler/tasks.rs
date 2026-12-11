@@ -331,8 +331,20 @@ impl RuntimeWorkRpcHandler {
         Ok(link)
     }
 
-    pub(super) async fn fork_task_at_turn(&self, mut payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn fork_task_at_turn(
+        &self,
+        mut payload: Value,
+        receipt_only: bool,
+    ) -> Result<Value, AppIpcError> {
         let keyed_receipt = ForkReceipt::keyed(&self.store, &payload)?;
+        if receipt_only
+            && (keyed_receipt.is_none() || payload.get("forkReceiptAckChildId").is_some())
+        {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Fork replay requires a keyed operation without an acknowledgement",
+            ));
+        }
         if payload.get("forkReceiptAckChildId").is_some() {
             let receipt = keyed_receipt.ok_or_else(|| {
                 AppIpcError::new(
@@ -428,10 +440,24 @@ impl RuntimeWorkRpcHandler {
                     ("mapping_keys", mapping_keys.join(",")),
                 ],
             );
+            let error = "fork turn was not found";
+            if let Some(receipt) = keyed_receipt.as_ref() {
+                let _guard = self.try_lock_fork_operation(receipt)?;
+                // A previously dispatched request may no longer have a turn
+                // mapping. Only an absent receipt certifies no prior dispatch.
+                if receipt.read().await?.is_none() && payload.get("forkRecoveryToken").is_none() {
+                    return Ok(fork_operation_failure(
+                        &source,
+                        receipt,
+                        "fork_not_dispatched",
+                        error,
+                    ));
+                }
+            }
             return Ok(json!({
                 "success": false,
                 "accepted": false,
-                "error": "fork turn was not found",
+                "error": error,
                 "code": "bad_request",
             }));
         };
@@ -453,19 +479,21 @@ impl RuntimeWorkRpcHandler {
                 &payload,
             )
         });
-        let operation_guard = self
-            .task_send_gate_for_canonical_id(&receipt.gate_key())
-            .try_lock_owned()
-            .map_err(|_| {
-                AppIpcError::new("fork_in_progress", "This fork is already in progress")
-            })?;
+        let operation_guard = self.try_lock_fork_operation(&receipt)?;
         // A cancelled IPC request cannot cancel the native mutation or its
         // recovery record. Return the guard with the result so no other fork
         // of this intent can start until the RPC handler finalizes the response.
         let handler = self.clone();
         let (result, receipt, operation_guard) = tokio::spawn(async move {
             let result = handler
-                .execute_fork_operation(source, source_thread_id, last_turn_id, payload, &receipt)
+                .execute_fork_operation(
+                    source,
+                    source_thread_id,
+                    last_turn_id,
+                    payload,
+                    &receipt,
+                    receipt_only,
+                )
                 .await;
             (result, receipt, operation_guard)
         })
@@ -498,6 +526,15 @@ impl RuntimeWorkRpcHandler {
         .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?
     }
 
+    fn try_lock_fork_operation(
+        &self,
+        receipt: &ForkReceipt,
+    ) -> Result<super::collection::TaskSendGuard, AppIpcError> {
+        self.task_send_gate_for_canonical_id(&receipt.gate_key())
+            .try_lock_owned()
+            .map_err(|_| AppIpcError::new("fork_in_progress", "This fork is already in progress"))
+    }
+
     async fn execute_fork_operation(
         &self,
         source: RuntimeTaskLink,
@@ -505,6 +542,7 @@ impl RuntimeWorkRpcHandler {
         last_turn_id: String,
         payload: Value,
         receipt: &ForkReceipt,
+        receipt_only: bool,
     ) -> Result<Value, AppIpcError> {
         let confirmed_recovery = payload
             .get("forkRecoveryToken")
@@ -522,6 +560,9 @@ impl RuntimeWorkRpcHandler {
                             "fork_recovery_required",
                             "The pending fork has changed. Review it again before retrying.",
                         ));
+                    }
+                    if receipt_only {
+                        return Ok(fork_model_required(&source, receipt));
                     }
                     // The caller explicitly confirmed that this exact attempt
                     // has no surviving native child. A new attempt gets a new token.
@@ -651,7 +692,15 @@ impl RuntimeWorkRpcHandler {
             }
             None => None,
         };
-        // Only outcomes that need native work initialize Codex. Receipt-only
+        let associated = pending_child
+            .as_ref()
+            .is_some_and(|(thread_id, _)| self.fork_child_is_associated(thread_id));
+        if receipt_only && !associated {
+            // An unassociated child needs its model route restored. An absent
+            // receipt needs a new native fork. Neither can run as a replay.
+            return Ok(fork_model_required(&source, receipt));
+        }
+        // Only outcomes that need native work initialize Codex. Committed
         // recovery must not wait for the native app server or model routes.
         let mut source_for_fork = source.clone();
         set_runtime_handle_model_selection(&mut source_for_fork.runtime_handle, &payload);
@@ -674,7 +723,6 @@ impl RuntimeWorkRpcHandler {
         self.ensure_notification_router().await;
         let recovered = match pending_child {
             Some((thread_id, child_guard)) => {
-                let associated = self.fork_child_is_associated(&thread_id);
                 let recovery = codex_client
                     .recover_fork_thread(&source_thread_id, &thread_id, &request, associated)
                     .await;
@@ -720,7 +768,12 @@ impl RuntimeWorkRpcHandler {
                         if receipt.dispatch_write_failed() {
                             return Err(AppIpcError::new("storage_error", error));
                         }
-                        return Ok(task_action_failure(&source, error));
+                        return Ok(fork_operation_failure(
+                            &source,
+                            receipt,
+                            "fork_not_dispatched",
+                            &error,
+                        ));
                     }
                     return Ok(fork_recovery_response(
                         &source,
@@ -5060,6 +5113,29 @@ fn fork_recovery_response(source: &RuntimeTaskLink, token: &str, error: &str) ->
     response
 }
 
+fn fork_operation_failure(
+    source: &RuntimeTaskLink,
+    receipt: &ForkReceipt,
+    code: &str,
+    error: &str,
+) -> Value {
+    let mut response = task_action_failure(source, error.to_owned());
+    if let Some(operation_id) = receipt.operation_id() {
+        response["code"] = json!(code);
+        response["forkOperationId"] = json!(operation_id);
+    }
+    response
+}
+
+fn fork_model_required(source: &RuntimeTaskLink, receipt: &ForkReceipt) -> Value {
+    fork_operation_failure(
+        source,
+        receipt,
+        "fork_model_required",
+        "Fork requires model preparation",
+    )
+}
+
 fn fork_deleted_response(
     source: &RuntimeTaskLink,
     thread_id: &str,
@@ -5513,7 +5589,7 @@ mod tests {
 
             for action in [
                 handler.compact_task(payload.clone()).await,
-                handler.fork_task_at_turn(payload.clone()).await,
+                handler.fork_task_at_turn(payload.clone(), false).await,
             ] {
                 assert_eq!(action.unwrap_err().code, "unsupported_runtime");
             }

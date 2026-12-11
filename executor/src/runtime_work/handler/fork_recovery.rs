@@ -300,6 +300,40 @@ impl RuntimeWorkRpcHandler {
             .zip(link.thread_id.as_deref())
     }
 
+    pub(in crate::runtime_work::handler) async fn archived_fork_cleanup_recorded(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<bool, AppIpcError> {
+        let Some((operation_id, child_id)) = Self::archived_fork_backlink(link) else {
+            return Ok(false);
+        };
+        let receipt_guard = self
+            .task_send_gate_for_canonical_id(&format!("fork-intent:{operation_id}"))
+            .lock_owned()
+            .await;
+        let path = archived_fork_receipt_path(&self.store, &operation_id.to_string());
+        let child_id = child_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _guard = receipt_guard;
+            match read_archived_fork_receipt(&path)?.map(|keyed| keyed.receipt) {
+                Some(ForkReceiptState::CleanupFinished { thread_id })
+                | Some(ForkReceiptState::Deleted { thread_id }) => {
+                    if thread_id == child_id {
+                        Ok(true)
+                    } else {
+                        Err(storage_error(
+                            "resume archived fork cleanup",
+                            "Fork receipt does not match the archived child",
+                        ))
+                    }
+                }
+                _ => Ok(false),
+            }
+        })
+        .await
+        .map_err(|error| storage_error("resume archived fork cleanup", error))?
+    }
+
     pub(in crate::runtime_work::handler) async fn finish_archived_fork_deletion(
         &self,
         link: &RuntimeTaskLink,
@@ -335,17 +369,11 @@ fn record_archived_fork_cleanup(
     operation_id: &str,
     link: &RuntimeTaskLink,
 ) -> Result<(), AppIpcError> {
-    let path = store
-        .index_path()
-        .with_file_name(format!("fork-pending-{operation_id}.json"));
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
+    let path = archived_fork_receipt_path(store, operation_id);
+    let Some(mut keyed) = read_archived_fork_receipt(&path)? else {
         // The caller already received and acknowledged the fork result.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(storage_error("read fork receipt", error)),
+        return Ok(());
     };
-    let mut keyed: KeyedForkReceipt = serde_json::from_slice(&bytes)
-        .map_err(|error| storage_error("read fork receipt", error))?;
     let parent = link.parent.as_ref().expect("fork backlink has a parent");
     let child_id = link
         .thread_id
@@ -388,6 +416,22 @@ fn record_archived_fork_cleanup(
         serde_json::to_vec(&keyed).map_err(|error| storage_error("encode fork receipt", error))?;
     crate::runtime_work::store::atomic_write_fork_receipt(&path, &bytes)
         .map_err(|error| storage_error("persist fork receipt", error))
+}
+
+fn archived_fork_receipt_path(store: &RuntimeWorkStore, operation_id: &str) -> PathBuf {
+    store
+        .index_path()
+        .with_file_name(format!("fork-pending-{operation_id}.json"))
+}
+
+fn read_archived_fork_receipt(path: &Path) -> Result<Option<KeyedForkReceipt>, AppIpcError> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| storage_error("read fork receipt", error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(storage_error("read fork receipt", error)),
+    }
 }
 
 fn fork_payload_identity(payload: &Value) -> Value {

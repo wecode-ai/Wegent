@@ -1077,7 +1077,7 @@ async function verifyCompletedTurnFork({
     await transportGates.arm({
       id: replayGateId,
       kind: 'response',
-      name: 'runtime.tasks.fork_at_turn',
+      name: 'runtime.tasks.replay_fork_at_turn',
       where: [
         { path: 'params.forkReceiptAckChildId', equals: undefined },
         { path: 'params.forkOperationId', equals: nativeFork.forkOperationId },

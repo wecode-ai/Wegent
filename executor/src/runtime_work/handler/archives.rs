@@ -8,6 +8,7 @@ use super::*;
 pub(super) enum ArchivedDeleteOutcome {
     Completed,
     Deferred,
+    ReceiptCheckPending,
     FinalizationPending,
     Failed,
 }
@@ -15,6 +16,7 @@ pub(super) enum ArchivedDeleteOutcome {
 #[derive(Clone, Copy)]
 enum ArchivedDeleteRetry {
     ForkReference,
+    StartupReceipt,
     Finalization,
 }
 
@@ -29,7 +31,7 @@ impl ArchivedDeleteRetry {
 
 type DeferredArchiveDeletion = (RuntimeTaskLink, usize, ArchivedDeleteRetry, u64);
 
-struct NamedArchivedFork {
+struct NamedCodexTask {
     client: CodexAppServerClient,
     home: PathBuf,
 }
@@ -206,8 +208,15 @@ impl RuntimeWorkRpcHandler {
     fn named_archived_fork(
         &self,
         link: &RuntimeTaskLink,
-    ) -> Result<Option<NamedArchivedFork>, String> {
+    ) -> Result<Option<NamedCodexTask>, String> {
         if Self::archived_fork_backlink(link).is_none() {
+            return Ok(None);
+        }
+        self.named_codex_task(link)
+    }
+
+    fn named_codex_task(&self, link: &RuntimeTaskLink) -> Result<Option<NamedCodexTask>, String> {
+        if !is_codex_runtime(&link.runtime) {
             return Ok(None);
         }
         let request = runtime_event_request_from_link(link);
@@ -215,12 +224,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         let client = self.codex_app_server.for_home(home.clone())?;
-        Ok(Some(NamedArchivedFork { client, home }))
+        Ok(Some(NamedCodexTask { client, home }))
     }
 
     async fn call_archived_thread_method(
         &self,
-        named: Option<&NamedArchivedFork>,
+        named: Option<&NamedCodexTask>,
         method: &str,
         thread_id: &str,
     ) -> Result<Value, String> {
@@ -435,13 +444,16 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("task_not_found", "Task was deleted before its rename")
             })?;
         if let Some(thread_id) = link.thread_id.as_deref() {
-            if let Err(error) = self
-                .call_codex_thread_method(
-                    "thread/name/set",
-                    json!({"threadId": thread_id, "name": title}),
-                )
-                .await
-            {
+            let params = json!({"threadId": thread_id, "name": title});
+            let result = match self.named_codex_task(&link) {
+                Ok(Some(named)) => named.client.request("thread/name/set", params).await,
+                Ok(None) => {
+                    self.call_codex_thread_method("thread/name/set", params)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
                 return Ok(task_action_failure(&link, error));
             }
         }
@@ -873,7 +885,7 @@ impl RuntimeWorkRpcHandler {
             let mut progress_epoch = 0_u64;
             for link in interrupted {
                 let outcome = handler
-                    .delete_archived_link_background(link.clone(), true)
+                    .resume_interrupted_archived_cleanup(&link, true, true)
                     .await;
                 queue_archive_delete_retry(&mut deferred, link, 0, progress_epoch, outcome);
             }
@@ -899,6 +911,11 @@ impl RuntimeWorkRpcHandler {
                             .delete_archived_link_background(link.clone(), allow_retry)
                             .await
                     }
+                    ArchivedDeleteRetry::StartupReceipt => {
+                        handler
+                            .resume_interrupted_archived_cleanup(&link, true, false)
+                            .await
+                    }
                     ArchivedDeleteRetry::Finalization => {
                         handler.finalize_archived_cleanup(&link, false).await
                     }
@@ -906,9 +923,16 @@ impl RuntimeWorkRpcHandler {
                 if outcome == ArchivedDeleteOutcome::Completed {
                     // A deletion can release parents that were originally queued first.
                     progress_epoch = progress_epoch.wrapping_add(1);
-                } else if matches!(retry, ArchivedDeleteRetry::ForkReference)
-                    && outcome == ArchivedDeleteOutcome::FinalizationPending
-                {
+                } else if matches!(
+                    (retry, outcome),
+                    (
+                        ArchivedDeleteRetry::StartupReceipt,
+                        ArchivedDeleteOutcome::Deferred | ArchivedDeleteOutcome::FinalizationPending
+                    ) | (
+                        ArchivedDeleteRetry::ForkReference,
+                        ArchivedDeleteOutcome::FinalizationPending
+                    )
+                ) {
                     queue_archive_delete_retry(&mut deferred, link, 0, progress_epoch, outcome);
                 } else if allow_retry {
                     queue_archive_delete_retry(&mut deferred, link, attempt, progress_epoch, outcome);
@@ -920,6 +944,11 @@ impl RuntimeWorkRpcHandler {
                     ArchivedDeleteRetry::ForkReference => {
                         handler.delete_archived_link_background(link, false).await;
                     }
+                    ArchivedDeleteRetry::StartupReceipt => {
+                        handler
+                            .resume_interrupted_archived_cleanup(&link, false, false)
+                            .await;
+                    }
                     ArchivedDeleteRetry::Finalization => {
                         handler.finalize_archived_cleanup(&link, false).await;
                     }
@@ -928,20 +957,53 @@ impl RuntimeWorkRpcHandler {
         });
     }
 
+    async fn resume_interrupted_archived_cleanup(
+        &self,
+        link: &RuntimeTaskLink,
+        allow_fork_reference_retry: bool,
+        report_failure: bool,
+    ) -> ArchivedDeleteOutcome {
+        match self.archived_fork_cleanup_recorded(link).await {
+            Ok(true) => self.finalize_archived_cleanup(link, report_failure).await,
+            Ok(false) => {
+                self.delete_archived_link_background(link.clone(), allow_fork_reference_retry)
+                    .await
+            }
+            Err(error) => {
+                // Until the receipt is readable, do not run native cleanup again.
+                if report_failure {
+                    self.report_archived_cleanup(link, vec![error.message]);
+                }
+                ArchivedDeleteOutcome::ReceiptCheckPending
+            }
+        }
+    }
+
     pub(super) async fn delete_archived_link_background(
         &self,
         link: RuntimeTaskLink,
         allow_fork_reference_retry: bool,
     ) -> ArchivedDeleteOutcome {
-        let current = self.local_task_link(&link.local_task_id).filter(|current| {
-            current.thread_id == link.thread_id
-                && current.status == link.status
-                && (link.snapshot_revision.is_none()
-                    || current.snapshot_revision == link.snapshot_revision)
-                && current.parent == link.parent
-        });
+        let is_fork = Self::archived_fork_backlink(&link).is_some();
+        let current = if is_fork {
+            match self.store.current_archived_fork_cleanup_target(&link) {
+                Ok(current) => current,
+                Err(error) => {
+                    self.report_archived_cleanup(&link, vec![error.to_string()]);
+                    return ArchivedDeleteOutcome::Failed;
+                }
+            }
+        } else {
+            self.local_task_link(&link.local_task_id).filter(|current| {
+                current.thread_id == link.thread_id
+                    && current.status == link.status
+                    && (link.snapshot_revision.is_none()
+                        || current.snapshot_revision == link.snapshot_revision)
+                    && current.parent == link.parent
+            })
+        };
         let Some(current) = current else {
-            if Self::archived_fork_backlink(&link).is_some() {
+            if is_fork {
                 let store = self.store.clone();
                 let original = link.clone();
                 let verified = tokio::task::spawn_blocking(move || {
@@ -1366,7 +1428,7 @@ pub(super) fn codex_thread_is_already_deleted(error: &str, thread_id: &str) -> b
 }
 
 async fn archived_thread_delete_outcome(
-    named: Option<NamedArchivedFork>,
+    named: Option<NamedCodexTask>,
     error: String,
     thread_id: &str,
 ) -> Result<(), String> {
@@ -1411,6 +1473,7 @@ fn queue_archive_delete_retry(
 ) {
     let retry = match outcome {
         ArchivedDeleteOutcome::Deferred => ArchivedDeleteRetry::ForkReference,
+        ArchivedDeleteOutcome::ReceiptCheckPending => ArchivedDeleteRetry::StartupReceipt,
         ArchivedDeleteOutcome::FinalizationPending => ArchivedDeleteRetry::Finalization,
         _ => return,
     };

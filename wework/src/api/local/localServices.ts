@@ -3201,7 +3201,37 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.queue.reorder', data)
     },
     async resolveRuntimeTaskForkTransport() {
-      return { forkRuntimeTask: this.forkRuntimeTask, supportsTurnReceipts: true }
+      return {
+        forkRuntimeTask: this.forkRuntimeTask,
+        replayRuntimeTaskFork: async (data: RuntimeTaskForkRequest) => {
+          try {
+            const response: RuntimeTaskForkResponse = await requestWithLocalDevice(
+              'runtime.tasks.replay_fork_at_turn',
+              { ...data, taskId: data.source.taskId }
+            )
+            if (
+              response.accepted ||
+              response.code !== 'fork_model_required' ||
+              response.forkOperationId !== data.forkOperationId
+            ) {
+              return response
+            }
+          } catch (error) {
+            // An older cloud executor can only replay through the original
+            // fork call, still with the same operation ID.
+            if (
+              !(error instanceof Error) ||
+              !/^(?:(?:unsupported_method|runtime_rpc_failed): )?Unsupported runtime RPC method: runtime\.tasks\.replay_fork_at_turn$/.test(
+                error.message.trim()
+              )
+            ) {
+              throw error
+            }
+          }
+          return this.forkRuntimeTask(data)
+        },
+        supportsTurnReceipts: true,
+      }
     },
     async forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
       if (!data.lastTurnId) return requestWithLocalDevice('runtime.tasks.import_fork', data)

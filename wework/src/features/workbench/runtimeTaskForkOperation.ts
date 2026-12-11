@@ -228,9 +228,10 @@ async function completeForkAttempt(
 async function runPendingFork(
   key: string,
   request: RuntimeTaskForkRequest,
-  send: ForkRequest,
+  transport: RuntimeTaskForkTransport,
   consume: ForkResponseConsumer
 ): Promise<void> {
+  const { forkRuntimeTask: send, replayRuntimeTaskFork: replay } = transport
   const storageKey = forkStorageKey(key)
   const prepared = await navigator.locks.request(`${storageKey}.record`, async () => {
     const stored = await readForkState(key, storageKey)
@@ -278,20 +279,30 @@ async function runPendingFork(
   if (!prepared) return
   const { attempt, operation, oldAck } = prepared
   if (oldAck) retryAcknowledgement(key, storageKey, request, oldAck, send)
+  const releaseUndispatched = async () => {
+    try {
+      await completeForkAttempt(key, storageKey, attempt, null)
+    } catch (error) {
+      console.warn('[Wework] Could not release an undispatched fork operation', error)
+    }
+  }
   let response: RuntimeTaskForkResponse
   try {
-    response = await send(operation)
+    response = await (prepared.newAttempt ? send : (replay ?? send))(operation)
   } catch (error) {
     // Only a fresh ID is known never to have been dispatched. Model
     // preparation can also fail when replaying a possibly committed fork.
     if (prepared.newAttempt && error instanceof RuntimeTaskForkPreparationError) {
-      try {
-        await completeForkAttempt(key, storageKey, attempt, null)
-      } catch (storageError) {
-        console.warn('[Wework] Could not release an undispatched fork operation', storageError)
-      }
+      await releaseUndispatched()
     }
     throw error
+  }
+  if (
+    !response.accepted &&
+    response.code === 'fork_not_dispatched' &&
+    response.forkOperationId === attempt.operationId
+  ) {
+    await releaseUndispatched()
   }
   const deleted =
     response.code === 'fork_child_deleted' && response.forkOperationId === attempt.operationId
@@ -341,7 +352,7 @@ export async function runRuntimeTaskFork(
       : taskKey
 
   await withForkLock(taskKey, async () => {
-    if (nativeKey === taskKey) return runPendingFork(taskKey, request, send, consume)
+    if (nativeKey === taskKey) return runPendingFork(taskKey, request, transport, consume)
     await withForkLock(nativeKey, async () => {
       const taskStorageKey = forkStorageKey(taskKey)
       const taskRecord = await readForkState(taskKey, taskStorageKey)
@@ -354,13 +365,13 @@ export async function runRuntimeTaskFork(
         const taskRequest = { ...request, source }
         const taskState = parseForkState(taskRecord)
         if (!taskState || taskState.pending)
-          return runPendingFork(taskKey, taskRequest, send, consume)
+          return runPendingFork(taskKey, taskRequest, transport, consume)
         const oldAck = taskState.acknowledgements.find(
           entry => !acknowledging.has(entry.operationId)
         )
         if (oldAck) retryAcknowledgement(taskKey, taskStorageKey, taskRequest, oldAck, send)
       }
-      await runPendingFork(nativeKey, request, send, consume)
+      await runPendingFork(nativeKey, request, transport, consume)
     })
   })
 }
