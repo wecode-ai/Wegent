@@ -34,6 +34,15 @@ interface Observation {
 const mergeGroups = (...groups: CollaborationGroup[][]) => [
   ...new Map(groups.flat().map(group => [group.id, group])).values(),
 ]
+interface CollectionRead {
+  completion: Promise<void>
+  replaced: Promise<void>
+  replace(): void
+}
+interface ArtifactReadBarrier {
+  owner: number
+  promise: Promise<void>
+}
 
 function createCollections(
   port: Port,
@@ -57,7 +66,8 @@ function createCollections(
   let started = false
   let lifetime = 0
   const revisions = new Map<keyof Collections | 'currentDelivery', number>()
-  const latestLoads = new Map<keyof Collections | 'currentDelivery', Promise<void>>()
+  const latestLoads = new Map<'tasks' | 'deliveries', CollectionRead>()
+  let artifactBarrier: ArtifactReadBarrier | undefined
   const update = <K extends keyof Collections>(key: K, value: SetStateAction<Collections[K]>) => {
     snapshot = {
       ...snapshot,
@@ -71,8 +81,7 @@ function createCollections(
   const load = async <T>(
     key: keyof Collections | 'currentDelivery',
     read: () => Promise<T>,
-    apply: (value: T) => void,
-    propagateFailure = false
+    apply: (value: T) => void
   ) => {
     if (!listeners.size) return
     const owner = lifetime
@@ -82,36 +91,27 @@ function createCollections(
       const result = await read()
       if (listeners.size && owner === lifetime && revisions.get(key) === revision) apply(result)
     })()
-    latestLoads.set(key, completion)
-    let effective = completion
-    for (;;) {
-      try {
-        await effective
-      } catch (cause) {
-        // Background sources remain independent and retain already available data.
-        if (
-          propagateFailure &&
-          listeners.size &&
-          owner === lifetime &&
-          latestLoads.get(key) === effective
-        )
-          throw cause
-      }
-      if (!propagateFailure || !listeners.size || owner !== lifetime) return
-      // An explicit refresh must observe the latest effective result if another
-      // read superseded it, even when that replacement was a background read.
-      const latest = latestLoads.get(key)
-      if (!latest || latest === effective) return
-      effective = latest
+    if (key === 'tasks' || key === 'deliveries') {
+      let replace!: () => void
+      const replaced = new Promise<void>(resolve => {
+        replace = resolve
+      })
+      const previous = latestLoads.get(key)
+      latestLoads.set(key, { completion, replaced, replace })
+      previous?.replace()
+    }
+    try {
+      await completion
+    } catch {
+      // Background sources remain independent and retain already available data.
     }
   }
-  const refreshTasks = async (propagateFailure = false) => {
+  const refreshTasks = async () => {
     if (issueId)
       await load(
         'tasks',
         () => port.taskBindings.list(issueId, projectId),
-        tasks => update('tasks', tasks.length ? tasks : (observation.initialTasks ?? tasks)),
-        propagateFailure
+        tasks => update('tasks', tasks.length ? tasks : (observation.initialTasks ?? tasks))
       )
   }
   const refreshAttachments = async () => {
@@ -122,7 +122,7 @@ function createCollections(
         rows => update('attachments', rows)
       )
   }
-  const refreshDeliveries = async (propagateFailure = false) => {
+  const refreshDeliveries = async () => {
     if (issueId)
       await load(
         'deliveries',
@@ -133,9 +133,47 @@ function createCollections(
             return existing && !rows.some(row => row.id === existing.id)
               ? [existing, ...rows]
               : rows
-          }),
-        propagateFailure
+          })
       )
+  }
+  async function waitForEffectiveArtifacts(barrier: ArtifactReadBarrier) {
+    // Observe both effective reads as one barrier. Replacements wake the waiter
+    // even when an obsolete HTTP request has not completed.
+    try {
+      while (listeners.size && barrier.owner === lifetime) {
+        const tasks = latestLoads.get('tasks')
+        const deliveries = latestLoads.get('deliveries')
+        if (!tasks || !deliveries) return
+        const result = await Promise.race([
+          Promise.all([tasks.completion, deliveries.completion]).then(
+            () => ({ ok: true as const }),
+            cause => ({ ok: false as const, cause })
+          ),
+          tasks.replaced,
+          deliveries.replaced,
+        ])
+        if (barrier.owner !== lifetime || !listeners.size) return
+        if (latestLoads.get('tasks') !== tasks || latestLoads.get('deliveries') !== deliveries)
+          continue
+        if (!result) continue
+        if (!result.ok) throw result.cause
+        return
+      }
+    } finally {
+      if (artifactBarrier === barrier) artifactBarrier = undefined
+    }
+  }
+  const refreshExecutionArtifacts = async (propagateFailure = false) => {
+    const refresh = Promise.all([refreshTasks(), refreshDeliveries()])
+    if (!propagateFailure || !issueId || !listeners.size) {
+      await refresh
+      return
+    }
+    if (artifactBarrier?.owner === lifetime) return artifactBarrier.promise
+    const barrier = { owner: lifetime, promise: Promise.resolve() }
+    artifactBarrier = barrier
+    barrier.promise = waitForEffectiveArtifacts(barrier)
+    return barrier.promise
   }
   const hydrateCurrentDelivery = () => {
     const id = observation.currentDeliveryId
@@ -221,6 +259,8 @@ function createCollections(
         queueMicrotask(() => {
           if (!listeners.size) {
             lifetime++
+            for (const read of latestLoads.values()) read.replace()
+            latestLoads.clear()
             started = false
           }
         })
@@ -231,9 +271,7 @@ function createCollections(
     refreshTaskBindings: refreshTasks,
     refreshAttachments,
     refreshDeliveries,
-    refreshExecutionArtifacts: async (propagateFailure = false) => {
-      await Promise.all([refreshTasks(propagateFailure), refreshDeliveries(propagateFailure)])
-    },
+    refreshExecutionArtifacts,
     setDeliveries: (value: SetStateAction<Collections['deliveries']>) =>
       update('deliveries', value),
     setSelectedDelivery: (value: SetStateAction<Collections['selectedDelivery']>) =>

@@ -101,8 +101,8 @@ it('reports explicit execution artifact failures while retaining data and indepe
         'Latest binding unavailable'
       )
       await collections.refreshTaskBindings()
-      finishOlder([binding])
       await refresh
+      finishOlder([binding])
     })
     expect(collections.tasks).toEqual([newerBinding])
 
@@ -115,8 +115,43 @@ it('reports explicit execution artifact failures while retaining data and indepe
     await act(async () => {
       const refresh = collections.refreshExecutionArtifacts(true)
       await collections.refreshTaskBindings()
-      failOlder(new Error('Obsolete binding unavailable'))
       await refresh
+      failOlder(new Error('Obsolete binding unavailable'))
+    })
+    expect(collections.tasks).toEqual([binding])
+
+    // Replacing a binding read after its first result settled must still be
+    // observed while the paired delivery read is outstanding.
+    let finishDelivery!: (rows: SharedIssueDetailDelivery[]) => void
+    const oldDelivery = new Promise<SharedIssueDetailDelivery[]>(resolve => {
+      finishDelivery = resolve
+    })
+    listTasks
+      .mockResolvedValueOnce([newerBinding])
+      .mockRejectedValueOnce(new Error('Replacement failed'))
+    listDeliveries.mockReturnValueOnce(oldDelivery).mockResolvedValueOnce([newerDelivery])
+    await act(async () => {
+      const refresh = expect(collections.refreshExecutionArtifacts(true)).rejects.toThrow(
+        'Replacement failed'
+      )
+      await Promise.resolve()
+      await collections.refreshExecutionArtifacts()
+      await refresh
+      finishDelivery([delivery])
+    })
+    expect(collections.tasks).toEqual([newerBinding])
+    expect(collections.deliveries).toEqual([newerDelivery])
+
+    let finishFirst!: (rows: SharedIssueDetailTaskBinding[]) => void
+    const first = new Promise<SharedIssueDetailTaskBinding[]>(resolve => {
+      finishFirst = resolve
+    })
+    listTasks.mockReturnValueOnce(first).mockResolvedValueOnce([binding])
+    await act(async () => {
+      const earlier = collections.refreshExecutionArtifacts(true)
+      const later = collections.refreshExecutionArtifacts(true)
+      await Promise.all([earlier, later])
+      finishFirst([newerBinding])
     })
     expect(collections.tasks).toEqual([binding])
   } finally {

@@ -246,8 +246,17 @@ export function useTaskActivityController({
     task.id,
     activityInput
   )
-  const { messages, projectChatAgents, chatCurrentUserId, loading, sending, error, readError } =
-    activitySnapshot
+  const {
+    messages,
+    projectChatAgents,
+    chatCurrentUserId,
+    loading,
+    sending,
+    error: activityError,
+    refreshError,
+    readError,
+  } = activitySnapshot
+  const error = activityError ?? refreshError
   const reportError = activity.reportError
   const updateActivityTask = activity.taskUpdated
   const assignedAgent = useMemo(

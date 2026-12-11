@@ -69,6 +69,8 @@ export interface CollaborationWorkspaceControllerOptions {
   pollIntervalMs?: number
   loadProjectOnLocation?: boolean
   preloadHomeSnapshots?: boolean
+  /** Custom detail hosts load their own attachments, comments and executions. */
+  loadDefaultIssueCollections?: boolean
   externalBoard?: {
     parentId: string | null
     pageSize: number

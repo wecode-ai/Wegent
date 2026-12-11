@@ -301,6 +301,7 @@
     "project_chat_task_subtitle": "Activity",
     "project_chat_cloud_required": "Connect to cloud to use activity",
     "project_chat_load_failed": "Failed to load activity",
+    "project_chat_execution_refresh_failed": "Could not refresh the task and its artifacts. Check your connection or access, then reopen the issue.",
     "parallel_models": "Select multiple models",
     "parallel_model_count": "{{count}} models",
     "parallel_models_description": "Each model opens a separate task.",

@@ -1,4 +1,5 @@
 import { createE2ELifecycleTrace } from '@/e2e/lifecycleTrace'
+import { ApiError } from '@/api/http'
 import type { ProjectChatClient, ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import type {
   CloudLoopItem,
@@ -35,6 +36,7 @@ interface ActivitySnapshot {
   sending: boolean
   loadedVersion: number | null
   error: string | null
+  refreshError: string | null
   readError: string | null
 }
 
@@ -54,6 +56,7 @@ export function createTaskActivityState(
     loading: Boolean(client),
     loadedVersion: null,
     error: null,
+    refreshError: null,
     readError: null,
   }
   const observers = new Map<() => void, TaskActivityInput>()
@@ -70,8 +73,9 @@ export function createTaskActivityState(
   let pendingTerminalRefresh: ProjectChatMessage | undefined
   let terminalRefreshAttempt = 0
   let terminalRecoveryRequired = false
-  const terminalCoveredBindings = new Set<string>()
-  let errorFromTerminalRefresh = false
+  const bindingAddressFirstSeen = new Map<string, number>()
+  let bindingAddressSequence = 0
+  let terminalCoverageThrough: number | undefined
   let failedTerminalInput:
     | {
         generation: number
@@ -82,8 +86,7 @@ export function createTaskActivityState(
     | undefined
   const requestedBindings = new Set<string>()
   const active = () => observers.size > 0
-  const publish = (next: Partial<ActivitySnapshot>, terminalRefreshError = false) => {
-    if ('error' in next) errorFromTerminalRefresh = terminalRefreshError
+  const publish = (next: Partial<ActivitySnapshot>) => {
     snapshot = { ...snapshot, ...next }
     observers.forEach((_, listener) => listener())
   }
@@ -121,35 +124,37 @@ export function createTaskActivityState(
     })
     if (commentId) notification.onFocusedMessage?.(commentId)
   }
-  function queueTerminalRefresh(messages: ProjectChatMessage[]) {
+  function observeMessageBatch(messages: ProjectChatMessage[]) {
     for (const message of messages) {
-      if (
-        message.taskId === issueId &&
-        message.sender.type === 'agent' &&
-        isExecutionTerminal(message.status) &&
-        !seenTerminalMessages.has(message.messageId)
-      ) {
+      if (message.taskId !== issueId || message.sender.type !== 'agent') continue
+      if (message.runtimeAddress) {
+        const { deviceId, taskId } = message.runtimeAddress
+        const key = `${deviceId}:${taskId}`
+        if (!bindingAddressFirstSeen.has(key))
+          bindingAddressFirstSeen.set(key, ++bindingAddressSequence)
+      }
+      if (isExecutionTerminal(message.status) && !seenTerminalMessages.has(message.messageId)) {
         seenTerminalMessages.add(message.messageId)
         pendingTerminalRefresh = message
         failedTerminalInput = undefined
       }
     }
   }
+  const canRetryTerminal = (current: TaskActivityInput) =>
+    !failedTerminalInput ||
+    failedTerminalInput.generation !== generation ||
+    failedTerminalInput.version !== current.task.version ||
+    failedTerminalInput.status !== current.task.status ||
+    failedTerminalInput.devices !== current.devices
   function refreshExecutionFacts() {
     const current = input
     if (!current || !active()) return
     const epoch = generation
-    const canRetryTerminal =
-      !failedTerminalInput ||
-      failedTerminalInput.generation !== epoch ||
-      failedTerminalInput.version !== current.task.version ||
-      failedTerminalInput.status !== current.task.status ||
-      failedTerminalInput.devices !== current.devices
     if (
       api?.getLoopItem &&
       (current.task.status !== 'completed' || terminalRecoveryRequired) &&
       pendingTerminalRefresh &&
-      canRetryTerminal
+      canRetryTerminal(current)
     ) {
       // The issue and artifact endpoints return the whole current state. A
       // history batch needs one refresh, even when several messages completed.
@@ -160,16 +165,7 @@ export function createTaskActivityState(
       const isCurrent = () => active() && generation === epoch && terminalRefreshAttempt === attempt
       // This full artifact read covers bindings known when the request starts.
       // A distinct runtime address arriving later may still need its own read.
-      terminalCoveredBindings.clear()
-      const bound = new Set(
-        current.bindings.map(binding => `${binding.device_id}:${binding.task_id}`)
-      )
-      for (const message of snapshot.messages) {
-        const address = message.sender.type === 'agent' ? message.runtimeAddress : null
-        if (!address) continue
-        const key = `${address.deviceId}:${address.taskId}`
-        if (!bound.has(key)) terminalCoveredBindings.add(key)
-      }
+      terminalCoverageThrough = bindingAddressSequence
       console.info('[Wework] Task activity terminal AI message received; refreshing task', {
         taskId: issueId,
         messageId: terminal.messageId,
@@ -188,8 +184,8 @@ export function createTaskActivityState(
         .then(() => {
           if (isCurrent()) {
             terminalRecoveryRequired = false
-            terminalCoveredBindings.clear()
-            if (errorFromTerminalRefresh) publish({ error: null })
+            terminalCoverageThrough = undefined
+            if (snapshot.refreshError) publish({ refreshError: null })
           }
         })
         .catch(cause => {
@@ -197,6 +193,7 @@ export function createTaskActivityState(
           // delivery refreshes can resubscribe on their own, so wait for a new
           // terminal message or a changed task, device list or observation.
           if (terminalRefreshAttempt !== attempt) return
+          terminalCoverageThrough = undefined
           terminalRecoveryRequired = true
           if (!pendingTerminalRefresh) {
             pendingTerminalRefresh = terminal
@@ -207,16 +204,21 @@ export function createTaskActivityState(
               devices: current.devices,
             }
           }
-          if (isCurrent())
-            publish(
-              {
-                error:
-                  cause instanceof Error
-                    ? cause.message
-                    : current.t('workbench.project_chat_load_failed'),
-              },
-              true
-            )
+          if (isCurrent()) {
+            console.warn('[Wework] Task activity execution refresh failed', {
+              taskId: issueId,
+              messageId: terminal.messageId,
+              errorName: cause instanceof Error ? cause.name : typeof cause,
+              ...(cause instanceof ApiError ? { status: cause.status } : {}),
+            })
+            publish({ refreshError: current.t('workbench.project_chat_execution_refresh_failed') })
+            // The issue response may already have changed the observation
+            // before the other read failed. Retry on that changed input once.
+            if (input && canRetryTerminal(input))
+              queueMicrotask(() => {
+                if (isCurrent() && input && canRetryTerminal(input)) refreshExecutionFacts()
+              })
+          }
         })
       return
     }
@@ -225,14 +227,21 @@ export function createTaskActivityState(
       .flatMap(message =>
         message.sender.type === 'agent' && message.runtimeAddress ? [message.runtimeAddress] : []
       )
-      .find(
-        address =>
+      .find(address => {
+        const key = `${address.deviceId}:${address.taskId}`
+        const firstSeen = bindingAddressFirstSeen.get(key)
+        return (
           !current.bindings.some(
             binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
           ) &&
-          !requestedBindings.has(`${address.deviceId}:${address.taskId}`) &&
-          !terminalCoveredBindings.has(`${address.deviceId}:${address.taskId}`)
-      )
+          !requestedBindings.has(key) &&
+          !(
+            terminalCoverageThrough !== undefined &&
+            firstSeen !== undefined &&
+            firstSeen <= terminalCoverageThrough
+          )
+        )
+      })
     if (!missing) return
     const key = `${missing.deviceId}:${missing.taskId}`
     requestedBindings.add(key)
@@ -245,7 +254,7 @@ export function createTaskActivityState(
   }
   function receiveMessages(incoming: ProjectChatMessage[]) {
     if (!active()) return
-    queueTerminalRefresh(incoming)
+    observeMessageBatch(incoming)
     publish({ messages: mergeProjectChatMessages(snapshot.messages, incoming) })
     locateNotification()
     refreshExecutionFacts()
@@ -298,7 +307,7 @@ export function createTaskActivityState(
           incoming.map(message => message.messageId).filter(id => !liveMessageIds.has(id))
         )
         liveMessageIds.clear()
-        queueTerminalRefresh(incoming)
+        observeMessageBatch(incoming)
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
           messages: mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds),
