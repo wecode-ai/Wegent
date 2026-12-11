@@ -15,10 +15,13 @@ type RegisterAck = {
   success?: boolean
   device_id?: string
   device_route_id?: string
+  device_record_id?: number
+  device_type?: string
   error?: string
 }
 
 async function registerDevice(
+  apiClient: ApiClient,
   token: string,
   deviceId: string,
   name: string,
@@ -55,10 +58,20 @@ async function registerDevice(
       )
     })
 
+    const registered = await apiClient.get<{
+      items: Array<{ id: number; device_id: string; name: string; device_type: string }>
+    }>('/api/devices')
+    expect(registered.status).toBe(200)
+    const records = registered.data?.items.filter(device => device.device_id === deviceId) || []
+    expect(records).toHaveLength(1)
+    expect(records[0].name).toBe(name)
+    expect(records[0].device_type).toBe('local')
     expect(acknowledgement).toEqual({
       success: true,
       device_id: deviceId,
       device_route_id: deviceId,
+      device_record_id: records[0].id,
+      device_type: 'local',
     })
     return client
   } catch (error) {
@@ -157,8 +170,10 @@ test('gates OpenClaw behind advanced mode and keeps ordinary chat on Executor', 
     expect(token).toBeTruthy()
     if (!token) throw new Error('Isolated E2E login did not return an access token')
 
-    deviceClients.push(await registerDevice(token, executorId, executorName, 'claudecode'))
-    deviceClients.push(await registerDevice(token, openClawId, openClawName, 'openclaw'))
+    deviceClients.push(
+      await registerDevice(apiClient, token, executorId, executorName, 'claudecode')
+    )
+    deviceClients.push(await registerDevice(apiClient, token, openClawId, openClawName, 'openclaw'))
     await waitForDevices(apiClient, [
       { deviceId: executorId, bindShell: 'claudecode' },
       { deviceId: openClawId, bindShell: 'openclaw' },
@@ -249,7 +264,7 @@ test('opens the task list on a narrow device task link with the conversation too
   const deviceName = 'E2E Executor with a long device name for the mobile conversation toolbar'
   const title = `Mobile device ${deviceId.slice(-6)}`
   const prompt = `Persisted message for ${title}`
-  const device = await registerDevice(token, deviceId, deviceName, 'claudecode')
+  const device = await registerDevice(api, token, deviceId, deviceName, 'claudecode')
   const taskIds: number[] = []
 
   try {

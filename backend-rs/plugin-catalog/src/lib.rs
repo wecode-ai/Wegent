@@ -21,6 +21,7 @@ use wegent_backend_test_support as sql_test_support;
 
 mod plugin_publications;
 mod plugin_release_publish;
+pub use plugin_release_publish::{prepare_bundled_official, publish_bundled_official};
 pub mod plugins_marketplace;
 
 pub struct CatalogState {

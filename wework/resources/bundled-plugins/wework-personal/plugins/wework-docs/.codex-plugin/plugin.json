@@ -1,6 +1,6 @@
 {
   "name": "wework-docs",
-  "version": "0.1.0",
+  "version": "0.1.10",
   "description": "Answers Wework usage, setup, settings, and troubleshooting questions from bundled documentation.",
   "author": {
     "name": "Wework"

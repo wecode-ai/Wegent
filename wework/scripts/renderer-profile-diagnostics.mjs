@@ -66,11 +66,6 @@ const nativeCpuFrameCategories = new Map([
 const rendererAssetPath = /^\/wework\/app\/assets\/([A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.js)$/
 
 const maximumPhaseEvents = 20_000
-export const rendererPhaseWindows = {
-  idle: 'idleWindowUs',
-  'single-task': 'singleTaskWindowUs',
-  'concurrent-pending': 'concurrentPendingWindowUs',
-}
 const phaseMarkerName =
   /^wework-profile:(?:(?:idle|single-task|concurrent-conversation|concurrent-pending)-(?:start|end)|turn-(?:started|settled))$/
 export const rendererTaskEventNames = new Set([
@@ -78,6 +73,12 @@ export const rendererTaskEventNames = new Set([
   'ThreadControllerImpl::RunTask',
   'ThreadPool_RunTask',
 ])
+export const rendererPhaseWindowKeys = Object.freeze({
+  idle: 'idleWindowUs',
+  'single-task': 'singleTaskWindowUs',
+  'concurrent-conversation': 'concurrentConversationWindowUs',
+  'concurrent-pending': 'concurrentPendingWindowUs',
+})
 
 function intervalUnion(intervals) {
   intervals.sort((left, right) => left[0] - right[0])
@@ -90,12 +91,17 @@ function intervalUnion(intervals) {
   return total
 }
 
-function threadCpuLowerBounds(events, window) {
+export function threadCpuLowerBounds(events, window, possibleWindow = window) {
   if (!Number.isFinite(window?.start) || !Number.isFinite(window?.end))
     return { threads: [], omittedThreads: 0 }
   const threads = new Map()
   for (const event of events) {
-    if (event.ph !== 'X' || event.ts + event.dur < window.start || event.ts > window.end) continue
+    if (
+      event.ph !== 'X' ||
+      event.ts + event.dur < possibleWindow.start ||
+      event.ts > possibleWindow.end
+    )
+      continue
     const key = `${event.pid}:${event.tid}`
     let thread = threads.get(key)
     if (!thread) {
@@ -136,6 +142,64 @@ function threadCpuLowerBounds(events, window) {
   return { threads: summarized, omittedThreads: Math.max(0, threads.size - summarized.length) }
 }
 
+/** Export only bounded native GC metadata, never arbitrary trace arguments. */
+export function summarizeRendererGcMetadata(trace, rendererPids) {
+  const pids = new Set(rendererPids)
+  const reasons = new Set([
+    'allocation failure',
+    'allocation limit',
+    'context disposal',
+    'idle task',
+    'memory pressure',
+    'memory reducer',
+    'memoryreducer',
+    'testing',
+    'finalize incremental marking via task',
+    'finalize incremental marking via stack guard',
+  ])
+  const result = {
+    events: 0,
+    reasons: {},
+    flags: {},
+    forcedEvents: 0,
+    maximumHeapBeforeBytes: 0,
+    maximumHeapAfterBytes: 0,
+  }
+  for (const event of trace.traceEvents) {
+    if (
+      !pids.has(event.pid) ||
+      !/^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name) ||
+      typeof event.cat !== 'string' ||
+      !event.cat
+        .split(',')
+        .some(category =>
+          ['v8', 'disabled-by-default-v8.gc', 'devtools.timeline'].includes(category)
+        )
+    )
+      continue
+    const args = event.args?.data ?? event.args
+    if (!args || typeof args !== 'object') continue
+    result.events++
+    const reason =
+      typeof args.reason === 'string' && reasons.has(args.reason.toLowerCase())
+        ? args.reason.toLowerCase()
+        : Number.isInteger(args.reason) && args.reason >= 0 && args.reason <= 255
+          ? `code:${args.reason}`
+          : 'other'
+    result.reasons[reason] = (result.reasons[reason] ?? 0) + 1
+    if (Number.isInteger(args.flags) && args.flags >= 0 && args.flags <= 255)
+      result.flags[args.flags] = (result.flags[args.flags] ?? 0) + 1
+    if (args.forced === true) result.forcedEvents++
+    for (const [field, key] of [
+      ['usedHeapSizeBefore', 'maximumHeapBeforeBytes'],
+      ['usedHeapSizeAfter', 'maximumHeapAfterBytes'],
+    ])
+      if (Number.isSafeInteger(args[field]) && args[field] >= 0)
+        result[key] = Math.max(result[key], args[field])
+  }
+  return result
+}
+
 /** Summarize sanitized phase events only after measurement, without summing nested CPU slices. */
 export function summarizeRendererPhaseTrace(formatted, phase) {
   const events = formatted.traceEvents
@@ -173,7 +237,14 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       }),
     }
   })
-  const window = formatted[rendererPhaseWindows[phase]]
+  const phases = Object.fromEntries(
+    (phase === 'concurrent' ? ['concurrent-conversation', 'concurrent-pending'] : [phase]).map(
+      name => {
+        const window = formatted[rendererPhaseWindowKeys[name]]
+        return [name, { window, threadCpu: threadCpuLowerBounds(events, window) }]
+      }
+    )
+  )
   const retained = timingEvents.slice(-maximumPhaseEvents)
   return {
     ...formatted,
@@ -185,10 +256,7 @@ export function summarizeRendererPhaseTrace(formatted, phase) {
       policy:
         'Latest timing events include instant timers. Thread metadata and fixed phase markers each retain 128 entries separately; discardedMetadata counts their combined loss. Window and turn summaries use all sanitized events.',
     },
-    threadCpu: threadCpuLowerBounds(events, window),
-    ...(phase === 'concurrent-pending' && {
-      foregroundThreadCpu: threadCpuLowerBounds(events, formatted.concurrentConversationWindowUs),
-    }),
+    ...(phase === 'concurrent' ? { phases } : { threadCpu: phases[phase].threadCpu }),
     turnTasks,
     cpuAccounting:
       'Per-thread CPU intervals are unioned within the reported marker window, which differs from process CPU sample boundaries. Clock spans and unions are lower bounds, not exclusive categories; missing clocks and boundary events are excluded.',
@@ -345,6 +413,470 @@ export function readRendererCatalogActivity() {
     completed: counters?.completed ?? 0,
     failed: counters?.failed ?? 0,
     pending: counters?.pending ?? 0,
+  }
+}
+
+const rendererDomEventTypes = new Set([
+  'selectionchange',
+  'focus',
+  'blur',
+  'focusin',
+  'focusout',
+  'click',
+  'dblclick',
+  'contextmenu',
+  'pointerdown',
+  'pointerup',
+  'pointermove',
+  'pointerover',
+  'pointerout',
+  'pointerenter',
+  'pointerleave',
+  'pointercancel',
+  'gotpointercapture',
+  'lostpointercapture',
+  'mousedown',
+  'mouseup',
+  'mousemove',
+  'mouseover',
+  'mouseout',
+  'mouseenter',
+  'mouseleave',
+  'keydown',
+  'keyup',
+  'keypress',
+  'beforeinput',
+  'input',
+  'change',
+  'compositionstart',
+  'compositionupdate',
+  'compositionend',
+  'animationstart',
+  'animationiteration',
+  'animationend',
+  'animationcancel',
+  'transitionrun',
+  'transitionstart',
+  'transitionend',
+  'transitioncancel',
+  'scroll',
+  'scrollend',
+  'wheel',
+  'resize',
+  'visibilitychange',
+])
+
+export function rendererDomEventType(type) {
+  return rendererDomEventTypes.has(type) ? type : 'other'
+}
+
+// Serialized into the renderer. Keep every allowlist inside this read-only function.
+export function readRendererAnimations() {
+  const atUnixMs = Date.now()
+  try {
+    if (typeof document.getAnimations !== 'function') return { atUnixMs, unavailable: true }
+    const tags = new Set([
+      'div',
+      'span',
+      'button',
+      'input',
+      'textarea',
+      'section',
+      'aside',
+      'main',
+      'nav',
+      'header',
+      'footer',
+      'article',
+      'p',
+      'ul',
+      'li',
+      'svg',
+      'g',
+      'path',
+      'circle',
+      'rect',
+      'line',
+      'polyline',
+      'polygon',
+      'ellipse',
+      'text',
+    ])
+    const testIds = new Set([
+      'right-workspace-panel-motion-host',
+      'right-workspace-panel-shell',
+      'right-workspace-panel-motion',
+      'right-workspace-panel-spacer',
+      'titlebar-right-panel',
+      'titlebar-right-workspace-zone',
+      'environment-info-panel-container',
+      'desktop-workbench-conversation-layout',
+      'chat-loading-state',
+      'message-turn-navigation-loading',
+      'composer-empty-caret',
+    ])
+    const properties = new Set([
+      'opacity',
+      'transform',
+      'translate',
+      'rotate',
+      'scale',
+      'width',
+      'height',
+      'min-width',
+      'max-width',
+      'min-height',
+      'max-height',
+      'background-color',
+      'color',
+      'border-color',
+      'box-shadow',
+      'filter',
+      'clip-path',
+      'visibility',
+      '--right-panel-w',
+      '--right-panel-p',
+    ])
+    const playStates = new Set(['idle', 'running', 'paused', 'finished'])
+    const animations = document.getAnimations()
+    const entries = animations.slice(0, 64).map(animation => {
+      const target = animation.effect?.target
+      const tag = target?.localName
+      const testId = target?.getAttribute?.('data-testid')
+      const property = animation.transitionProperty
+      const duration = animation.effect?.getTiming?.().duration
+      return {
+        tag: tags.has(tag) ? tag : 'other',
+        testId: testIds.has(testId) ? testId : null,
+        properties: properties.has(property) ? [property] : [],
+        propertiesAvailability: properties.has(property) ? 'collected' : 'not-collected',
+        playState: playStates.has(animation.playState) ? animation.playState : 'unknown',
+        duration:
+          Number.isFinite(duration) && duration >= 0
+            ? duration
+            : duration === Infinity
+              ? 'infinite'
+              : duration === 'auto'
+                ? 'auto'
+                : 'unknown',
+      }
+    })
+    return {
+      atUnixMs,
+      total: animations.length,
+      captured: entries.length,
+      truncated: animations.length > entries.length,
+      entries,
+    }
+  } catch {
+    return { atUnixMs, unavailable: true }
+  }
+}
+
+// Exact registered methods only; never persist arbitrary method names from a log.
+const idleIpcMethods = new Set([
+  'executor.health',
+  'executor.protocol.describe',
+  'executor.backend.status',
+  'executor.plugins.device_route',
+  'executor.plugins.local_sync',
+  'executor.plugins.initialize_bundled_marketplace',
+  'executor.plugins.links.list',
+  'executor.plugins.personal.list',
+  'executor.plugins.store.list',
+  'executor.plugins.manifest.read',
+  'executor.plugins.image.read',
+  'executor.codex_home.status',
+  'executor.codex_home.config.read',
+  'executor.harnesses.list',
+  'runtime.tasks.list',
+  'runtime.tasks.get',
+  'runtime.tasks.running_count',
+  'runtime.tasks.transcript',
+  'runtime.tasks.inspect_live_diagnostics',
+  'runtime.text.predict_reply',
+  'runtime.composer.catalog.read',
+  'runtime.connections.catalog',
+  'runtime.connections.host',
+  'runtime.connections.packages',
+  'runtime.connections.readiness',
+  'runtime.connections.resources',
+  'runtime.coordination.contexts',
+  'runtime.codex.plugin.sync_bundled',
+  'runtime.codex.plugin.reconcile_bundled_marketplace',
+  'runtime.worktrees.capabilities',
+  'runtime.worktrees.preflight',
+  'projects.list',
+  'todos.list',
+  'todos.bindings',
+  'todos.bindings.batch',
+  'runtime_tasks.context',
+  'runtime_tasks.system_context',
+  'runtime_tasks.user_context',
+])
+const maximumIdleIpcLogBytes = 16 * 1024 * 1024
+const retainedIdleIpcLogFiles = 3
+
+function executorLocalTimestamp(text) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(text)
+  if (!parts) return null
+  const [year, month, day, hour, minute, second] = parts.slice(1).map(Number)
+  const date = new Date(year, month - 1, day, hour, minute, second)
+  return date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day &&
+    date.getHours() === hour &&
+    date.getMinutes() === minute &&
+    date.getSeconds() === second
+    ? date.getTime()
+    : null
+}
+
+function loggedIpcFields(fields) {
+  const field = /([a-z_]+)=("(?:\\.|[^"\\])*"|[^\s"]+)(?: |$)/y
+  let method = 'other'
+  let foundMethod = false
+  while (field.lastIndex < fields.length) {
+    const match = field.exec(fields)
+    if (!match) return { method: 'other', complete: false }
+    const value = match[2]
+    if (match[1] === 'method') {
+      if (foundMethod) return { method: 'other', complete: false }
+      foundMethod = true
+      const name = value.startsWith('"') ? value.slice(1, -1) : value
+      method = idleIpcMethods.has(name) ? name : 'other'
+    }
+  }
+  return { method, complete: foundMethod }
+}
+
+function supervisorLogChunk(line) {
+  const match = /^(\S+) \[(stdout|stderr|supervisor)\] (.*)$/.exec(line)
+  if (!match) return null
+  const parsed = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(match[1])
+    ? Date.parse(match[1])
+    : NaN
+  const atUnixMs =
+    Number.isFinite(parsed) && new Date(parsed).toISOString() === match[1] ? parsed : NaN
+  return { atUnixMs, source: match[2], content: match[3] }
+}
+
+function ipcLogRecord(line, directChunk, inheritedChunk) {
+  const match = /^(\S+(?: \S+)?) app IPC request (started|finished)(?: (.*))?$/.exec(
+    directChunk?.content ?? line
+  )
+  if (!match) return null
+  const chunk = directChunk ?? inheritedChunk
+  const atUnixMs = chunk ? chunk.atUnixMs : executorLocalTimestamp(match[1])
+  return {
+    ...loggedIpcFields(match[3] ?? ''),
+    atUnixMs,
+    resolutionMs: chunk ? 1 : 1000,
+    phase: match[2],
+    timestampSource: directChunk ? 'wrapped' : inheritedChunk ? 'inheritedChunk' : 'native',
+  }
+}
+
+/** Count recognized records independently; chunk framing cannot prove that none were split. */
+export function summarizeIdleIpcMethods(
+  log,
+  { startAtUnixMs, endAtUnixMs },
+  logTruncated = false,
+  { supervisorChunks = false } = {}
+) {
+  const started = new Map()
+  const finished = new Map()
+  const uncertainStarted = new Map()
+  const uncertainFinished = new Map()
+  const coverage = {
+    requestLines: 0,
+    parseableRequestLines: 0,
+    unparseableRequestLines: 0,
+    wrappedRequestLines: 0,
+    inheritedChunkRequestLines: 0,
+    nativeRequestLines: 0,
+    incompleteRequestLines: 0,
+    timestampResolutionMs: 1000,
+    timezone: 'local',
+  }
+  let currentChunk = null
+  for (const line of log.split('\n')) {
+    const directChunk = supervisorLogChunk(line)
+    if (directChunk) currentChunk = directChunk
+    const inheritedChunk =
+      supervisorChunks && currentChunk?.source !== 'supervisor' ? currentChunk : null
+    const record = ipcLogRecord(
+      line,
+      directChunk,
+      !directChunk && inheritedChunk ? inheritedChunk : null
+    )
+    if (!record) continue
+    coverage.requestLines++
+    const { atUnixMs, resolutionMs, phase, method } = record
+    if (atUnixMs === null || !Number.isFinite(atUnixMs)) {
+      coverage.unparseableRequestLines++
+      continue
+    }
+    coverage.parseableRequestLines++
+    coverage[`${record.timestampSource}RequestLines`]++
+    if (!record.complete) {
+      coverage.incompleteRequestLines++
+      continue
+    }
+    const lastPossibleAtUnixMs = atUnixMs + resolutionMs - 1
+    if (lastPossibleAtUnixMs < startAtUnixMs || atUnixMs > endAtUnixMs) continue
+    const withinWindow = atUnixMs >= startAtUnixMs && lastPossibleAtUnixMs <= endAtUnixMs
+    const counts = withinWindow
+      ? phase === 'started'
+        ? started
+        : finished
+      : phase === 'started'
+        ? uncertainStarted
+        : uncertainFinished
+    counts.set(method, (counts.get(method) ?? 0) + 1)
+  }
+  if (coverage.wrappedRequestLines || coverage.inheritedChunkRequestLines) {
+    coverage.timestampResolutionMs = coverage.nativeRequestLines ? 1000 : 1
+    coverage.timezone = coverage.nativeRequestLines ? 'mixed' : 'UTC'
+  }
+  return {
+    startAtUnixMs,
+    endAtUnixMs,
+    startedByMethod: Object.fromEntries(started),
+    finishedByMethod: Object.fromEntries(finished),
+    boundaryUncertainStartedByMethod: Object.fromEntries(uncertainStarted),
+    boundaryUncertainFinishedByMethod: Object.fromEntries(uncertainFinished),
+    unknownMethodStarted: started.get('other') ?? 0,
+    unknownMethodFinished: finished.get('other') ?? 0,
+    logTruncated,
+    recordCoverage: {
+      framing: supervisorChunks ? 'supervisor-chunks' : 'unverified-lines',
+      framingGuaranteed: false,
+      countsAreLowerBounds: true,
+      wrapperTimestampMeaning: 'chunk-arrival',
+    },
+    parseableTimestampCoverage: coverage,
+  }
+}
+
+function ipcLogTimeBounds(log) {
+  let firstAtUnixMs = Infinity
+  let lastAtUnixMs = -Infinity
+  let firstNativeAtUnixMs = Infinity
+  let lastNativeAtUnixMs = -Infinity
+  let wrapped = false
+  for (const line of log.split('\n')) {
+    const chunk = supervisorLogChunk(line)
+    if (chunk) {
+      wrapped = true
+      if (!Number.isFinite(chunk.atUnixMs)) continue
+      firstAtUnixMs = Math.min(firstAtUnixMs, chunk.atUnixMs)
+      lastAtUnixMs = Math.max(lastAtUnixMs, chunk.atUnixMs)
+    } else {
+      const atUnixMs = executorLocalTimestamp(line.slice(0, 19))
+      if (atUnixMs === null) continue
+      firstNativeAtUnixMs = Math.min(firstNativeAtUnixMs, atUnixMs + 999)
+      lastNativeAtUnixMs = Math.max(lastNativeAtUnixMs, atUnixMs)
+    }
+  }
+  return wrapped
+    ? { firstAtUnixMs, lastAtUnixMs }
+    : { firstAtUnixMs: firstNativeAtUnixMs, lastAtUnixMs: lastNativeAtUnixMs }
+}
+
+async function readIdleIpcLogSegment(path, byteBudget, seen) {
+  let file
+  try {
+    file = await open(path, 'r')
+    const before = await file.stat()
+    const identity = `${before.dev}:${before.ino}`
+    if (seen.has(identity)) return { duplicate: true }
+    const { size } = before
+    const bytes = Buffer.alloc(Math.min(size, byteBudget))
+    const offset = Math.max(0, size - bytes.length)
+    const { bytesRead } = await file.read(bytes, 0, bytes.length, offset)
+    let log = bytes.subarray(0, bytesRead).toString('utf8')
+    if (offset) {
+      const firstNewline = log.indexOf('\n')
+      log = firstNewline < 0 ? '' : log.slice(firstNewline + 1)
+    }
+    const partialLine = log.length > 0 && !log.endsWith('\n')
+    if (partialLine) log = log.slice(0, log.lastIndexOf('\n') + 1)
+    const after = await lstat(path).catch(() => null)
+    return {
+      log,
+      identity,
+      size,
+      bytesRead,
+      truncated: offset > 0 || bytesRead < bytes.length || partialLine,
+      changed: !after || before.ino !== after.ino || before.size !== after.size,
+      bounds: ipcLogTimeBounds(log),
+    }
+  } finally {
+    await file?.close()
+  }
+}
+
+export async function readIdleIpcMethods(path, window) {
+  const segments = []
+  const selected = []
+  const seen = new Set()
+  const changed = new Set()
+  const coverage = {
+    complete: false,
+    windowStartCovered: false,
+    windowEndCovered: false,
+    segmentsRead: 0,
+    missingSegments: [],
+    changedSegments: [],
+    bytesRead: 0,
+    byteBudget: maximumIdleIpcLogBytes,
+  }
+  let truncated = false
+  for (let index = 0; index <= retainedIdleIpcLogFiles; index++) {
+    const remaining = maximumIdleIpcLogBytes - coverage.bytesRead
+    if (!remaining) break
+    const segmentPath = index ? `${path}.${index}` : path
+    const segment = await readIdleIpcLogSegment(segmentPath, remaining, seen).catch(() => null)
+    if (!segment) {
+      coverage.missingSegments.push(index)
+      continue
+    }
+    if (segment.duplicate) {
+      changed.add(index)
+      continue
+    }
+    seen.add(segment.identity)
+    selected.push({ path: segmentPath, index, identity: segment.identity, size: segment.size })
+    segments.unshift(segment.log)
+    coverage.segmentsRead++
+    coverage.bytesRead += segment.bytesRead
+    truncated ||= segment.truncated
+    if (segment.changed) changed.add(index)
+    coverage.windowStartCovered ||= segment.bounds.firstAtUnixMs <= window.startAtUnixMs
+    coverage.windowEndCovered ||= segment.bounds.lastAtUnixMs >= window.endAtUnixMs
+    if (coverage.windowStartCovered && coverage.windowEndCovered) break
+  }
+  const finalStats = await Promise.all(
+    selected.map(segment => lstat(segment.path).catch(() => null))
+  )
+  for (let index = 0; index < selected.length; index++) {
+    const before = selected[index]
+    const after = finalStats[index]
+    if (!after || before.identity !== `${after.dev}:${after.ino}` || before.size !== after.size)
+      changed.add(before.index)
+  }
+  coverage.changedSegments = [...changed].sort((left, right) => left - right)
+  coverage.complete =
+    coverage.windowStartCovered &&
+    coverage.windowEndCovered &&
+    !truncated &&
+    !coverage.missingSegments.length &&
+    !coverage.changedSegments.length
+  return {
+    ...summarizeIdleIpcMethods(segments.join('\n'), window, truncated, { supervisorChunks: true }),
+    logCoverage: coverage,
+    ...(coverage.segmentsRead ? {} : { unavailable: true }),
   }
 }
 

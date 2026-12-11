@@ -5,14 +5,6 @@
 """
 WebSocket API module for Socket.IO namespaces.
 
-This module provides Socket.IO namespace handlers for real-time
-communication features including chat streaming and task events.
+Namespace handlers are imported explicitly by application startup. Importing
+event definitions must not initialize chat orchestration and model providers.
 """
-
-from app.api.ws.chat_namespace import register_chat_namespace
-from app.api.ws.events import *  # noqa: F401,F403
-
-# Note: device_namespace is imported lazily where needed to avoid circular imports
-# Use: from app.api.ws.device_namespace import register_device_namespace
-
-__all__ = ["register_chat_namespace"]

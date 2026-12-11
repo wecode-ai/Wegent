@@ -6,6 +6,9 @@
 use crate::{config, state::AppState};
 use std::sync::Arc;
 
+#[path = "../tests/support/engineio_poll_client.rs"]
+pub(crate) mod engineio_poll_client;
+
 /// Exercise a prospective route cutover without changing the shipped table.
 pub(crate) fn cutover_route_table(rules: &[(&str, &[&str])]) -> crate::RouteTable {
     let routes = rules
@@ -31,6 +34,7 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     };
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
+        builtin_history: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
         completion_app: std::sync::OnceLock::new(),
         callback_subscriptions: None,

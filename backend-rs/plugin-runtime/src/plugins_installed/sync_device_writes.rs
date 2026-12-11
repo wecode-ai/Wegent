@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
 use crate::PluginState;
-use crate::device_identity::DeviceIdentitySnapshot;
+use crate::device_identity::{DeviceBinding, DeviceIdentitySnapshot};
 
 use super::super::catalog_reconcile::reconcile_installed_catalog_refs;
 use super::super::plugin_sync_protocol::retry_plugin_receipt;
@@ -189,6 +189,43 @@ pub(in crate::plugins_installed) async fn prepare_device_plugins_until(
     deadline: Instant,
     retry_busy: bool,
 ) -> MysqlResult<usize> {
+    prepare_device_plugins_for_target_until(state, user_id, device_id, deadline, retry_busy, None)
+        .await
+}
+
+pub(in crate::plugins_installed) async fn prepare_bound_device_plugins_until(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+    deadline: Instant,
+    retry_busy: bool,
+) -> MysqlResult<usize> {
+    prepare_device_plugins_for_target_until(
+        state,
+        user_id,
+        binding.canonical_id(),
+        deadline,
+        retry_busy,
+        Some(binding),
+    )
+    .await
+}
+
+async fn prepare_device_plugins_for_target_until(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    deadline: Instant,
+    retry_busy: bool,
+    binding: Option<&DeviceBinding>,
+) -> MysqlResult<usize> {
+    if let Some(binding) = binding
+        && !timeout_at(deadline, binding.validate_on(&mut &state.mysql, user_id))
+            .await
+            .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?
+    {
+        return Err(coordination_error("device_binding_changed"));
+    }
     ensure_sync_state_until(state, user_id, deadline).await?;
     let rows: Vec<DesiredInstalledKind> = timeout_at(
         deadline,
@@ -202,21 +239,27 @@ pub(in crate::plugins_installed) async fn prepare_device_plugins_until(
     if groups.is_empty() {
         return Ok(0);
     }
-    let devices = timeout_at(
+    let mut devices = timeout_at(
         deadline,
         DeviceIdentitySnapshot::load_for_user(&state.mysql, user_id),
     )
     .await
     .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
+    if let Some(binding) = binding {
+        binding.pin_snapshot(&mut devices);
+    }
     let devices = &devices;
     let writes = groups.iter().map(|group| async move {
         if retry_busy {
             retry_plugin_receipt(deadline, || {
-                prepare_installation_group(state, user_id, device_id, group, devices, deadline)
+                prepare_installation_group(
+                    state, user_id, device_id, group, devices, deadline, binding,
+                )
             })
             .await
         } else {
-            prepare_installation_group(state, user_id, device_id, group, devices, deadline).await
+            prepare_installation_group(state, user_id, device_id, group, devices, deadline, binding)
+                .await
         }
     });
     let mut pending_count = 0usize;
@@ -240,6 +283,7 @@ async fn prepare_installation_group(
     group_ids: &[i64],
     devices: &DeviceIdentitySnapshot,
     deadline: Instant,
+    binding: Option<&DeviceBinding>,
 ) -> MysqlResult<usize> {
     let mut lease = PluginWriteLease::acquire_installed_until(
         &state.mysql,
@@ -257,6 +301,11 @@ async fn prepare_installation_group(
                 .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
             async |transaction| {
                 let mut session = &mut *transaction;
+                if let Some(binding) = binding
+                    && !binding.validate_on(&mut session, user_id).await?
+                {
+                    return Err(coordination_error("device_binding_changed"));
+                }
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
                 lease.verify_owned().await?;
                 let repaired = reconcile_installed_catalog_refs(
@@ -281,7 +330,14 @@ async fn prepare_installation_group(
                 lease
                     .commit_plugin_revisions(&mut *session, revisions)
                     .await?;
-                if repaired > 0 {
+                if !repaired.renamed_names.is_empty() {
+                    super::super::builtin_cloud::history_cache::invalidate(
+                        &mut session,
+                        user_id,
+                        &repaired.renamed_names,
+                    )
+                    .await?;
+                } else if repaired.count > 0 {
                     super::super::plugin_sync_protocol::touch_desired_state(&mut session, user_id)
                         .await?;
                 }

@@ -32,6 +32,7 @@ while IFS= read -r revision; do
   snapshot="$temporary/$revision"
   mkdir -p "$snapshot"
   git archive "$revision" backend-rs shared/rust shared/assets/calendars \
+    wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json \
     .github/ci/rust-toolchain "$recipe" | tar -xf - -C "$snapshot"
 
   # The build synchronizes the current lockfile and runs Cargo with --locked.
