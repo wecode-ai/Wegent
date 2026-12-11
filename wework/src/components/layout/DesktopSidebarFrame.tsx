@@ -61,7 +61,7 @@ export function DesktopSidebarFrame({
         frameless
           ? 'contents'
           : cn(
-              'group/sidebar relative h-full shrink-0 overflow-visible transition-[width,background-color] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none will-change-[width] max-md:max-w-[calc(100dvw-3rem)]',
+              'group/sidebar relative h-full shrink-0 select-none overflow-visible transition-[width,background-color] duration-[300ms] ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none will-change-[width] max-md:max-w-[calc(100dvw-3rem)]',
               hasSidebarImage ? 'bg-background/25' : 'bg-[rgb(var(--color-sidebar))]',
               resizing && 'transition-none',
               hidden && 'pointer-events-none'
