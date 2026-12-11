@@ -1099,7 +1099,21 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
             .display()
             .to_string(),
     );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-search-codex-home");
+    let codex_home = temp_path("wegent-app-runtime-search-codex-home", "dir");
+    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    fs::create_dir_all(&codex_home).unwrap();
+    fs::write(
+        codex_home.join(".codex-global-state.json"),
+        json!({
+            "local-projects": {"assigned": {"id": "assigned", "name": "Assigned project"}},
+            "project-writable-roots": {
+                "assigned": [{"kind": "local", "path": "/tmp/assigned-project"}]
+            },
+            "thread-project-assignments": {"thread-1": {"projectId": "assigned"}},
+        })
+        .to_string(),
+    )
+    .unwrap();
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-sqlite");
     write_default_codex_state_db_thread(&sqlite_home, false);
@@ -1124,6 +1138,12 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     assert_eq!(title_result["items"][0]["title"], "Fix CI");
     assert_eq!(title_result["items"][0]["snippet"], "Fix CI");
     assert_eq!(title_result["items"][0]["messageRole"], "title");
+    assert_eq!(title_result["items"][0]["projectKey"], "assigned");
+    assert_eq!(title_result["items"][0]["projectName"], "Assigned project");
+    assert_eq!(
+        title_result["items"][0]["address"]["workspacePath"],
+        "/tmp/project"
+    );
 
     let transcript_from_search_result = handler
         .handle_runtime_rpc(json!({
@@ -1154,6 +1174,7 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
     );
     assert_eq!(transcript_result["items"][0]["snippet"], "please fix ci");
     assert_eq!(transcript_result["items"][0]["messageRole"], "user");
+    assert_eq!(transcript_result["items"][0]["projectKey"], "assigned");
 }
 
 #[tokio::test]
