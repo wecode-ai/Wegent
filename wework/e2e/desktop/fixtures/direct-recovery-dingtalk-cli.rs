@@ -264,19 +264,25 @@ fn main() {
         }
     }
     if argument("--conversation-ids") == Some("group-catch-up") {
-        if let Some(old_start) = fs::read_to_string(root.join("group-catch-up-start"))
-            .ok()
-            .filter(|start| argument("--start") == Some(start.as_str()))
-        {
+        let start = argument("--start").and_then(parse_rfc3339_ms).expect("group start");
+        let end = argument("--end").and_then(parse_rfc3339_ms).expect("group end");
+        let old_start = fs::read_to_string(root.join("group-catch-up-start")).unwrap_or_default();
+        if argument("--start") == Some(old_start.as_str()) {
             fs::write(root.join("group-catch-up-requested"), &old_start)
                 .expect("record attempted stale group query");
             // Simulate an upstream request that outlives the host collection deadline.
             thread::park_timeout(Duration::from_secs(20));
         } else {
+            let rows = fs::read_to_string(root.join("group-catch-up-messages.tsv"))
+                .expect("group catch-up messages");
+            let messages = rows.lines().filter_map(|row| {
+                let (sent_at, message) = row.split_once('\t').expect("offline message row");
+                let sent_at = parse_rfc3339_ms(sent_at).expect("message timestamp");
+                (start <= sent_at && sent_at <= end).then_some(message)
+            }).collect::<Vec<_>>();
             println!(
-                "{}",
-                fs::read_to_string(root.join("group-catch-up-message.json"))
-                    .expect("group catch-up response")
+                r#"{{"success":true,"result":{{"hasMore":false,"nextCursor":"0","conversationMessagesList":[{{"singleChat":false,"openConversationId":"group-catch-up","messages":[{}]}}]}}}}"#,
+                messages.join(",")
             );
             return;
         }
