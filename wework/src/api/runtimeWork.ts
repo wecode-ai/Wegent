@@ -230,8 +230,10 @@ export function createRuntimeWorkApi(client: HttpClient) {
       return client.post('/runtime-work/sidebar/projects/reorder', data)
     },
     setRuntimeProjectPinned(
-      data: RuntimeProjectPinRequest
+      data: RuntimeProjectPinRequest,
+      options?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
+      requireBackendSidebarTarget(options)
       return client.post('/runtime-work/sidebar/projects/pin', data)
     },
     setRuntimeProjectAppearance(

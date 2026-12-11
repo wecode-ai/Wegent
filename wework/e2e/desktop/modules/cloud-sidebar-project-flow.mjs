@@ -332,7 +332,13 @@ export async function verifyDeletedCloudDeviceProjectPruning(
       DEFAULT_STEP_TIMEOUT_MS,
       `Could not find sidebar row for ${deletedProjectName}`
     )
-    await control.command('click', `[data-testid="project-row-${deletedProjectId}"]`)
+    await control.command('hover', `[data-testid="project-row-${deletedProjectId}"]`)
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="project-row-${deletedProjectId}"] [data-testid="project-new-conversation-button"]`,
+      { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+    await control.command('hover', `[data-testid="project-row-${deletedProjectId}"]`)
     await control.command('click', `[data-testid="project-menu-${deletedProjectId}"]`)
     await control.command(
       'waitFor',
@@ -646,16 +652,23 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           })
 
           await runTimedStage('account-switch-isolation', async () => {
-            await control.command('click', '[data-testid="settings-button"]')
-            await control.command('waitFor', '[data-testid="logout-menu-button"]')
-            await control.command('click', '[data-testid="logout-menu-button"]')
             await restartDesktopApp({
               appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: otherLogin.access_token },
             })
-            await control.command('waitFor', '[data-testid="settings-button"]', {
-              text: otherUser.user_name,
-              timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-            })
+            await waitForE2ECondition(
+              async () => {
+                const raw = await control
+                  .command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' })
+                  .catch(() => '')
+                const connection = raw ? JSON.parse(raw) : null
+                return connection?.user?.id === otherUser.id
+                  ? { ok: true, value: connection }
+                  : { ok: false, detail: `cloudConnectionUserId=${connection?.user?.id ?? 'none'}` }
+              },
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Switched account did not load in wework.cloudConnection'
+            )
+            await control.command('navigate', 'body', { value: '/' })
             await waitForE2ECondition(
               async () => {
                 const snapshot = await readWorkbenchDebugSnapshot(control)
@@ -668,6 +681,9 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not finish authoritative cloud device discovery'
             )
+            await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
 
             const otherSidebarText = await control.command(
               'getText',

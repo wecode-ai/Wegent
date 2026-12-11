@@ -622,10 +622,17 @@ export function useWorkbenchProjectActions({
 
   const setRuntimeProjectPinned = useCallback(
     async (data: RuntimeProjectPinRequest) => {
-      await executorClient.runtime.setRuntimeProjectPinned(data)
+      const identity = await services.getLocalRuntimeSidebarIdentity?.()
+      const options =
+        identity && data.deviceId === identity.deviceId
+          ? { localSidebarIdentity: identity }
+          : undefined
+      await (options
+        ? executorClient.runtime.setRuntimeProjectPinned(data, options)
+        : executorClient.runtime.setRuntimeProjectPinned(data))
       await refreshWorkLists()
     },
-    [executorClient, refreshWorkLists]
+    [executorClient, refreshWorkLists, services]
   )
 
   const setRuntimeProjectAppearance = useCallback(

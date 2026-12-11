@@ -1394,8 +1394,10 @@ export function createHybridWorkbenchServices(
     reorderRuntimeProjects(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.reorderRuntimeProjects(data))
     },
-    setRuntimeProjectPinned(data) {
-      return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectPinned(data))
+    setRuntimeProjectPinned(data, options) {
+      return routeLocalSidebarMutation(data.deviceId, options, api =>
+        api.setRuntimeProjectPinned(data, options)
+      )
     },
     setRuntimeProjectAppearance(data) {
       return runtimeApiForDevice(data.deviceId).then(api => api.setRuntimeProjectAppearance(data))

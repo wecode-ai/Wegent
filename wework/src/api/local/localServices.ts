@@ -2790,9 +2790,10 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.sidebar.projects.reorder', data)
     },
     setRuntimeProjectPinned(
-      data: RuntimeProjectPinRequest
+      data: RuntimeProjectPinRequest,
+      sidebarOptions?: LocalRuntimeSidebarOptions
     ): Promise<RuntimeSidebarMutationResponse> {
-      return requestWithLocalDevice('runtime.sidebar.projects.pin', data)
+      return requestLocalSidebarMutation('runtime.sidebar.projects.pin', data, sidebarOptions)
     },
     setRuntimeProjectAppearance(
       data: RuntimeProjectAppearanceRequest
