@@ -968,14 +968,17 @@ export function createDeliveryApi(client: HttpClient) {
       activitySequence?: number,
       contentRevision?: number
     ): Promise<CloudLoopItem> {
-      const item = await client.post<CloudLoopItem>(
-        `/v1/loop-items/${encodeURIComponent(itemId)}/read`,
-        {
-          activity_sequence: activitySequence ?? null,
-          content_revision: contentRevision ?? null,
-        }
+      const { notifications_marked_read: marked, ...item } = await client.post<
+        CloudLoopItem & { notifications_marked_read?: number }
+      >(`/v1/loop-items/${encodeURIComponent(itemId)}/read`, {
+        activity_sequence: activitySequence ?? null,
+        content_revision: contentRevision ?? null,
+      })
+      window.dispatchEvent(
+        new CustomEvent('wework-notifications-changed', {
+          detail: { issueId: itemId, notificationsMarkedRead: marked },
+        })
       )
-      window.dispatchEvent(new Event('wework-notifications-changed'))
       return item
     },
     findLoopItemForTask(task: RuntimeTaskAddress): Promise<CloudLoopItem> {

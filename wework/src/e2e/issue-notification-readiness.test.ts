@@ -22,7 +22,13 @@ async function fixture(closeError?: Error) {
   const notices: { id: string; item_id: string; read_at: string | null }[] = []
   const items = new Map<
     string,
-    { id: string; is_unread: boolean; activity_read_sequence: number }
+    {
+      id: string
+      is_unread: boolean
+      activity_read_sequence: number
+      version: number
+      assignee_user_id: number | null
+    }
   >()
   let issueCount = 0
   let commentCount = 0
@@ -89,11 +95,24 @@ async function fixture(closeError?: Error) {
         value = { id: `comment-${seq}`, sequence_number: seq }
       } else if (path.endsWith('/loop-items')) {
         const id = `issue-${++issueCount}`
-        const record = { id, is_unread: false, activity_read_sequence: 0 }
+        const record = {
+          id,
+          is_unread: false,
+          activity_read_sequence: 0,
+          version: 1,
+          assignee_user_id: 1,
+        }
         items.set(id, record)
         value = record
       } else if (path.startsWith('/api/v1/loop-items/')) {
         const id = path.split('/').at(-1)!
+        if (method === 'PATCH') {
+          const entry = items.get(id)!
+          const body = JSON.parse(String(options?.body))
+          expect(body.version).toBe(entry.version)
+          entry.assignee_user_id = body.assignee_user_id
+          entry.version++
+        }
         if (projectAccessRevoked) {
           return Response.json({ detail: 'Issue not found' }, { status: 404 })
         }

@@ -66,7 +66,8 @@ export function createTaskActivityState(
   let notificationKey: string | undefined
   let notificationCallback: ((messageId: string) => void) | undefined
   const pendingSends = new Set<object>()
-  const refreshedRuns = new Set<string>()
+  const seenTerminalMessages = new Set<string>()
+  let pendingTerminalRefresh: ProjectChatMessage | undefined
   const requestedBindings = new Set<string>()
   const active = () => observers.size > 0
   const publish = (next: Partial<ActivitySnapshot>) => {
@@ -107,43 +108,48 @@ export function createTaskActivityState(
     })
     if (commentId) notification.onFocusedMessage?.(commentId)
   }
+  function queueTerminalRefresh(messages: ProjectChatMessage[]) {
+    for (const message of messages) {
+      if (
+        message.taskId === issueId &&
+        message.sender.type === 'agent' &&
+        isExecutionTerminal(message.status) &&
+        !seenTerminalMessages.has(message.messageId)
+      ) {
+        seenTerminalMessages.add(message.messageId)
+        pendingTerminalRefresh = message
+      }
+    }
+  }
   function refreshExecutionFacts() {
     const current = input
     if (!current || !active()) return
     const epoch = generation
-    if (api?.getLoopItem && current.task.status !== 'completed') {
-      const terminal = snapshot.messages.find(
-        message =>
-          message.taskId === issueId &&
-          message.sender.type === 'agent' &&
-          isExecutionTerminal(message.status) &&
-          !refreshedRuns.has(message.messageId)
-      )
-      if (terminal) {
-        refreshedRuns.add(terminal.messageId)
-        console.info('[Wework] Task activity terminal AI message received; refreshing task', {
-          taskId: issueId,
-          messageId: terminal.messageId,
-          messageStatus: terminal.status,
-          runtimeDeviceId: terminal.runtimeAddress?.deviceId,
-          runtimeTaskId: terminal.runtimeAddress?.taskId,
-        })
-        void Promise.all([
-          api.getLoopItem(issueId).then(updated => {
-            if (active() && generation === epoch) input?.onTaskUpdated?.(updated)
-          }),
-          Promise.resolve().then(() => {
-            if (active() && generation === epoch) return input?.onRefreshExecutionArtifacts?.()
-          }),
-        ]).catch(cause => {
-          if (active() && generation === epoch)
-            reportError(
-              cause instanceof Error
-                ? cause.message
-                : current.t('workbench.project_chat_load_failed')
-            )
-        })
-      }
+    if (api?.getLoopItem && current.task.status !== 'completed' && pendingTerminalRefresh) {
+      // The issue and artifact endpoints return the whole current state. A
+      // history batch needs one refresh, even when several messages completed.
+      const terminal = pendingTerminalRefresh
+      pendingTerminalRefresh = undefined
+      console.info('[Wework] Task activity terminal AI message received; refreshing task', {
+        taskId: issueId,
+        messageId: terminal.messageId,
+        messageStatus: terminal.status,
+        runtimeDeviceId: terminal.runtimeAddress?.deviceId,
+        runtimeTaskId: terminal.runtimeAddress?.taskId,
+      })
+      void Promise.all([
+        api.getLoopItem(issueId).then(updated => {
+          if (active() && generation === epoch) input?.onTaskUpdated?.(updated)
+        }),
+        Promise.resolve().then(() => {
+          if (active() && generation === epoch) return input?.onRefreshExecutionArtifacts?.()
+        }),
+      ]).catch(cause => {
+        if (active() && generation === epoch)
+          reportError(
+            cause instanceof Error ? cause.message : current.t('workbench.project_chat_load_failed')
+          )
+      })
     }
     if (!current.onRefreshExecutionArtifacts) return
     const missing = snapshot.messages
@@ -168,6 +174,7 @@ export function createTaskActivityState(
   }
   function receiveMessages(incoming: ProjectChatMessage[]) {
     if (!active()) return
+    queueTerminalRefresh(incoming)
     publish({ messages: mergeProjectChatMessages(snapshot.messages, incoming) })
     locateNotification()
     refreshExecutionFacts()
@@ -220,6 +227,7 @@ export function createTaskActivityState(
           incoming.map(message => message.messageId).filter(id => !liveMessageIds.has(id))
         )
         liveMessageIds.clear()
+        queueTerminalRefresh(incoming)
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
           messages: mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds),

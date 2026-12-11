@@ -44,6 +44,16 @@ export function createDesktopScenario({ uiTimeoutMs }) {
     return api(path, body === undefined ? { method: 'GET' } : { method: 'POST', body })
   }
 
+  async function unassignFixture(issue, token) {
+    const updated = await api('/api/v1/loop-items/' + issue.id, {
+      method: 'PATCH',
+      token,
+      body: { version: issue.version, assignee_user_id: null, notify_assignee: false },
+    })
+    assert.equal(updated.assignee_user_id, null, 'Discussion-only fixture must be unassigned')
+    return updated
+  }
+
   async function waitForValue(load, predicate, description) {
     const deadline = Date.now() + uiTimeoutMs
     let latest
@@ -104,6 +114,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           notify_assignee: false,
         },
       })
+      longIssue = await unassignFixture(longIssue, memberToken)
       longComments = []
       for (let index = 1; index <= 24; index += 1) {
         longComments.push(
@@ -125,6 +136,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         token: memberToken,
         body: { title: 'Collapsed agent progress read cursor', notify_assignee: false },
       })
+      progressIssue = await unassignFixture(progressIssue, memberToken)
       const progressIds = [1, 2, 3].map(index => `read-progress-${process.pid}-${index}`)
       for (const [index, id] of progressIds.entries()) {
         await executeDatabase(
@@ -171,7 +183,10 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         'Direct Issue destination',
         'Unrelated Issue',
       ]) {
-        const issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, { title })
+        let issue = await request(`/api/v1/cloud-projects/${project.id}/loop-items`, { title })
+        // Only the board-card destination needs an assignment. The two deep-link
+        // destinations test inbox reads, independent of assignment receipt tracking.
+        if (issues.length < 2) issue = await unassignFixture(issue, ownerToken)
         // Notifications must be consumed even when the Issue itself is already read.
         assert.equal(issue.is_unread, false)
         issues.push(issue)
