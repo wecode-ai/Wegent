@@ -11,7 +11,7 @@ use wegent_http_compat::FastApiError;
 use wegent_identity::flexible_auth::FlexibleUser;
 use wegent_project_coordination::loop_tasks::item_access::assignment_error as internal;
 use wegent_project_coordination::loop_tasks::loop_repository::{
-    AssignmentMetadata, BindingMetadata, LoopItemRepository,
+    AssignmentMetadata, BindingMetadata,
 };
 
 #[derive(Deserialize, PartialEq)]
@@ -492,16 +492,28 @@ async fn require_personal_binding(
         wegent_device_identity::owned_device_identity_ids(mysql, i64::from(user.id), device_id)
             .await
             .map_err(internal)?;
-    let bindings = LoopItemRepository::new(mysql)
-        .list_task_bindings(item_id, user.id)
+    #[derive(FromMysqlRow)]
+    struct SubmissionBinding {
+        device_id: Option<String>,
+        task_id: String,
+        metadata: Option<Json<JsonProjection<BindingMetadata>>>,
+    }
+    let bindings: Vec<SubmissionBinding> = mysql
+        .fetch_all(
+            "SELECT device_id,task_id,metadata FROM loop_items
+             WHERE loop_item_id=? AND task_user_id=? AND task_id=?
+               AND resource_type='execution'
+               AND (unlinked_at IS NULL OR unlinked_at IN
+                    ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+            (item_id, user.id, payload.task_id.as_deref()),
+        )
         .await
         .map_err(internal)?;
     if bindings.iter().any(|binding| {
-        binding.task_user_id == user.id
-            && binding
-                .device_id
-                .as_ref()
-                .is_some_and(|device| identities.contains(device))
+        binding
+            .device_id
+            .as_ref()
+            .is_some_and(|device| identities.contains(device))
             && Some(binding.task_id.as_str()) == payload.task_id.as_deref()
             && binding
                 .metadata
@@ -518,7 +530,7 @@ async fn require_personal_binding(
             assignment_id,
             device_id,
             task_id = payload.task_id.as_deref().unwrap_or_default(),
-            binding_count = bindings.len(),
+            candidate_binding_count = bindings.len(),
             reason = "matching_assignment_binding_not_found",
             "Stand-in assignment receipt rejected"
         );

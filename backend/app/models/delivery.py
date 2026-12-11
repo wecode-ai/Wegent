@@ -200,6 +200,13 @@ class LoopNode(Base):
             "id",
         ),
         Index("idx_loop_items_project_type", "cloud_project_id", "resource_type"),
+        Index(
+            "idx_loop_items_owner_task_binding",
+            "task_user_id",
+            "task_id",
+            "resource_type",
+            "loop_item_id",
+        ),
         Index("idx_loop_items_parent_type", "parent_id", "resource_type", "sort_order"),
         Index(
             "idx_loop_items_parent_type_created",

@@ -1,5 +1,5 @@
 {
-  "revision": "8f4c72ba19de",
+  "revision": "91c63e4bf850",
   "tables": [
     {
       "table": "background_executions",
@@ -431,6 +431,7 @@
         "CREATE INDEX idx_loop_items_assignee_agent_id ON loop_items (assignee_agent_id)",
         "CREATE INDEX idx_loop_items_assignment_history ON loop_items (loop_item_id, resource_type, created_at, id)",
         "CREATE INDEX idx_loop_items_comment_event ON loop_items (comment_event_type, resource_type, loop_item_id)",
+        "CREATE INDEX idx_loop_items_owner_task_binding ON loop_items (task_user_id, task_id, resource_type, loop_item_id)",
         "CREATE INDEX idx_loop_items_parent_type ON loop_items (parent_id, resource_type, sort_order)",
         "CREATE INDEX idx_loop_items_parent_type_created ON loop_items (parent_id, resource_type, created_at, sort_order)",
         "CREATE INDEX idx_loop_items_project_path ON loop_items (cloud_project_id, path)",
