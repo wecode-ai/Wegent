@@ -73,7 +73,7 @@ This configuration UI improvement introduces no legacy migration, automatic regr
 
 ## Multiple interfaces for one model
 
-In **Settings → Personal → Models**, edit the local provider and expand the model’s **Advanced settings → Additional interfaces**. Enable a protocol, select a saved connection, and optionally set the upstream model ID and request path. Save the provider. The model appears once in the task picker.
+In **Settings → Personal → Models**, edit the local provider and expand the model’s **Protocol and tool settings → Additional interfaces**. Enable a protocol, select a saved connection, and optionally set the upstream model ID and request path. Save the provider. The model appears once in the task picker.
 
 For a cloud model, open **Model settings → Edit model → JSON** in Wegent Web. Add entries under `modelConfig.interfaces`, keyed by `openai-responses`, `openai-chat-completions`, or `anthropic-messages`. Each entry can override `base_url` and `model_id` and uses the credentials from `modelConfig.env`.
 
