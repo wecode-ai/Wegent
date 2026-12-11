@@ -271,7 +271,7 @@ impl StandInProfileDraft {
                         "The new assistant ID already exists".into(),
                     ));
                 }
-                super::personal_stand_in::normalize_stand_in_identity(&mut role, true)?;
+                super::personal_stand_in::normalize_stand_in_identity(&mut role, true, false)?;
                 preserve_identity_owner_choices(&Value::Null, &mut role);
                 roles.push(role);
                 Ok(settings)

@@ -48,10 +48,10 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
         .into_iter()
         .flatten()
     {
-        changed |= normalize_stand_in_identity(identity, immediate)?;
+        changed |= normalize_stand_in_identity(identity, immediate, false)?;
     }
     if value["primary"].is_object() {
-        changed |= normalize_stand_in_identity(&mut value["primary"], immediate)?;
+        changed |= normalize_stand_in_identity(&mut value["primary"], immediate, true)?;
     }
     changed |= value
         .as_object_mut()
@@ -62,10 +62,11 @@ pub(super) fn migrate_personal_settings(value: &mut Value) -> Result<bool, TaskR
 pub(super) fn normalize_stand_in_identity(
     identity: &mut Value,
     immediate: bool,
+    primary: bool,
 ) -> Result<bool, TaskRuntimeError> {
     let mut changed = migrate_agent_binding(identity)?;
     changed |= migrate_identity_connections(identity)?;
-    changed |= migrate_connection_timing(identity, immediate);
+    changed |= migrate_handling_policies(identity, immediate, primary);
     changed |= identity
         .get_mut("workspace")
         .and_then(Value::as_object_mut)
@@ -128,7 +129,7 @@ pub(super) fn migrate_agent_binding(identity: &mut Value) -> Result<bool, TaskRu
     Ok(changed)
 }
 
-fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
+fn migrate_handling_policies(identity: &mut Value, immediate: bool, primary: bool) -> bool {
     fn set_timing(policy: &mut Value, immediate: bool) -> bool {
         let Some(fields) = policy.as_object_mut() else {
             return false;
@@ -139,6 +140,10 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         fields.insert("immediate".into(), json!(immediate));
         true
     }
+    // An existing selected chat can resume intake with per-operation confirmation.
+    let legacy_primary = primary
+        && identity["dingTalkConnectionMode"] != "confirmed"
+        && identity["delegation"].is_null();
     let mut changed = false;
     for connection in identity
         .get_mut("connections")
@@ -147,6 +152,15 @@ fn migrate_connection_timing(identity: &mut Value, immediate: bool) -> bool {
         .flatten()
     {
         changed |= set_timing(&mut connection["policy"], immediate);
+        if legacy_primary
+            && source_provider(connection) == DINGTALK_PROVIDER
+            && connection["delegated"] != true
+            && connection["policy"]["askBeforeAct"] == false
+            && is_selected_conversation(connection)
+        {
+            connection["policy"]["askBeforeAct"] = json!(true);
+            changed = true;
+        }
     }
     if identity["collaboration"].is_object() {
         if !identity["collaboration"]["policy"].is_object() {
