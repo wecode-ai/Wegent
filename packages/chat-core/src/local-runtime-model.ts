@@ -209,6 +209,7 @@ export function resolveLocalRuntimeModelConfig({
       model: 'openai',
       model_id: modelName,
       wework_model_kind: 'cloud',
+      ...(selectedInterface ? { wework_model_interface: selectedInterface } : {}),
       api_format: RESPONSES_API_FORMAT,
       protocol: OPENAI_RESPONSES_PROTOCOL,
       upstream_api_format: upstreamApiFormat,
