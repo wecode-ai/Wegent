@@ -1212,7 +1212,8 @@
       "model_none": "None",
       "config": "Bot Configuration",
       "config_placeholder": "Enter bot configuration as JSON",
-      "config_hint": "The configuration must reference public Ghost, Shell, and Model resources"
+      "config_hint": "The configuration must reference public Ghost, Shell, and Model resources",
+      "knowledge_base_hint": "Set default knowledge bases in spec.defaultKnowledgeBaseRefs on the referenced public Ghost."
     },
     "confirm": {
       "delete_title": "Delete Bot",

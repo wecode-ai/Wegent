@@ -4,6 +4,7 @@
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
 from app.api.endpoints.admin.public_bots import (
     _bot_to_response,
@@ -19,6 +20,7 @@ from app.api.endpoints.admin.public_ghosts import (
 )
 from app.models.kind import Kind
 from app.models.namespace import Namespace
+from app.models.user import User
 from app.schemas.admin import (
     PublicBotCreate,
     PublicBotUpdate,
@@ -26,9 +28,11 @@ from app.schemas.admin import (
     PublicGhostUpdate,
 )
 
+PublicBindingRefs = tuple[list[dict[str, int | str]], list[dict[str, int | str]]]
+
 
 @pytest.fixture
-def public_binding_refs(test_db, test_user):
+def public_binding_refs(test_db: Session, test_user: User) -> PublicBindingRefs:
     organization = Namespace(
         name="public-binding-org",
         owner_user_id=test_user.id,
@@ -49,16 +53,16 @@ def public_binding_refs(test_db, test_user):
         test_db.add(library)
         libraries[namespace] = library
     test_db.flush()
-    return tuple(
-        [{"id": libraries[namespace].id, "name": namespace}]
-        for namespace in (organization.name, "default")
+    return (
+        [{"id": libraries[organization.name].id, "name": organization.name}],
+        [{"id": libraries["default"].id, "name": "default"}],
     )
 
 
 @pytest.mark.asyncio
 async def test_public_raw_bot_validates_bindings_without_writing_the_referenced_ghost(
-    test_db, test_user, public_binding_refs
-):
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
     organization, personal = public_binding_refs
     ghost = Kind(
         user_id=0,
@@ -97,8 +101,8 @@ async def test_public_raw_bot_validates_bindings_without_writing_the_referenced_
 
 @pytest.mark.asyncio
 async def test_public_bot_form_and_reactivation_validate_organization_binding(
-    test_db, test_user, public_binding_refs
-):
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
     organization, personal = public_binding_refs
     shell = Kind(
         user_id=0,
@@ -123,12 +127,33 @@ async def test_public_bot_form_and_reactivation_validate_organization_binding(
         PublicBotCreate(
             name="public-form",
             shell_name=shell.name,
+            system_prompt="Keep the public prompt",
             default_knowledge_base_refs=organization,
         ),
         test_db,
         test_user,
     )
     assert bot.default_knowledge_base_refs == organization
+    ghost = (
+        test_db.query(Kind)
+        .filter_by(
+            kind="Ghost",
+            user_id=0,
+            name=bot.ghost_name,
+            namespace="default",
+        )
+        .one()
+    )
+    ghost.namespace = ""
+    stored_bot = test_db.query(Kind).filter_by(id=bot.id).one()
+    stored_bot.json = {
+        **stored_bot.json,
+        "spec": {
+            **stored_bot.json["spec"],
+            "ghostRef": {"name": ghost.name, "namespace": ""},
+        },
+    }
+    test_db.commit()
     with pytest.raises(HTTPException, match="only bind organization"):
         await update_public_bot(
             PublicBotUpdate(default_knowledge_base_refs=personal),
@@ -143,17 +168,9 @@ async def test_public_bot_form_and_reactivation_validate_organization_binding(
         test_user,
     )
     assert cleared.ghost_name == bot.ghost_name
+    assert cleared.bot_json["spec"]["ghostRef"]["namespace"] == ""
+    assert cleared.system_prompt == "Keep the public prompt"
     assert not cleared.default_knowledge_base_refs
-    ghost = (
-        test_db.query(Kind)
-        .filter_by(
-            kind="Ghost",
-            user_id=0,
-            name=bot.ghost_name,
-            namespace="default",
-        )
-        .one()
-    )
     ghost.json = {"spec": {"defaultKnowledgeBaseRefs": personal}}
     test_db.commit()
     with pytest.raises(HTTPException, match="only bind organization"):
@@ -165,8 +182,8 @@ async def test_public_bot_form_and_reactivation_validate_organization_binding(
 
 @pytest.mark.asyncio
 async def test_public_ghost_validates_bindings_on_create_update_and_reactivation(
-    test_db, test_user, public_binding_refs
-):
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
     organization, personal = public_binding_refs
     with pytest.raises(HTTPException, match="only bind organization"):
         await create_public_ghost(

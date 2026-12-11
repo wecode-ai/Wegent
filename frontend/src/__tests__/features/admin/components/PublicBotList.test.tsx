@@ -7,7 +7,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import PublicBotList from '@/features/admin/components/PublicBotList'
 import { adminApis } from '@/apis/admin'
-import { getKnowledgeCatalogPage } from '@/apis/knowledge'
 
 const mockToast = jest.fn()
 
@@ -92,33 +91,6 @@ jest.mock('@/components/ui/select', () => ({
   ),
 }))
 
-jest.mock('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector', () => ({
-  ...jest.requireActual('@/features/settings/components/knowledge/KnowledgeBaseMultiSelector'),
-  KnowledgeBaseMultiSelector: ({
-    value,
-    onChange,
-    allowedSources,
-  }: {
-    value: Array<{ id: number; name: string }>
-    onChange: (value: Array<{ id: number; name: string }>) => void
-    allowedSources?: string[]
-  }) => (
-    <div data-testid="knowledge-base-selector" data-allowed-sources={allowedSources?.join(',')}>
-      <div data-testid="knowledge-base-count">{value.length}</div>
-      <button
-        type="button"
-        data-testid="knowledge-base-add"
-        onClick={() => onChange([...value, { id: 303, name: 'Security Policies' }])}
-      >
-        add kb
-      </button>
-    </div>
-  ),
-}))
-
-jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
-jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
-
 jest.mock('@/apis/admin', () => ({
   adminApis: {
     getPublicBots: jest.fn(),
@@ -133,204 +105,72 @@ jest.mock('@/apis/admin', () => ({
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 
-describe('PublicBotList knowledge base binding', () => {
+const publicBot = {
+  id: 10,
+  name: 'public-bot',
+  namespace: 'default',
+  display_name: null,
+  json: { spec: { ghostRef: { name: 'shared-public', namespace: 'default' } } },
+  is_active: true,
+  created_at: '',
+  updated_at: '',
+  ghost_name: 'shared-public',
+  shell_name: null,
+  model_name: null,
+  system_prompt: null,
+  mcp_servers: null,
+  skills: null,
+  skill_refs: null,
+  preload_skills: [],
+  preload_skill_refs: null,
+  agent_config: null,
+  default_knowledge_base_refs: [{ id: 303, name: 'Security Policies' }],
+}
+
+describe('PublicBotList raw JSON editor', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
-      items: [
-        {
-          id: 303,
-          name: 'Security Policies',
-          description: null,
-          user_id: 1,
-          namespace: 'company',
-          namespace_level: 'organization',
-          namespace_display_name: 'Company',
-          document_count: 0,
-          kb_type: 'classic',
-          created_at: '',
-          updated_at: '',
-        },
-      ],
-      total: null,
-      returned_count: 1,
-      limit: 50,
-      offset: 0,
-      has_more: false,
-      space_counts: {},
-      organization_count: 0,
-    })
-
-    mockedAdminApis.getPublicBots.mockResolvedValue({
-      total: 0,
-      items: [],
-    })
-    mockedAdminApis.getPublicGhosts.mockResolvedValue({
-      total: 0,
-      items: [],
-    })
-    mockedAdminApis.getPublicShells.mockResolvedValue({
-      total: 2,
-      items: [
-        {
-          id: 1,
-          name: 'claude-shell',
-          namespace: 'default',
-          display_name: 'Claude Shell',
-          shell_type: 'ClaudeCode',
-          json: {},
-          is_active: true,
-          created_at: '',
-          updated_at: '',
-        },
-        {
-          id: 2,
-          name: 'dify-shell',
-          namespace: 'default',
-          display_name: 'Dify Shell',
-          shell_type: 'Dify',
-          json: {},
-          is_active: true,
-          created_at: '',
-          updated_at: '',
-        },
-      ],
-    })
-    mockedAdminApis.getPublicModels.mockResolvedValue({
-      total: 0,
-      items: [],
-    })
-    mockedAdminApis.createPublicBot.mockResolvedValue({
-      id: 10,
-      name: 'bot-a',
-      namespace: 'default',
-      display_name: null,
-      json: {},
-      is_active: true,
-      created_at: '',
-      updated_at: '',
-      ghost_name: null,
-      shell_name: 'claude-shell',
-      model_name: null,
-      system_prompt: null,
-      mcp_servers: null,
-      skills: null,
-      skill_refs: null,
-      preload_skills: [],
-      preload_skill_refs: null,
-      agent_config: null,
-      default_knowledge_base_refs: [{ id: 303, name: 'Security Policies' }],
-    })
-    mockedAdminApis.updatePublicBot.mockResolvedValue({
-      id: 11,
-      name: 'legacy-dify-bot',
-      namespace: 'default',
-      display_name: null,
-      json: {},
-      is_active: true,
-      created_at: '',
-      updated_at: '',
-      ghost_name: null,
-      shell_name: 'dify-shell',
-      model_name: null,
-      system_prompt: null,
-      mcp_servers: null,
-      skills: null,
-      skill_refs: null,
-      preload_skills: [],
-      preload_skill_refs: null,
-      agent_config: null,
-      default_knowledge_base_refs: [],
-    })
+    mockedAdminApis.getPublicBots.mockResolvedValue({ total: 1, items: [publicBot] })
+    mockedAdminApis.getPublicGhosts.mockResolvedValue({ total: 0, items: [] })
+    mockedAdminApis.getPublicShells.mockResolvedValue({ total: 0, items: [] })
+    mockedAdminApis.getPublicModels.mockResolvedValue({ total: 0, items: [] })
+    mockedAdminApis.createPublicBot.mockResolvedValue(publicBot)
+    mockedAdminApis.updatePublicBot.mockResolvedValue(publicBot)
   })
 
-  test('hides selector for Dify shell and shows org-only selector for non-Dify', async () => {
+  test('directs admins to the public Ghost when creating a Bot from JSON', async () => {
     render(<PublicBotList />)
-
     fireEvent.click(await screen.findByText('public_bots.create_bot'))
 
-    expect(await screen.findByTestId('knowledge-base-selector')).toBeInTheDocument()
-    expect(screen.getByTestId('knowledge-base-selector')).toHaveAttribute(
-      'data-allowed-sources',
-      'organization'
-    )
-
-    const selects = await screen.findAllByTestId('mock-select')
-    fireEvent.change(selects[1], { target: { value: 'dify-shell' } })
-
-    await waitFor(() => {
-      expect(screen.queryByTestId('knowledge-base-selector')).not.toBeInTheDocument()
-    })
-  })
-
-  test('requires successful binding validation before creating a public bot', async () => {
-    jest.mocked(getKnowledgeCatalogPage).mockRejectedValueOnce(new Error('Catalog unavailable'))
-    render(<PublicBotList />)
-
-    fireEvent.click(await screen.findByText('public_bots.create_bot'))
-
-    const selects = await screen.findAllByTestId('mock-select')
-    fireEvent.change(selects[1], { target: { value: 'claude-shell' } })
-
+    expect(screen.getByText('public_bots.form.knowledge_base_hint')).toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('public_bots.form.name *'), {
-      target: { value: 'Knowledge Bot' },
+      target: { value: publicBot.name },
     })
-    fireEvent.click(screen.getByTestId('knowledge-base-add'))
-    const save = screen.getByRole('button', { name: 'common.create' })
-    const retry = await screen.findByRole('button', { name: 'common:actions.retry' })
-    expect(screen.getByRole('alert')).toHaveTextContent('fetch_error')
-    expect(save).toBeDisabled()
-    expect(mockedAdminApis.createPublicBot).not.toHaveBeenCalled()
-    fireEvent.click(retry)
-    await waitFor(() => expect(save).toBeEnabled())
-    fireEvent.click(save)
+    fireEvent.change(screen.getByLabelText('public_bots.form.config *'), {
+      target: { value: JSON.stringify(publicBot.json) },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'common.create' }))
 
     await waitFor(() => {
-      expect(mockedAdminApis.createPublicBot).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: 'Knowledge Bot',
-          default_knowledge_base_refs: [{ id: 303, name: 'Security Policies' }],
-        })
-      )
+      expect(mockedAdminApis.createPublicBot).toHaveBeenCalledWith({
+        name: publicBot.name,
+        namespace: publicBot.namespace,
+        json: publicBot.json,
+      })
     })
   })
 
-  test('hides selector for legacy Dify bots without shellRef in config', async () => {
-    mockedAdminApis.getPublicBots.mockResolvedValue({
-      total: 1,
-      items: [
-        {
-          id: 11,
-          name: 'legacy-dify-bot',
-          namespace: 'default',
-          display_name: null,
-          json: { spec: {} },
-          is_active: true,
-          created_at: '',
-          updated_at: '',
-          ghost_name: null,
-          shell_name: 'dify-shell',
-          model_name: null,
-          system_prompt: null,
-          mcp_servers: null,
-          skills: null,
-          skill_refs: null,
-          preload_skills: [],
-          preload_skill_refs: null,
-          agent_config: null,
-          default_knowledge_base_refs: [{ id: 303, name: 'Security Policies' }],
-        },
-      ],
-    })
-
+  test('edits Bot JSON without resubmitting the Ghost bindings', async () => {
     render(<PublicBotList />)
-
     fireEvent.click(await screen.findByTitle('public_bots.edit_bot'))
 
+    expect(screen.getByText('public_bots.form.knowledge_base_hint')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
+
     await waitFor(() => {
-      expect(screen.queryByTestId('knowledge-base-selector')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'common.save' })).toBeEnabled()
+      expect(mockedAdminApis.updatePublicBot).toHaveBeenCalledWith(publicBot.id, {
+        json: publicBot.json,
+      })
     })
-    expect(getKnowledgeCatalogPage).not.toHaveBeenCalled()
   })
 })

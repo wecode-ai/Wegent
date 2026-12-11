@@ -556,10 +556,15 @@ def _build_bot_json_from_form_data(
     model_ref_namespace: str,
     secondary_model_name: Optional[str] = None,
     secondary_model_namespace: str = "default",
+    *,
+    ghost_namespace: str | None = None,
 ) -> dict:
     """Build Bot CRD JSON from form data."""
     bot_spec = {
-        "ghostRef": {"name": ghost_name, "namespace": namespace},
+        "ghostRef": {
+            "name": ghost_name,
+            "namespace": namespace if ghost_namespace is None else ghost_namespace,
+        },
         "shellRef": {"name": shell_name, "namespace": shell_namespace},
     }
 
@@ -877,6 +882,11 @@ async def update_public_bot(
 
         # Update Ghost if any ghost-related fields are provided
         ghost_name = current_ghost_ref.get("name", f"{new_name}-ghost")
+        ghost_namespace = (
+            current_ghost_ref.get("namespace", "default")
+            if current_ghost_ref.get("name")
+            else new_namespace
+        )
         if (
             bot_data.system_prompt is not None
             or bot_data.mcp_servers is not None
@@ -887,7 +897,7 @@ async def update_public_bot(
             or bot_data.default_knowledge_base_refs is not None
         ):
             # Get existing ghost to preserve unchanged fields
-            existing_ghost = _find_public_ghost(db, ghost_name, new_namespace)
+            existing_ghost = _find_public_ghost(db, ghost_name, ghost_namespace)
             refs = validate_public_knowledge_bindings(
                 db,
                 (
@@ -938,9 +948,10 @@ async def update_public_bot(
                     refs or [],
                 )
                 ghost_name = ghost.name
+                ghost_namespace = ghost.namespace
         elif ghost_name:
             _validate_ghost_bindings(
-                db, _find_public_ghost(db, ghost_name, new_namespace)
+                db, _find_public_ghost(db, ghost_name, ghost_namespace)
             )
 
         # Determine model reference
@@ -1034,6 +1045,7 @@ async def update_public_bot(
             model_ref_namespace,
             secondary_model_name,
             secondary_model_namespace,
+            ghost_namespace=ghost_namespace,
         )
         flag_modified(bot, "json")
 

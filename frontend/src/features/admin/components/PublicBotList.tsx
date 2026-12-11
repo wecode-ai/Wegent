@@ -51,13 +51,6 @@ import {
   AdminPublicModel,
 } from '@/apis/admin'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
-import {
-  KnowledgeBaseMultiSelector,
-  KnowledgeBindingValidationError,
-} from '@/features/settings/components/knowledge/KnowledgeBaseMultiSelector'
-import { useKnowledgeBindingValidation } from '@/features/settings/hooks/useKnowledgeBaseOptions'
-import { useUser } from '@/features/common/UserContext'
-import type { KnowledgeBaseDefaultRef } from '@/types/api'
 
 // Special value for "None" selection
 const NONE_VALUE = '__none__'
@@ -75,7 +68,6 @@ const PublicBotList: React.FC = () => {
   const [shells, setShells] = useState<AdminPublicShell[]>([])
   const [models, setModels] = useState<AdminPublicModel[]>([])
   const [loadingResources, setLoadingResources] = useState(true)
-  const [loadingShells, setLoadingShells] = useState(true)
 
   // Dialog states
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
@@ -95,12 +87,8 @@ const PublicBotList: React.FC = () => {
     config: '{}',
     is_active: true,
   })
-  const [defaultKnowledgeBaseRefs, setDefaultKnowledgeBaseRefs] = useState<
-    KnowledgeBaseDefaultRef[]
-  >([])
   const [configError, setConfigError] = useState('')
   const [saving, setSaving] = useState(false)
-  const { user } = useUser()
 
   const fetchBots = useCallback(async () => {
     setLoading(true)
@@ -121,15 +109,13 @@ const PublicBotList: React.FC = () => {
   // Fetch available resources (ghosts, shells, models)
   const fetchResources = useCallback(async () => {
     setLoadingResources(true)
-    setLoadingShells(true)
     const results = await Promise.allSettled([
       adminApis
         .getPublicGhosts(1, 100)
         .then(response => setGhosts(response.items.filter(g => g.is_active))),
       adminApis
         .getPublicShells(1, 100)
-        .then(response => setShells(response.items.filter(s => s.is_active)))
-        .finally(() => setLoadingShells(false)),
+        .then(response => setShells(response.items.filter(s => s.is_active))),
       adminApis
         .getPublicModels(1, 100)
         .then(response => setModels(response.items.filter(m => m.is_active))),
@@ -233,18 +219,9 @@ const PublicBotList: React.FC = () => {
     )
     setFormData({ ...formData, config: newConfig })
     validateConfig(newConfig)
-
-    if (refKey === 'shellRef') {
-      const shellName = value === NONE_VALUE ? '' : value
-      const selectedShell = shells.find(shell => shell.name === shellName)
-      if (selectedShell?.shell_type === 'Dify') {
-        setDefaultKnowledgeBaseRefs([])
-      }
-    }
   }
 
   const handleCreateBot = async () => {
-    if (bindingBlocksSave) return
     if (!formData.name.trim()) {
       toast({
         variant: 'destructive',
@@ -264,12 +241,10 @@ const PublicBotList: React.FC = () => {
 
     setSaving(true)
     try {
-      const createKnowledgeBaseRefs = selectedShellType === 'Dify' ? [] : defaultKnowledgeBaseRefs
       const createData: AdminPublicBotCreate = {
         name: formData.name.trim(),
         namespace: formData.namespace.trim() || 'default',
         json: config,
-        default_knowledge_base_refs: createKnowledgeBaseRefs,
       }
       await adminApis.createPublicBot(createData)
       toast({ title: t('public_bots.success.created') })
@@ -288,7 +263,7 @@ const PublicBotList: React.FC = () => {
   }
 
   const handleUpdateBot = async () => {
-    if (!selectedBot || bindingBlocksSave) return
+    if (!selectedBot) return
 
     // Trim and validate name
     const trimmedName = formData.name.trim()
@@ -313,7 +288,6 @@ const PublicBotList: React.FC = () => {
 
     setSaving(true)
     try {
-      const updateKnowledgeBaseRefs = selectedShellType === 'Dify' ? [] : defaultKnowledgeBaseRefs
       const updateData: AdminPublicBotUpdate = {}
       if (trimmedName !== selectedBot.name) {
         updateData.name = trimmedName
@@ -322,7 +296,6 @@ const PublicBotList: React.FC = () => {
         updateData.namespace = trimmedNamespace || 'default'
       }
       updateData.json = config
-      updateData.default_knowledge_base_refs = updateKnowledgeBaseRefs
       if (formData.is_active !== selectedBot.is_active) {
         updateData.is_active = formData.is_active
       }
@@ -371,7 +344,6 @@ const PublicBotList: React.FC = () => {
       config: '{}',
       is_active: true,
     })
-    setDefaultKnowledgeBaseRefs([])
     setConfigError('')
     setSelectedBot(null)
   }
@@ -384,7 +356,6 @@ const PublicBotList: React.FC = () => {
       config: JSON.stringify(bot.json, null, 2),
       is_active: bot.is_active,
     })
-    setDefaultKnowledgeBaseRefs(bot.default_knowledge_base_refs || [])
     setIsEditDialogOpen(true)
   }
 
@@ -394,22 +365,6 @@ const PublicBotList: React.FC = () => {
 
   // Get current refs from config for selector display
   const currentRefs = extractRefsFromConfig(formData.config)
-  const selectedShellType =
-    shells.find(shell => shell.name === currentRefs.shellRef)?.shell_type ??
-    (currentRefs.shellRef === 'Dify'
-      ? 'Dify'
-      : (shells.find(shell => shell.name === selectedBot?.shell_name)?.shell_type ?? null))
-  const showKnowledgeBaseSelector = selectedShellType !== 'Dify'
-  const knowledgeBinding = useKnowledgeBindingValidation(
-    defaultKnowledgeBaseRefs.map(ref => ref.id),
-    user?.id,
-    undefined,
-    true,
-    !loadingShells && showKnowledgeBaseSelector && (isCreateDialogOpen || isEditDialogOpen)
-  )
-  const bindingBlocksSave =
-    knowledgeBinding.blocksSave ||
-    (loadingShells && showKnowledgeBaseSelector && defaultKnowledgeBaseRefs.length > 0)
 
   // Render the resource selector
   const renderResourceSelector = (
@@ -619,17 +574,6 @@ const PublicBotList: React.FC = () => {
                     t('public_bots.form.model_none')
                   )}
                 </div>
-                {showKnowledgeBaseSelector && (
-                  <div className="space-y-2">
-                    <Label>{t('common:bot.default_knowledge_bases')}</Label>
-                    <KnowledgeBaseMultiSelector
-                      value={defaultKnowledgeBaseRefs}
-                      onChange={setDefaultKnowledgeBaseRefs}
-                      bindingValidation={knowledgeBinding}
-                      allowedSources={['organization']}
-                    />
-                  </div>
-                )}
               </>
             )}
 
@@ -647,18 +591,14 @@ const PublicBotList: React.FC = () => {
               />
               {configError && <p className="text-xs text-error">{configError}</p>}
               <p className="text-xs text-text-muted">{t('public_bots.form.config_hint')}</p>
+              <p className="text-xs text-text-muted">{t('public_bots.form.knowledge_base_hint')}</p>
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <KnowledgeBindingValidationError validation={knowledgeBinding} />
-            <Button
-              variant="primary"
-              onClick={handleCreateBot}
-              disabled={saving || bindingBlocksSave}
-            >
+            <Button variant="primary" onClick={handleCreateBot} disabled={saving}>
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {t('common.create')}
             </Button>
@@ -730,17 +670,6 @@ const PublicBotList: React.FC = () => {
                     t('public_bots.form.model_none')
                   )}
                 </div>
-                {showKnowledgeBaseSelector && (
-                  <div className="space-y-2">
-                    <Label>{t('common:bot.default_knowledge_bases')}</Label>
-                    <KnowledgeBaseMultiSelector
-                      value={defaultKnowledgeBaseRefs}
-                      onChange={setDefaultKnowledgeBaseRefs}
-                      bindingValidation={knowledgeBinding}
-                      allowedSources={['organization']}
-                    />
-                  </div>
-                )}
               </>
             )}
 
@@ -757,6 +686,7 @@ const PublicBotList: React.FC = () => {
                 className={`font-mono text-sm min-h-[200px] ${configError ? 'border-error' : ''}`}
               />
               {configError && <p className="text-xs text-error">{configError}</p>}
+              <p className="text-xs text-text-muted">{t('public_bots.form.knowledge_base_hint')}</p>
             </div>
             <div className="flex items-center justify-between">
               <Label htmlFor="edit-is-active">{t('public_bots.columns.status')}</Label>
@@ -778,12 +708,7 @@ const PublicBotList: React.FC = () => {
             <Button variant="outline" onClick={() => setIsEditDialogOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <KnowledgeBindingValidationError validation={knowledgeBinding} />
-            <Button
-              variant="primary"
-              onClick={handleUpdateBot}
-              disabled={saving || bindingBlocksSave}
-            >
+            <Button variant="primary" onClick={handleUpdateBot} disabled={saving}>
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {t('common.save')}
             </Button>
