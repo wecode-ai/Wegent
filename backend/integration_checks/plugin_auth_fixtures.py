@@ -101,6 +101,7 @@ def sessions():
     for table in (
         User.__table__,
         Kind.__table__,
+        Kind.metadata.tables["plugin_auth_local_grant_index"],
         SkillBinary.__table__,
     ):
         table.create(engine, checkfirst=True)

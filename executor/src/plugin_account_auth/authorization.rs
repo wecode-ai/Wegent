@@ -117,7 +117,10 @@ pub(super) fn directory(home: &Path, scope: &Value) -> PathBuf {
 mod projection;
 pub(super) use projection::{project_inventory, project_root, Projection};
 mod io;
-pub(crate) use io::{blocking, reserve_cleanup, CleanupPermit};
+pub(crate) use io::{blocking, blocking_target, reserve_cleanup, CleanupPermit};
+mod cleanup;
+pub(crate) use cleanup::recover as recover_retired_sources;
+use cleanup::RetiredSource;
 mod transaction;
 pub(super) use transaction::MigrationState;
 
@@ -249,8 +252,42 @@ fn owns_attempt(attempt: &Attempt, context: &Value) -> bool {
         .is_some_and(|id| !id.is_empty() && attempt.context["attempt_id"].as_str() == Some(id))
 }
 
-pub(crate) fn begin(
+pub(crate) async fn begin(
     root: &Path,
+    slug: &str,
+    source_name: &str,
+    definition: &Value,
+    payload: &Value,
+    current: impl Fn() -> Result<(), AuthError> + Send + 'static,
+    cleanup: CleanupPermit,
+) -> Result<AuthorizationAttempt, AuthError> {
+    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)
+        .await?
+        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+    current()?;
+    let path = scoped_directory()?
+        .join("attempts")
+        .join(target_name(id, slug)?);
+    let slug = slug.to_owned();
+    let source_name = source_name.to_owned();
+    let definition = definition.clone();
+    let payload = payload.clone();
+    blocking_target(path, move || {
+        begin_at(
+            id,
+            &slug,
+            &source_name,
+            &definition,
+            &payload,
+            &current,
+            cleanup,
+        )
+    })
+    .await
+}
+
+fn begin_at(
+    id: u64,
     slug: &str,
     source_name: &str,
     definition: &Value,
@@ -267,9 +304,8 @@ pub(crate) fn begin(
     let scope =
         super::broker::account_scope().ok_or(AuthError("plugin_auth_backend_unavailable"))?;
     let directory = directory(&home, &scope);
-    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)?
-        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
     let path = directory.join("attempts").join(target_name(id, slug)?);
+    let mut retired = RetiredSource::default();
     let _lock = lock_attempt(&path)?;
     current()?;
     if scoped_directory()? != directory {
@@ -302,7 +338,7 @@ pub(crate) fn begin(
                     scope: runtime_scope,
                 });
             }
-            "authorizing" => discard_source(&previous.context, &directory)?,
+            "authorizing" => retired.detach(&previous.context, &directory)?,
             _ => return Err(AuthError("plugin_auth_invalid_local_configuration")),
         }
     }
@@ -361,7 +397,7 @@ pub(crate) async fn authorized(
         scope: attempt.scope.clone(),
     };
     let result = result.clone();
-    blocking(move || {
+    blocking_target(attempt.path.clone(), move || {
         let current = || {
             if !active.load(std::sync::atomic::Ordering::Acquire) {
                 return Err(AuthError("plugin_auth_execution_cancelled"));
@@ -452,6 +488,7 @@ pub(super) fn activate(
     let directory = directory(home, &scope);
     let name = target_name(package.installed_plugin_id, &package.connector_slug)?;
     let path = directory.join("attempts").join(&name);
+    let mut retired = RetiredSource::default();
     let _lock = lock_attempt(&path)?;
     let attempt = read_attempt(&path)?;
     let current = match (context, attempt.as_ref()) {
@@ -470,7 +507,7 @@ pub(super) fn activate(
         &json!({"account_id":connection.account_id,"connection_id":connection.id}),
     )?;
     if let (Some(_), Some(attempt)) = (context, attempt) {
-        discard_source(&attempt.context, &directory)?;
+        retired.detach(&attempt.context, &directory)?;
         fs::remove_file(&path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
     drop(_lock);
@@ -521,18 +558,17 @@ pub(crate) async fn prepare_disconnect(
     scope: AuthorizationScope,
 ) -> Result<Option<Disconnection>, AuthError> {
     scope.ensure_current()?;
-    let root = root.to_owned();
-    let slug = slug.to_owned();
-    blocking(move || {
+    let (Some(home), Some(account)) = (&scope.home, &scope.account) else {
+        return Ok(None);
+    };
+    let directory = directory(home, account);
+    let Some(id) = super::local_lifecycle::installed_plugin_id_for_logout(root, slug).await? else {
+        return Ok(None);
+    };
+    scope.ensure_current()?;
+    let name = target_name(id, slug)?;
+    blocking_target(directory.join("attempts").join(&name), move || {
         scope.ensure_current()?;
-        let (Some(home), Some(account)) = (&scope.home, &scope.account) else {
-            return Ok(None);
-        };
-        let Some(id) = super::local_lifecycle::installed_plugin_id_for_logout(&root, &slug)? else {
-            return Ok(None);
-        };
-        let directory = directory(home, account);
-        let name = target_name(id, &slug)?;
         let lock = lock_attempt(&directory.join("attempts").join(&name))?;
         scope.ensure_current()?;
         let generation = read_generation(&lock)?;
@@ -550,7 +586,11 @@ pub(crate) async fn disconnect(expected: Option<Disconnection>) -> Result<bool, 
     let Some(expected) = expected else {
         return Ok(true);
     };
-    blocking(move || disconnect_at(&expected, &|| expected.scope.ensure_current())).await
+    blocking_target(
+        expected.directory.join("attempts").join(&expected.name),
+        move || disconnect_at(&expected, &|| expected.scope.ensure_current()),
+    )
+    .await
 }
 
 fn disconnect_at(
@@ -559,6 +599,7 @@ fn disconnect_at(
 ) -> Result<bool, AuthError> {
     current()?;
     let attempt_path = expected.directory.join("attempts").join(&expected.name);
+    let mut retired = RetiredSource::default();
     let lock = lock_attempt(&attempt_path)?;
     current()?;
     if read_generation(&lock)? != expected.generation {
@@ -569,18 +610,19 @@ fn disconnect_at(
         fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
     if let Some(attempt) = read_attempt(&attempt_path)? {
-        discard_source(&attempt.context, &expected.directory)?;
+        retired.detach(&attempt.context, &expected.directory)?;
         fs::remove_file(attempt_path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
     }
     Ok(true)
 }
 
 fn cancel_at(path: &Path, directory: &Path, context: &Value) -> Result<(), AuthError> {
+    let mut retired = RetiredSource::default();
     let _lock = lock_attempt(path)?;
     if let Some(attempt) = read_attempt(path)? {
         // Escrow or a pending activation must be resolved through the transfer protocol.
         if attempt.phase == "authorizing" && owns_attempt(&attempt, context) {
-            discard_source(&attempt.context, directory)?;
+            retired.detach(&attempt.context, directory)?;
             fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         }
     }
@@ -669,20 +711,6 @@ fn read_binding(path: &Path) -> Result<Option<Value>, AuthError> {
     Ok(Some(value))
 }
 
-fn discard_source(context: &Value, directory: &Path) -> Result<(), AuthError> {
-    let Some(attempt_id) = context["attempt_id"]
-        .as_str()
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    else {
-        return Err(AuthError("plugin_auth_invalid_request"));
-    };
-    let source = directory.join("sources").join(attempt_id);
-    if source.exists() {
-        fs::remove_dir_all(source).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    }
-    Ok(())
-}
-
 pub(super) fn sending_credentials(
     home: &Path,
     scope: Option<Value>,
@@ -736,12 +764,13 @@ pub(super) fn export_rejected(
         package.installed_plugin_id,
         &package.connector_slug,
     )?);
+    let mut retired = RetiredSource::default();
     let _lock = lock_attempt(&path)?;
     if let Some(attempt) = read_attempt(&path)? {
         if owns_attempt(&attempt, context)
             && matches!(attempt.phase.as_str(), "authorized" | "transferring")
         {
-            discard_source(&attempt.context, &directory)?;
+            retired.detach(&attempt.context, &directory)?;
             fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         }
     }
@@ -762,10 +791,11 @@ pub(super) fn transfer_aborted(
         package.installed_plugin_id,
         &package.connector_slug,
     )?);
+    let mut retired = RetiredSource::default();
     let _lock = lock_attempt(&path)?;
     if let Some(attempt) = read_attempt(&path)? {
         if owns_attempt(&attempt, context) {
-            discard_source(&attempt.context, &directory)?;
+            retired.detach(&attempt.context, &directory)?;
             fs::remove_file(path).map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
         }
     }

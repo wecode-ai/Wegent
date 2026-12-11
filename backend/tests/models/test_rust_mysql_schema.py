@@ -30,6 +30,7 @@ def normalize_table_options(statement: str) -> tuple[str, tuple[str, ...]]:
 
 def test_latest_rust_schema_matches_sqlalchemy_mysql_metadata() -> None:
     schema = json.loads((ASSETS / "schema.json").read_text())
+    assert schema["before_create"] == list(Base.metadata.info["mysql_before_create"])
     expected = {}
     for table in Base.metadata.sorted_tables:
         statements = [str(CreateTable(table).compile(dialect=dialect())).strip()]
@@ -37,6 +38,7 @@ def test_latest_rust_schema_matches_sqlalchemy_mysql_metadata() -> None:
             str(CreateIndex(index).compile(dialect=dialect())).strip()
             for index in sorted(table.indexes, key=lambda item: item.name)
         )
+        statements.extend(table.info.get("mysql_after_create", ()))
         expected[table.name] = [normalize_table_options(sql) for sql in statements]
     actual = {
         item["table"]: [normalize_table_options(sql) for sql in item["statements"]]
@@ -49,9 +51,10 @@ def test_internal_plugin_auth_key_preserves_sqlite_and_legacy_kind_attributes() 
     engine = create_engine("sqlite:///:memory:")
     try:
         Kind.__table__.create(engine)
-        assert "plugin_auth_target_hash" not in Kind.__mapper__.attrs
-        assert not hasattr(Kind, "plugin_auth_target_hash")
-        assert "plugin_auth_target_hash" not in str(select(Kind))
+        for column in ("plugin_auth_target_hash", "plugin_auth_disconnected"):
+            assert column not in Kind.__mapper__.attrs
+            assert not hasattr(Kind, column)
+            assert column not in str(select(Kind))
         assert "idx_plugin_auth_target" not in {
             item["name"] for item in inspect(engine).get_indexes("kinds")
         }

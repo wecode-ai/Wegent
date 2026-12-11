@@ -7,7 +7,7 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Signature {
     modified: SystemTime,
     length: u64,
@@ -20,7 +20,61 @@ struct Signature {
 
 struct Snapshot {
     signature: Signature,
-    index: Arc<TargetIndex>,
+    index: OnceLock<Arc<TargetIndex>>,
+}
+
+type Snapshots = Mutex<BTreeMap<PathBuf, Arc<Snapshot>>>;
+
+fn cached(
+    cache: &Snapshots,
+    path: &Path,
+    signature: Signature,
+    build: impl FnOnce() -> Result<Option<TargetIndex>, AuthError>,
+) -> Result<Option<Arc<TargetIndex>>, AuthError> {
+    // Retain removed entries until after unlocking: dropping a large index is work too.
+    let (snapshot, removed, evicted) = {
+        let mut entries = cache
+            .lock()
+            .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+        if let Some(entry) = entries
+            .get(path)
+            .filter(|entry| entry.signature == signature)
+        {
+            (entry.clone(), None, None)
+        } else {
+            let entry = Arc::new(Snapshot {
+                signature,
+                index: OnceLock::new(),
+            });
+            let evicted = (entries.len() >= 8 && !entries.contains_key(path))
+                .then(|| entries.pop_first())
+                .flatten();
+            let removed = entries.insert(path.to_owned(), entry.clone());
+            (entry, removed, evicted)
+        }
+    };
+    drop((removed, evicted));
+    if let Some(index) = snapshot.index.get() {
+        return Ok(Some(index.clone()));
+    }
+    let Some(index) = build()? else {
+        return Ok(None);
+    };
+    let index = Arc::new(index);
+    let entries = cache
+        .lock()
+        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
+    if !entries
+        .get(path)
+        .is_some_and(|current| Arc::ptr_eq(current, &snapshot))
+    {
+        return Ok(None);
+    }
+    // A replaced or evicted build cannot publish into a later generation, even
+    // when the file's timestamp and size happen to be equal again.
+    let result = snapshot.index.get_or_init(|| index.clone()).clone();
+    drop(entries);
+    Ok(Some(result))
 }
 
 pub(super) struct TargetIndex {
@@ -218,13 +272,48 @@ pub(super) fn load(
     codex: &Path,
     scope: Option<&Value>,
 ) -> Result<Arc<TargetIndex>, AuthError> {
-    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Snapshot>>> = OnceLock::new();
+    static CACHE: OnceLock<Snapshots> = OnceLock::new();
+    for _ in 0..3 {
+        let version = signature(path, shared, codex, scope)?;
+        let expected = version.clone();
+        let result = cached(CACHE.get_or_init(Default::default), path, version, || {
+            let capabilities = canonical_base(
+                path.parent()
+                    .ok_or(AuthError("plugin_auth_invalid_package"))?,
+            );
+            let index = TargetIndex::new(
+                read_json(path)?,
+                &capabilities,
+                &expected.shared,
+                &expected.codex,
+                scope,
+                &[
+                    (path.parent().unwrap(), &capabilities),
+                    (shared, &expected.shared),
+                    (codex, &expected.codex),
+                ],
+            )?;
+            Ok((signature(path, shared, codex, scope)? == expected).then_some(index))
+        })?;
+        if let Some(index) = result {
+            return Ok(index);
+        }
+    }
+    Err(AuthError("plugin_auth_source_unavailable"))
+}
+
+fn signature(
+    path: &Path,
+    shared: &Path,
+    codex: &Path,
+    scope: Option<&Value>,
+) -> Result<Signature, AuthError> {
     let metadata =
         fs::symlink_metadata(path).map_err(|_| AuthError("plugin_auth_invalid_package"))?;
     if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
         return Err(AuthError("plugin_auth_invalid_package"));
     }
-    let signature = Signature {
+    Ok(Signature {
         modified: metadata
             .modified()
             .map_err(|_| AuthError("plugin_auth_invalid_package"))?,
@@ -237,42 +326,137 @@ pub(super) fn load(
             use std::os::unix::fs::MetadataExt;
             metadata.ino()
         },
-    };
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| AuthError("plugin_auth_source_unavailable"))?;
-    if let Some(snapshot) = cache
-        .get(path)
-        .filter(|snapshot| snapshot.signature == signature)
-    {
-        return Ok(snapshot.index.clone());
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn version(revision: u64) -> Signature {
+        Signature {
+            modified: SystemTime::UNIX_EPOCH + Duration::from_secs(revision),
+            length: revision,
+            scope: None,
+            shared: "/shared".into(),
+            codex: "/codex".into(),
+            #[cfg(unix)]
+            inode: revision,
+        }
     }
-    let capabilities = canonical_base(
-        path.parent()
-            .ok_or(AuthError("plugin_auth_invalid_package"))?,
-    );
-    let index = Arc::new(TargetIndex::new(
-        read_json(path)?,
-        &capabilities,
-        &signature.shared,
-        &signature.codex,
-        scope,
-        &[
-            (path.parent().unwrap(), &capabilities),
-            (shared, &signature.shared),
-            (codex, &signature.codex),
-        ],
-    )?);
-    if cache.len() >= 8 && !cache.contains_key(path) {
-        cache.pop_first();
+
+    fn index(revision: u64) -> TargetIndex {
+        TargetIndex::new(
+            json!({"plugins":{"fixture":{"version":revision}}}),
+            Path::new("/capabilities"),
+            Path::new("/shared"),
+            Path::new("/codex"),
+            None,
+            &[],
+        )
+        .unwrap()
     }
-    cache.insert(
-        path.to_owned(),
-        Snapshot {
-            signature,
-            index: index.clone(),
-        },
-    );
-    Ok(index)
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cold_build_does_not_hold_the_cache_lock_or_the_async_worker() {
+        let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+        let cache = Arc::new(Snapshots::default());
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, blocked) = mpsc::channel();
+        let building = cache.clone();
+        let first = tokio::spawn(crate::plugin_account_auth::authorization::blocking_target(
+            PathBuf::from("first-manifest"),
+            move || {
+                cached(&building, Path::new("first"), version(1), || {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(Some(index(1)))
+                })
+            },
+        ));
+        ready.await.unwrap();
+        let mut waiters = Vec::new();
+        for _ in 0..4 {
+            let cache = cache.clone();
+            let (enqueued, queued) = tokio::sync::oneshot::channel();
+            waiters.push(tokio::spawn(async move {
+                enqueued.send(()).unwrap();
+                crate::plugin_account_auth::authorization::blocking_target(
+                    PathBuf::from("first-manifest"),
+                    move || {
+                        cached(&cache, Path::new("first"), version(1), || {
+                            panic!("same-generation cold work must be coalesced")
+                        })
+                    },
+                )
+                .await
+            }));
+            queued.await.unwrap();
+        }
+        let second = tokio::time::timeout(
+            Duration::from_secs(1),
+            crate::plugin_account_auth::authorization::blocking(move || {
+                cached(&cache, Path::new("second"), version(1), || {
+                    Ok(Some(index(2)))
+                })
+            }),
+        )
+        .await;
+        release.send(()).unwrap();
+        assert!(first.await.unwrap().unwrap().is_some());
+        for waiter in waiters {
+            assert!(waiter.await.unwrap().unwrap().is_some());
+        }
+        assert_eq!(
+            second
+                .expect("another manifest must progress during cold I/O")
+                .unwrap()
+                .unwrap()
+                .entries[0]["version"],
+            2
+        );
+    }
+
+    #[test]
+    fn an_old_cold_build_cannot_replace_a_newer_or_evicted_snapshot() {
+        for evict in [false, true] {
+            let cache = Arc::new(Snapshots::default());
+            let (started, ready) = mpsc::channel();
+            let (release, blocked) = mpsc::channel();
+            let old_cache = cache.clone();
+            let old = std::thread::spawn(move || {
+                cached(&old_cache, Path::new("original"), version(1), || {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(Some(index(1)))
+                })
+            });
+            ready.recv_timeout(Duration::from_secs(1)).unwrap();
+            if evict {
+                for id in 0..8 {
+                    cached(&cache, Path::new(&format!("z-{id}")), version(1), || {
+                        Ok(Some(index(1)))
+                    })
+                    .unwrap();
+                }
+            }
+            let current = if evict { 1 } else { 2 };
+            let new = cached(&cache, Path::new("original"), version(current), || {
+                Ok(Some(index(2)))
+            })
+            .unwrap()
+            .unwrap();
+            release.send(()).unwrap();
+            assert!(old.join().unwrap().unwrap().is_none());
+            let hit = cached(&cache, Path::new("original"), version(current), || {
+                panic!("new snapshot must remain cached")
+            })
+            .unwrap()
+            .unwrap();
+            assert!(Arc::ptr_eq(&new, &hit));
+            assert_eq!(hit.entries[0]["version"], 2);
+        }
+    }
 }

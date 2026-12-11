@@ -20,20 +20,20 @@ export function AssistantThinkingIndicator({
     return (
       <div
         className={cn(
-          "inline-flex h-6 items-center gap-1 text-text-secondary",
+          "inline-flex min-h-8 items-center gap-2 text-sm text-text-secondary",
           className,
         )}
         role="status"
         data-testid={testId}
       >
-        <span className="sr-only">{t("thinking.running")}</span>
+        <span>{t("thinking.running")}</span>
         {["", "[animation-delay:150ms]", "[animation-delay:300ms]"].map(
           (delay) => (
             <span
               key={delay}
               aria-hidden="true"
               className={cn(
-                "size-1.5 rounded-full bg-current motion-safe:animate-pulse",
+                "size-1 rounded-full bg-current motion-safe:animate-pulse",
                 delay,
               )}
             />

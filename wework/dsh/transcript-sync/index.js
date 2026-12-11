@@ -261,6 +261,7 @@ export class WeworkSync {
         snapshot,
         encryptionKey: encryption.key,
         summary: summarized.payload,
+        nativeThreadId: summarized.nativeThreadId,
       })
       try {
         await this.uploadPendingSegment(turn, segment, lease)
@@ -273,6 +274,7 @@ export class WeworkSync {
             snapshot: true,
             encryptionKey: encryption.key,
             summary: summarized.payload,
+            nativeThreadId: summarized.nativeThreadId,
           })
           await this.uploadPendingSegment(turn, segment, lease)
         } else {
@@ -291,7 +293,12 @@ export class WeworkSync {
       await removeSegmentFile(segment)
     }
     if (!released) await this.releaseLease(turn, lease)
-    await this.acknowledgeNativeTurn({ ...turn, rolloutEnd: segment.rolloutEnd })
+    await this.acknowledgeNativeTurn({
+      ...turn,
+      rolloutEnd: segment.rolloutEnd,
+      nativeThreadId: segment.nativeThreadId,
+      historyPrunedThrough: segment.historyPrunedThrough,
+    })
     this.outbox.acknowledge(turn)
   }
 
@@ -378,7 +385,12 @@ export class WeworkSync {
     })
     try {
       await this.uploadPendingSegment(turn, segment, lease)
-      return { ...turn, rolloutEnd: segment.rolloutEnd }
+      return {
+        ...turn,
+        rolloutEnd: segment.rolloutEnd,
+        nativeThreadId: segment.nativeThreadId,
+        historyPrunedThrough: segment.historyPrunedThrough,
+      }
     } catch (error) {
       if (isSequenceConflict(error)) return null
       throw error

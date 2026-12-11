@@ -561,6 +561,7 @@ async fn native_timeline_binds_plain_execution_identity_without_synthesizing_a_p
             &mut link.runtime_handle,
             "client-user",
             "current",
+            None,
         );
     });
     fs::write(root.join("thread_timeline_list.json"), json!({"data":[

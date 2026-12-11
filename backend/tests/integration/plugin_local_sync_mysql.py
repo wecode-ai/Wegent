@@ -143,6 +143,7 @@ def verify(engine, url):
         command.stamp(config, "f3a7c9e1b2d4")
         tables = set(inspect(engine).get_table_names())
         command.upgrade(config, "head")
+        tables.add("plugin_auth_local_grant_index")
         assert "plugin_auth_target_hash" in {
             column["name"] for column in inspect(engine).get_columns("kinds")
         }

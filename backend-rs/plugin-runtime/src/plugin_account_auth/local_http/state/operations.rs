@@ -653,11 +653,10 @@ async fn lifecycle_connections_target(
             .fetch_all(
                 status_discovery_query(),
                 (
-                    source.as_str(),
-                    pkg.slug.as_str(),
                     p.user_id,
                     source.as_str(),
                     pkg.slug.as_str(),
+                    p.thumbprint.as_str(),
                     grant,
                 ),
             )

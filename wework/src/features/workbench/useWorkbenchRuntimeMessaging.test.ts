@@ -385,6 +385,8 @@ test('sends an appshot image and hidden companion for a draft image comment', as
     addExistingAttachment: attachments.current.addExistingAttachment,
     sendRuntimePaneMessage: vi.fn(),
   })
+  context.onValidatedSubmit = vi.fn()
+  context.onValidSubmit = vi.fn()
   context.busy = true
   context.conversationQueue.enqueue = enqueue
   const send = (
@@ -427,6 +429,8 @@ test('sends an appshot image and hidden companion for a draft image comment', as
     ).resolves.toBe(true)
   })
 
+  expect(context.onValidatedSubmit).toHaveBeenCalledOnce()
+  expect(context.onValidSubmit).not.toHaveBeenCalled()
   const [queued] = enqueue.mock.calls[0]!
   expect(queued.content).toMatch(/Existing pin/)
   expect(queued.content).toMatch(/New pin/)

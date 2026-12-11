@@ -24,6 +24,7 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.expression import ColumnElement
 
 from .base import Base
+from .plugin_auth_lookup import register as register_plugin_auth_lookup
 
 
 class _PluginAuthTargetHash(ColumnElement):
@@ -31,6 +32,25 @@ class _PluginAuthTargetHash(ColumnElement):
 
     inherit_cache = True
     type = BINARY(32)
+
+
+class _PluginAuthDisconnected(ColumnElement):
+    inherit_cache = True
+    type = Boolean()
+
+
+@compiles(_PluginAuthDisconnected)
+def _compile_plugin_auth_disconnected(element, compiler, **kwargs) -> str:
+    return "NULL"
+
+
+@compiles(_PluginAuthDisconnected, "mysql")
+def _compile_mysql_plugin_auth_disconnected(element, compiler, **kwargs) -> str:
+    return (
+        "CASE WHEN kind=_utf8mb4'ConnectorConnection' AND namespace=_utf8mb4'plugin-auth' "
+        "AND JSON_UNQUOTE(JSON_EXTRACT(json,_utf8mb4'$.spec.status'))="
+        "_utf8mb4'disconnected' THEN 1 ELSE 0 END"
+    )
 
 
 @compiles(_PluginAuthTargetHash)
@@ -53,7 +73,9 @@ class Kind(Base):
     """Unified Kind model for all Kubernetes-style resources."""
 
     __tablename__ = "kinds"
-    __mapper_args__ = {"exclude_properties": ["plugin_auth_target_hash"]}
+    __mapper_args__ = {
+        "exclude_properties": ["plugin_auth_target_hash", "plugin_auth_disconnected"]
+    }
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, nullable=False)
@@ -78,11 +100,17 @@ class Kind(Base):
             BINARY(32),
             Computed(_PluginAuthTargetHash(), persisted=False),
         ),
+        Column(
+            "plugin_auth_disconnected",
+            Boolean,
+            Computed(_PluginAuthDisconnected(), persisted=False),
+        ),
         Index(
             "idx_plugin_auth_target",
             "user_id",
             "plugin_auth_target_hash",
             "is_active",
+            "plugin_auth_disconnected",
         ).ddl_if(dialect="mysql"),
         # Composite index for user's own resources query:
         # SELECT * FROM kinds WHERE user_id=? AND kind=? AND namespace=? AND is_active=1
@@ -103,3 +131,6 @@ class Kind(Base):
             "mysql_collate": "utf8mb4_unicode_ci",
         },
     )
+
+
+register_plugin_auth_lookup(Kind.__table__)

@@ -208,7 +208,8 @@ pub(crate) async fn wait_for_registration(
     slug: &str,
     timeout: std::time::Duration,
 ) -> Result<(), AuthError> {
-    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)?
+    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)
+        .await?
         .ok_or(AuthError("plugin_auth_package_sync_required"))?;
     let logins = endpoint()
         .lock()
@@ -290,6 +291,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     cloud: bool,
     pending_logins: Arc<PendingLogins>,
 ) -> Result<RunningBroker, AuthError> {
+    super::authorization::recover_retired_sources(&home);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;

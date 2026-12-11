@@ -6,6 +6,7 @@ import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloud
 import { CloudDeviceRestartProgress } from '@/features/cloud-devices/WorkbenchCloudDeviceRestarts'
 import {
   cloudDeviceRestartKey,
+  useCloudDeviceUpgradeReminder,
   useWorkbenchCloudDeviceRestarts,
 } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -300,7 +301,7 @@ function DeviceCard({
   const { t } = useTranslation('common')
   const cloudConnection = useOptionalCloudConnection()
   const cloudRestarts = useWorkbenchCloudDeviceRestarts()
-  const remindOnUse = cloudRestarts?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const remoteTerminalClientFactory = useMemo(
     () =>
       cloudConnection.isConnected &&

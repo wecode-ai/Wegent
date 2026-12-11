@@ -13,16 +13,18 @@ export interface WorkbenchPaneIdentity {
   currentRuntimeTask: RuntimeTaskAddress | null
   currentProject: ProjectWithTasks | null
   standaloneChatKey?: number
+  surface?: 'assistant'
 }
 
 export function getWorkbenchPaneKey({
   currentRuntimeTask,
   standaloneChatKey,
+  surface,
 }: WorkbenchPaneIdentity): string {
   if (currentRuntimeTask) {
     return ['runtime', currentRuntimeTask.deviceId, currentRuntimeTask.taskId].join(':')
   }
-  return `blank:${standaloneChatKey ?? 0}`
+  return surface ?? `blank:${standaloneChatKey ?? 0}`
 }
 
 interface RuntimePaneEntry {

@@ -5,6 +5,7 @@ export {
   projectRuntimeConversationTurns,
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
+export { retainProjectionForTailItem, runtimeTurnTailRevisionKey } from "./runtime-turn-projection";
 export { appendAcceptedRuntimeConversationUser } from "./runtime-turn-updates";
 
 export {

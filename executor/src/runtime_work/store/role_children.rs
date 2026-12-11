@@ -252,7 +252,9 @@ mod tests {
 
         let reopened = RuntimeWorkStore::new(path);
         assert_eq!(ids(&reopened, 7, "desktop", "new-root", "moved"), ["child"]);
-        reopened.rekey_task("child", "renamed", |_| {}).unwrap();
+        reopened
+            .rekey_task_when("child", "renamed", |_| true, |_| {})
+            .unwrap();
         assert_eq!(ids(&store, 7, "desktop", "new-root", "moved"), ["renamed"]);
         reopened.upsert_task(child("renamed", 9, "desktop", "root", "parent"));
         assert!(ids(&store, 7, "desktop", "new-root", "moved").is_empty());

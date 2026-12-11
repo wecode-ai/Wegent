@@ -134,12 +134,16 @@ async fn blocked_authorization_preparation_does_not_hold_the_session_registry() 
     let (finished, done) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel();
     let preparation: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
-        started.send(Arc::clone(&active)).unwrap();
-        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(!active.load(Ordering::Acquire));
-        finished.send(()).unwrap();
-        Err(crate::plugin_account_auth::AuthError(
-            "plugin_auth_execution_cancelled",
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                started.send(Arc::clone(&active)).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                finished.send(()).unwrap();
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
         ))
     });
     let result = start_browser_auth_prepared(
@@ -221,13 +225,17 @@ async fn blocked_authorization_preparation_does_not_hold_the_session_registry() 
     let (replacement_started, replacement_ready) = tokio::sync::oneshot::channel();
     let (release_replacement, replacement_blocked) = std::sync::mpsc::channel();
     let replacement: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
-        replacement_started.send(Arc::clone(&active)).unwrap();
-        replacement_blocked
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
-        assert!(!active.load(Ordering::Acquire));
-        Err(crate::plugin_account_auth::AuthError(
-            "plugin_auth_execution_cancelled",
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                replacement_started.send(Arc::clone(&active)).unwrap();
+                replacement_blocked
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
         ))
     });
     let next = start_browser_auth_prepared(payload, root, spec, Some(replacement))

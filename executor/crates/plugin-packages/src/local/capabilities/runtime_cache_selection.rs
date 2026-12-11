@@ -3,6 +3,7 @@
 
 //! Keep the selected version in Codex's native cache without discarding history.
 
+use super::materialization::tree_fingerprint_with_metadata;
 use super::*;
 use crate::local::plugin_cache::{
     native_cache_segment as native_version, preferred_native_version as preferred,
@@ -19,6 +20,28 @@ struct RetiredVersion {
     source: PathBuf,
     archive: PathBuf,
     fingerprint: BTreeMap<PathBuf, String>,
+    // The transaction still stages the source at archive so rollback is a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reuse: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<String>,
+}
+
+impl RetiredVersion {
+    fn retained_path(&self) -> &Path {
+        self.reuse.as_deref().unwrap_or(&self.archive)
+    }
+
+    fn content_path(&self) -> Result<PathBuf, CapabilitySyncError> {
+        let digest = sha256_digest(&serde_json::to_vec(&self.fingerprint)?);
+        let id = uuid::Uuid::parse_str(&digest[7..39]).expect("SHA-256 hexadecimal prefix");
+        let name = self.source.file_name().ok_or_else(|| {
+            CapabilitySyncError::invalid_payload("Native cache selection has no version directory")
+        })?;
+        Ok(self
+            .archive
+            .with_file_name(format!("{}@{id}", name.to_string_lossy())))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -186,16 +209,36 @@ impl Selection {
                     "Retained Codex cache destination is occupied",
                 ));
             }
-            versions.push(RetiredVersion {
-                fingerprint: tree_fingerprint(&source)?,
+            let (fingerprint, permissions) = archive_fingerprint(&source)?;
+            let mut version = RetiredVersion {
+                fingerprint,
                 source,
                 archive,
-            });
+                reuse: None,
+                permissions: None,
+            };
+            let content_path = version.content_path()?;
+            store.ensure_runtime_path(&content_path, false)?;
+            if !exists(&content_path) {
+                version.archive = content_path;
+            } else if manifest["plugin_runtime_owners"][content_path.to_string_lossy().as_ref()]
+                == spec.key
+            {
+                let (retained_fingerprint, retained_permissions) =
+                    archive_fingerprint(&content_path)?;
+                if retained_fingerprint == version.fingerprint
+                    && retained_permissions == permissions
+                {
+                    version.reuse = Some(content_path);
+                    version.permissions = Some(permissions);
+                }
+            }
+            versions.push(version);
         }
         let selection = Self {
             path: journal_path(store, &spec.key),
             record: Record {
-                schema_version: 1,
+                schema_version: 2,
                 key: spec.key.clone(),
                 version: spec.version.clone(),
                 id,
@@ -256,7 +299,7 @@ impl Selection {
                     || !shared_packages::same_entry(Path::new(path), &version.source)
             });
             owners.insert(
-                version.archive.to_string_lossy().into_owned(),
+                version.retained_path().to_string_lossy().into_owned(),
                 json!(self.record.key),
             );
             ensure_object_field(manifest, "plugin_runtime_relocated_owners").retain(
@@ -270,7 +313,66 @@ impl Selection {
             .insert(self.record.key.clone(), json!(self.record.id));
     }
 
-    pub(super) fn finish(&self) -> Result<(), CapabilitySyncError> {
+    pub(super) fn finish(&self, store: &GlobalCapabilityStore) -> Result<(), CapabilitySyncError> {
+        for version in &self.record.versions {
+            let Some(reuse) = &version.reuse else {
+                continue;
+            };
+            store.ensure_runtime_path(reuse, false)?;
+            store.ensure_runtime_path(&version.archive, false)?;
+            if !exists(&version.archive) {
+                continue;
+            }
+            let retained_permissions = if exists(reuse) {
+                let (fingerprint, permissions) = archive_fingerprint(reuse)?;
+                if fingerprint != version.fingerprint {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Reused native cache changed; preserving the staged copy",
+                    ));
+                }
+                if version
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|expected| expected != &permissions)
+                {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Reused native cache permissions changed; preserving the journal",
+                    ));
+                }
+                Some(permissions)
+            } else {
+                None
+            };
+            let staged_permissions = archive_fingerprint(&version.archive)
+                .ok()
+                .filter(|(fingerprint, _)| fingerprint == &version.fingerprint)
+                .map(|(_, permissions)| permissions);
+            if let Some(retained_permissions) = retained_permissions {
+                if staged_permissions.as_ref() != Some(&retained_permissions) {
+                    crate::logging::log_executor_event(
+                        "changed staged plugin cache preserved",
+                        &[
+                            ("plugin", self.record.key.clone()),
+                            ("selection", self.record.id.clone()),
+                        ],
+                    );
+                    continue;
+                }
+                remove_existing_path(&version.archive)?;
+            } else {
+                if staged_permissions.is_none() || staged_permissions != version.permissions {
+                    return Err(CapabilitySyncError::invalid_payload(
+                        "Missing reused native cache and changed staged copy; preserving the journal",
+                    ));
+                }
+                fs::rename(&version.archive, reuse)?;
+            }
+            sync_directory(version.archive.parent().unwrap())?;
+        }
+        self.remove_journal()
+    }
+
+    fn remove_journal(&self) -> Result<(), CapabilitySyncError> {
         fs::remove_file(&self.path)?;
         sync_directory(self.path.parent().unwrap())
     }
@@ -301,7 +403,7 @@ impl Selection {
                 sync_directory(version.source.parent().unwrap())?;
             }
         }
-        self.finish()
+        self.remove_journal()
     }
 
     pub(super) fn rollback(
@@ -331,7 +433,7 @@ fn rewrite_entry(entry: &mut Value, key: &str, version: &RetiredVersion) {
         .and_then(Value::as_str)
         .is_some_and(|path| same_version_path(Path::new(path), key, version))
     {
-        entry["runtime"]["codex_link"] = json!(version.archive);
+        entry["runtime"]["codex_link"] = json!(version.retained_path());
     }
     if let Some(previous) = entry.get_mut("previous").filter(|value| value.is_object()) {
         rewrite_entry(previous, key, version);
@@ -349,7 +451,7 @@ pub(super) fn recover(
     }
     safe_managed_path(store.manifest.path.parent().unwrap(), &path, false)?;
     let record: Record = serde_json::from_slice(&fs::read(&path)?)?;
-    if record.schema_version != 1
+    if !matches!(record.schema_version, 1 | 2)
         || record.key != key
         || uuid::Uuid::parse_str(&record.id).is_err()
         || record.versions.is_empty()
@@ -366,7 +468,7 @@ pub(super) fn recover(
     validate_record(store, &spec, &record, manifest)?;
     let selection = Selection { path, record };
     if manifest[COMPLETIONS][key].as_str() == Some(selection.record.id.as_str()) {
-        selection.finish()
+        selection.finish(store)
     } else {
         selection.restore(store)
     }
@@ -391,10 +493,19 @@ fn validate_record(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
+        let stage = history.join(format!("{name}@{}", record.id));
+        let content = version.content_path()?;
+        let valid_archive = match (&version.reuse, record.schema_version) {
+            (None, 1) => version.archive == stage,
+            (None, 2) => version.archive == stage || version.archive == content,
+            (Some(reuse), 2) => version.archive == stage && reuse == &content,
+            _ => false,
+        };
         if version.source.parent() != Some(base.as_path())
             || !native_version(name)
             || !preferred(name, &spec.version)
-            || version.archive != history.join(format!("{name}@{}", record.id))
+            || version.archive.parent() != Some(history.as_path())
+            || !valid_archive
             || !sources.insert(&version.source)
         {
             return Err(CapabilitySyncError::invalid_payload(
@@ -404,6 +515,13 @@ fn validate_record(
         store.ensure_runtime_path(&version.source, false)?;
         store.ensure_runtime_path(&version.archive, false)?;
         let committed = manifest[COMPLETIONS][&record.key].as_str() == Some(record.id.as_str());
+        if let Some(reuse) = version.reuse.as_ref().filter(|_| committed) {
+            if manifest["plugin_runtime_owners"][reuse.to_string_lossy().as_ref()] != spec.key {
+                return Err(CapabilitySyncError::invalid_payload(
+                    "Reused native cache has no registered owner",
+                ));
+            }
+        }
         let contents = if exists(&version.archive) {
             &version.archive
         } else {
@@ -431,6 +549,51 @@ pub(super) fn archived_version(path: &Path) -> Option<&str> {
     let (version, id) = leaf.rsplit_once('@')?;
     uuid::Uuid::parse_str(id).ok()?;
     Some(version)
+}
+
+fn archive_fingerprint(
+    root: &Path,
+) -> Result<(BTreeMap<PathBuf, String>, String), CapabilitySyncError> {
+    let mut entries = BTreeMap::new();
+    let contents = tree_fingerprint_with_metadata(root, |path, metadata| {
+        #[cfg(unix)]
+        let permissions = {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode()
+        };
+        #[cfg(windows)]
+        let permissions = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes()
+        };
+        #[cfg(not(any(unix, windows)))]
+        let permissions = u32::from(metadata.permissions().readonly());
+        entries.insert(path.to_owned(), (metadata.is_dir(), permissions));
+    })?;
+    Ok((contents, archive_permissions_digest(entries)))
+}
+
+fn archive_permissions_digest(entries: BTreeMap<PathBuf, (bool, u32)>) -> String {
+    let mut encoded = Vec::new();
+    for (path, (is_dir, permissions)) in entries {
+        #[cfg(windows)]
+        let wide_bytes = {
+            use std::os::windows::ffi::OsStrExt;
+            path.as_os_str()
+                .encode_wide()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        #[cfg(windows)]
+        let path_bytes = wide_bytes.as_slice();
+        #[cfg(not(windows))]
+        let path_bytes = path.as_os_str().as_encoded_bytes();
+        encoded.extend_from_slice(&(path_bytes.len() as u64).to_le_bytes());
+        encoded.extend_from_slice(path_bytes);
+        encoded.push(u8::from(is_dir));
+        encoded.extend_from_slice(&permissions.to_le_bytes());
+    }
+    sha256_digest(&encoded)
 }
 
 fn sync_directory(path: &Path) -> Result<(), CapabilitySyncError> {

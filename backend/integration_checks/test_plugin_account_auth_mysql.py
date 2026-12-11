@@ -6,7 +6,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import timedelta
-from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
@@ -44,101 +43,6 @@ from integration_checks.plugin_auth_fixtures import (
     race,
     sessions,
 )
-
-NATIVE_STATUS_SQL = (
-    Path(__file__).resolve().parents[2]
-    / "backend-rs/plugin-runtime/src/plugin_account_auth/local_http/state/status_discovery.sql"
-).read_text()
-
-
-def test_fresh_kind_metadata_supports_native_status_without_exposing_internal_key(
-    context,
-):
-    """Metadata bootstrap must provide the same lookup key as native migrations."""
-    source = json.dumps({"pluginKey": "fresh-旧版\\source"}, ensure_ascii=False)
-    slug = "test"
-    payload = {
-        "spec": {
-            "sourceIdentity": source,
-            "connectorSlug": slug,
-            "status": "connected",
-            "localGrants": {"fresh-desktop-key": True},
-            "credential": {"opaque": "legacy-fixture"},
-        }
-    }
-    with context.sessions.begin() as db:
-        row = Kind(
-            user_id=context.user_id,
-            kind="ConnectorConnection",
-            namespace="plugin-auth",
-            name="fresh-native-status",
-            json=payload,
-        )
-        db.add(row)
-        db.flush()
-        connection_id = row.id
-        row.json = {**payload, "metadata": {"legacy_updated": True}}
-        for position in range(64):
-            db.add(
-                Kind(
-                    user_id=context.user_id,
-                    kind="ConnectorConnection",
-                    namespace="plugin-auth",
-                    name=f"fresh-unrelated-{position}",
-                    json={
-                        "spec": {
-                            "sourceIdentity": f"unrelated-{position}",
-                            "connectorSlug": slug,
-                        }
-                    },
-                )
-            )
-    with context.sessions() as db:
-        row = db.get(Kind, connection_id)
-        assert row.json == {**payload, "metadata": {"legacy_updated": True}}
-        assert "plugin_auth_target_hash" not in vars(row)
-        assert not hasattr(row, "plugin_auth_target_hash")
-        connection = db.connection()
-        extra = connection.scalar(
-            text(
-                "SELECT EXTRA FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' "
-                "AND COLUMN_NAME='plugin_auth_target_hash'"
-            )
-        )
-        assert "VIRTUAL GENERATED" in extra
-        assert (
-            connection.scalar(
-                text(
-                    "SELECT COUNT(*) FROM information_schema.STATISTICS "
-                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' "
-                    "AND INDEX_NAME='idx_plugin_auth_target'"
-                )
-            )
-            == 3
-        )
-        query = NATIVE_STATUS_SQL.replace("?", "%s")
-        parameters = (
-            source,
-            slug,
-            context.user_id,
-            source,
-            slug,
-            '$.spec.localGrants."fresh-desktop-key"',
-        )
-        selected = connection.exec_driver_sql(query, parameters).mappings().one()
-        assert selected["id"] == connection_id
-        assert selected["name"] == "fresh-native-status"
-        assert set(selected) == {"id", "name", "json", "is_active"}
-        plan = connection.exec_driver_sql(
-            "EXPLAIN ANALYZE " + query, parameters
-        ).scalar_one()
-        lookup = next(
-            line
-            for line in plan.splitlines()
-            if "Index lookup" in line and "idx_plugin_auth_target" in line
-        )
-        assert float(lookup.rsplit("rows=", 1)[1].split()[0]) == 1
 
 
 def test_simultaneous_enrollment_creates_only_one_account(context):

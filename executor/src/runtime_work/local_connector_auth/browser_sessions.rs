@@ -6,8 +6,15 @@ use crate::plugin_account_auth::{
 };
 
 pub(super) type Preparation = Box<
-    dyn FnOnce(Arc<AtomicBool>, CleanupPermit) -> Result<Option<AuthorizationAttempt>, AuthError>
-        + Send,
+    dyn FnOnce(
+            Arc<AtomicBool>,
+            CleanupPermit,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<Option<AuthorizationAttempt>, AuthError>>
+                    + Send,
+            >,
+        > + Send,
 >;
 
 pub(super) fn preparation(
@@ -24,23 +31,27 @@ pub(super) fn preparation(
     let payload = payload.clone();
     let scope = AuthorizationScope::capture();
     Some(Box::new(move |active, cleanup| {
-        let current = || {
-            if !active.load(Ordering::Acquire) {
-                return Err(AuthError("plugin_auth_execution_cancelled"));
-            }
-            scope.ensure_current()
-        };
-        let attempt = crate::plugin_account_auth::authorization::begin(
-            &root,
-            &spec.connector_slug,
-            &name,
-            &spec.auth_definition,
-            &payload,
-            &current,
-            cleanup,
-        )?;
-        current()?;
-        Ok(Some(attempt))
+        Box::pin(async move {
+            let current_scope = scope.clone();
+            let current = move || {
+                if !active.load(Ordering::Acquire) {
+                    return Err(AuthError("plugin_auth_execution_cancelled"));
+                }
+                current_scope.ensure_current()
+            };
+            let attempt = crate::plugin_account_auth::authorization::begin(
+                &root,
+                &spec.connector_slug,
+                &name,
+                &spec.auth_definition,
+                &payload,
+                current,
+                cleanup,
+            )
+            .await?;
+            scope.ensure_current()?;
+            Ok(Some(attempt))
+        })
     }))
 }
 
@@ -52,7 +63,7 @@ pub(super) async fn prepare(
         return Ok(None);
     };
     let cleanup = crate::plugin_account_auth::authorization::reserve_cleanup().await?;
-    crate::plugin_account_auth::authorization::blocking(move || preparation(active, cleanup)).await
+    preparation(active, cleanup).await
 }
 
 #[derive(Hash, PartialEq, Eq)]

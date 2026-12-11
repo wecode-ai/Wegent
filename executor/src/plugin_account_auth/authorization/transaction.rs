@@ -37,7 +37,23 @@ impl MigrationState {
         work: impl FnOnce(Self) -> Result<(), AuthError> + Send + 'static,
     ) -> Result<(), AuthError> {
         let state = self.clone();
-        blocking(move || work(state)).await
+        let target = state
+            .scope
+            .as_ref()
+            .map(|scope| {
+                Ok(directory(&state.home, scope)
+                    .join("attempts")
+                    .join(target_name(
+                        state.package.installed_plugin_id,
+                        &state.package.connector_slug,
+                    )?))
+            })
+            .transpose()?;
+        if let Some(path) = target {
+            blocking_target(path, move || work(state)).await
+        } else {
+            blocking(move || work(state)).await
+        }
     }
 
     pub(in crate::plugin_account_auth) async fn sending(&self) -> Result<(), AuthError> {

@@ -142,20 +142,23 @@ async fn exchange_inner(
     let owned_slug = slug.to_owned();
     let lookup_scope = account_scope.clone();
     let revoking = action == "logout";
-    let selected = super::authorization::blocking(move || {
-        let id = installed_id_at_in_scope(
-            &crate::local::capabilities::default_manifest_path(),
-            &shared_plugins,
-            &crate::agents::wework_codex_home().join("plugins"),
-            &owned_root,
-            &owned_slug,
-            revoking,
-            true,
-            lookup_scope.as_ref(),
-        )?;
-        id.map(|id| Ok((id, super::authorization::binding(id, &owned_slug)?)))
-            .transpose()
-    })
+    let selected = super::authorization::blocking_target(
+        crate::local::capabilities::default_manifest_path(),
+        move || {
+            let id = installed_id_at_in_scope(
+                &crate::local::capabilities::default_manifest_path(),
+                &shared_plugins,
+                &crate::agents::wework_codex_home().join("plugins"),
+                &owned_root,
+                &owned_slug,
+                revoking,
+                true,
+                lookup_scope.as_ref(),
+            )?;
+            id.map(|id| Ok((id, super::authorization::binding(id, &owned_slug)?)))
+                .transpose()
+        },
+    )
     .await?;
     current()?;
     let Some((id, binding)) = selected else {
@@ -246,18 +249,35 @@ fn project_managed_response(response: &Value, action: &str) -> Result<Value, Aut
 
 /// Resolve a managed installation ID for any connector with `accountAuth`,
 /// without requiring `localAuth`.
-pub(crate) fn installed_plugin_id_for_connector(
+pub(crate) async fn installed_plugin_id_for_connector(
     root: &Path,
     slug: &str,
 ) -> Result<Option<u64>, AuthError> {
-    installed_plugin_id_for_action(root, slug, false)
+    installed_plugin_id_for_action_async(root, slug, false).await
 }
 
-pub(crate) fn installed_plugin_id_for_logout(
+pub(crate) async fn installed_plugin_id_for_logout(
     root: &Path,
     slug: &str,
 ) -> Result<Option<u64>, AuthError> {
-    installed_plugin_id_for_action(root, slug, true)
+    installed_plugin_id_for_action_async(root, slug, true).await
+}
+
+async fn installed_plugin_id_for_action_async(
+    root: &Path,
+    slug: &str,
+    revoking: bool,
+) -> Result<Option<u64>, AuthError> {
+    let scope = super::authorization::AuthorizationScope::capture();
+    let root = root.to_owned();
+    let slug = slug.to_owned();
+    let id = super::authorization::blocking_target(
+        crate::local::capabilities::default_manifest_path(),
+        move || installed_plugin_id_for_action(&root, &slug, revoking),
+    )
+    .await?;
+    scope.ensure_current()?;
+    Ok(id)
 }
 
 fn installed_plugin_id_for_action(

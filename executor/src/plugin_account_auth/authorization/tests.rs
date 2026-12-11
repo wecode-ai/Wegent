@@ -1,5 +1,114 @@
 use super::*;
 
+#[tokio::test(flavor = "current_thread")]
+async fn same_target_file_lock_waiters_leave_capacity_for_another_plugin() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let locked_path = directory.path().join("attempts/42-mail.json");
+    let locked = lock_attempt(&locked_path).unwrap();
+    let mut pending = Vec::new();
+    let mut queued = Vec::new();
+    for _ in 0..4 {
+        let expected = Disconnection {
+            scope: AuthorizationScope::capture(),
+            directory: directory.path().to_owned(),
+            name: "42-mail.json".into(),
+            generation: String::new(),
+        };
+        let (started, ready) = tokio::sync::oneshot::channel();
+        queued.push(ready);
+        pending.push(tokio::spawn(async move {
+            started.send(()).unwrap();
+            disconnect(Some(expected)).await
+        }));
+    }
+    for ready in queued {
+        ready.await.unwrap();
+    }
+    let other = Disconnection {
+        scope: AuthorizationScope::capture(),
+        directory: directory.path().to_owned(),
+        name: "43-calendar.json".into(),
+        generation: String::new(),
+    };
+    let progress =
+        tokio::time::timeout(std::time::Duration::from_secs(1), disconnect(Some(other))).await;
+    drop(locked);
+    for task in pending {
+        assert!(task.await.unwrap().unwrap());
+    }
+    assert!(progress
+        .expect("one plugin's file lock must not consume all disk admission")
+        .unwrap());
+}
+
+#[tokio::test]
+async fn activation_retires_the_source_before_slow_recursive_cleanup() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+    let release = cleanup::pause().await;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("plugin");
+    fs::create_dir_all(&root).unwrap();
+    let scope = json!({"backend_url":"https://backend.example","user_id":42});
+    let directory = directory(home.path(), &scope);
+    let context = json!({"attempt_id":"a".repeat(64),"account_id":"account"});
+    let path = directory.join("attempts/42-mail.json");
+    let source = directory.join("sources").join("a".repeat(64));
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("credential"), b"fixture").unwrap();
+    write(
+        &path,
+        &Attempt {
+            context: context.clone(),
+            auth_definition: Value::Null,
+            phase: "transferring".into(),
+        },
+    )
+    .unwrap();
+    let package = PreparedPackage {
+        installed_plugin_id: 42,
+        connector_slug: "mail".into(),
+        checksum: "unused".into(),
+        auth_definition: Value::Null,
+    };
+    let connection: ConnectionMetadata = serde_json::from_value(json!({"id":"new-connection","account_id":"account","revision":2,"installed_plugin_id":42,"plugin_key":"mail","connector_slug":"mail","account_label":"Account","credential_type":"oauth2","status":"connected","device_ids":[]})).unwrap();
+    let state = MigrationState::load(home.path(), Some(scope), &package, &root)
+        .await
+        .unwrap();
+    let completed = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        state.activate(&connection),
+    )
+    .await;
+    let retired = directory.join("retired").join("a".repeat(64));
+    let isolated = !source.exists() && !path.exists() && retired.exists();
+    let binding = read_binding(&directory.join("bindings/42-mail.json")).unwrap();
+    let lock_available = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap()
+        .try_lock_exclusive()
+        .is_ok();
+    release.send(()).unwrap();
+    completed
+        .expect("activation must not await recursive cleanup")
+        .unwrap();
+    assert!(
+        isolated,
+        "retired sources must be isolated durably before cleanup runs"
+    );
+    assert_eq!(binding.unwrap()["connection_id"], "new-connection");
+    assert!(lock_available);
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while retired.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the bounded remover must collect the retired source");
+}
+
 #[derive(Clone)]
 struct ScopedTransport;
 
