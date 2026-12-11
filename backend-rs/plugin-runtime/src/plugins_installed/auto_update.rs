@@ -169,6 +169,7 @@ fn eligible_rows(rows: &[InstalledKindRow]) -> Vec<EligibleRow<'_>> {
             && update_policy == Some("auto")
             && !spec.source_payload.as_ref().is_some_and(|payload| {
                 payload["connectionBundle"] == Value::Bool(true)
+                    || payload["builtinCloud"] == Value::Bool(true)
                     || !payload["confirmedRelease"].is_null()
             })
             && let (Some(plugin_id), Some(release_id)) = (plugin_id, release_id)
@@ -867,10 +868,14 @@ fn installed_payload(
             "sizeBytes": release.size_bytes,
         }),
     );
-    spec.insert(
-        "sourcePayload".to_string(),
-        serde_json::json!({ "releaseId": release.id }),
-    );
+    let mut source_payload = current
+        .source_payload
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    source_payload.insert("releaseId".to_string(), Value::from(release.id));
+    spec.insert("sourcePayload".to_string(), Value::Object(source_payload));
 
     // Preserve runtime preferences and legacy defaults: enabled defaults true,
     // `componentStates` falsy-to-`{}`, and `updatePolicy` restricted to
@@ -903,12 +908,25 @@ fn installed_payload(
     })
 }
 
+/// Reuse the marketplace release projection for server-created default installs.
+pub(super) fn release_payload(
+    plugin: &PluginRow,
+    release: &PluginReleaseRow,
+    current: Option<&Value>,
+) -> Value {
+    let spec = current
+        .and_then(|doc| doc.get("spec"))
+        .and_then(|spec| serde_json::from_value(spec.clone()).ok())
+        .unwrap_or_default();
+    installed_payload(plugin, release, &spec)
+}
+
 /// Python truthiness for a stored JSON scalar (`bool(value)`).
 use brz_json::adapters::python_truthy as truthy;
 
 #[cfg(test)]
 #[path = "auto_update_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "auto_update_mysql_tests.rs"]

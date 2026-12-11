@@ -1777,6 +1777,12 @@ start_standard_services() {
     local compose_args=""
     if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
         compose_args="-f docker-compose.yml -f docker-compose.build.yml"
+        WEWORK_SOURCE_SHA="${WEWORK_SOURCE_SHA:-$(git rev-parse HEAD)}"
+        if [[ ! "$WEWORK_SOURCE_SHA" =~ ^[0-9a-fA-F]{40,64}$ ]]; then
+            ui_error "WEWORK_SOURCE_SHA must be a 40-64 character hexadecimal commit SHA"
+            exit 1
+        fi
+        export WEWORK_SOURCE_SHA
     else
         compose_args="-f docker-compose.yml"
     fi
@@ -2234,8 +2240,10 @@ print_completion() {
         echo -e "  ${YELLOW}${STANDALONE_COMMAND_PATH} update${NC}"
     else
         local compose_args=""
+        local compose_env=""
         if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
             compose_args="-f docker-compose.yml -f docker-compose.build.yml"
+            compose_env='WEWORK_SOURCE_SHA=$(git rev-parse HEAD) '
         else
             compose_args="-f docker-compose.yml"
         fi
@@ -2247,12 +2255,12 @@ print_completion() {
         echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args down${NC}"
         echo ""
         echo -e "  ${MUTED}# Start services${NC}"
-        echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args up -d${NC}"
+        echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args up -d${NC}"
 
         if [[ "$IS_SOURCE_BUILD" == "1" ]]; then
             echo ""
             echo -e "  ${MUTED}# Rebuild images${NC}"
-            echo -e "  ${YELLOW}$COMPOSE_CMD $compose_args build --no-cache${NC}"
+            echo -e "  ${YELLOW}${compose_env}$COMPOSE_CMD $compose_args build --no-cache${NC}"
         fi
     fi
 

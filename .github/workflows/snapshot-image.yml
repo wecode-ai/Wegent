@@ -142,6 +142,7 @@ jobs:
         env:
           IMAGE_NAME: ${{ matrix.image.name }}
           APP_VERSION: ${{ needs.prepare-snapshot.outputs.app_version }}
+          SOURCE_SHA: ${{ needs.prepare-snapshot.outputs.git_sha }}
         run: |
           set -euo pipefail
 
@@ -154,10 +155,11 @@ jobs:
                 echo "EOF"
               } >> "$GITHUB_OUTPUT"
               ;;
-            wegent-standalone)
+            wegent-backend|wegent-standalone)
               {
                 echo "args<<EOF"
                 echo "APP_VERSION=${APP_VERSION}"
+                echo "WEWORK_SOURCE_SHA=${SOURCE_SHA}"
                 echo "EOF"
               } >> "$GITHUB_OUTPUT"
               ;;

@@ -53,16 +53,25 @@ def test_owned_lock_propagates_redis_failure_instead_of_granting_ownership(monke
             lock.acquire(token="owner-token")
 
 
+@pytest.fixture
+def async_lease():
+    locks = DistributedLock()
+    lease = Mock(
+        acquire=AsyncMock(return_value=True),
+        extend=AsyncMock(return_value=True),
+        release=AsyncMock(),
+    )
+    client = Mock()
+    client.lock.return_value = lease
+    locks._async_redis_client = client
+    return locks, lease
+
+
 @pytest.mark.asyncio
 async def test_acquire_watchdog_context_async_propagates_outer_cancellation_during_watchdog_cleanup(
-    monkeypatch,
+    async_lease,
 ):
-    locks = DistributedLock()
-    locks._async_redis_client = object()
-    release_async = AsyncMock(return_value=True)
-    monkeypatch.setattr(locks, "acquire_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "extend_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "release_async", release_async)
+    locks, lease = async_lease
 
     entered_body = asyncio.Event()
     body_can_exit = asyncio.Event()
@@ -83,7 +92,7 @@ async def test_acquire_watchdog_context_async_propagates_outer_cancellation_duri
     task = asyncio.create_task(runner())
     await entered_body.wait()
     body_can_exit.set()
-    # Advance runner past the body so it suspends on `await watchdog_task`.
+    # Advance runner past the body so it suspends on `await gather(watchdog)`.
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     task.cancel()
@@ -92,19 +101,14 @@ async def test_acquire_watchdog_context_async_propagates_outer_cancellation_duri
         await task
 
     assert exited_normally is False
-    release_async.assert_awaited_once_with("example-lock")
+    lease.release.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
 async def test_acquire_watchdog_context_async_exits_normally_when_watchdog_cancelled_before_first_tick(
-    monkeypatch,
+    async_lease,
 ):
-    locks = DistributedLock()
-    locks._async_redis_client = object()
-    release_async = AsyncMock(return_value=True)
-    monkeypatch.setattr(locks, "acquire_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "extend_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "release_async", release_async)
+    locks, lease = async_lease
 
     async with locks.acquire_watchdog_context_async(
         "example-lock",
@@ -113,19 +117,14 @@ async def test_acquire_watchdog_context_async_exits_normally_when_watchdog_cance
     ) as acquired:
         assert acquired is True
 
-    release_async.assert_awaited_once_with("example-lock")
+    lease.release.assert_awaited_once_with()
 
 
 @pytest.mark.asyncio
 async def test_acquire_watchdog_context_async_propagates_outer_cancellation_simultaneous_with_unstarted_watchdog_cancel(
-    monkeypatch,
+    async_lease,
 ):
-    locks = DistributedLock()
-    locks._async_redis_client = object()
-    release_async = AsyncMock(return_value=True)
-    monkeypatch.setattr(locks, "acquire_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "extend_async", AsyncMock(return_value=True))
-    monkeypatch.setattr(locks, "release_async", release_async)
+    locks, lease = async_lease
 
     exited_normally = False
 
@@ -137,12 +136,12 @@ async def test_acquire_watchdog_context_async_propagates_outer_cancellation_simu
             extend_interval_seconds=10,
         ) as acquired:
             assert acquired is True
-            # No await in body: watchdog_task is cancelled before its first tick
-            # (`watchdog_task.cancelled() == True`) right as we suspend in finally.
+            # No await in body: watchdog is cancelled before its first tick
+            # (`watchdog.cancelled() == True`) right as we suspend in finally.
         exited_normally = True
 
     task = asyncio.create_task(runner())
-    # One tick runs runner through the empty body into finally's gather(watchdog_task).
+    # One tick runs runner through the empty body into finally's gather(watchdog).
     await asyncio.sleep(0)
     task.cancel()
 
@@ -150,4 +149,4 @@ async def test_acquire_watchdog_context_async_propagates_outer_cancellation_simu
         await task
 
     assert exited_normally is False
-    release_async.assert_awaited_once_with("example-lock")
+    lease.release.assert_awaited_once_with()

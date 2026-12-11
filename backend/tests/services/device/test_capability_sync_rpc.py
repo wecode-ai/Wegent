@@ -137,7 +137,9 @@ async def test_route_monitor_revalidates_owned_device_after_redis_route_change(
     monkeypatch.setattr(rpc.device_service, "get_device_online_info", online)
     monkeypatch.setattr(rpc.runtime_route_resolver, "resolve", resolve)
     assert await rpc._changed_route(7, route()) == route("new")
-    resolve.assert_awaited_once_with(user_id=7, submitted_device_id="app-record-1")
+    resolve.assert_awaited_once_with(
+        user_id=7, submitted_device_id="app-record-1", persisted=True
+    )
     assert all(item.args == (7, "runtime-1") for item in online.await_args_list)
 
 

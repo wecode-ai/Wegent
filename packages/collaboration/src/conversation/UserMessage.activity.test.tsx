@@ -69,6 +69,23 @@ it('renders connection delivery as an attributed note without human message acti
   expect(container.querySelector('[data-testid="message-hover-region"]')).toBeNull()
 })
 
+it('keeps sent assistant execution references as labeled tokens', () => {
+  const device = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner' }))
+  const project = encodeURIComponent(JSON.stringify({ deviceId: 'cloud-runner', projectKey: 'docs' }))
+  const content = `检查 [$Build Docs · Cloud Dev](wework-project://${project}) 和 [$Cloud Dev](wework-device://${device})`
+  render(
+    <MarkdownServicesProvider value={browserMarkdownServices}>
+      <UserMessage message={{ ...message(), content }} services={{ images }} />
+    </MarkdownServicesProvider>
+  )
+  expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+    'Build Docs · Cloud Dev'
+  )
+  expect(container.querySelector('[data-composer-reference-kind="device"]')?.textContent).toBe(
+    'Cloud Dev'
+  )
+})
+
 it.each([['zh-CN'], ['en']])('hides explicit host activity in %s without user actions', locale => {
   const onStartEdit = vi.fn()
   render(

@@ -51,6 +51,7 @@ mod connection_service;
 mod connector_sync;
 mod extension;
 mod handlers;
+mod reconcile_diagnostics;
 mod runtime_events;
 pub(crate) mod runtime_rpc_encoding;
 mod session_events;
@@ -62,7 +63,9 @@ mod tests;
 mod upgrade;
 
 pub use capability::{CapabilityReportProvider, CapabilitySyncRpcHandler, HttpPackageProvider};
-pub use client::{build_runtime_auth_file_report, LocalBackendClient, LocalBackendEventSink};
+pub use client::{
+    build_runtime_auth_file_report, LocalBackendClient, LocalBackendEventSink, RegisteredDevice,
+};
 pub use config::{is_usable_device_ip, LocalBackendConfig};
 pub use connection_controller::LocalBackendConnectionController;
 pub use extension::{DeviceExtensionHandler, DeviceExtensionRunner};
@@ -102,29 +105,6 @@ const RUNTIME_EVENT_EVENT: &str = "runtime:event";
 const RUNTIME_TASKS_AVAILABLE_EVENT: &str = "runtime.tasks.available";
 const RUNTIME_EVENT_CONNECTION_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Low-frequency plugin drift fallback. Registration sync and change
-/// notifications carry the common paths; this only covers missed signals.
-const PLUGIN_RECONCILE_INTERVAL: Duration = Duration::from_secs(600);
-/// Extra per-runtime spread so fleets do not reconcile in lockstep.
-const PLUGIN_RECONCILE_JITTER_SECS: u64 = 120;
-
-/// Stable per-runtime offset for the plugin reconcile fallback.
-fn plugin_reconcile_delay(runtime_instance_id: &str) -> Duration {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in runtime_instance_id.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    let interval = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_INTERVAL",
-        PLUGIN_RECONCILE_INTERVAL.as_secs(),
-    );
-    let jitter = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_JITTER",
-        PLUGIN_RECONCILE_JITTER_SECS,
-    );
-    interval + Duration::from_secs(hash % jitter.as_secs())
-}
 const DEVICE_UPGRADE_EVENT: &str = "device:upgrade";
 const DEVICE_RUN_EXTENSION_EVENT: &str = "device:run_extension";
 const APP_IPC_DEVICE_ID_ENV: &str = "WEGENT_APP_IPC_DEVICE_ID";
@@ -193,8 +173,13 @@ pub struct LocalBackendRunner<
     connection_epoch: Arc<Mutex<u64>>,
     runtime_pull_lock: Arc<AsyncMutex<()>>,
     runtime_pull_pending: Arc<AtomicBool>,
+    plugin_reconcile_lock: Arc<AsyncMutex<()>>,
+    plugin_reconcile_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    plugin_reconcile_clock: Arc<reconcile_diagnostics::ClockDomain>,
+    plugin_reconcile_pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
+    registered_device: Arc<Mutex<Option<RegisteredDevice>>>,
     external_plugin_auth_broker: bool,
     connector_sync_trigger: Arc<Notify>,
 }
@@ -208,6 +193,14 @@ where
         self.connection_status.store(false, Ordering::Release);
         if let Some(forwarder) = self.runtime_event_forwarder.take() {
             forwarder.abort();
+        }
+        if let Some(task) = self
+            .plugin_reconcile_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            task.abort();
         }
     }
 }
@@ -422,7 +415,12 @@ where
             connection_epoch: Arc::new(Mutex::new(0)),
             runtime_pull_lock: Arc::new(AsyncMutex::new(())),
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
+            plugin_reconcile_lock: Arc::new(AsyncMutex::new(())),
+            plugin_reconcile_task: Arc::new(Mutex::new(None)),
+            plugin_reconcile_clock: Arc::new(reconcile_diagnostics::ClockDomain::default()),
+            plugin_reconcile_pending_registration: Arc::new(Mutex::new(None)),
             device_route_id: Arc::new(Mutex::new(None)),
+            registered_device: Arc::new(Mutex::new(None)),
             external_plugin_auth_broker: false,
             connector_sync_trigger: Arc::new(Notify::new()),
         }

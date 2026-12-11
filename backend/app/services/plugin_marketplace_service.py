@@ -541,7 +541,14 @@ class PluginMarketplaceService:
         installed = existing
         payload = (
             self._installed_release_payload(installed, plugin=plugin, release=release)
-            if installed and installed.is_active
+            if installed
+            and (
+                installed.is_active
+                or (installed.json.get("spec", {}).get("sourcePayload") or {}).get(
+                    "builtinCloud"
+                )
+                is True
+            )
             else self._installed_payload(plugin, release)
         )
         if confirmation is not None:
@@ -655,6 +662,8 @@ class PluginMarketplaceService:
         payload["spec"]["enabled"] = enabled
         payload["spec"]["componentStates"] = component_states
         payload["spec"]["updatePolicy"] = update_policy
+        if (spec.get("sourcePayload") or {}).get("builtinCloud") is True:
+            payload["spec"]["sourcePayload"]["builtinCloud"] = True
         return payload
 
     def release_package_for_install(
@@ -792,11 +801,7 @@ class PluginMarketplaceService:
                 detail="Catalog namespace does not match plugin visibility",
             )
         parsed, security_report = self._analyze_package(package)
-        if parsed.name != slug:
-            raise HTTPException(
-                status_code=422,
-                detail="Official plugin slug must match the manifest name",
-            )
+        self.validate_official_slug(slug, parsed.name)
         plugin = ensure_catalog_plugin(
             db,
             {
@@ -837,12 +842,9 @@ class PluginMarketplaceService:
             if plugin.latest_release_id
             else None
         )
-        if current_release and Version(parsed.version) < Version(
-            current_release.version
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Official plugin version must not be older than latest",
+        if current_release:
+            self.validate_official_version_order(
+                parsed.version, current_release.version
             )
         plugin.visibility = visibility
         if featured_rank is not None:
@@ -1580,11 +1582,7 @@ class PluginMarketplaceService:
             .first()
         )
         if existing:
-            if existing.sha256 != digest:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Plugin version already exists with different content",
-                )
+            self.validate_release_content(digest, existing.sha256)
             if existing.status == "ready" and existing.scan_status == "passed":
                 return PublishedRelease(release=existing, created=False)
             raise HTTPException(
@@ -2359,9 +2357,9 @@ class PluginMarketplaceService:
         installed = db.get(Kind, installed_kind_id)
         if installed is None:
             return None
-        return plugin_device_rows(db, installed.user_id, device_id).get(
-            installed_kind_id
-        )
+        return plugin_device_rows(
+            db, installed.user_id, device_id, installed_ids=[installed_kind_id]
+        ).get(installed_kind_id)
 
     def _installed_payload(self, plugin: Plugin, release: PluginRelease) -> dict:
         components = components_with_manifest_account_auth(
@@ -2408,6 +2406,13 @@ class PluginMarketplaceService:
                 },
                 "sourcePayload": {
                     "releaseId": release.id,
+                    **(
+                        {"builtinCloud": True}
+                        if plugin.owner_user_id == 0
+                        and plugin.catalog_namespace == OFFICIAL_CATALOG_NAMESPACE
+                        and (release.manifest_json or {}).get("weworkBuiltin") is True
+                        else {}
+                    ),
                     **(
                         {"connectionBundle": True}
                         if self._is_connection_release(release)
@@ -3697,6 +3702,33 @@ class PluginMarketplaceService:
     def _validate_slug(self, value):
         if not SLUG_PATTERN.fullmatch(value):
             raise HTTPException(status_code=422, detail="Invalid plugin slug")
+
+    def validate_official_slug(self, slug: str, manifest_name: str) -> None:
+        """Validate an official identity before either staging or publication."""
+        self._validate_slug(slug)
+        if manifest_name != slug:
+            raise HTTPException(
+                status_code=422,
+                detail="Official plugin slug must match the manifest name",
+            )
+
+    @staticmethod
+    def validate_official_version_order(version: str, latest_version: str) -> None:
+        """Apply the same version ordering to a catalog and a prepared batch."""
+        if Version(version) < Version(latest_version):
+            raise HTTPException(
+                status_code=409,
+                detail="Official plugin version must not be older than latest",
+            )
+
+    @staticmethod
+    def validate_release_content(sha256: str, existing_sha256: str) -> None:
+        """Keep an already-declared release version immutable."""
+        if sha256 != existing_sha256:
+            raise HTTPException(
+                status_code=409,
+                detail="Plugin version already exists with different content",
+            )
 
     def _validate_version(self, value):
         if not SEMVER_PATTERN.fullmatch(value):
