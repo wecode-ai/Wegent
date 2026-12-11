@@ -521,6 +521,26 @@ test('does not block healthy launches on failing baseline, preserves unknown bac
     cloneReleaseProfile(readableCorruptTarget, join(readableCorruptRoot, 'cloned-slot'))
   ).rejects.toThrow(/cannot resume interrupted profile relocation/i)
 
+  // Switching from a healthy active pointer to a DIFFERENT target whose relocation journal is
+  // damaged must fail before touching the existing pointer, keeping the original slot intact.
+  const healthyCurrentSlot = join(readableCorruptRoot, 'healthy-current-slot')
+  await mkdir(healthyCurrentSlot, { recursive: true })
+  await writeFile(join(healthyCurrentSlot, 'package.json'), '{"version":"healthy-current"}')
+  await rm(readableCorruptLive, { force: true })
+  await symlink(healthyCurrentSlot, readableCorruptLive, linkType)
+  await expect(
+    selectReleaseProfile(
+      readableCorruptRoot,
+      readableCorruptTarget,
+      join(readableCorruptRoot, 'legacy')
+    )
+  ).rejects.toThrow(/cannot resume interrupted profile relocation/i)
+  expect(await readFile(join(readableCorruptLive, 'package.json'), 'utf8')).toContain(
+    'healthy-current'
+  )
+  expect(await readFile(readableCorruptJournal, 'utf8')).toBe('{corrupt-journal')
+  expect(await readFile(join(readableCorruptTx, 'slot-kept.old'), 'utf8')).toBe('kept-backup')
+
   // 3a-iv. Non-regular .meta inside txDir (symlink/junction or directory) must be rejected
   //        before reading and must preserve parked .old/.new backups intact.
   const nonRegularMetaProfile = join(root, 'nonregular-meta-profile')

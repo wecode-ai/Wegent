@@ -877,12 +877,11 @@ export async function selectReleaseProfile(
   baseline: string
 ): Promise<void> {
   const pointer = currentCoreProfile(dataDirectory)
-  if (resolve(pointer) === resolve(target)) {
+  if (pathsEqual(pointer, target, process.platform)) {
     await tryResumeTargetRelocation(target)
     return
   }
   await readFile(join(target, 'package.json'))
-  await tryResumeTargetRelocation(target)
   let metadata
   try {
     metadata = await lstat(pointer)
@@ -891,10 +890,19 @@ export async function selectReleaseProfile(
   }
   if (
     metadata?.isSymbolicLink() &&
-    resolve(dirname(pointer), await readlink(pointer)) === resolve(target)
-  )
+    pathsEqual(
+      resolve(dirname(pointer), normalizeLocalPath(await readlink(pointer))),
+      target,
+      process.platform
+    )
+  ) {
+    await tryResumeTargetRelocation(target)
     return
-  if (!metadata && resolve(baseline) !== resolve(target)) {
+  }
+  // Switching to a different target (rollback, online update, or installer takeover) must
+  // verify target recovery strictly before touching or replacing the existing pointer.
+  await resumePendingProfileRelocation(target)
+  if (!metadata && !pathsEqual(baseline, target, process.platform)) {
     // Only block on baseline recovery when publishing pointer actually depends on a prior
     // move into baseline (pointer is missing). Healthy already-selected profiles and
     // symlink-to-symlink switches must never be blocked by an unrelated baseline directory.
