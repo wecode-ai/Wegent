@@ -97,10 +97,11 @@ impl RuntimeWorkRpcHandler {
         });
         binding["taskId"] = json!(self.stand_in_task_id(config, issue));
         binding["taskTitle"] = issue["title"].clone();
-        binding["standInPending"] = json!(self
-            .store
-            .get_task_summary(binding["taskId"].as_str().unwrap())
-            .is_none());
+        binding["standInPending"] = json!(
+            self.store
+                .get_task_summary(binding["taskId"].as_str().unwrap())
+                .is_none()
+        );
         binding["standInConversationId"] =
             json!(super::stand_in::stand_in_issue_identity(config, issue));
         if !binding["executionContext"].is_object() {
@@ -252,12 +253,6 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn flush_assignment_receipts(&self) -> Result<(), AppIpcError> {
-        {
-            // Serialize the outbox insert and the task's observation marker.
-            // Release the observation gate before any network I/O.
-            let _guard = self.assignment_receipt_observation.lock().await;
-            self.queue_assignment_runtime_states()?;
-        }
         self.flush_assignment_receipts_at(chrono::Utc::now()).await
     }
 
@@ -265,43 +260,44 @@ impl RuntimeWorkRpcHandler {
         &self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), AppIpcError> {
-        let _guard = self.assignment_receipt_sync.lock().await;
         let store = self
             .issue_store_pool
             .open(&self.task_store_path)
             .map_err(settings_error)?;
         // Authorization can recover; retain failures for 30 days instead of guessing from 403/404.
+        let cutoff = (now - chrono::Duration::days(30)).to_rfc3339();
         store
-            .expire_assignment_receipts(&(now - chrono::Duration::days(30)).to_rfc3339())
+            .expire_assignment_receipts(&cutoff)
             .map_err(settings_error)?;
+        let Some(connection) = self.backend_connection_snapshot()? else {
+            return Ok(());
+        };
+        let connection = if connection.auth_token.starts_with("wg-") {
+            let Ok(Some(verified)) = self.verified_grant_connection().await else {
+                return Ok(());
+            };
+            verified
+        } else {
+            connection
+        };
+        let Ok(owner) = Self::local_connection_user(&connection) else {
+            return Ok(());
+        };
+        {
+            // Persist observations independently of an in-flight network send.
+            let _guard = self.assignment_receipt_observation.lock().await;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                return Ok(());
+            }
+            self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
+        }
+        let _guard = self.assignment_receipt_sync.lock().await;
         for (id, receipt) in store
-            .pending_assignment_receipts()
+            .due_assignment_receipts(&connection.backend_url, owner, &now.to_rfc3339(), &cutoff)
             .map_err(settings_error)?
         {
-            if receipt["nextAttemptAt"]
-                .as_str()
-                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-                .is_some_and(|retry_at| retry_at > now)
-            {
-                continue;
-            }
-            let Some(connection) = self.backend_connection_snapshot()? else {
-                self.log_stand_in_receipt(&receipt, "cloud_unavailable", json!({}));
-                continue;
-            };
-            if receipt["backendUrl"].as_str() != Some(connection.backend_url.as_str()) {
-                self.log_stand_in_receipt(&receipt, "backend_changed", json!({}));
-                continue;
-            }
-            // Match the recipient against the same connection used for the write.
-            let Ok(owner) = self.connected_runtime_user(&connection).await else {
-                self.log_stand_in_receipt(&receipt, "identity_verification_failed", json!({}));
-                defer_receipt(&store, &id, &receipt, now)?;
-                continue;
-            };
-            if receipt["userId"].as_i64() != Some(owner) {
-                self.log_stand_in_receipt(&receipt, "account_changed", json!({}));
-                continue;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                break;
             }
             let path = format!(
                 "/v1/loop-items/{}/assignments/{}/receipt",
@@ -366,8 +362,8 @@ fn defer_receipt(
 mod tests {
     use super::*;
     use axum::{
-        routing::{get, post},
         Json, Router,
+        routing::{get, post},
     };
     use std::sync::atomic::{AtomicU16, AtomicUsize};
 
@@ -614,8 +610,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assignment_receipt_retention_is_bounded_without_dropping_recent_authorization_failures(
-    ) {
+    async fn assignment_receipt_retention_is_bounded_without_dropping_recent_authorization_failures()
+     {
         let root = tempfile::tempdir().unwrap();
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));

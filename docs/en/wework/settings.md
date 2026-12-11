@@ -257,7 +257,25 @@ Common macOS shortcuts include:
 
 ## Local harnesses
 
+<a id="local-coding-harnesses"></a>
+
 <!-- ui-source: dsh/ui-core-settings/src/HarnessSettingsPage.tsx -->
+
+Open **Settings → Coding → Coding tools → Conversation tools** to see whether Codex and Claude Code
+are available on this device. For Antigravity, select **Sign in to Antigravity**. If the tool is
+not on your PATH, select **Configure**, choose the installed executable, and sign in from
+the form. Wework opens your system browser. After you sign in, paste the displayed authorization
+code in Settings and select **Finish sign-in**. Once the tool is available, select it in the
+conversation model picker. Use **Cancel sign-in** to stop waiting. The first successful sign-in
+saves the configuration. For an already connected instance, use **Save** to apply configuration changes.
+
+If a conversation reports that Antigravity requires sign-in, go to **Conversation tools → Antigravity → Edit → Sign in again**, then start a new conversation. Existing conversations remain bound to their original instance configuration and their history remains readable.
+
+For other compatible tools, select **Add ACP tool**. Enter the instance name, executable, and one
+default argument per line, then save. The executable receives those arguments directly. If the tool
+requires sign-in, complete it with the tool and save the configuration again to recheck availability.
+Use the model picker when starting a local conversation to choose the available instance and model. The permission menu shows which modes the tool can enforce.
+Select **Edit** to change an instance or choose **Remove** and confirm. Conversation history remains readable after removal.
 
 | Field             | Steps and effect                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -267,7 +285,9 @@ Common macOS shortcuts include:
 | Environment       | Enter one NAME=VALUE per line; saved on this device, not in chat                                                  |
 
 The desktop app can launch an installed OpenCode, Claude Code, or Kimi Code executable as a local coding
-harness. Under **Settings → Coding → Coding tools** (experimental), you can:
+harness. These switches apply to terminal sessions. For example, turning off Claude Code here
+still allows you to use a configured Claude Code instance in the conversation model picker.
+Under **Settings → Coding → Coding tools → Terminal coding tools** (experimental), you can:
 
 - Enable or hide each harness. Only enabled harnesses that are detected successfully appear in
   the new-conversation runtime selector.

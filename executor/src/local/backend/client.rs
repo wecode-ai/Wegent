@@ -34,6 +34,15 @@ pub struct RuntimeWorkPull {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredDevice {
+    pub route_id: String,
+    /// The owned Device Kind primary key returned by this registration.
+    pub record_id: Option<i64>,
+    /// Effective type after the backend validates a managed cloud identity.
+    pub device_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RawEventCallError {
     Transport(String),
     Rejected {
@@ -110,12 +119,15 @@ where
         self.transport.disconnect().await
     }
 
-    /// Register this device and return the backend-assigned record route id.
+    /// Register this device and return its backend-assigned route and record key.
     ///
     /// The route id uniquely identifies the persisted Device record for the
     /// current Runtime registration, even when historical records share this
     /// device's submitted id. An unrecognized rejection returns `Ok(None)`.
-    pub async fn register_device(&self, timeout: Duration) -> Result<Option<String>, String> {
+    pub async fn register_device(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<RegisteredDevice>, String> {
         if self.config.device_id.is_empty() || self.config.runtime_instance_id.is_empty() {
             return Err(
                 "persistent device and Runtime identities are required for registration".to_owned(),
@@ -129,14 +141,28 @@ where
             // Registration failures can contain raw database diagnostics.
             return Ok(None);
         }
-        let route_id = ack_payload(&response)
+        let payload = ack_payload(&response);
+        let route_id = payload
             .and_then(|payload| payload.get("device_route_id"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
             .unwrap_or_default();
-        Ok(Some(route_id))
+        let record_id = payload
+            .and_then(|payload| payload.get("device_record_id"))
+            .and_then(Value::as_i64)
+            .filter(|id| *id > 0);
+        let device_type = payload
+            .and_then(|payload| payload.get("device_type"))
+            .and_then(Value::as_str)
+            .unwrap_or(&self.config.device_type)
+            .to_owned();
+        Ok(Some(RegisteredDevice {
+            route_id,
+            record_id,
+            device_type,
+        }))
     }
 
     pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
@@ -522,6 +548,41 @@ fn numeric_backend_id(value: &str) -> Result<Value, String> {
         .map_err(|_| format!("backend task identity is not numeric: {trimmed}"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PluginReconcileTrigger {
+    Registration,
+    Periodic,
+}
+
+impl PluginReconcileTrigger {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Registration => "registration",
+            Self::Periodic => "periodic",
+        }
+    }
+}
+
+pub(super) async fn reconcile_device_plugins(
+    config: &LocalBackendConfig,
+    registration: &RegisteredDevice,
+    trigger: PluginReconcileTrigger,
+    sequence: &super::reconcile_diagnostics::Sequence,
+) -> Result<(), String> {
+    let device_id = registration.route_id.as_str();
+    let request_id = sequence.phase_started("account", 130_000);
+    let result = reconcile_account_plugins(
+        &config.backend_url,
+        &config.auth_token,
+        device_id,
+        trigger,
+        &request_id,
+    )
+    .await;
+    sequence.phase_finished("account", result.is_ok());
+    result
+}
+
 /// Ask the backend to reconcile one device's account plugins.
 ///
 /// This is the low-frequency fallback for missed change notifications: the
@@ -529,10 +590,12 @@ fn numeric_backend_id(value: &str) -> Result<Value, String> {
 /// address should be the backend-assigned record route id so the request
 /// reaches this exact Runtime registration even when historical Device
 /// records share its name.
-pub(super) async fn reconcile_account_plugins(
+async fn reconcile_account_plugins(
     backend_url: &str,
     auth_token: &str,
     device_id: &str,
+    trigger: PluginReconcileTrigger,
+    request_id: &str,
 ) -> Result<(), String> {
     let base = backend_url.trim().trim_end_matches('/');
     let token = auth_token.trim();
@@ -544,9 +607,11 @@ pub(super) async fn reconcile_account_plugins(
         .map_err(|error| format!("invalid backend url: {error}"))?;
     url.query_pairs_mut()
         .append_pair("device_id", device_id)
-        .append_pair("reconcile", "true");
+        .append_pair("reconcile", "true")
+        .append_pair("trigger", trigger.as_str());
     let response = crate::agents::backend_url::backend_http_client()?
         .post(url)
+        .header("x-request-id", request_id)
         .bearer_auth(token)
         .timeout(Duration::from_secs(130))
         .send()

@@ -197,7 +197,11 @@ where
 {
     let (task_id, subtask_id) = task_ids;
     let (session, approval) = session;
-    let mut child = match command.spawn() {
+    let spawn = match crate::permission::handler() {
+        Some(host) => host.spawn(&mut command).await,
+        None => GroupedChild::spawn(&mut command),
+    };
+    let mut child = match spawn {
         Ok(child) => child,
         Err(error) => {
             return CommandOutcome::Failure {
@@ -207,18 +211,19 @@ where
             };
         }
     };
-    let mut process_tree = ProcessTreeGuard::new(child.id());
 
     let (session_tx, mut session_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut permission =
         approval.map(|owner| crate::permission::PermissionSession::new(owner, session_tx));
     let interactive = permission.is_some();
     let writer = stdin.and_then(|input| {
-        child.stdin.take().map(|mut child_stdin| {
+        child.take_stdin().map(|mut child_stdin| {
             let startup = permission.as_mut().map(|session| {
                 let (init, prompt, ack) = session.initialize(&input);
                 (init, prompt.to_owned(), ack)
             });
+            let writer_task_id = task_id.clone();
+            let writer_subtask_id = subtask_id.clone();
             tokio::spawn(async move {
                 if let Some((init, prompt, ack)) = startup {
                     child_stdin
@@ -237,17 +242,47 @@ where
                     child_stdin.write_all(input.as_bytes()).await?;
                 }
                 if interactive {
+                    let diagnose = std::env::var_os("WEWORK_E2E_CONTROL_URL").is_some();
                     while let Some(response) = session_rx.recv().await {
                         let line = format!("{response}\n");
-                        child_stdin.write_all(line.as_bytes()).await?;
+                        if !diagnose {
+                            child_stdin.write_all(line.as_bytes()).await?;
+                            continue;
+                        }
+                        // Only correlate opaque UUIDs and fixed event categories.
+                        // Control frame contents can contain private tool inputs.
+                        let id = response["response"]["request_id"]
+                            .as_str()
+                            .filter(|id| {
+                                id.len() == 36
+                                    && id
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                            })
+                            .unwrap_or("non_uuid");
+                        let kind = match response["response"]["response"]["behavior"].as_str() {
+                            Some("allow" | "deny") => "approval",
+                            _ => "other",
+                        };
+                        let mut fields = vec![
+                            ("task_id", writer_task_id.clone()),
+                            ("subtask_id", writer_subtask_id.clone()),
+                            ("request_id", id.to_owned()),
+                            ("kind", kind.to_owned()),
+                        ];
+                        log_executor_event("claude interactive response write started", &fields);
+                        let result = child_stdin.write_all(line.as_bytes()).await;
+                        fields.push(("ok", result.is_ok().to_string()));
+                        log_executor_event("claude interactive response write finished", &fields);
+                        result?;
                     }
                 }
                 Ok::<(), std::io::Error>(())
             })
         })
     });
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
     let stdout_task_id = task_id.clone();
     let stdout_subtask_id = subtask_id.clone();
     let stdout_task = stdout.map(|stdout| {
@@ -266,17 +301,16 @@ where
         .map(|handle| stream_session::ReaderGuard::new(handle.abort_handle(), session));
     let stderr_task = stderr.map(|stderr| tokio::spawn(read_process_output(stderr)));
 
-    let status = child.wait().await;
+    let stdout = join_streaming_stdout(stdout_task).await;
     let writer_error = match writer {
         Some(writer) => writer.await.ok().and_then(Result::err),
         None => None,
     };
-    let stdout = join_streaming_stdout(stdout_task).await;
     let stderr = join_output(stderr_task).await;
-    let ownership_error = process_tree.disarm().err();
+    let status = child.wait().await;
 
-    if let Some(error) = ownership_error
-        .or_else(|| writer_error.filter(|_| status.as_ref().is_ok_and(|status| status.success())))
+    if let Some(error) =
+        writer_error.filter(|_| status.as_ref().is_ok_and(|status| status.success()))
     {
         return CommandOutcome::Failure {
             stderr: error.to_string(),
@@ -352,7 +386,8 @@ where
     let mut async_tasks = ClaudeAsyncTaskTracker::default();
     let mut diagnostics = stream_diagnostics::ClaudeStreamDiagnostics::new();
     let mut partial_messages = ClaudePartialMessages::default();
-    let dispatcher = StreamingEventDispatcher::new(sink);
+    let mut completed_compactions = BTreeSet::new();
+    let dispatcher = StreamingEventDispatcher::new(sink.clone());
     while let Ok(Some(line)) = lines.next_line().await {
         line_number += 1;
         // Catalog responses may contain full MCP transport configurations. Keep
@@ -401,9 +436,29 @@ where
             permission.observe(&value);
         }
         if let Some(session) = &session {
-            session.observe(&value);
+            if let Some(id) = session.observe(&value) {
+                sink.claude_session_started(id);
+            }
         }
         diagnostics.observe(&value, &task_id, &subtask_id);
+        if value["type"] == "system" && value["subtype"] == "compact_boundary" {
+            match value["uuid"].as_str() {
+                Some(id)
+                    if !crate::stream::is_child_agent_event(&value)
+                        && valid_native_uuid(id)
+                        && completed_compactions.insert(id.to_owned()) =>
+                {
+                    output_text_state.finish_segment();
+                    dispatcher.send(
+                        builder.response_context_compaction_completed(id),
+                        "streaming context compaction callback failed",
+                        task_fields(&task_id, &subtask_id),
+                    );
+                }
+                _ => {}
+            }
+            continue;
+        }
         let value = match partial_messages.normalize(value) {
             Ok(Some(value)) => value,
             Ok(None) => continue,

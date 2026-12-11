@@ -1,8 +1,9 @@
 import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
-import { IssueCommentChildAction } from '@wegent/collaboration'
-import { useContext, useMemo, useState, type ComponentProps } from 'react'
+import { AvatarMark, IssueCommentChildAction } from '@wegent/collaboration'
+import { Bot, Check, Users } from 'lucide-react'
+import { useContext, useMemo, type ComponentProps } from 'react'
 import { useScrollRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SegmentedControl } from '@wegent/collaboration/controls/SegmentedControl'
@@ -61,6 +62,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     activity,
     discussion,
     revealFirstUnread,
+    unreadJumpPending,
+    completeUnreadJump,
+    canMarkDiscussionRead,
+    markAllDiscussionRead,
     discussionAuthor,
     discussionFilter,
     setDiscussionAuthor,
@@ -141,25 +146,55 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     visibleActivity,
   } = useTaskActivityController(props)
   const discussionAuthorLabel = activityTranslate('activity.issue_discussion_author')
-  const [unreadJumpRequested, setUnreadJumpRequested] = useState(false)
+  const discussionAuthorAllLabel = activityTranslate('activity.issue_discussion_author_all')
+  const selectedDiscussionAuthorName = discussionAuthor
+    ? discussion.authors?.get(discussionAuthor)
+    : undefined
+  const renderDiscussionAuthorIcon = (authorKey: string, authorName: string) =>
+    authorKey.startsWith('agent:') ? (
+      <span
+        aria-hidden="true"
+        className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-text-primary text-background"
+      >
+        <Bot className="h-3 w-3" />
+      </span>
+    ) : (
+      <AvatarMark name={authorName} size="xs" />
+    )
   const showUnreadJump =
     separateHistory &&
     discussionFilter === 'all' &&
     !discussionAuthor &&
     Boolean(discussion.firstUnreadId)
+  if (unreadJumpPending && !showUnreadJump) completeUnreadJump()
   useScrollRequest(
     listRef,
     '[data-testid="issue-discussion-unread-divider"]',
-    unreadJumpRequested,
+    unreadReveal?.revision ?? 0,
     {
-      enabled: unreadJumpRequested && showUnreadJump,
+      enabled: unreadJumpPending && showUnreadJump,
       block: 'center',
       animationFrame: true,
       onScroll: phase => {
-        if (phase === 'after' && unreadJumpRequested) setUnreadJumpRequested(false)
+        if (phase === 'after' && unreadJumpPending) completeUnreadJump()
       },
     }
   )
+  const pinnedProgressMessageIds = useMemo(() => {
+    if (!separateHistory || discussionFilter === 'unread') return undefined
+    return new Set(
+      [discussion.firstUnreadId, revealedCommentId, replyTarget?.root.messageId].filter(
+        (id): id is string => Boolean(id)
+      )
+    )
+  }, [
+    discussion.firstUnreadId,
+    discussionFilter,
+    replyTarget?.root.messageId,
+    revealedCommentId,
+    separateHistory,
+  ])
+
   const creator =
     task.created_by_user_name ||
     memberNameById(projectMembers, task.created_by_user_id) ||
@@ -191,6 +226,27 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         : undefined,
     [members, projectLocation]
   )
+  const projectMentionTargets = useMemo(() => {
+    const seen = new Set<string>()
+    const targets: Array<{ type: 'user' | 'agent'; id: string; label: string }> = []
+    const addTarget = (type: 'user' | 'agent', id: string, rawLabel?: string | null) => {
+      const label = rawLabel?.trim()
+      if (!label || seen.has(label)) return
+      seen.add(label)
+      targets.push({ type, id, label })
+    }
+    for (const member of [...projectMembers, ...members]) {
+      addTarget('user', String(member.user_id), member.user_name)
+    }
+    for (const candidate of mentionCandidates) {
+      addTarget(
+        candidate.type === 'agent' ? 'agent' : 'user',
+        String(candidate.id),
+        candidate.title
+      )
+    }
+    return targets
+  }, [members, mentionCandidates, projectMembers])
   const renderCommentChildAction = (message: ProjectChatMessage) =>
     issueTimeline && commentAssignment?.createChild && client && message.content.trim() ? (
       <IssueCommentChildAction
@@ -214,7 +270,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     ) : null
   const renderActivityMessage = (
     message: ProjectChatMessage,
-    { eventOnly = false, isRoot = false }: { eventOnly?: boolean; isRoot?: boolean } = {}
+    {
+      eventOnly = false,
+      isRoot = false,
+      reply,
+    }: {
+      eventOnly?: boolean
+      isRoot?: boolean
+      reply?: { label: string; active: boolean; onClick: () => void }
+    } = {}
   ) => {
     const role = issueActivityRole(message)
     const agentRole = role
@@ -240,6 +304,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           key={message.messageId}
           message={message}
           memberNames={memberNames}
+          mentionTargets={projectMentionTargets}
           executionTurnId={executionBinding.getTurnId(message)}
           flash={message.messageId === flashedCommentId}
           mine={
@@ -283,9 +348,10 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           onStopExecution={address ? () => void stopRuntimeTask(message) : undefined}
           stopping={cancellingMessageId === message.messageId}
         />
-        {actionLayout.showInlineActions && (actionLayout.showInlineCopy || childAction) ? (
+        {actionLayout.showInlineActions && (reply || actionLayout.showInlineCopy || childAction) ? (
           <IssueTimelineActions
             rootId={message.messageId}
+            reply={reply}
             copy={
               actionLayout.showInlineCopy && copyMarkdown
                 ? {
@@ -326,6 +392,12 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
         discussionTotal={discussion.total}
         discussionUnread={discussion.unread}
+        onMarkDiscussionRead={
+          separateHistory && projectDeliveryApi && discussion.unread > 0
+            ? () => void markAllDiscussionRead()
+            : undefined
+        }
+        markingDiscussionRead={!canMarkDiscussionRead}
         discussion={separateHistory}
         showWhenEmpty={Boolean(
           task.execution_state || task.ai_state?.status || task.status === 'in_review'
@@ -366,21 +438,49 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   <SelectTrigger
                     appearance="plain"
                     density="dense"
-                    className="px-1.5 text-xs text-text-secondary"
+                    className={cn(
+                      'max-w-36 rounded-md px-1.5 text-xs transition-colors hover:bg-muted',
+                      selectedDiscussionAuthorName
+                        ? 'bg-muted/70 font-medium text-text-primary'
+                        : 'text-text-secondary hover:text-text-primary'
+                    )}
                     aria-label={discussionAuthorLabel}
                     data-testid="issue-discussion-author"
                   >
-                    <span className="min-w-0 flex-1 truncate">
-                      {discussion.authors?.get(discussionAuthor) ?? discussionAuthorLabel}
+                    <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate">
+                      {selectedDiscussionAuthorName
+                        ? renderDiscussionAuthorIcon(discussionAuthor, selectedDiscussionAuthorName)
+                        : null}
+                      <span className="min-w-0 truncate">
+                        {selectedDiscussionAuthorName ?? discussionAuthorLabel}
+                      </span>
                     </span>
                   </SelectTrigger>
-                  <SelectContent>
+                  <SelectContent align="end" className="w-52 p-1">
                     {() => (
                       <>
-                        <SelectItem value="">{discussionAuthorLabel}</SelectItem>
+                        <SelectItem value="" className="px-2 py-1 text-xs md:min-h-8">
+                          <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+                            <Users
+                              aria-hidden="true"
+                              className="h-4 w-4 shrink-0 text-text-secondary"
+                            />
+                            <span className="truncate">{discussionAuthorAllLabel}</span>
+                          </span>
+                        </SelectItem>
+                        {discussion.authors && discussion.authors.size > 0 ? (
+                          <div role="separator" className="my-1 border-t border-border/60" />
+                        ) : null}
                         {[...(discussion.authors ?? [])].map(([key, label]) => (
-                          <SelectItem key={key} value={key}>
-                            {label}
+                          <SelectItem
+                            key={key}
+                            value={key}
+                            className="px-2 py-1 text-xs md:min-h-8"
+                          >
+                            <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+                              {renderDiscussionAuthorIcon(key, label)}
+                              <span className="truncate">{label}</span>
+                            </span>
                           </SelectItem>
                         ))}
                       </>
@@ -418,6 +518,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               task={task}
               assignedAgent={assignedAgent}
               canApprove={canApproveCurrentRun}
+              approvalTarget={props.approvalTarget}
               running={sending}
               translate={activityTranslate}
               copyText={copyTextToClipboard}
@@ -430,20 +531,36 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }
         beforeComposer={
           showUnreadJump ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              className="desktop-issue-unread-jump"
-              data-testid="issue-discussion-jump-unread"
-              onClick={() => {
-                revealFirstUnread()
-                setUnreadJumpRequested(true)
-              }}
-            >
-              {activityTranslate('activity.issue_discussion_new_count', undefined, {
-                count: discussion.unread,
-              })}
-            </ControlButton>
+            <div className="desktop-issue-unread-pill">
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                className="desktop-issue-unread-jump"
+                data-testid="issue-discussion-jump-unread"
+                onClick={revealFirstUnread}
+              >
+                {activityTranslate('activity.issue_discussion_new_count', undefined, {
+                  count: discussion.unread,
+                })}
+              </ControlButton>
+              {projectDeliveryApi ? (
+                <>
+                  <span aria-hidden="true" className="desktop-issue-unread-pill-divider" />
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    className="desktop-issue-unread-mark"
+                    data-testid="issue-discussion-pill-mark-read"
+                    aria-label={activityTranslate('activity.issue_discussion_mark_read')}
+                    title={activityTranslate('activity.issue_discussion_mark_read')}
+                    disabled={!canMarkDiscussionRead}
+                    onClick={() => void markAllDiscussionRead()}
+                  >
+                    <Check aria-hidden="true" className="h-3.5 w-3.5" />
+                  </ControlButton>
+                </>
+              ) : null}
+            </div>
           ) : null
         }
         composer={
@@ -548,6 +665,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             translate={activityTranslate}
             expandLabel={count => t('personalHome.expandActivity', { count })}
             onExpand={() => setExpandedActivityScope(activityScope)}
+            collapseAgentProgress={separateHistory && discussionFilter !== 'unread'}
+            pinnedMessageIds={pinnedProgressMessageIds}
+            onProgressGroupOpen={checkVisibleRead}
             renderAssignmentDetails={renderAssignmentDetails}
             renderBeforeComment={card =>
               separateHistory &&
@@ -568,7 +688,8 @@ function TaskActivityContent(props: TaskActivityViewProps) {
               if (
                 issueTimeline &&
                 role === 'manager' &&
-                card.root.metadata.activity_type !== 'manager_status_comment'
+                card.root.metadata.activity_type !== 'manager_status_comment' &&
+                typeof card.root.metadata.public_execution_reply !== 'string'
               ) {
                 const address = messageRuntimeAddress(card.root)
                 const binding = address
@@ -597,7 +718,17 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                       />
                     </div>
                     <div data-testid={`cloud-task-activity-replies-${rootId}`}>
-                      {card.replies.map(reply => renderActivityMessage(reply))}
+                      {card.replies.map(reply =>
+                        renderActivityMessage(reply, {
+                          reply: canReply
+                            ? {
+                                label: cardReplyLabel(card),
+                                active: replyTarget?.root.messageId === rootId,
+                                onClick: () => beginReply(card),
+                              }
+                            : undefined,
+                        })
+                      )}
                     </div>
                     <IssueTimelineActions
                       rootId={rootId}
@@ -620,18 +751,55 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                 message => message.sender.type === 'agent'
               )
               const rootCopyMarkdown = issueMessageMarkdownForCopy(card.root)
+              const visibleReplyCount = (card.displayReplies ?? card.replies).length
+              const rootActionsNode = issueTimeline ? (
+                <IssueTimelineActions
+                  rootId={rootId}
+                  reply={{
+                    label: cardReplyLabel(card),
+                    active: replyTarget?.root.messageId === rootId,
+                    onClick: () => beginReply(card),
+                  }}
+                  copy={
+                    rootCopyMarkdown
+                      ? {
+                          label: t('workbench.task_activity_copy'),
+                          copiedLabel: t('workbench.task_activity_copied'),
+                          failedLabel: t('workbench.task_activity_copy_failed'),
+                          getContent: () => rootCopyMarkdown,
+                          copyText: copyTextToClipboard,
+                        }
+                      : undefined
+                  }
+                >
+                  {renderCommentChildAction(card.root)}
+                </IssueTimelineActions>
+              ) : null
               return (
                 <IssueActivityThread
                   key={rootId}
                   thread={card}
                   cardAttributes={{ 'data-activity-at': at }}
-                  renderMessage={(message, isRoot) => renderActivityMessage(message, { isRoot })}
+                  renderMessage={(message, isRoot) =>
+                    renderActivityMessage(message, {
+                      isRoot,
+                      reply:
+                        !isRoot && issueTimeline
+                          ? {
+                              label: cardReplyLabel(card),
+                              active: replyTarget?.root.messageId === rootId,
+                              onClick: () => beginReply(card),
+                            }
+                          : undefined,
+                    })
+                  }
+                  rootActions={rootActionsNode}
                   variant={issueTimeline ? 'timeline' : 'card'}
                   replyDisclosure={
-                    separateHistory
+                    separateHistory && visibleReplyCount > 2
                       ? {
                           label: activityTranslate('activity.issue_discussion_replies', undefined, {
-                            count: (card.displayReplies ?? card.replies).length,
+                            count: visibleReplyCount,
                           }),
                           onOpen: checkVisibleRead,
                           revealRevision:
@@ -652,29 +820,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                           onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
                         />
                       </div>
-                      {issueTimeline ? (
-                        <IssueTimelineActions
-                          rootId={rootId}
-                          reply={{
-                            label: cardReplyLabel(card),
-                            active: replyTarget?.root.messageId === rootId,
-                            onClick: () => beginReply(card),
-                          }}
-                          copy={
-                            rootCopyMarkdown
-                              ? {
-                                  label: t('workbench.task_activity_copy'),
-                                  copiedLabel: t('workbench.task_activity_copied'),
-                                  failedLabel: t('workbench.task_activity_copy_failed'),
-                                  getContent: () => rootCopyMarkdown,
-                                  copyText: copyTextToClipboard,
-                                }
-                              : undefined
-                          }
-                        >
-                          {renderCommentChildAction(card.root)}
-                        </IssueTimelineActions>
-                      ) : (
+                      {issueTimeline ? null : (
                         <CardCommentComposer
                           predictionAddress={boundCardSessionAddress(card, taskBindings)}
                           rootId={rootId}
@@ -727,6 +873,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   key={message.messageId}
                   message={message}
                   memberNames={memberNames}
+                  mentionTargets={projectMentionTargets}
                   executionTurnId={executionBinding.getTurnId(message)}
                   flash={message.messageId === flashedCommentId}
                   mine={

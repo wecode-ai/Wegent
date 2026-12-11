@@ -120,33 +120,32 @@ def project_access_query(
         ResourceMember.status == MemberStatus.APPROVED.value,
         ResourceMember.role.in_((BaseRole.Viewer.value, BaseRole.Developer.value)),
     )
-    parents_query = project_parent_relationships()
-    if project_id is not None:
-        target = ResourceMember.resource_id == int(project_id)
+    resource_id = int(project_id) if project_id is not None else None
+    requested_id = str(project_id) if project_id is not None else None
+    parents = project_parent_relationships(resource_id).subquery()
+    if resource_id is not None:
+        target = ResourceMember.resource_id == resource_id
         direct_query = direct_query.where(target)
         public_query = public_query.where(target)
-        parents_query = parents_query.where(target)
 
-    parents = parents_query.subquery()
     direct = _membership_priorities(direct_query, project=True)
-    members = _membership_priorities(
-        user_memberships(user_id, ResourceType.WORKSPACE.value)
-    )
+    members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
+    member_priority = case(ROLE_HIERARCHY, value=members.c.role)
     public = public_query.distinct().subquery()
     maintainer = ROLE_HIERARCHY[BaseRole.Maintainer.value]
-    is_admin = or_(Kind.user_id == user_id, members.c.priority == maintainer)
+    is_admin = or_(Kind.user_id == user_id, member_priority == maintainer)
     inherits = CloudProject.membership_mode == "inherit"
-    if project_id is not None:
+    if requested_id is not None:
         # Inherited access uses the requested Issue project's stored ID.
         # Direct and public grants use the canonical string of resource_id.
-        matches_requested_id = CloudProject.id == str(project_id)
+        matches_requested_id = CloudProject.id == requested_id
         is_admin = and_(is_admin, matches_requested_id)
         inherits = and_(inherits, matches_requested_id)
     priority = case(
         (is_admin, maintainer),
         else_=func.coalesce(
             direct.c.priority,
-            case((inherits, members.c.priority)),
+            case((inherits, member_priority)),
             case(
                 (
                     public.c.resource_id.is_not(None),
@@ -173,12 +172,12 @@ def project_access_query(
             .exists(),
         )
     )
-    if project_id is not None:
-        query = query.filter(
-            CloudProject.id.in_(
-                tuple(dict.fromkeys((str(project_id), str(int(project_id)))))
-            )
-        )
+    if requested_id is not None:
+        canonical_id = str(resource_id)
+        if requested_id == canonical_id:
+            query = query.filter(CloudProject.id == canonical_id)
+        else:
+            query = query.filter(CloudProject.id.in_((requested_id, canonical_id)))
     return query
 
 

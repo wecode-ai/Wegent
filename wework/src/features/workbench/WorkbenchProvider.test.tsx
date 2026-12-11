@@ -10511,7 +10511,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(`${window.location.pathname}${window.location.search}`).toBe('/')
     await userEvent.click(screen.getByText('set input'))
@@ -10733,7 +10732,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'web',
       roots: ['/workspace/web', '/workspace/api'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() => expect(runtimeWorkApi.listRuntimeWork).toHaveBeenCalledTimes(2))
@@ -10830,7 +10828,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       projectKey: expect.any(String),
       name: 'Product',
       roots: ['/workspace/product'],
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.openRuntimeWorkspace).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -10890,7 +10887,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.openRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'local-device',
       workspacePath: '/workspace/cli-codex',
-      runtime: 'codex',
       label: 'CLI Project',
     })
     await waitFor(() =>
@@ -11091,7 +11087,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: '/workspace/direct-codex',
       workspacePath: '/workspace/direct-codex',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
     await waitFor(() =>
@@ -11206,7 +11201,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'device-1',
       projectKey: 'product',
       workspacePath: '/workspace/web',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11329,7 +11323,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(services.projectApi.updateProject).not.toHaveBeenCalled()
@@ -11339,7 +11332,6 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenCalledWith({
       deviceId: 'device-1',
       workspacePath: '/workspace/project-alpha',
-      runtime: 'codex',
     })
     expect(services.projectApi.deleteProject).not.toHaveBeenCalled()
   })
@@ -11647,7 +11639,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -11732,7 +11723,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(screen.getByTestId('mutation-project-order')).toHaveTextContent('Offline Remote Project')
   })
@@ -12083,7 +12073,6 @@ describe('WorkbenchProvider runtime tasks', () => {
         deviceId: 'local-device',
         projectKey: 'remote-project-id',
         workspacePath: '/srv/project-alpha',
-        runtime: 'codex',
       })
       await waitFor(() =>
         expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)
@@ -12166,7 +12155,6 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     await act(async () => {
@@ -12177,14 +12165,12 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
     expect(runtimeWorkApi.renameRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
       name: 'Hello project',
     })
 
@@ -12194,13 +12180,11 @@ describe('WorkbenchProvider runtime tasks', () => {
       deviceId: 'remote-device',
       projectKey: '/srv/project-alpha',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     expect(runtimeWorkApi.removeRuntimeWorkspace).toHaveBeenNthCalledWith(2, {
       deviceId: 'local-device',
       projectKey: 'remote-project-id',
       workspacePath: '/srv/project-alpha',
-      runtime: 'codex',
     })
     await waitFor(() =>
       expect(screen.getByTestId('mutation-project-order')).toHaveTextContent(/^$/)

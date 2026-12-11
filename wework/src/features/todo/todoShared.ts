@@ -11,9 +11,9 @@ export const columns: Array<{ status: CloudLoopItem['status']; label: string }> 
 
 export const columnDotClasses: Record<string, string> = {
   inbox: 'bg-text-muted wework:bg-zinc-400',
-  pending: 'bg-info wework:bg-indigo-500',
-  in_progress: 'bg-warning wework:bg-amber-500',
-  in_review: 'bg-primary wework:bg-violet-500',
+  pending: 'bg-text-muted wework:bg-zinc-400',
+  in_progress: 'bg-focus wework:bg-blue-500',
+  in_review: 'bg-warning wework:bg-amber-500',
   completed: 'bg-success wework:bg-emerald-500',
 }
 

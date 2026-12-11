@@ -34,7 +34,7 @@ import {
   TodoEditor as SharedIssueDetailEditor,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Send } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
@@ -178,6 +178,9 @@ export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
   const pendingCommandApproval = useContext(PendingCommandApprovalContext)
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
+  const [executionApprovalTarget, setExecutionApprovalTarget] = useState<HTMLDivElement | null>(
+    null
+  )
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
@@ -326,9 +329,12 @@ export function TodoEditor(props: TodoEditorProps) {
         disabled={!context.editable}
       />
     ),
+    executionApprovalTargetRef:
+      props.presentation === 'workspace-panel' ? setExecutionApprovalTarget : undefined,
     renderActivity: context =>
       props.projectChatClient && context.project ? (
         <TaskActivityView
+          approvalTarget={executionApprovalTarget}
           assignmentReceipts={assignmentReceipts}
           commentAssignment={context.commentAssignment}
           commentActions={context.commentActions}
@@ -414,7 +420,7 @@ export function TodoEditor(props: TodoEditorProps) {
                   title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
                   onClick={onCreateTask}
                 >
-                  <Send aria-hidden="true" size={14} />
+                  <Plus aria-hidden="true" size={14} />
                   {t('todo.create_personal_task')}
                 </ControlButton>
               </span>

@@ -35,6 +35,7 @@ import {
 } from '@wegent/chat-core/composer-plugin-trial'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
+import { useAssistantExecutionMentionCatalog } from '@/components/chat/composer/assistantExecutionMentions'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import {
   findWorkbenchDevice,
@@ -78,6 +79,7 @@ import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConn
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
 import { getDefaultModelOptions, inferModelFamily, normalizeModelOptions } from '@/lib/model-ui'
 import {
+  inferRuntimeName,
   requiresNewConversationForModelSwitch,
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
@@ -125,6 +127,7 @@ interface ConversationSessionConfirmation {
 export function TemporaryChatPanel({
   currentProject,
   source,
+  catalogWorkspaceDeviceId,
   instanceId,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
@@ -148,6 +151,7 @@ export function TemporaryChatPanel({
   initialAssistantMessageMotion,
   markReadWhenActive = false,
   nativeConversation = false,
+  allowExecutionToolSwitch = false,
   allowMessagesDuringApproval = false,
   modelControls,
   allowInitialGoal = false,
@@ -218,14 +222,35 @@ export function TemporaryChatPanel({
   const submissionKey = (requestKey: string | null) =>
     JSON.stringify([address && runtimeConversationKey(address), requestKey])
   const catalogTranslate = useCallback((key: string) => String(t(key)), [t])
-  const catalogAddress = address ?? source
+  const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspaceDeviceId ?? source?.deviceId
   const catalogDeviceId =
-    findWorkbenchDevice(state.devices, catalogAddress?.deviceId)?.device_id ??
-    resolveLocalWorkbenchDeviceId(state.devices, catalogAddress?.deviceId)
-  const composerCatalog = useRuntimeComposerCatalog(
-    catalogAddress && catalogDeviceId ? { ...catalogAddress, deviceId: catalogDeviceId } : null,
+    findWorkbenchDevice(state.devices, requestedCatalogDeviceId)?.device_id ??
+    resolveLocalWorkbenchDeviceId(state.devices, requestedCatalogDeviceId) ??
+    requestedCatalogDeviceId
+  const runtimeComposerCatalog = useRuntimeComposerCatalog(
+    catalogDeviceId
+      ? address
+        ? { ...address, deviceId: catalogDeviceId }
+        : {
+            deviceId: catalogDeviceId,
+            scope: 'workspace',
+            workspacePath: source?.workspacePath ?? null,
+            runtime: modelControls?.selectedModel?.runtime?.family ?? source?.runtime,
+          }
+      : null,
     services,
     catalogTranslate
+  )
+  const getExecutionMentionCatalog = useAssistantExecutionMentionCatalog(
+    state.devices,
+    state.runtimeWork?.projects
+  )
+  const composerCatalog = useMemo(
+    () =>
+      isAssistantView
+        ? { ...runtimeComposerCatalog, getExecutionMentionCatalog }
+        : runtimeComposerCatalog,
+    [getExecutionMentionCatalog, isAssistantView, runtimeComposerCatalog]
   )
   const contextUsageStore = useMemo(
     () => createRuntimeContextUsageStore(),
@@ -258,6 +283,7 @@ export function TemporaryChatPanel({
     refreshWorkLists,
     active && !readOnly
   )
+  const boundRuntime = taskLifecycle?.task?.runtime ?? address?.runtime
   const confirmedActiveModel = resolveConversationActiveModelState(
     modelControls?.confirmedActiveModel,
     address ? taskLifecycle?.task : null
@@ -307,8 +333,8 @@ export function TemporaryChatPanel({
     runtimeHandle: activeRuntimeHandle,
   })
   const activeSessionKey =
-    address && activeThreadId
-      ? JSON.stringify([address.deviceId, address.taskId, activeThreadId])
+    address && (activeThreadId || (allowExecutionToolSwitch && activeModelSelection))
+      ? JSON.stringify([address.deviceId, address.taskId, activeThreadId ?? null])
       : null
   const [confirmedSession, setConfirmedSession] = useState<ConversationSessionConfirmation | null>(
     null
@@ -331,13 +357,14 @@ export function TemporaryChatPanel({
   )
   const requiresNewSession = Boolean(
     modelControls &&
-    activeThreadId &&
+    activeSessionKey &&
     requiresNewConversationForModelSwitch(
       activeModel,
       modelControls.selectedModel,
       activeModelSelection,
       activeModelProvider,
-      supportsModelProviderSwitch
+      supportsModelProviderSwitch,
+      taskLifecycle?.task?.runtime ?? address?.runtime
     )
   )
   const needsSessionConfirmation =
@@ -394,7 +421,12 @@ export function TemporaryChatPanel({
       contextUsage: contextUsage ?? undefined,
       ...(address && taskModelSelection
         ? {
-            ...runtimeTaskModelControlOverrides(projectChat, address, taskModelSelection),
+            ...runtimeTaskModelControlOverrides(
+              projectChat,
+              address,
+              taskModelSelection,
+              boundRuntime
+            ),
             supportsModelProviderSwitch: taskModelSelection.supportsModelProviderSwitch,
           }
         : {
@@ -432,8 +464,8 @@ export function TemporaryChatPanel({
               clearConfirmationForDifferentModel(model)
               modelControls.setSelectedModelAndOptions(model, options)
             },
-            activeModel: activeThreadId ? activeModel : null,
-            activeModelSelection: activeThreadId ? activeModelSelection : null,
+            activeModel: activeSessionKey ? activeModel : null,
+            activeModelSelection: activeSessionKey ? activeModelSelection : null,
             activeModelProvider,
             supportsModelProviderSwitch,
             modelSwitchMode: 'session' as const,
@@ -474,6 +506,7 @@ export function TemporaryChatPanel({
       projectChat,
       draftSelectedModel,
       draftSelectedOptions,
+      boundRuntime,
       taskPermissions,
       taskModelSelection,
       instanceId,
@@ -481,7 +514,6 @@ export function TemporaryChatPanel({
       modelControls,
       showModelSelector,
       taskModelIdentityPending,
-      activeThreadId,
       activeModel,
       activeModelSelection,
       activeModelProvider,
@@ -541,6 +573,7 @@ export function TemporaryChatPanel({
     historyError: historyFailure,
     historyBeforeCursor,
     historyLoadingMoreBefore,
+    loadedTranscriptRanges,
     pendingTerminalTurnId,
     queuedMessages,
     hiddenRequestUserInputIds,
@@ -658,6 +691,17 @@ export function TemporaryChatPanel({
       : explicitNewSession && (activeProviderPending || requiresNewSession))
       ? { startNewSession: true, expectedThreadId: activeThreadId }
       : {}
+  const selectedRuntime = inferRuntimeName(modelControls?.selectedModel ?? null)
+  const replaceConversation =
+    allowExecutionToolSwitch &&
+    explicitNewSession &&
+    address &&
+    (selectedRuntime !== boundRuntime ||
+      (selectedRuntime === 'acp' &&
+        selectedModelFields.modelOptions?.providerInstanceId !==
+          activeModelSelection?.options?.providerInstanceId))
+      ? { ...address, threadId: activeThreadId }
+      : undefined
   const pendingRequest =
     focusedRequest === undefined
       ? pendingRequestUserInputPayload(presentation.messages, hiddenRequestUserInputIds)
@@ -767,6 +811,7 @@ export function TemporaryChatPanel({
         active,
         readOnly,
         nativeConversation,
+        isAssistantView,
         draft,
         historySource,
         scopedHistory,
@@ -797,6 +842,7 @@ export function TemporaryChatPanel({
         sendEphemeral,
         canSendWithCurrentModel,
         sessionStartFields,
+        replaceConversation,
         updateAddress,
         setInput,
         setError,
@@ -1319,6 +1365,7 @@ export function TemporaryChatPanel({
         turns={presentation.turns}
         loading={historyLoading || historyLoadingMoreBefore}
         hasMoreBefore={!historySource && Boolean(historyBeforeCursor)}
+        loadedTranscriptRanges={loadedTranscriptRanges}
         beforeCursor={historyBeforeCursor}
         loadingMoreBefore={historyLoadingMoreBefore}
         onLoadMoreBefore={historySource ? undefined : loadMoreHistory}

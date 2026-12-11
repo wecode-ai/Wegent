@@ -47,7 +47,12 @@ export class IdleTaskScheduler {
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
   private lastIdleRequestedAt: number | null = null
-  private lastIdleCallback: { at: number; timeRemainingMs: number | null } | null = null
+  private lastIdleCallback: {
+    at: number
+    timeRemainingMs: number | null
+    budgetMs: number | null
+    userIdleMs: number
+  } | null = null
   private activeTaskId: string | null = null
   private idleCallbacksRequested = 0
   private idleCallbacksReceived = 0
@@ -150,7 +155,12 @@ export class IdleTaskScheduler {
     const now = this.host.now()
     const userIdleMs = now - this.lastUserActivityAt
     const rendererBudgetMs = userIdleMs < MIN_USER_IDLE_MS ? null : deadline.timeRemaining()
-    this.lastIdleCallback = { at: now, timeRemainingMs: rendererBudgetMs }
+    this.lastIdleCallback = {
+      at: now,
+      timeRemainingMs: rendererBudgetMs,
+      budgetMs: rendererBudgetMs,
+      userIdleMs,
+    }
     if (rendererBudgetMs !== null) this.lastRendererBudgetMs = rendererBudgetMs
     // The callback dispatches an asynchronous pressure probe. Maintenance
     // itself does not execute within the renderer's idle slice.

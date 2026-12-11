@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.models.user import User
 from app.schemas.connector import ConnectorHttpToolDefinition, ConnectorTool
+from app.services import connector_oauth_registrations as registrations
 from app.services.connector_apps import (
     ConnectorApp,
     ConnectorAppService,
@@ -375,14 +376,8 @@ class ConnectorRuntimeService:
         # Administrators testing a catalog app are not necessarily inside its
         # visibility rules, so the admin endpoint opts out of this gate. Every
         # user-facing call keeps it.
-        if enforce_visibility:
-            visible_ids = {
-                item.id for item in ConnectorAppService.list_visible_apps(db, user)
-            }
-            if app.id not in visible_ids:
-                raise HTTPException(
-                    status.HTTP_404_NOT_FOUND, "Connector app not found"
-                )
+        if enforce_visibility and not ConnectorAppService.is_visible_to_user(app, user):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         allowlist = set(app.tool_allowlist or [])
         if allowlist and upstream_name not in allowlist:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Connector tool is disabled")
@@ -537,11 +532,7 @@ class ConnectorRuntimeService:
             if app_slug
             else [app for app in visible if app.tool_loading_mode == "static"]
         )
-        connections = connector_connection_service.list_for_apps(
-            db,
-            user_id=user.id,
-            slugs=(app.slug for app in selected if app.auth_type != "none"),
-        )
+        connections = ConnectorAppService._read_app_connections(db, user, selected)
         connected: list[ConnectorApp] = []
         for app in selected:
             if app.auth_type == "none":
@@ -870,16 +861,20 @@ class ConnectorRuntimeService:
         headers = _decrypt_json(app.provider_headers_encrypted)
         connection = None
         if user and app.auth_type != "none":
-            connection = connector_connection_service.get(
-                db,
-                slug=app.slug,
-                user_id=user.id,
+            connection = (
+                connector_connection_service.get(db, slug=app.slug, user_id=user.id)
+                if app.slug == "github"
+                else registrations.current_grant(db, app, user.id)
             )
-            if connection and (
-                connection.access_token_encrypted
-                and not connection.access_token()
-                or connection.refresh_token_encrypted
-                and not connection.refresh_token()
+            if (
+                connection
+                and connection.has_oauth_client
+                and (
+                    connection.access_token_encrypted
+                    and not connection.access_token()
+                    or connection.refresh_token_encrypted
+                    and not connection.refresh_token()
+                )
             ):
                 raise HTTPException(
                     status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -893,15 +888,23 @@ class ConnectorRuntimeService:
                 connection = await connector_oauth_service.refresh_connection(
                     db, connection
                 )
+                if connection is not None and app.slug != "github":
+                    connection = registrations.current_grant(db, app, user.id)
                 if connection is None:
                     current = connector_connection_service.get(
                         db, slug=app.slug, user_id=user.id
                     )
-                    if current and current.refresh_token_encrypted:
-                        raise HTTPException(
-                            status.HTTP_503_SERVICE_UNAVAILABLE,
-                            f"Connector '{app.slug}' token refresh is unavailable",
+                    if current and current.can_refresh:
+                        current_app = ConnectorAppService.get_app_by_slug(
+                            db, app.slug, refresh_snapshot=True
                         )
+                        if current_app and connector_oauth_service.has_usable_grant(
+                            db, current_app, current
+                        ):
+                            raise HTTPException(
+                                status.HTTP_503_SERVICE_UNAVAILABLE,
+                                f"Connector '{app.slug}' token refresh is unavailable",
+                            )
             if (
                 not connection
                 or connector_connection_service.response(connection).status

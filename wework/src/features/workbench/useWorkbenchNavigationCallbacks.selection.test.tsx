@@ -75,6 +75,50 @@ it('seeds a separate draft when starting a new chat with initial input', () => {
   )
 })
 
+it('seeds the confirmed model and draft in a new chat at the source workspace', () => {
+  const dispatch = vi.fn()
+  const setDraftInputForScope = vi.fn()
+  const setModelForScope = vi.fn()
+  const model = { name: 'Claude', type: 'runtime' as const }
+  const options = { reasoning: 'high' }
+  const { result } = renderHook(() =>
+    useStartNewChat({
+      canNavigateWorkspaceTab: () => true,
+      state: { ...state, standaloneChatKey: 4 },
+      dispatch,
+      ownershipKey: 'harness-handoff-review',
+      workspaceTabId: undefined,
+      user: { id: 7 } as User,
+      setDraftInputForScope,
+      setModelForScope,
+    })
+  )
+
+  act(() =>
+    result.current({
+      initialInput: 'Source conversation and original draft',
+      workspace: { deviceId: 'device', path: '/workspace/source' },
+      modelSelection: { model, options },
+    })
+  )
+
+  expect(setDraftInputForScope).toHaveBeenCalledExactlyOnceWith(
+    'blank:5',
+    'Source conversation and original draft'
+  )
+  expect(setModelForScope).toHaveBeenCalledExactlyOnceWith(
+    'user:7:new-task:standalone:5',
+    model,
+    options
+  )
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+    type: 'project_cleared',
+    standaloneDeviceId: 'device',
+    standaloneWorkspacePath: '/workspace/source',
+    startFreshChat: true,
+  })
+})
+
 it.each([
   ['select', 'project_selected'],
   ['clear', 'project_cleared'],

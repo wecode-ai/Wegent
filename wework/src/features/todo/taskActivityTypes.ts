@@ -16,6 +16,7 @@ import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 
 import type { CloudProjectMember } from '@/api/deliveries'
 export interface TaskActivityViewProps {
+  approvalTarget?: HTMLDivElement | null
   commentActions?: import('@wegent/collaboration').CommentIssueActions
   assignmentReceipts?: IssueAssignmentReceiptState | null
   commentAssignment?: import('@wegent/collaboration').CommentAssignment
@@ -43,7 +44,7 @@ export interface TaskActivityViewProps {
   onOpenTask?: (task: LoopItemTaskBinding) => void
   /** Embedded hosts hand workspace-dependent execution details back to the task page. */
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => void
-  onRefreshExecutionArtifacts?: () => void | Promise<void>
+  onRefreshExecutionArtifacts?: (propagateFailure?: boolean) => void | Promise<void>
   /** Project members and robots that the comment composers can mention. */
   members?: CollaborationMember[]
   agents?: CollaborationAgent[]

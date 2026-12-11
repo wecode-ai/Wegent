@@ -12,12 +12,11 @@ export function useFocusedComment(
   ready = true
 ): string | null {
   const request = JSON.stringify([commentId, requestKey])
-  const receipt = useReadableScrollRequest(listRef, '[data-message-id]', request, {
+  const selector = commentId ? `[data-message-id="${CSS.escape(commentId)}"]` : '[data-message-id]'
+  const receipt = useReadableScrollRequest(listRef, selector, request, {
     enabled: Boolean(commentId),
     ready,
     contentVersion: messages,
-    matchAttribute: 'data-message-id',
-    matchValue: commentId ?? '',
     occlusionSelector: '.task-detail-comment-bar',
   })
   const deadline = receipt?.request === request ? receipt.locatedAt + COMMENT_FLASH_MS : undefined

@@ -1,6 +1,7 @@
 //! Observe existing recipient-owned tasks; receipt sync never starts execution.
 use super::stand_in::settings_error;
 use super::*;
+use std::collections::BTreeSet;
 
 fn runtime_state(
     status: &str,
@@ -45,6 +46,52 @@ fn runtime_state(
     }
 }
 
+pub(in crate::runtime_work) fn receipt_scope(task: &RuntimeTaskLink) -> Option<(&str, i64)> {
+    let origin = &task.runtime_handle["origin"];
+    (origin["type"] == "issue_dispatch"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["projectStore"] == "cloud"
+        && origin["trigger"] == "assignment"
+        && origin["roundId"] == "direct"
+        && origin["assignmentId"].is_string())
+    .then(|| Some((origin["backendUrl"].as_str()?, origin["userId"].as_i64()?)))
+    .flatten()
+}
+
+fn observation(task: &RuntimeTaskLink) -> (&'static str, &'static str, Option<String>, Value) {
+    let (state, reason, result) = runtime_state(
+        &task.status,
+        task.running,
+        task.interaction_status.is_some(),
+        &task.runtime_handle,
+    );
+    let signature = json!([
+        task.runtime_handle["origin"]["humanAssignmentId"],
+        state,
+        result
+    ]);
+    (state, reason, result, signature)
+}
+
+pub(in crate::runtime_work) fn receipt_input(task: &RuntimeTaskLink) -> Value {
+    let handle = &task.runtime_handle;
+    json!([
+        task.status,
+        task.running,
+        task.interaction_status.is_some(),
+        handle["origin"]["assignmentId"],
+        handle["origin"]["humanAssignmentId"],
+        handle["standInPublicTurn"],
+        handle["lastTurnId"],
+        handle["assignmentPublicResultRevision"],
+    ])
+}
+
+pub(in crate::runtime_work) fn receipt_pending(task: &RuntimeTaskLink) -> bool {
+    // An active process may disappear before it can persist a new observation.
+    task.running || receipt_input(task) != task.runtime_handle["assignmentReceiptObservation"]
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) fn record_assignment_start_failure(
         &self,
@@ -72,65 +119,63 @@ impl RuntimeWorkRpcHandler {
             })).map_err(settings_error)
     }
 
-    pub(super) fn queue_assignment_runtime_states(&self) -> Result<(), AppIpcError> {
-        let Some(connection) = self.backend_connection_snapshot()? else {
-            return Ok(());
-        };
+    pub(super) fn queue_assignment_runtime_states(
+        &self,
+        backend: &str,
+        owner: i64,
+        store: &LocalTaskStore,
+    ) -> Result<(), AppIpcError> {
         let Ok(device_id) = self.cloud_device_id() else {
-            // A device without a current registration cannot produce a new
-            // observation. Previously queued receipts carry their own device.
             return Ok(());
         };
-        let store = self
-            .issue_store_pool
-            .open(&self.task_store_path)
-            .map_err(settings_error)?;
-        let candidates = self.store.list_filtered_task_summaries(true, |task| {
-            let origin = &task.runtime_handle["origin"];
-            origin["type"] == "issue_dispatch"
-                && origin["initiatedBy"] == "stand_in"
-                && origin["projectStore"] == "cloud"
-                && origin["trigger"] == "assignment"
-                && origin["roundId"] == "direct"
-                && origin["backendUrl"].as_str() == Some(connection.backend_url.as_str())
-                && origin["assignmentId"].is_string()
-        });
+        let storage_error =
+            |error: std::io::Error| AppIpcError::new("receipt_persistence", error.to_string());
+        let mut candidates = self
+            .store
+            .pending_assignment_state_tasks(backend, owner)
+            .map_err(storage_error)?;
+        let mut unique: BTreeSet<_> = candidates
+            .iter()
+            .map(|task| task.local_task_id.clone())
+            .collect();
+        candidates.extend(
+            self.store
+                .assignment_state_tasks_on_previous_device(backend, owner, &device_id)
+                .map_err(storage_error)?
+                .into_iter()
+                .filter(|task| unique.insert(task.local_task_id.clone())),
+        );
         for task in candidates {
             if self.archived_link_is_deleted(&task) {
                 continue;
             }
-            let origin = &task.runtime_handle["origin"];
-            let (state, reason, result) = runtime_state(
-                &task.status,
-                task.running,
-                task.interaction_status.is_some(),
-                &task.runtime_handle,
-            );
-            let signature = json!([
-                origin["backendUrl"],
-                origin["userId"],
-                device_id,
-                origin["loopItemId"],
-                origin["assignmentId"],
-                origin["humanAssignmentId"],
-                state,
-                result
-            ]);
-            if task.runtime_handle["assignmentReceiptState"] == signature {
+            let input = receipt_input(&task);
+            let same_device =
+                task.runtime_handle["assignmentReceiptDevice"].as_str() == Some(device_id.as_str());
+            if same_device && task.runtime_handle["assignmentReceiptObservation"] == input {
                 continue;
             }
-            store.queue_assignment_receipt(&json!({
-                "projectId":origin["cloudProjectId"], "issueId":origin["loopItemId"],
-                "assignmentId":origin["assignmentId"], "userId":origin["userId"],
-                "backendUrl":origin["backendUrl"],"deviceId":device_id,
-                "taskId":task.local_task_id,
-                "dispatch":{"state":state,"reasonCode":reason,"publicMessageId":result,"observedAt":chrono::Utc::now()},
-            })).map_err(settings_error)?;
+            let origin = &task.runtime_handle["origin"];
+            let (state, reason, result, signature) = observation(&task);
+            if !same_device || task.runtime_handle["assignmentReceiptState"] != signature {
+                store.queue_assignment_receipt(&json!({
+                    "projectId":origin["cloudProjectId"], "issueId":origin["loopItemId"],
+                    "assignmentId":origin["assignmentId"], "userId":origin["userId"],
+                    "backendUrl":origin["backendUrl"],"deviceId":device_id,
+                    "taskId":task.local_task_id,
+                    "dispatch":{"state":state,"reasonCode":reason,"publicMessageId":result,"observedAt":chrono::Utc::now()},
+                })).map_err(settings_error)?;
+            }
             self.store
                 .try_update_task(&task.local_task_id, |link| {
-                    link.runtime_handle["assignmentReceiptState"] = signature;
+                    if receipt_scope(link) == Some((backend, owner)) && receipt_input(link) == input
+                    {
+                        link.runtime_handle["assignmentReceiptDevice"] = json!(device_id);
+                        link.runtime_handle["assignmentReceiptState"] = signature;
+                        link.runtime_handle["assignmentReceiptObservation"] = input;
+                    }
                 })
-                .map_err(|error| AppIpcError::new("receipt_persistence", error.to_string()))?;
+                .map_err(storage_error)?;
         }
         Ok(())
     }

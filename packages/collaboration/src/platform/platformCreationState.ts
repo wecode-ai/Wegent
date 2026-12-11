@@ -25,6 +25,7 @@ export interface PlatformCreationInput extends Controller {
 interface CreationSnapshot {
   workspaceDialogOpen: boolean
   projectDialogOpen: boolean
+  projectDialogOpener: HTMLElement | null
   standaloneProjectLocation: CollaborationDomain
   projectTemplate: CollaborationTemplate | null
   projectImporter: { workspaceId: string; mode: 'folder' | 'existing' } | null
@@ -49,6 +50,7 @@ export function createPlatformCreationState(
   let snapshot: CreationSnapshot = {
     workspaceDialogOpen: false,
     projectDialogOpen: false,
+    projectDialogOpener: null,
     standaloneProjectLocation: 'local',
     projectTemplate: null,
     projectImporter: null,
@@ -132,7 +134,11 @@ export function createPlatformCreationState(
         }
       )
   }
-  const openWorkspaceProjectCreator = (workspaceId: string, mode: Mode = 'blank') => {
+  const openWorkspaceProjectCreator = (
+    workspaceId: string,
+    mode: Mode = 'blank',
+    opener: HTMLElement | null = null
+  ) => {
     if (!input) return
     const workspace =
       input.state.workspaces.find(item => item.id === workspaceId) ??
@@ -141,7 +147,7 @@ export function createPlatformCreationState(
       publish({ projectImporter: { workspaceId, mode } })
       return
     }
-    publish({ projectWorkspaceId: workspaceId, projectDialogOpen: true })
+    publish({ projectWorkspaceId: workspaceId, projectDialogOpen: true, projectDialogOpener: opener })
     loadResources()
   }
   const startStandaloneProjectCreation = (location: CollaborationDomain, mode: Mode = 'blank') => {
@@ -200,7 +206,12 @@ export function createPlatformCreationState(
     publish({ pendingProjectMode: mode, workspacePickerOpen: true })
   }
   const closeProject = () => {
-    publish({ projectDialogOpen: false, projectTemplate: null, projectWorkspaceId: null })
+    publish({
+      projectDialogOpen: false,
+      projectDialogOpener: null,
+      projectTemplate: null,
+      projectWorkspaceId: null,
+    })
     loadResources()
   }
   return {

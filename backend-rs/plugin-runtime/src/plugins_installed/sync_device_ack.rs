@@ -157,7 +157,8 @@ async fn resolve_reconnected_route(
 }
 
 fn can_retry_on_route(initial: &OnlineRoute, socket_id: &str, next: &OnlineRoute) -> bool {
-    next.runtime_device_id == initial.runtime_device_id
+    next.binding == initial.binding
+        && next.runtime_device_id == initial.runtime_device_id
         && next.runtime_instance_id == initial.runtime_instance_id
         && next.socket_id != socket_id
 }
@@ -207,11 +208,16 @@ mod tests {
 
     #[test]
     fn reconnect_must_keep_the_initial_runtime_and_change_the_current_socket() {
-        let route = |device: &str, instance: Option<&str>, socket: &str| OnlineRoute {
+        let route = |device: &str, instance: Option<&str>, socket: &str| {
+            OnlineRoute {
+            binding:crate::device_identity::DeviceBinding::from_owned_record(7,&crate::device_identity::DeviceKindRow{
+                id:7,name:device.to_owned(),json:serde_json::json!({"spec":{"deviceId":device,"runtimeInstanceId":instance}}),
+            }).unwrap(),
             runtime_device_id: device.to_owned(),
             runtime_instance_id: instance.map(str::to_owned),
             socket_id: socket.to_owned(),
             online: Value::Null,
+        }
         };
         let initial = route("device", Some("runtime"), "first");
         assert!(can_retry_on_route(

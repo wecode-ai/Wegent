@@ -24,6 +24,10 @@ for (const language of ['en', 'zh-CN']) {
 }
 await mkdir(resolve(root, 'dist/runtime'), { recursive: true })
 await cp(
+  resolve(root, 'src/runtime/component-content-hash-runtime.mjs'),
+  resolve(root, 'dist/runtime/component-content-hash-runtime.mjs')
+)
+await cp(
   resolve(root, 'src/runtime/legacy-release-layout.mjs'),
   resolve(root, 'dist/runtime/legacy-release-layout.mjs')
 )
@@ -55,6 +59,10 @@ await mkdir(resolve(root, 'dist/host/browser-runtime'), { recursive: true })
 await cp(
   resolve(root, '../dsh/electron-host/json-line-reader.js'),
   resolve(root, 'dist/host/json-line-reader.mjs')
+)
+await cp(
+  resolve(root, '../dsh/transcript-sync/portable-segment.js'),
+  resolve(root, 'dist/host/portable-segment.mjs')
 )
 await cp(
   resolve(root, 'src/host/macos-quit-workaround.mjs'),

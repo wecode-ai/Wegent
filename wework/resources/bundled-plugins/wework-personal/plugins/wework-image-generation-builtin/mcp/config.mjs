@@ -13,6 +13,11 @@ export const exampleConfig = JSON.parse(
   await readFile(new URL('../config/defaults.json', import.meta.url), 'utf8')
 )
 
+export const imageAdapters = new Set([
+  'json',
+  ...Object.values(exampleConfig.providers).map(provider => provider.adapter),
+])
+
 export class ImageError extends Error {
   constructor(code, message, { field, reason } = {}) {
     super(message)
@@ -254,7 +259,7 @@ export async function resolveProvider(
   const provider = config.providers[id]
   if (
     !record(provider) ||
-    !['openai-images', 'seedream', 'json'].includes(provider.adapter) ||
+    !imageAdapters.has(provider.adapter) ||
     typeof provider.model !== 'string' ||
     !provider.model.trim()
   ) {
@@ -327,7 +332,12 @@ export async function resolveProvider(
     timeout * 1000 > 2_147_483_647
   )
     throw new ImageError('invalid_config', 'timeout_seconds must be positive and fit a Node timer.')
-  return { ...provider, id, headers: Object.fromEntries(headers), timeout_seconds: timeout }
+  return {
+    ...provider,
+    id,
+    headers: Object.fromEntries(headers),
+    timeout_seconds: provider.adapter === 'minimax-h3' ? Math.max(600, timeout) : timeout,
+  }
 }
 
 export async function configStatus({ deferTaskIdentity = false, ...options } = {}) {

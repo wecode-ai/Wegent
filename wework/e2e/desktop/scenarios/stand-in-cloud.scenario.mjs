@@ -780,7 +780,12 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           })
           await control.command('clickWhenEnabled', reverseRole, { timeoutMs: uiTimeoutMs })
-          await control.command('waitFor', `${reverseRole}[aria-current="page"]`, {
+          const selectedRole = `${reverseRole}[aria-current="page"]`
+          await control.command('scrollIntoView', selectedRole, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('waitFor', selectedRole, {
             visible: true,
             timeoutMs: uiTimeoutMs,
           })
@@ -822,8 +827,9 @@ export function createDesktopScenario({
                 'The Cloud owner did not prepare its first worker dispatch'
               )
               const sourcePid = runtimeCloud.remoteExecutor.pid
-              const previousPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
-                .processIds.at(-1)
+              const previousPid = (
+                await waitForExecutorRuntimeEvidence(control, executorLogPath)
+              ).processIds.at(-1)
               assert.ok(processIsAlive(previousPid))
               assert.ok(processIsAlive(sourcePid))
               const localApp = (await runtimeCloud.devices()).find(
@@ -831,7 +837,10 @@ export function createDesktopScenario({
                   device.device_type === 'app' &&
                   device.execution_target_id === localIdentity.backendDeviceId
               )
-              assert.ok(localApp?.device_id, 'The reciprocal worker must have a registered App record')
+              assert.ok(
+                localApp?.device_id,
+                'The reciprocal worker must have a registered App record'
+              )
               assert.equal(localApp.status, 'online')
               const readCloudOwner = async () =>
                 (await cloudRpc('runtime.tasks.get', { taskId: parent })).task
@@ -880,8 +889,9 @@ export function createDesktopScenario({
                   )
                 },
               })
-              const currentPid = (await waitForExecutorRuntimeEvidence(control, executorLogPath))
-                .processIds.at(-1)
+              const currentPid = (
+                await waitForExecutorRuntimeEvidence(control, executorLogPath)
+              ).processIds.at(-1)
               assert.notEqual(currentPid, previousPid)
               assert.ok(processIsAlive(currentPid))
               const online = await runtimeCloud.waitForDeviceStatus(
@@ -1378,14 +1388,16 @@ export function createDesktopScenario({
           })
         }
         const unreachableToggle = `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
-        const disabledToggles = JSON.parse(
+        // Read the disabled toggle in the same DOM observation that finds it.
+        const unreachableToggles = JSON.parse(
           await control.command('getElementMetrics', unreachableToggle, {
             value: JSON.stringify({ waitForMatch: true }),
+            visible: true,
             timeoutMs: uiTimeoutMs,
           })
         )
         assert.equal(
-          disabledToggles.length,
+          unreachableToggles.length,
           1,
           'Assistant on an unreachable device must have its project toggle disabled'
         )

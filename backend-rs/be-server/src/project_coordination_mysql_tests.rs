@@ -492,3 +492,46 @@ async fn pull_candidate_selection_preserves_claim_time_revocation() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; explicitly run by backend Rust CI"]
+async fn exact_project_agent_reads_retain_team_grants_and_legacy_identity_priority() {
+    use wegent_project_coordination::project_authority as authority;
+
+    with_schema(1, |mysql| async move {
+        seed(&mysql).await;
+        mysql.execute(
+            "ALTER TABLE kinds ADD namespace VARCHAR(64) NOT NULL DEFAULT '',
+                ADD created_at DATETIME(6), ADD updated_at DATETIME(6)",
+            (),
+        ).await.unwrap();
+        mysql.execute(
+            "INSERT INTO kinds (id,user_id,name,kind,is_active,json)
+             VALUES (2010,7,'Team','Team',true,JSON_OBJECT())",
+            (),
+        ).await.unwrap();
+        mysql.execute(
+            "INSERT INTO loop_items (id,resource_type,cloud_project_id,status,metadata,created_by_user_id)
+             VALUES ('agent-1','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',1),7),
+                    ('2010','chat_agent','1001','active',JSON_OBJECT('wegent_team_id',2010),7),
+                    ('agent-2','chat_agent','1002','active',JSON_OBJECT('wegent_team_id',2010,'authorization_version',1),7)",
+            (),
+        ).await.unwrap();
+        assert_eq!(groups::resolve_agent(&mysql, "1001", "2010").await.unwrap().id, "2010");
+        assert!(authority::agent(&mysql, "1001", "agent-1", 7, true).await.is_ok());
+        assert!(authority::agent(&mysql, "1002", "agent-2", 7, true).await.is_err());
+        assert!(authority::agent(&mysql, "1002", "agent-1", 7, true).await.is_err());
+        mysql.execute(
+            "INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,status,role)
+             VALUES ('Team',2010,'workspace','2001','approved','Developer')",
+            (),
+        ).await.unwrap();
+        assert!(authority::agent(&mysql, "1002", "agent-2", 7, true).await.is_ok());
+        mysql.execute("UPDATE resource_members SET status='pending' WHERE resource_type='Team' AND resource_id=2010", ()).await.unwrap();
+        assert!(authority::agent(&mysql, "1001", "agent-1", 7, true).await.is_err());
+        assert!(authority::agent(&mysql, "1001", "2010", 7, true).await.is_err());
+        mysql.execute("UPDATE loop_items SET status='archived' WHERE id='2010'", ()).await.unwrap();
+        assert_eq!(groups::resolve_agent(&mysql, "1001", "2010").await.unwrap().id, "agent-1");
+    })
+    .await;
+}

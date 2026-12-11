@@ -110,6 +110,79 @@ describe('self-contained template Agents', () => {
     expect(result.drafts[1].leader.id).toBe(result.drafts[0].leader.id)
   })
 
+  it('binds same-named ACP models to distinct instances and exports portable definitions', async () => {
+    const { document, drafts, create, api } = fixture()
+    const definitions = document.spec.resources.collaboration.agents!
+    const [first, second] = definitions
+    first.runtime = 'acp'
+    second.runtime = 'acp'
+    const modelFor = (provider: string) => ({
+      runtime: 'acp' as const,
+      provider,
+      model_id: 'shared-model',
+      source: 'native' as const,
+    })
+    const antigravity = modelFor('antigravity-configured')
+    const openCode = modelFor('opencode-configured')
+    const result = await materializeTemplateAgents(
+      api,
+      'target',
+      document,
+      drafts,
+      'partial',
+      undefined,
+      templateRoutingResolver('private-device', {
+        [`template-agent:${first.key}`]: antigravity,
+        [`template-agent:${second.key}`]: openCode,
+      })
+    )
+
+    expect(create).toHaveBeenCalledWith(
+      'target',
+      expect.objectContaining({
+        name: first.name,
+        runtime: 'acp',
+        executionPolicy: { mode: 'fixed', environment_id: 'private-device' },
+        modelPolicy: { mode: 'fixed', model: antigravity },
+      })
+    )
+    expect(create).toHaveBeenCalledWith(
+      'target',
+      expect.objectContaining({
+        name: second.name,
+        runtime: 'acp',
+        executionPolicy: { mode: 'fixed', environment_id: 'private-device' },
+        modelPolicy: { mode: 'fixed', model: openCode },
+      })
+    )
+
+    const group = {
+      ...result.drafts[0],
+      execution_requirements: { required_tags: [] },
+    } as unknown as CollaborationGroup
+    const created = await Promise.all(create.mock.results.map(response => response.value))
+    const resourceDefinitions = await readTemplateAgents(created, [group])
+    const yaml = exportTemplate(
+      templateFromProject(
+        { name: 'Portable', description: '' },
+        [group],
+        'portable',
+        'en',
+        resourceDefinitions
+      )
+    )
+    const imported = importTemplate(yaml)
+    expect(imported.spec.resources.collaboration.agents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: first.name, runtime: 'acp' }),
+        expect.objectContaining({ name: second.name, runtime: 'acp' }),
+      ])
+    )
+    expect(yaml).not.toMatch(
+      /private-device|antigravity-configured|opencode-configured|shared-model/
+    )
+  })
+
   it('reports partial persistence when a later Agent fails', async () => {
     const { document, drafts, create, api } = fixture()
     create
@@ -237,7 +310,7 @@ describe('self-contained template Agents', () => {
 it('resolves every referenced runtime before any Agent is created', async () => {
   const { document, drafts, create, api } = fixture()
   document.spec.resources.collaboration.agents![5].runtime = 'claude_code'
-  const resolve = vi.fn(async (runtime: 'codex' | 'claude_code') => {
+  const resolve = vi.fn(async (runtime: Parameters<TemplateRoutingResolver>[0]) => {
     if (runtime === 'claude_code') throw new Error('Missing Claude default')
     return routing(runtime)
   })

@@ -375,6 +375,7 @@ class RealCloudEnvironment {
     backendEnv = {},
     claudeBinary,
     codexBinary,
+    validateExecutorLaunch,
     executorTraceEnvironment = {},
     initialExecutorLatestVersion,
     managedCloudIdentity = false,
@@ -387,6 +388,7 @@ class RealCloudEnvironment {
     this.scenarioBackendEnv = backendEnv
     this.claudeBinary = claudeBinary
     this.codexBinary = codexBinary
+    this.validateExecutorLaunch = validateExecutorLaunch
     this.executorTraceEnvironment = executorTraceEnvironment
     this.initialExecutorLatestVersion = initialExecutorLatestVersion
     this.managedCloudIdentity = managedCloudIdentity
@@ -885,18 +887,30 @@ class RealCloudEnvironment {
         )
       }
     }
+    const published = await this.publishPluginSources(
+      [prebuilt?.path ?? packageRoot],
+      [
+        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
+        '--slug',
+        slug,
+        '--visibility',
+        visibility,
+      ]
+    )
+    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
+    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
+    return published
+  }
+
+  async publishPluginSources(packageRoots, options) {
     const output = await commandOutputAsync(
       'uv',
       [
         ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
-        prebuilt?.path ?? packageRoot,
-        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
-        '--slug',
-        slug,
-        '--visibility',
-        visibility,
+        ...packageRoots,
+        ...options,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -904,10 +918,7 @@ class RealCloudEnvironment {
       ],
       { cwd: join(repoDir, 'backend'), env: this.backendEnv }
     )
-    const published = JSON.parse(output)
-    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
-    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
-    return published
+    return JSON.parse(output)
   }
 
   async assertPluginAutoUpdateComplete(codexHome, expectedCount = 6) {
@@ -976,6 +987,7 @@ class RealCloudEnvironment {
       ...process.env,
       ...this.executorTraceEnvironment,
       ...(this.claudeBinary ? { CLAUDE_BINARY_PATH: this.claudeBinary } : {}),
+      ...(this.validateExecutorLaunch ? { WEGENT_INHERIT_PROCESS_ENVIRONMENT: '1' } : {}),
       CODEX_BIN: this.codexBinary,
       CODEX_HOME: codexHome,
       HOME: home,
@@ -1313,6 +1325,7 @@ class RealCloudEnvironment {
   }
 
   async spawnExecutor(env, logPath) {
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1434,6 +1447,7 @@ class RealCloudEnvironment {
     })
     env.WEGENT_APP_IPC_DEVICE_ID = appDeviceId
     if (runtimeInstanceId) env.WEGENT_RUNTIME_INSTANCE_ID = runtimeInstanceId
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,
@@ -1720,6 +1734,7 @@ class RealCloudEnvironment {
       env.DEVICE_TERMINAL_ENABLED = String(interactiveSessions.terminal)
     }
     delete env.WEGENT_APP_IPC_DEVICE_ID
+    if (this.validateExecutorLaunch) await this.validateExecutorLaunch(this.executorBinary, env)
     const executor = spawn(this.executorBinary, [], {
       cwd: weworkDir,
       env,

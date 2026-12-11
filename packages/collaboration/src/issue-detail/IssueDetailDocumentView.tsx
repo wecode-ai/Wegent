@@ -1,4 +1,4 @@
-import { useContext, useRef } from 'react'
+import { useContext } from 'react'
 import { IssueDescriptionLoadContext, IssueDescriptionLoadNotice } from './IssueDescriptionLoad'
 import { Button as ControlButton } from '../markdown/Button'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
@@ -12,12 +12,10 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   Link2,
   LockKeyhole,
-  GitBranch,
-  Pencil,
-  Paperclip,
   Plus,
   Tag,
   Waypoints,
@@ -29,12 +27,13 @@ import { IssueSaveButton } from './IssueSaveButton'
 import { localizeStandardStatusName } from '../i18n'
 import { taskDeviceLabel } from './taskBindingPresentation'
 import { cn, columnDotClasses, memberNameById } from './issueEditorSupport'
+import { compareIssueTimestamps, formatIssueTimestamp } from './issueTimestamp'
 import { IssueCoordinationActions } from './IssueCoordinationActions'
+import { IssueDetailDescriptionSection } from './IssueDetailDescriptionSection'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel }) {
   const descriptionLoad = useContext(IssueDescriptionLoadContext)
-  const descriptionFiles = useRef<HTMLInputElement>(null)
   const {
     props,
     allItems,
@@ -100,6 +99,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     visibleAttachments,
     parentItem,
     childItems,
+    creator,
     pendingAttachmentRows,
     readPendingAttachment,
     saveDetails,
@@ -179,6 +179,215 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         </ControlButton>
       ) : null}
     </p>
+  )
+  const displayCreator = creator && creator !== '—' ? creator : null
+  const descriptionTimestamp = (() => {
+    if (!item) return null
+    const updatedFormatted = item.updated_at ? formatIssueTimestamp(item.updated_at) : '--'
+    const createdFormatted = item.created_at ? formatIssueTimestamp(item.created_at) : '--'
+    if (
+      updatedFormatted !== '--' &&
+      (createdFormatted === '--' || compareIssueTimestamps(item.updated_at, item.created_at) !== 0)
+    ) {
+      return {
+        at: item.updated_at,
+        label: t('todo.issue_updated_at', '更新于 {{time}}', { time: updatedFormatted }),
+      }
+    }
+    if (createdFormatted !== '--') {
+      return {
+        at: item.created_at,
+        label: t('todo.issue_created_at_inline', '创建于 {{time}}', { time: createdFormatted }),
+      }
+    }
+    return null
+  })()
+  const descriptionSectionBody = (
+    <>
+      {loadNotice ? (
+        <IssueDescriptionLoadNotice
+          className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
+          translate={t}
+          retry={loadNotice.retry}
+          desktop={desktopIssueLayout}
+        />
+      ) : null}
+      {!loadNotice?.bodyMissing && !isAITableEdit ? (
+        <div
+          onClick={event => {
+            if (event.target instanceof Element && event.target.closest('button, a')) {
+              return
+            }
+            beginContentEditing('description')
+          }}
+          className={cn(
+            !twoColumn && 'mt-3',
+            !twoColumn && !isCreate && 'min-h-[240px]',
+            workspacePanel && 'task-detail-workspace-description',
+            readFirst && !editingContent && 'task-detail-content-readonly',
+            readFirst && editable && !editingContent && 'task-detail-content-clickable'
+          )}
+        >
+          <div
+            id={descriptionId}
+            ref={workspacePanel ? descriptionWidget.ref : undefined}
+            data-repeated-heading={repeatedDescriptionHeading || undefined}
+            data-overflowing={descriptionOverflowing ? 'true' : 'false'}
+            className={cn(
+              isCreate && 'task-detail-create-description',
+              twoColumn && 'task-detail-desc',
+              twoColumn && !editingContent && !descriptionExpanded && 'is-collapsed'
+            )}
+          >
+            {extensions?.renderDescriptionEditor?.({
+              testId: draftForm?.descriptionTestId,
+              value: description,
+              editable: editable && (!readFirst || editingContent),
+              placeholder: t(
+                editable ? 'todo.issue_description_placeholder' : 'todo.no_issue_description'
+              ),
+              onChange: setDescription,
+              onPasteFiles: pasteAttachments,
+              readAttachment: attachmentId => editorPort.attachments.read(attachmentId),
+              onInlineAttachmentIdsChange: attachmentIds =>
+                setInlinePreviewAttachmentIds(new Set(attachmentIds)),
+            }) ?? (
+              <ControlTextarea
+                data-testid={draftForm?.descriptionTestId ?? 'cloud-todo-detail-description'}
+                aria-label={t('todo.issue_description', '任务描述')}
+                value={description}
+                placeholder={t(
+                  editable ? 'todo.issue_description_placeholder' : 'todo.no_issue_description'
+                )}
+                onChange={event => setDescription(event.target.value)}
+                readOnly={!editable || (readFirst && !editingContent)}
+                onPaste={event => {
+                  if (!editable || draftForm) return
+                  const files = Array.from(event.clipboardData.files)
+                  if (files.length === 0) return
+                  const pastedText = stripLocalFileUrlsFromClipboardText(
+                    event.clipboardData.getData('text/plain')
+                  )
+                  event.preventDefault()
+                  if (pastedText) {
+                    const target = event.currentTarget
+                    target.setRangeText(
+                      pastedText,
+                      target.selectionStart,
+                      target.selectionEnd,
+                      'end'
+                    )
+                    setDescription(target.value)
+                  }
+                  void pasteAttachments(files)
+                }}
+                className={cn(
+                  desktopIssueLayout && readFirst && !editingContent
+                    ? 'task-detail-description-readonly desktop-issue-description-preview'
+                    : 'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
+                  !isCreate &&
+                    !(desktopIssueLayout && readFirst && !editingContent) &&
+                    'min-h-[240px]',
+                  readFirst && !editingContent && 'task-detail-description-readonly'
+                )}
+              />
+            )}
+          </div>
+          {!readFirst ||
+          (workspacePanel && !desktopIssueLayout && editable) ||
+          editingContent ||
+          descriptionCanExpand ||
+          descriptionExpanded ? (
+            <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
+              {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="issue-description-toggle"
+                  aria-expanded={descriptionExpanded}
+                  aria-controls={descriptionId}
+                  onClick={event => {
+                    const card = descriptionExpanded
+                      ? event.currentTarget.closest('.desktop-issue-description-card')
+                      : null
+                    const scroller = card?.closest('.task-detail-left')
+                    setDescriptionExpanded(current => !current)
+                    if (
+                      card &&
+                      scroller &&
+                      card.getBoundingClientRect().top < scroller.getBoundingClientRect().top
+                    ) {
+                      card.scrollIntoView({ block: 'start', behavior: 'instant' })
+                    }
+                  }}
+                  className="task-detail-desc-toggle"
+                >
+                  <span>
+                    {descriptionExpanded
+                      ? t('todo.collapse', '收起')
+                      : t('todo.expand_description', '展开全文')}
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      'h-3.5 w-3.5 transition-transform',
+                      descriptionExpanded && 'rotate-180'
+                    )}
+                  />
+                </ControlButton>
+              ) : null}
+              <p
+                className={cn(
+                  'text-xs text-text-secondary',
+                  twoColumn && !workspacePanel && 'hidden',
+                  workspacePanel && 'task-detail-desc-hint'
+                )}
+              >
+                {t('todo.issue_markdown_hint')}
+              </p>
+              {workspacePanel && !desktopIssueLayout && editable && !editingContent ? (
+                <span className="task-detail-desc-actions">
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="issue-description-edit"
+                    onClick={() => beginContentEditing('description')}
+                  >
+                    {t('todo.edit_description', '编辑描述')}
+                  </ControlButton>
+                </span>
+              ) : null}
+              {workspacePanel && editingContent ? (
+                <span
+                  className="task-detail-desc-actions"
+                  onClick={event => event.stopPropagation()}
+                >
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="cloud-todo-cancel-content-edit"
+                    disabled={savingDescription}
+                    onClick={cancelContentEditing}
+                  >
+                    {t('common.cancel', '取消')}
+                  </ControlButton>
+                  <IssueSaveButton
+                    testId="cloud-todo-save"
+                    className="task-detail-assignment-save"
+                    saving={savingDescription}
+                    notificationAvailable={false}
+                    labels={notificationSaveLabels}
+                    disabled={!descriptionDirty || savingDescription}
+                    onSave={saveDetails}
+                  >
+                    {savingDescription ? t('todo.saving', '保存中…') : t('common.save', '保存')}
+                  </IssueSaveButton>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   )
   return (
     <div
@@ -273,7 +482,25 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </div>
           {workspacePanel && item ? (
-            <IssueDetailMetadata model={model} />
+            <>
+              <IssueDetailMetadata model={model} />
+              {item.execution_state === 'waiting_approval' ? (
+                <dl className="task-detail-property-grid">
+                  <div className="task-detail-property">
+                    <dt>{t('todo.execution_status')}</dt>
+                    <dd className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {t('activity.queue_state_pending_approval')}
+                      </span>
+                      {extensions?.executionApprovalTargetRef ? (
+                        <div ref={extensions.executionApprovalTargetRef} className="empty:hidden" />
+                      ) : null}
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+            </>
           ) : !isCreate ? (
             milestonePicker
           ) : null}
@@ -350,236 +577,28 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         {desktopIssueLayout ? (
           <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
         ) : null}
-        {desktopIssueLayout && !isAITableEdit ? (
-          <div className="desktop-issue-section-heading">
-            <h2>{t('todo.issue_description_heading', '描述')}</h2>
-            <div className="flex items-center gap-0.5">
-              {editable && readFirst && !editingContent && !loadNotice?.bodyMissing ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="issue-description-edit"
-                  aria-label={t('todo.edit_description', '编辑描述')}
-                  title={t('todo.edit_description', '编辑描述')}
-                  onClick={() => beginContentEditing('description')}
-                >
-                  <Pencil aria-hidden="true" size={14} />
-                </ControlButton>
-              ) : null}
-              {editable && editorPort.attachments.canUpload !== false ? (
-                <>
-                  <input
-                    ref={descriptionFiles}
-                    type="file"
-                    multiple
-                    hidden
-                    data-testid="issue-description-attachment-input"
-                    onChange={event => {
-                      const files = event.currentTarget.files
-                      if (files?.length) void addAttachments(files)
-                      event.currentTarget.value = ''
-                    }}
-                  />
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="issue-description-add-attachment"
-                    aria-label={t('todo.add_attachment', '添加附件')}
-                    title={t('todo.add_attachment', '添加附件')}
-                    onClick={() => descriptionFiles.current?.click()}
-                    disabled={attachmentBusy}
-                  >
-                    <Paperclip aria-hidden="true" size={14} />
-                  </ControlButton>
-                </>
-              ) : null}
-              {editable && editProps?.onAddChild && childItems.length === 0 ? (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="issue-hierarchy-add-child"
-                  aria-label={t('todo.parent_board_add_child')}
-                  title={t('todo.parent_board_add_child')}
-                  onClick={editProps.onAddChild}
-                >
-                  <GitBranch aria-hidden="true" size={14} />
-                </ControlButton>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
         {draftForm?.beforeDescription}
         {props.detailActions}
-        {loadNotice ? (
-          <IssueDescriptionLoadNotice
-            className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
-            translate={t}
-            retry={loadNotice.retry}
-            desktop={desktopIssueLayout}
-          />
-        ) : null}
-        {!loadNotice?.bodyMissing && !isAITableEdit ? (
-          <div
-            onClick={event => {
-              if (event.target instanceof Element && event.target.closest('button, a')) {
-                return
-              }
-              beginContentEditing('description')
-            }}
-            className={cn(
-              !twoColumn && 'mt-3',
-              !twoColumn && !isCreate && 'min-h-[240px]',
-              workspacePanel && 'task-detail-workspace-description',
-              readFirst && !editingContent && 'task-detail-content-readonly',
-              readFirst && editable && !editingContent && 'task-detail-content-clickable'
-            )}
+        {desktopIssueLayout && !isAITableEdit ? (
+          <IssueDetailDescriptionSection
+            t={t}
+            displayCreator={item ? displayCreator : null}
+            descriptionTimestamp={descriptionTimestamp}
+            editable={editable}
+            readFirst={readFirst}
+            editingContent={editingContent}
+            bodyMissing={Boolean(loadNotice?.bodyMissing)}
+            canUploadAttachments={editorPort.attachments.canUpload !== false}
+            attachmentBusy={attachmentBusy}
+            onBeginEdit={() => beginContentEditing('description')}
+            onAddAttachments={files => void addAttachments(files)}
+            onAddChild={editProps?.onAddChild}
           >
-            <div
-              id={descriptionId}
-              ref={workspacePanel ? descriptionWidget.ref : undefined}
-              data-repeated-heading={repeatedDescriptionHeading || undefined}
-              data-overflowing={descriptionOverflowing ? 'true' : 'false'}
-              className={cn(
-                isCreate && 'task-detail-create-description',
-                twoColumn && 'task-detail-desc',
-                twoColumn && !editingContent && !descriptionExpanded && 'is-collapsed'
-              )}
-            >
-              {extensions?.renderDescriptionEditor?.({
-                testId: draftForm?.descriptionTestId,
-                value: description,
-                editable: editable && (!readFirst || editingContent),
-                placeholder: t(
-                  editable ? 'todo.issue_description_placeholder' : 'todo.no_issue_description'
-                ),
-                onChange: setDescription,
-                onPasteFiles: pasteAttachments,
-                readAttachment: attachmentId => editorPort.attachments.read(attachmentId),
-                onInlineAttachmentIdsChange: attachmentIds =>
-                  setInlinePreviewAttachmentIds(new Set(attachmentIds)),
-              }) ?? (
-                <ControlTextarea
-                  data-testid={draftForm?.descriptionTestId ?? 'cloud-todo-detail-description'}
-                  aria-label={t('todo.issue_description', '任务描述')}
-                  value={description}
-                  placeholder={t(
-                    editable ? 'todo.issue_description_placeholder' : 'todo.no_issue_description'
-                  )}
-                  onChange={event => setDescription(event.target.value)}
-                  readOnly={!editable || (readFirst && !editingContent)}
-                  onPaste={event => {
-                    if (!editable || draftForm) return
-                    const files = Array.from(event.clipboardData.files)
-                    if (files.length === 0) return
-                    const pastedText = stripLocalFileUrlsFromClipboardText(
-                      event.clipboardData.getData('text/plain')
-                    )
-                    event.preventDefault()
-                    if (pastedText) {
-                      const target = event.currentTarget
-                      target.setRangeText(
-                        pastedText,
-                        target.selectionStart,
-                        target.selectionEnd,
-                        'end'
-                      )
-                      setDescription(target.value)
-                    }
-                    void pasteAttachments(files)
-                  }}
-                  className={cn(
-                    desktopIssueLayout && readFirst && !editingContent
-                      ? 'task-detail-description-readonly desktop-issue-description-preview'
-                      : 'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
-                    !isCreate &&
-                      !(desktopIssueLayout && readFirst && !editingContent) &&
-                      'min-h-[240px]',
-                    readFirst && !editingContent && 'task-detail-description-readonly'
-                  )}
-                />
-              )}
-            </div>
-            {!readFirst ||
-            (workspacePanel && !desktopIssueLayout && editable) ||
-            editingContent ||
-            descriptionCanExpand ||
-            descriptionExpanded ? (
-              <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
-                {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="issue-description-toggle"
-                    aria-expanded={descriptionExpanded}
-                    aria-controls={descriptionId}
-                    onClick={() => setDescriptionExpanded(current => !current)}
-                    className="task-detail-desc-toggle"
-                  >
-                    <span>
-                      {descriptionExpanded
-                        ? t('todo.collapse', '收起')
-                        : t('todo.expand_description', '展开描述')}
-                    </span>
-                    <ChevronDown
-                      className={cn(
-                        'h-3.5 w-3.5 transition-transform',
-                        descriptionExpanded && 'rotate-180'
-                      )}
-                    />
-                  </ControlButton>
-                ) : null}
-                <p
-                  className={cn(
-                    'text-xs text-text-secondary',
-                    twoColumn && !workspacePanel && 'hidden',
-                    workspacePanel && 'task-detail-desc-hint'
-                  )}
-                >
-                  {t('todo.issue_markdown_hint')}
-                </p>
-                {workspacePanel && !desktopIssueLayout && editable && !editingContent ? (
-                  <span className="task-detail-desc-actions">
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid="issue-description-edit"
-                      onClick={() => beginContentEditing('description')}
-                    >
-                      {t('todo.edit_description', '编辑描述')}
-                    </ControlButton>
-                  </span>
-                ) : null}
-                {workspacePanel && editingContent ? (
-                  <span
-                    className="task-detail-desc-actions"
-                    onClick={event => event.stopPropagation()}
-                  >
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      data-testid="cloud-todo-cancel-content-edit"
-                      disabled={savingDescription}
-                      onClick={cancelContentEditing}
-                    >
-                      {t('common.cancel', '取消')}
-                    </ControlButton>
-                    <IssueSaveButton
-                      testId="cloud-todo-save"
-                      className="task-detail-assignment-save"
-                      saving={savingDescription}
-                      notificationAvailable={false}
-                      labels={notificationSaveLabels}
-                      disabled={!descriptionDirty || savingDescription}
-                      onSave={saveDetails}
-                    >
-                      {savingDescription ? t('todo.saving', '保存中…') : t('common.save', '保存')}
-                    </IssueSaveButton>
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
+            {descriptionSectionBody}
+          </IssueDetailDescriptionSection>
+        ) : (
+          descriptionSectionBody
+        )}
         {draftForm?.propertiesDisclosure ? (
           <CollapsibleRoot className="min-w-0">
             <CollapsibleTrigger

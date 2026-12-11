@@ -187,6 +187,26 @@ describe('runtime project identity', () => {
     expect(merged.projects.map(work => work.project.key)).toEqual(['project-a', 'project-b'])
   })
 
+  test.each(['project-a', 'executor:/srv/work', null])(
+    'retains the native owner and key when merging a backend workspace and its sidebar entry (%s)',
+    referenceKey => {
+      const backend = project()
+      backend.project = {
+        key: 'executor:/srv/work',
+        name: 'Cloud project',
+        ownerProjectKey: 'project-a',
+      }
+      const bookmark = reference(referenceKey)
+      bookmark.project.ownerDeviceId = 'stale-executor'
+      const merged = mergeRuntimeWorkLists(list(bookmark), list(backend), context)
+      expect(merged.projects).toHaveLength(1)
+      expect(merged.projects[0].project).toMatchObject({
+        ownerDeviceId: 'executor',
+        ownerProjectKey: 'project-a',
+      })
+    }
+  )
+
   test('resolves an explicit target key when several projects share its path', () => {
     const merged = mergeRuntimeWorkLists(
       list(reference('project-b')),

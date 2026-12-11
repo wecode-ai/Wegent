@@ -12,12 +12,16 @@ use crate::task_runtime::personal_stand_in::stand_in_identities;
 use crate::task_runtime::personal_stand_in::supports_issue_role_delegation;
 use std::borrow::Cow;
 
+pub(super) fn role_has_native_session(link: &RuntimeTaskLink) -> bool {
+    super::providers::stored_session_id(link).is_some_and(|id| !id.is_empty())
+}
+
 pub(super) fn role_attempt_waits_for_first_command(link: &RuntimeTaskLink, attempt: u64) -> bool {
     let command = super::stand_in_tasks::role_attempt_command(&link.local_task_id, attempt);
     role_attempt(link) == attempt
         && link.status == "active"
         && !link.running
-        && link.thread_id.is_none()
+        && !role_has_native_session(link)
         && link.execution_state.is_none()
         && link.runtime_handle["executionRequest"]["runtime_command_id"].as_str()
             == Some(command.as_str())
@@ -422,7 +426,7 @@ impl RuntimeWorkRpcHandler {
                 Ok(())
             };
         };
-        if followup && link.thread_id.is_none() {
+        if followup && !role_has_native_session(link) {
             return Err(AppIpcError::new(
                 "conflict",
                 "The specialist conversation is unavailable",
@@ -778,6 +782,49 @@ impl RuntimeWorkRpcHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_followup_requires_the_session_used_by_its_provider() {
+        let (handler, _root) =
+            super::super::tests::isolated_runtime_work_handler("native-role-followup");
+        let intent = json!({"followupRequestId":"followup"});
+        for (runtime, native_field) in [
+            (
+                "claude_code",
+                super::super::claude_turns::PROTECTED_CLAUDE_SESSION,
+            ),
+            ("acp", super::super::acp_turns::PROTECTED_SESSION_KEY),
+        ] {
+            let mut link = RuntimeTaskLink::new_pending_with_runtime(
+                "role".into(),
+                "/tmp".into(),
+                "Protected role".into(),
+                runtime,
+            );
+            link.status = "done".into();
+            link.completed_at = Some(1);
+            link.runtime_handle = json!({
+                "origin":{"type":"stand_in_task","initiatedBy":"stand_in","askBeforeAct":true},
+                "executorSession":{"sessionId":"ordinary-session"}
+            });
+            if runtime == "acp" {
+                link.runtime_handle[super::super::acp_turns::CLOUD_MODEL_KEY] =
+                    json!({"name":"model"});
+            }
+            assert_eq!(
+                handler
+                    .validate_role_attempt_state(Some(&link), &intent, 0, 1, false)
+                    .unwrap_err()
+                    .code,
+                "conflict",
+            );
+            link.runtime_handle[native_field] = json!("protected-session");
+            assert!(link.thread_id.is_none());
+            handler
+                .validate_role_attempt_state(Some(&link), &intent, 0, 1, false)
+                .unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn reopened_primary_materialization_needs_the_durable_command() {

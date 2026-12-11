@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod approved_commands;
+pub use approved_commands::{ApprovedCommandClaim, PendingApprovedCommand};
 mod assignment_receipts;
 pub mod board_receipts;
 mod code_projects;
@@ -37,6 +39,9 @@ mod ordering;
 mod personal_team_project;
 #[path = "project_coordination.rs"]
 mod project_coordination;
+#[path = "project_coordination_source.rs"]
+mod project_coordination_source;
+pub use project_coordination_source::ProjectCoordinationChange;
 #[path = "project_coordination_commands.rs"]
 mod project_coordination_commands;
 mod project_coordinator;
@@ -502,6 +507,7 @@ mod execution_completion;
 
 mod task_archive;
 
+mod binding_reconciliation;
 mod task_bindings;
 
 mod binding_rows;

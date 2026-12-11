@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, watch } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { text } from 'node:stream/consumers'
+import { StringDecoder } from 'node:string_decoder'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { waitForValue } from '../e2e/desktop/modules/wait.mjs'
 
 // The incident database contained 2,633 Issue rows across projects. The measured
 // board stays the same size so listing it does not measure a larger RPC response.
@@ -51,7 +50,7 @@ function taskStoreSqliteProfiles(contents) {
   return new Map(
     [
       ...contents.matchAll(
-        /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
+        /app IPC local Issue SQLite profile request_id=(\S+) method=\S+ sqlite_statements=(\d+) sqlite_vm_steps=(\d+)(?=\r?\n)/g
       ),
     ].map(([, requestId, statements, vmSteps]) => [
       requestId,
@@ -60,7 +59,67 @@ function taskStoreSqliteProfiles(contents) {
   )
 }
 
-function summarizeProfiles(profiles, requestIds) {
+/** RPC completion can precede the asynchronous process-output writer. Wait for the
+ * actual profile records outside the measured workload. */
+export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, timeoutMs = 5000) {
+  let changed = false
+  let wake
+  let failure
+  let stream
+  const pending = new Set(requestIds)
+  const decoder = new StringDecoder('utf8')
+  const chunks = []
+  let cursor = start
+  let partialLine = ''
+  const watcher = watch(executorLog, () => {
+    changed = true
+    wake?.()
+  })
+  const fail = error => {
+    failure ??= error
+    stream?.destroy(failure)
+    wake?.()
+  }
+  watcher.on('error', fail)
+  const timeout = setTimeout(() => {
+    fail(new Error('Timed out waiting for SQLite profiles: ' + [...pending].join(', ')))
+  }, timeoutMs)
+  try {
+    while (!failure) {
+      changed = false
+      stream = createReadStream(executorLog, { start: cursor })
+      for await (const chunk of stream) {
+        cursor += chunk.length
+        const decoded = decoder.write(chunk)
+        chunks.push(decoded)
+        const lastNewline = decoded.lastIndexOf('\n')
+        if (lastNewline === -1) {
+          partialLine += decoded
+          continue
+        }
+        const completed = partialLine + decoded.slice(0, lastNewline + 1)
+        partialLine = decoded.slice(lastNewline + 1)
+        for (const requestId of taskStoreSqliteProfiles(completed).keys()) pending.delete(requestId)
+      }
+      stream = undefined
+      if (failure) throw failure
+      if (!pending.size) return chunks.join('') + decoder.end()
+      if (!changed && !failure)
+        await new Promise(resolve => {
+          wake = resolve
+        })
+      wake = undefined
+    }
+    throw failure
+  } finally {
+    clearTimeout(timeout)
+    stream?.destroy()
+    watcher.close()
+  }
+}
+
+export function summarizeTaskStoreSqlite(contents, requestIds) {
+  const profiles = taskStoreSqliteProfiles(contents)
   const work = requestIds.map(requestId => {
     assert.ok(profiles.has(requestId), `Missing SQLite profile for ${requestId}`)
     return profiles.get(requestId)
@@ -72,25 +131,12 @@ function summarizeProfiles(profiles, requestIds) {
   }
 }
 
-async function readTaskStoreSqliteProfiles(path, start) {
-  return taskStoreSqliteProfiles(await text(createReadStream(path, { start })))
-}
-
 export async function waitForTaskStoreSqlite(path, start, requestIds, timeoutMs) {
-  // RPC responses can arrive before the Executor's asynchronous output reaches disk.
-  const { profiles } = await waitForValue(
-    async () => {
-      const profiles = await readTaskStoreSqliteProfiles(path, start)
-      return { profiles, missing: requestIds.filter(requestId => !profiles.has(requestId)) }
-    },
-    result => result.missing.length === 0,
-    'Missing SQLite profiles',
-    timeoutMs
-  )
-  return summarizeProfiles(profiles, requestIds)
+  const events = await readTaskStoreSqliteEvents(path, start, requestIds, timeoutMs)
+  return summarizeTaskStoreSqlite(events, requestIds)
 }
 
-export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, executorLog) {
+export async function measureBoundRefresh(rpc, projectId, issueIds, executorLog) {
   const { size: start } = await stat(executorLog)
   const requestId = `desktop-e2e-todos.list-${randomUUID()}`
   const rows = await rpc('todos.list', { project_id: projectId }, requestId)
@@ -99,58 +145,18 @@ export async function measureBoundRefresh(rpc, projectId, taskIds, issueIds, exe
     issueIds.every(id => runningIssues.has(id)),
     'Refresh did not return the running bound Issues'
   )
-  const events = await text(createReadStream(executorLog, { start }))
-  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } = summarizeProfiles(
-    taskStoreSqliteProfiles(events),
-    [requestId]
-  )
+  const events = await readTaskStoreSqliteEvents(executorLog, start, [requestId])
+  const { total: taskStoreSqliteStatements, vmSteps: taskStoreSqliteVmSteps } =
+    summarizeTaskStoreSqlite(events, [requestId])
   assert.ok(taskStoreSqliteVmSteps > 0, 'Refresh must execute SQLite instructions')
-  const batchPattern =
-    /bound task status observation batch request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+) running_task_ids=(\S*)/g
-  const batches = [...events.matchAll(batchPattern)].filter(([, batchId]) => batchId === requestId)
-  if (batches.length) {
-    const [, , statements, vmSteps, runningIds] = batches[0]
-    const ids = new Set(runningIds.split(','))
-    assert.equal(batches.length, 1, 'Expected one measured binding status batch')
-    assert.ok(
-      taskIds.every(taskId => ids.has(taskId)),
-      'Batch must reconcile every running binding'
-    )
-    return {
-      taskStoreSqliteStatements,
-      taskStoreSqliteVmSteps,
-      runningBindings: taskIds.length,
-      sqliteStatements: Number(statements),
-      batchSqliteVmSteps: Number(vmSteps),
-    }
-  }
-
-  const probePattern =
-    /bound task status observation probe request_id=(\S+) sqlite_statements=(\d+) sqlite_vm_steps=(\d+)/g
-  const pattern =
-    /bound task status lookup request_id=(\S+) task_id=(\S+) execution_status=(\S+) sqlite_vm_steps=(\d+)/g
-  const byTask = new Map()
-  let sqliteStatements = 0
-  let probeSqliteVmSteps = 0
-  for (const [, probeId, statementCount, steps] of events.matchAll(probePattern)) {
-    if (probeId !== requestId) continue
-    sqliteStatements += Number(statementCount)
-    probeSqliteVmSteps += Number(steps)
-  }
-  for (const [, lookupId, taskId, executionStatus, steps] of events.matchAll(pattern)) {
-    if (lookupId !== requestId) continue
-    sqliteStatements++
-    if (executionStatus === 'running' && taskIds.includes(taskId)) {
-      byTask.set(taskId, Math.max(byTask.get(taskId) ?? 0, Number(steps)))
-    }
-  }
-  assert.equal(byTask.size, taskIds.length, 'Refresh must reconcile every running task binding')
-  return {
-    taskStoreSqliteStatements,
-    taskStoreSqliteVmSteps,
-    runningBindings: byTask.size,
-    sqliteStatements,
-    maxSqliteVmSteps: Math.max(...byTask.values()),
-    batchSqliteVmSteps: probeSqliteVmSteps,
-  }
+  const observations = [
+    ...events.matchAll(
+      /bound task status (?:observation batch|observation probe|lookup) request_id=(\S*)/g
+    ),
+  ]
+  assert.ok(
+    observations.every(([, observedRequest]) => observedRequest !== requestId),
+    'Board refresh must read the projected statuses without running binding reconciliation'
+  )
+  return { taskStoreSqliteStatements, taskStoreSqliteVmSteps, runningBindings: issueIds.length }
 }

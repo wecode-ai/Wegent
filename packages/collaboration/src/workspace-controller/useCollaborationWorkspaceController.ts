@@ -38,7 +38,6 @@ export function useCollaborationWorkspaceController(
     state: {
       ...state,
       selectedIssue,
-      attachments: selectedIssue && loaded ? state.attachments : [],
       comments: selectedIssue && loaded ? state.comments : [],
       assignments: selectedIssue && loaded ? state.assignments : [],
       executions: selectedIssue && loaded ? state.executions : [],

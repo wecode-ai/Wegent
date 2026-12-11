@@ -212,7 +212,16 @@ export async function verifyQueuedIssueReplies(
   const activity = scoped('[data-testid="cloud-task-activity-list"]')
   await control.command('waitFor', activity, { text: first.result, timeoutMs })
   const firstReply = await observe.firstCompleted?.()
-  await control.command('waitFor', activity, { text: second.result, timeoutMs })
+  try {
+    await control.command('waitFor', activity, { text: second.result, timeoutMs })
+  } catch (error) {
+    try {
+      await observe.secondReplyMissing?.()
+    } catch (diagnosticError) {
+      console.warn('[desktop-e2e] Unable to inspect the queued Issue reply', diagnosticError)
+    }
+    throw error
+  }
   const evidence = await observe.completed(firstReply)
   const resumed = await readTask()
   assert.equal(resumed?.taskId, original.taskId, 'Queued replies changed the Issue Runtime task')

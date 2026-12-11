@@ -53,7 +53,31 @@ pub struct ResolvedTranscript {
     pub task_id: String,
 }
 
-/// `resolve_project_transcript`.
+/// Keep full native history scoped to the account owning the resolved task.
+pub(crate) fn require_transcript_owner(caller: i64, owner: i64) -> Result<(), FastApiError> {
+    if caller != owner {
+        return Err(FastApiError::detail(
+            brz_http_server::StatusCode::NOT_FOUND,
+            "Project session binding not found",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn resolve_owned_project_transcript<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    device_id: &str,
+    local_task_id: &str,
+    scope: &ProjectScope<'_>,
+) -> Result<ResolvedTranscript, FastApiError> {
+    let resolved =
+        resolve_project_transcript(mysql, user_id, device_id, local_task_id, scope).await?;
+    require_transcript_owner(user_id, resolved.owner_user_id)?;
+    Ok(resolved)
+}
+
+/// Resolve a recorded project session for a viewer-scoped status read.
 pub async fn resolve_project_transcript<M: Mysql>(
     mysql: &M,
     user_id: i64,
@@ -541,24 +565,40 @@ async fn collaboration_dispatch_for_activity<M: Mysql>(
     issue_id: &str,
     metadata: &Value,
 ) -> Result<Option<ExecutionRow>, FastApiError> {
+    let execution_id = metadata.get("execution_id").and_then(Value::as_i64);
+    let Some(dispatch_id) = metadata
+        .get("dispatch_id")
+        .filter(|value| python_truthy(value))
+        .and_then(Value::as_str)
+    else {
+        let Some(execution_id) = execution_id else {
+            return Ok(None);
+        };
+        let sql = format!(
+            "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
+             WHERE loop_item_executions.cloud_project_id = ? \
+             AND loop_item_executions.loop_item_id = ? \
+             AND loop_item_executions.id = ?"
+        );
+        let execution: Option<ExecutionRow> = mysql
+            .fetch_optional(sql, (project_id.to_string(), issue_id, execution_id))
+            .await
+            .map_err(mysql_failure)?;
+        return Ok(execution
+            .filter(|execution| execution.executor_type() == "collaboration_group_dispatch"));
+    };
+    // A historical dispatch identifier is an independent match on the same Issue.
     let executions = loop_item_executions(mysql, project_id, issue_id)
         .await
         .map_err(mysql_failure)?;
-    let execution_id = metadata.get("execution_id").and_then(Value::as_i64);
-    let dispatch_id = metadata
-        .get("dispatch_id")
-        .filter(|value| python_truthy(value))
-        .and_then(Value::as_str);
     Ok(executions.into_iter().find(|execution| {
         execution.executor_type() == "collaboration_group_dispatch"
             && (Some(execution.id) == execution_id
-                || dispatch_id.is_some_and(|dispatch_id| {
-                    execution
-                        .runtime_origin_context()
-                        .get("dispatch_id")
-                        .and_then(Value::as_str)
-                        == Some(dispatch_id)
-                }))
+                || execution
+                    .runtime_origin_context()
+                    .get("dispatch_id")
+                    .and_then(Value::as_str)
+                    == Some(dispatch_id))
     }))
 }
 
@@ -965,6 +1005,8 @@ impl ExecutionRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Row, Value as Column};
 
     fn execution(runtime_task_id: Option<&str>, payload: &str) -> ExecutionRow {
         ExecutionRow {
@@ -990,6 +1032,76 @@ mod tests {
                 "runtime-1-manager-initial".to_string(),
                 "runtime-1".to_string()
             ]
+        );
+    }
+
+    fn group_dispatch_row(id: i64, dispatch_id: &str) -> Row {
+        vec![
+            ("loop_item_executions_id", Column::I64(id)),
+            (
+                "loop_item_executions_executor_owner_user_id",
+                Column::I32(86),
+            ),
+            ("loop_item_executions_agent_id", Column::Text(String::new())),
+            ("loop_item_executions_team_id", Column::I32(0)),
+            (
+                "loop_item_executions_runtime_device_id",
+                Column::Text("device".into()),
+            ),
+            ("loop_item_executions_runtime_task_id", Column::Null),
+            (
+                "loop_item_executions_execution_payload",
+                Column::Text(
+                    json!({
+                        "executor_kind": "collaboration_group_dispatch",
+                        "origin_context": {"dispatch_id": dispatch_id}
+                    })
+                    .to_string(),
+                ),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn project_snapshot_dispatch_lookup_keeps_both_historical_authorities() {
+        let mysql = MysqlRows::start_results(|sql| {
+            assert!(sql.contains("loop_item_executions.cloud_project_id = ?"));
+            assert!(sql.contains("loop_item_executions.loop_item_id = ?"));
+            let row = group_dispatch_row(42, "other-dispatch");
+            let results = if sql.contains("loop_item_executions.id = ?") {
+                vec![row.clone()]
+            } else {
+                vec![group_dispatch_row(41, "historical-dispatch"), row.clone()]
+            };
+            (row, results)
+        })
+        .await;
+        for (metadata, expected) in [
+            (json!({"execution_id": 42}), 42),
+            (json!({"dispatch_id": "historical-dispatch"}), 41),
+            (
+                json!({"execution_id": 42, "dispatch_id": "historical-dispatch"}),
+                41,
+            ),
+            (
+                json!({"execution_id": 42, "dispatch_id": "no-longer-matches"}),
+                42,
+            ),
+        ] {
+            let actual = collaboration_dispatch_for_activity(&mysql.mysql, 9, "issue", &metadata)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(actual.id, expected);
+        }
+        let requests = mysql.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|query| query.sql.contains("FROM loop_item_executions"))
+                .map(|query| query.args)
+                .collect::<Vec<_>>(),
+            [3, 2, 2, 2]
         );
     }
 

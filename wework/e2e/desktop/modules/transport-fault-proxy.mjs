@@ -179,6 +179,10 @@ export class TransportFaultProxy {
       entry.responseCompleted = true
       entry.completedAt = new Date().toISOString()
     })
+    response.once('close', () => {
+      entry.closedAt = new Date().toISOString()
+      if (!entry.responseCompleted) entry.cancelled = true
+    })
     const jsonRule = this.jsonRule
     if (jsonRule?.matches(entry)) {
       this.forwardJson(request, response, entry, jsonRule).catch(() => response.destroy())
@@ -230,8 +234,6 @@ export class TransportFaultProxy {
       response.once('close', () => {
         body = undefined
         this.pausedRequests.delete(entry)
-        // A transport that closed without delivering a full reply was cancelled.
-        if (!entry.responseCompleted) entry.cancelled = true
       })
       entry.release = () => {
         if (forwarded || entry.cancelled || response.destroyed || response.writableEnded)
@@ -259,6 +261,7 @@ export class TransportFaultProxy {
   }
 
   forwardUpstream(request, response, entry, fault, body, ready) {
+    entry.forwarded = true
     const upstream = httpRequest(this.options(request), incoming => {
       entry.status = incoming.statusCode
       if (fault === 'drop-before-headers') {

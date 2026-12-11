@@ -148,6 +148,10 @@ class TimeoutConfig:
     # Session hash TTL must be longer than redis_ttl to ensure GC can load sandbox data
     # Formula: redis_ttl + GC_INTERVAL + buffer (default: 86400 + 3600 + 3600 = 93600)
     session_hash_ttl: int = 93600
+    workspace_archive_retention_seconds: int = field(
+        default_factory=lambda: int(os.getenv("WORKSPACE_ARCHIVE_RETENTION_DAYS", "30"))
+        * 86400
+    )
 
 
 @dataclass(frozen=True)

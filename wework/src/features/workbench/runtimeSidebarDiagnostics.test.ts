@@ -97,6 +97,7 @@ describe('runtime sidebar diagnostics', () => {
 
   it('coalesces wheel events while recording geometry clamps immediately', () => {
     runtimeConfig.controlUrl = 'http://localhost/control'
+    const capturedPayload = () => JSON.parse(String(vi.mocked(console.debug).mock.lastCall?.[1]))
     const now = vi.spyOn(performance, 'now').mockReturnValue(0)
     const diagnostics = new RuntimeSidebarScrollDiagnostics()
     diagnostics.record(() => geometry(0), { taskId: 'task-1' })
@@ -108,24 +109,18 @@ describe('runtime sidebar diagnostics', () => {
 
     now.mockReturnValue(210)
     diagnostics.record(() => geometry(150, 700, 80), { taskId: 'task-1' })
-    expect(console.debug).toHaveBeenLastCalledWith(
-      '[Wework] Runtime sidebar state',
-      expect.objectContaining({
-        event: 'worklists-scroll',
-        geometryChanged: true,
-        suppressedEvents: 2,
-        previous: expect.objectContaining({ scrollTop: 200, scrollHeight: 1000 }),
-        metrics: expect.objectContaining({ scrollTop: 150, scrollHeight: 700, clientHeight: 80 }),
-      })
-    )
+    expect(capturedPayload()).toMatchObject({
+      event: 'worklists-scroll',
+      geometryChanged: true,
+      suppressedEvents: 2,
+      previous: { scrollTop: 200, scrollHeight: 1000 },
+      metrics: { scrollTop: 150, scrollHeight: 700, clientHeight: 80 },
+    })
     now.mockReturnValue(220)
     diagnostics.record(() => geometry(140, 700, 80), { taskId: 'task-1' })
     now.mockReturnValue(500)
     diagnostics.record(() => geometry(100, 700, 80), { taskId: 'task-1' })
     expect(console.debug).toHaveBeenCalledTimes(3)
-    expect(console.debug).toHaveBeenLastCalledWith(
-      '[Wework] Runtime sidebar state',
-      expect.objectContaining({ geometryChanged: false, suppressedEvents: 1 })
-    )
+    expect(capturedPayload()).toMatchObject({ geometryChanged: false, suppressedEvents: 1 })
   })
 })

@@ -1,3 +1,4 @@
+import { parseCloudIssueLink, type CloudIssueAddress } from '../weworkLinks'
 import { isIMSource } from '@wegent/chat-core/im-source'
 import {
   parsePluginUri,
@@ -20,6 +21,7 @@ import {
   FileText,
   Folder,
   Hash,
+  Laptop,
   LibraryBig,
   ListTodo,
   MessageCircle,
@@ -69,6 +71,7 @@ export interface UserMessageServices {
   resolveMentionIconUrl?: (href: string) => string | null
   onOpenPlugin?: (reference: PluginReference) => void
   onOpenConversation?: (href: string) => void
+  onOpenCloudIssue?: (issue: CloudIssueAddress) => void
   onOpenIssue?: (href: string, label: string) => void
   openAttachment?: (attachment: Attachment) => void
   getCommentPreviewRightBoundary?: () => number
@@ -794,6 +797,21 @@ function renderUserContent(
         const skill = composerSkillName(text)
         const mentionName =
           mentionKind === 'skill' ? skill.name : text.replace(/^[@$]/, '')
+        if (mentionKind === 'device' || mentionKind === 'project') {
+          const Icon = mentionKind === 'device' ? Laptop : Folder
+          return (
+            <span
+              className="composer-mention-node composer-mention-link"
+              data-testid={`sent-${mentionKind}-token-${codexMentionTokenTestId(mentionName)}`}
+              data-composer-reference-kind={mentionKind}
+            >
+              <span className="composer-mention-icon-slot" aria-hidden="true">
+                <Icon className="composer-mention-icon" />
+              </span>
+              <span className="composer-mention-label">{mentionName}</span>
+            </span>
+          )
+        }
         const href = linkHref
         const skillFilePath =
           mentionKind === 'skill' ? linkHref.replace(/^skill:\/\//, '') : null
@@ -818,6 +836,9 @@ function renderUserContent(
           mentionKind === 'conversation' && Boolean(services.onOpenConversation)
         const canOpenIssue =
           mentionKind === 'issue' && Boolean(services.onOpenIssue)
+        const cloudIssue = mentionKind === 'cloud' && services.onOpenCloudIssue
+          ? parseCloudIssueLink(href)
+          : null
         const cloudKind =
           mentionKind === 'cloud' ? cloudReferenceKind(href) : undefined
         const brandIconUrl =
@@ -839,7 +860,8 @@ function renderUserContent(
           (pathReference && onOpenWorkspaceFile) ||
           (parsePluginUri(href) && services.onOpenPlugin) ||
           canOpenConversation ||
-          canOpenIssue,
+          canOpenIssue ||
+          cloudIssue,
         )
         return (
           <a
@@ -868,6 +890,7 @@ function renderUserContent(
               if (pluginReference) services.onOpenPlugin?.(pluginReference)
               if (canOpenConversation) services.onOpenConversation?.(href)
               if (canOpenIssue) services.onOpenIssue?.(href, mentionName)
+              if (cloudIssue) services.onOpenCloudIssue?.(cloudIssue)
             }}
           >
             {isIssueReference ? (

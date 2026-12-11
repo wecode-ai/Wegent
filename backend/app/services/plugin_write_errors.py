@@ -1,7 +1,6 @@
 """Client-safe failures shared by plugin leases and optimistic writes."""
 
 from fastapi import HTTPException
-from sqlalchemy.exc import OperationalError
 
 
 class PluginWriteError(HTTPException):
@@ -12,11 +11,3 @@ class PluginWriteError(HTTPException):
         super().__init__(
             status_code=503, detail=code, headers={"Cache-Control": "no-store"}
         )
-
-
-def is_mysql_deadlock(error: Exception) -> bool:
-    return (
-        isinstance(error, OperationalError)
-        and bool(error.orig.args)
-        and error.orig.args[0] == 1213
-    )

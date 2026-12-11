@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fs, path::Path};
 use serde_json::{json, Map, Value};
 use toml_edit::{DocumentMut, Item, Table};
 
-use crate::{agents::claude_options::extract_codex_mcp_templates, protocol::ExecutionRequest};
+use crate::{agents::claude_options::extract_raw_mcp_templates, protocol::ExecutionRequest};
 
 use super::mcp_environment::{
     append_stdio_environment, bind_available_context, resolve_context, retain_available_servers,
@@ -51,7 +51,7 @@ pub(super) fn prepare(
         BTreeMap::new()
     });
     let previous = servers.clone();
-    let mut incoming = extract_codex_mcp_templates(request, &BTreeMap::new());
+    let mut incoming = extract_raw_mcp_templates(request, &BTreeMap::new());
     let configured_names = servers
         .keys()
         .chain(incoming.keys())

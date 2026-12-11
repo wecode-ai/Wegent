@@ -12,7 +12,7 @@ sidebar_position: 19
 
 - Sandbox 空闲超过清理阈值后，Executor Manager 在删除前请求 Backend 归档。
 - 用户后续继续同一个 Task 的沙箱对话时，Executor Manager 新建 Sandbox，并请求 Backend 恢复归档。
-- 如果归档或恢复失败，Sandbox 删除和创建不会被阻断；失败只记录日志。
+- 自动清理中的归档失败会在宽限期内重试，超过宽限期后可继续清理。已有待恢复标记的 Sandbox 若重试恢复失败，创建会返回 `failed`，并清除运行时 URL。
 
 普通 executor Pod 仍使用 code task 恢复链路。调用不传 `runtime_type` 时默认按 executor 行为处理。
 
@@ -31,7 +31,7 @@ sidebar_position: 19
 恢复路径：
 
 1. 后续对话需要 Sandbox 时，Executor Manager 新建 Sandbox。
-2. 新 Sandbox 启动成功后，Executor Manager 调用 Backend 内部接口 `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`。
+2. 容器运行且工作区初始化后，Executor Manager 调用 Backend 内部接口 `POST /api/internal/workspace-archives/{task_id}/restore-sandbox`。Skill 同步失败时，Executor Manager 仍会尝试恢复。
 3. Backend 检查 `Task.status.archive` 是否存在、未过期且对象仍存在。
 4. Backend 生成预签名下载 URL，并调用 Executor Manager `/executor/restore`。
 5. Executor Manager 将 `runtime_type=sandbox` 转发到新 Sandbox envd `/api/restore`。
@@ -76,9 +76,11 @@ executor 的 home 恢复同样使用 allowlist。旧归档中如果包含 `.ssh/
 Sandbox 清理和恢复采用 best-effort 策略：
 
 - 删除前归档失败：记录 warning，继续删除 Sandbox，避免空闲资源堆积。
-- 新建后恢复失败：记录 warning，新 Sandbox 仍可用于后续对话。
+- 首次激活且没有待恢复标记时，如果仅归档恢复失败，服务会记录 warning，Sandbox 仍可用于后续对话。
+- Skill 同步和归档恢复同时失败时，创建结果为 `failed`，并留下待恢复标记。只要恢复仍失败，后续创建就会继续返回失败，即使 Skill 同步已成功。清理会保留原归档。
+- 清理会删除运行时和执行记录。保存待恢复标记时，TTL 至少为 Sandbox 常规会话有效期和 `WORKSPACE_ARCHIVE_RETENTION_DAYS`（默认 30 天）中的较大值。再次保存待恢复状态会重新计算 TTL。若修改归档保留期，请在 Backend 和 Executor Manager 配置相同值。
 - 没有 `task_id` 的 Sandbox：跳过归档和恢复。
-- 归档过期或对象不存在：Backend 返回恢复失败，Executor Manager 不阻断 Sandbox 创建。
+- 归档已过期或确认对象不存在：Backend 返回跳过恢复的回执。对象存储请求失败且已有待恢复标记时，后续创建会重试恢复。
 
 ## 管理清理接口
 
@@ -108,7 +110,7 @@ Chat Shell 的 Sandbox client 在复用本地缓存的 `sandbox_id` 前会重新
 
 ## 并发重建处理
 
-同一个 Task 的 Sandbox 重建在 Executor Manager 内按 `task_id` 串行化。第一个请求会完成容器启动和归档恢复后再释放锁；并发进入的后续请求会在锁内重新检查并复用已经 `running` 的 Sandbox。这样可以避免同一 Task 同时创建两个容器，或执行请求落到尚未恢复完成的失败实例。
+同一个 Task 的 Sandbox 重建在 Executor Manager 内按 `task_id` 串行化。第一个请求在锁内启动容器、尝试恢复归档并写入创建结果。并发进入的后续请求在锁内重新检查状态，并复用健康的 `running` 实例。
 
 ## 本地验证
 

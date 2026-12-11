@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CollaborationTheme, defaultThemeAppearance } from '../theme'
 import { IssuePropertiesPopover } from './IssuePropertiesPopover'
+import { ScheduleDateRangePicker } from './ScheduleDateRangePicker'
 
 describe('IssuePropertiesPopover', () => {
   let container: HTMLDivElement
@@ -73,5 +74,48 @@ describe('IssuePropertiesPopover', () => {
     // Focus returns after the SDK layer unmounts.
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('does not save an empty date mid-edit and only clears on explicit clear action', async () => {
+    const onStartDateChange = vi.fn()
+    const onDueDateChange = vi.fn()
+    await act(async () => {
+      root.render(
+        <ScheduleDateRangePicker
+          startDate="2026-12-01"
+          dueDate="2026-12-10"
+          inputType="date"
+          invalid={false}
+          startTestId="start-date"
+          dueTestId="due-date"
+          onStartDateChange={onStartDateChange}
+          onDueDateChange={onDueDateChange}
+          translate={(_key, fallback) => fallback ?? ''}
+        />
+      )
+    })
+    const dueInput = container.querySelector<HTMLInputElement>('[data-testid="due-date"]')!
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      dueInput.focus()
+      setValue.call(dueInput, '')
+      dueInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(onDueDateChange).not.toHaveBeenCalled()
+    expect(dueInput.value).toBe('')
+
+    await act(async () => {
+      dueInput.blur()
+    })
+    expect(onDueDateChange).not.toHaveBeenCalled()
+    expect(dueInput.value).toBe('2026-12-10')
+
+    const clearFieldButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="due-date-field-clear"]'
+    )!
+    await act(async () => {
+      clearFieldButton.click()
+    })
+    expect(onDueDateChange).toHaveBeenCalledExactlyOnceWith('')
   })
 })

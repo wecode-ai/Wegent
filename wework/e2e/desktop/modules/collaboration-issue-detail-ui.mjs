@@ -29,7 +29,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const { text: summaryText } = JSON.parse(await control.command('snapshot', summary))
   const propertyGrid = `${summary} [data-testid="issue-property-grid"]`
   const propertyLabels = `${propertyGrid} dt`
-  const expectedLabels = ['状态', '优先级', '负责人', '时间范围', '里程碑']
+  const expectedLabels = ['事项状态', '优先级', '负责人', '时间范围', '里程碑']
   assert.equal(
     Number(await control.command('getElementCount', propertyLabels)),
     expectedLabels.length,
@@ -97,7 +97,7 @@ export async function verifyIssueDetailPropertyUi(control, scope, timeoutMs) {
   const status = scope('[data-testid="cloud-todo-detail-status"]')
   await control.command('hover', status, { visible: true })
   await control.command('waitFor', '[role="tooltip"]', {
-    text: '表示 Issue 当前所处的处理阶段',
+    text: '修改状态',
     timeoutMs,
   })
 }

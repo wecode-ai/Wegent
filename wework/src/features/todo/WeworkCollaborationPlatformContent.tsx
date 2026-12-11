@@ -76,6 +76,7 @@ import { getNewChatModelSelection } from '@/features/workbench/workbenchProvider
 import {
   defaultNewChatModelSelection,
   modelSelectionIdentityOptions,
+  supportsLocalTextGeneration,
 } from '@/features/workbench/runtimeModelSelection'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
@@ -92,13 +93,13 @@ import {
 import type { WeworkCollaborationPlatformProps } from './weworkCollaborationTypes'
 import { WeworkSharedProject } from './WeworkSharedProject'
 import { useCollaborationProjectPins } from './useCollaborationProjectPins'
+const DEFAULT_LOCAL_VIEWER_IDS = [LOCAL_USER.id]
+
 export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPlatformProps) {
   const { i18n, t } = useTranslation('common')
   const loadProjectCollaborationGroupGenerationModels = useCallback(async () => {
     const response = await props.services.modelApi.listModels()
-    const models = response.data.filter(
-      model => model.isActive !== false && !model.compatibilityDisabled
-    )
+    const models = response.data.filter(supportsLocalTextGeneration)
     const defaultSelection =
       getNewChatModelSelection(props.user) ?? defaultNewChatModelSelection(models)
     return {
@@ -466,6 +467,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     if (!projectApi) return null
     return (
       <WeworkSharedProject
+        workspaceActive={props.workspaceActive}
         api={projectApi}
         project={context.project}
         personalIssue={{
@@ -608,8 +610,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 }}
                 sources={navigationApis}
                 userId={Number(props.user.id)}
+                currentUserName={
+                  props.user.id !== LOCAL_USER.id && props.user.user_name !== LOCAL_USER.user_name
+                    ? props.user.user_name
+                    : undefined
+                }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={props.workspaceActive ?? true}
               />
@@ -619,8 +627,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 key={templateScope}
                 entryRequestKey={personalHomeEntryKey}
                 userId={Number(props.user.id)}
+                currentUserName={
+                  props.user.id !== LOCAL_USER.id && props.user.user_name !== LOCAL_USER.user_name
+                    ? props.user.user_name
+                    : undefined
+                }
                 localUserIds={
-                  props.services.localParticipationIdentity?.viewerUserIds ?? [LOCAL_USER.id]
+                  props.services.localParticipationIdentity?.viewerUserIds ??
+                  DEFAULT_LOCAL_VIEWER_IDS
                 }
                 active={(props.workspaceActive ?? true) && contentVisible}
                 {...home}

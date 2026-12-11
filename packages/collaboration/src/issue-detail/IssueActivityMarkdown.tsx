@@ -1,25 +1,40 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { AssistantMarkdown, MarkdownServicesProvider, useMarkdownServices } from '../markdown'
 import { classifyMarkdownLink, getMarkdownAttachmentId } from '../markdown/assistantMarkdownLinks'
 import { Button as ControlButton } from '../markdown/Button'
 import { MarkdownLinkScope } from '../markdown/markdownLinkScope'
+import {
+  createRemarkCommentMentions,
+  type CommentMentionTarget,
+} from './issueCommentMentionHighlight'
 import { useIssueResources } from './issueResourcesContext'
 
 export function IssueActivityMarkdown({
   content,
   isStreaming = false,
+  mentions,
+  extraMentions,
   onOpenAttachment,
   translate,
   variant,
 }: {
   content: string
   isStreaming?: boolean
+  mentions?: readonly CommentMentionTarget[]
+  extraMentions?: readonly CommentMentionTarget[]
   onOpenAttachment?(id: string, filename: string): void | Promise<void>
   translate?(key: string, fallback?: string): string
   variant?: 'document'
 }) {
   const inherited = useMarkdownServices()
   const resources = useIssueResources()
+  const extraRemarkPlugins = useMemo(
+    () =>
+      mentions?.length || extraMentions?.length
+        ? [createRemarkCommentMentions(mentions, extraMentions)]
+        : undefined,
+    [extraMentions, mentions]
+  )
   const services = useMemo(
     () => ({
       ...inherited,
@@ -35,6 +50,40 @@ export function IssueActivityMarkdown({
     }),
     [inherited, translate, resources, onOpenAttachment]
   )
+  const renderLink = useCallback(
+    (href: string, text: string, children?: ReactNode) => {
+      if (href.startsWith('wework-member://') || href.startsWith('wework-agent://')) {
+        return (
+          <span
+            className="issue-comment-mention"
+            data-mention-type={href.startsWith('wework-agent://') ? 'agent' : 'user'}
+          >
+            {children ?? text}
+          </span>
+        )
+      }
+      const id = getMarkdownAttachmentId(href)
+      if (
+        !id &&
+        !(
+          resources &&
+          (onOpenAttachment || resources.open) &&
+          classifyMarkdownLink(href).kind === 'file'
+        )
+      )
+        return undefined
+      return (
+        <IssueResourceLink
+          href={href}
+          label={text}
+          attachmentId={id}
+          onOpen={onOpenAttachment}
+          children={children}
+        />
+      )
+    },
+    [onOpenAttachment, resources]
+  )
   return (
     <MarkdownServicesProvider value={services}>
       <AssistantMarkdown
@@ -42,27 +91,8 @@ export function IssueActivityMarkdown({
         isStreaming={isStreaming}
         variant={variant}
         preserveLineBreaks={!variant}
-        renderLink={(href, text, children) => {
-          const id = getMarkdownAttachmentId(href)
-          if (
-            !id &&
-            !(
-              resources &&
-              (onOpenAttachment || resources.open) &&
-              classifyMarkdownLink(href).kind === 'file'
-            )
-          )
-            return undefined
-          return (
-            <IssueResourceLink
-              href={href}
-              label={text}
-              attachmentId={id}
-              onOpen={onOpenAttachment}
-              children={children}
-            />
-          )
-        }}
+        extraRemarkPlugins={extraRemarkPlugins}
+        renderLink={renderLink}
       />
     </MarkdownServicesProvider>
   )

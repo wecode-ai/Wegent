@@ -67,6 +67,24 @@ function getRuntimeTaskQueuePosition(task: RuntimeTaskSummary) {
   return Number(task.queuePosition)
 }
 
+function isRuntimeSidebarTaskVisible(task: RuntimeTaskSummary) {
+  return !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task)
+}
+
+export function hasSameRuntimeSidebarTaskPlacement(
+  before: RuntimeTaskSummary,
+  after: RuntimeTaskSummary
+): boolean {
+  return (
+    before.taskId === after.taskId &&
+    (before.workspaceKind === 'chat') === (after.workspaceKind === 'chat') &&
+    isRuntimeSidebarTaskVisible(before) === isRuntimeSidebarTaskVisible(after) &&
+    (before.sidebarOrder ?? null) === (after.sidebarOrder ?? null) &&
+    getRuntimeTaskSortTime(before) === getRuntimeTaskSortTime(after) &&
+    getRuntimeTaskQueuePosition(before) === getRuntimeTaskQueuePosition(after)
+  )
+}
+
 function sortQueuedTasksWithinRecencyOrder<T>(
   items: T[],
   getTask: (item: T) => RuntimeTaskSummary,
@@ -132,9 +150,7 @@ export function getRuntimeSidebarTaskItems(
   if (cached) return cached
   const items = sortRuntimeTaskItems(
     workspaces.flatMap(workspace =>
-      workspace.tasks
-        .filter(task => !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task))
-        .map(task => ({ workspace, task }))
+      workspace.tasks.filter(isRuntimeSidebarTaskVisible).map(task => ({ workspace, task }))
     )
   )
   sidebarItems.set(workspaces, items)

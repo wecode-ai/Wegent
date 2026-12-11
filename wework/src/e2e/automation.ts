@@ -800,8 +800,19 @@ export async function seedDesktopE2ERuntime(
 ): Promise<void> {
   const runtimeConfig = beforeSeed.catch(() => undefined).then(() => getDesktopE2ERuntimeConfig())
   desktopE2ELocalModelSeed = runtimeConfig.then(seedDesktopE2ELocalModelRuntime)
-  await desktopE2ELocalModelSeed
-  await seedDesktopE2ECloudConnection(await runtimeConfig, true)
+  // Each fixture has its own readiness. Let both settle before mounting the app.
+  const [localModels, cloud] = await Promise.allSettled([
+    desktopE2ELocalModelSeed,
+    runtimeConfig.then(config => seedDesktopE2ECloudConnection(config, true)),
+  ])
+  if (localModels.status === 'rejected' && cloud.status === 'rejected') {
+    throw new AggregateError(
+      [localModels.reason, cloud.reason],
+      'E2E model setup and cloud connection both failed'
+    )
+  }
+  if (localModels.status === 'rejected') throw localModels.reason
+  if (cloud.status === 'rejected') throw cloud.reason
 }
 
 export async function installWeworkAutomationBridge(
@@ -1898,7 +1909,8 @@ async function desktopControlElementValue(element: HTMLElement): Promise<string>
 async function waitForDesktopControlElement(
   command: DesktopControlCommand,
   onMatch?: (element: HTMLElement) => string | Promise<string>,
-  isEnabled = desktopControlElementEnabled
+  isEnabled = desktopControlElementEnabled,
+  matchesVisibility = desktopControlElementVisible
 ): Promise<string> {
   const timeoutMs = command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
   const startedAt = Date.now()
@@ -1918,9 +1930,7 @@ async function waitForDesktopControlElement(
       continue
     }
 
-    const matchingElements = command.visible
-      ? elements.filter(desktopControlElementVisible)
-      : elements
+    const matchingElements = command.visible ? elements.filter(matchesVisibility) : elements
     const text = matchingElements.map(element => element.textContent?.trim() ?? '').join('\n')
     const hasExpectedText = !command.text || text.includes(command.text)
     const matchedElement = matchingElements.find(element => !command.enabled || isEnabled(element))
@@ -3592,12 +3602,22 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await downloadPendingWeworkUpdate()
       return 'downloaded'
     case 'scrollIntoView': {
-      const elements = findDesktopControlElements(command.selector)
-      const element = command.visible ? elements.find(desktopControlElementRendered) : elements[0]
+      const scroll = (element: HTMLElement) => {
+        element.scrollIntoView({ block: 'center', inline: 'nearest' })
+        element.dispatchEvent(new Event('scroll', { bubbles: true }))
+        return element.textContent?.trim() ?? ''
+      }
+      if (command.visible) {
+        return waitForDesktopControlElement(
+          command,
+          scroll,
+          desktopControlElementEnabled,
+          desktopControlElementRendered
+        )
+      }
+      const element = findDesktopControlElements(command.selector)[0]
       if (!element) throw new Error(`Unable to find selector "${command.selector}"`)
-      element.scrollIntoView({ block: 'center', inline: 'nearest' })
-      element.dispatchEvent(new Event('scroll', { bubbles: true }))
-      return element.textContent?.trim() ?? ''
+      return scroll(element)
     }
     case 'wheel': {
       const element = findDesktopControlElements(command.selector)[0]
@@ -3623,7 +3643,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         })
       )
       element.scrollIntoView({
-        block: command.value === 'start' ? 'start' : 'center',
+        block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
         inline: 'nearest',
       })
       return text
@@ -4198,6 +4218,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return document.activeElement?.getAttribute('data-testid') ?? ''
     case 'getLocalExecutorStatus':
       return JSON.stringify(await getLocalExecutorStatus())
+    case 'runPluginAutoUpdatePass': {
+      const { runRealPluginAutoUpdatePass } = await import('./plugin-auto-update')
+      return JSON.stringify(
+        await runRealPluginAutoUpdatePass(
+          command.value?.trim() ?? '',
+          getDesktopE2ERuntimeConfig().cloudToken ??
+            import.meta.env.VITE_WEWORK_E2E_CLOUD_TOKEN?.trim() ??
+            null
+        )
+      )
+    }
     case 'getPluginRuntimeIdentityDiagnostics': {
       const apiBaseUrl = command.value?.trim()
       if (!apiBaseUrl) {
