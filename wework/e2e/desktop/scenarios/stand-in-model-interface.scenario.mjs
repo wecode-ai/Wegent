@@ -35,7 +35,7 @@ const RETRY_PROMPT = '请整理 0.7.0 的发布说明，我要发微博'
 const DISCARDED_DRAFT = '废弃的发布说明草稿，写到这个'
 const RETRY_RESULT = '0.7.0 发布说明，完整版本'
 const MODEL = 'stand-in-interface-upstream'
-const INTERFACE_KEY = 'stand-in-alternate-model-key'
+export const INTERFACE_KEY = 'stand-in-alternate-model-key'
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
 
 /** Extend the CI-owned model checkpoint using its existing desktop and Backend lifecycle. */
@@ -269,6 +269,7 @@ export function createDesktopScenario(options) {
         'A native model.yml interface must appear without changing Codex config.toml'
       )
       assert.ok(!JSON.stringify(catalog).includes(MODEL_API_KEY))
+      assert.ok(!JSON.stringify(catalog).includes(INTERFACE_KEY))
       assert.ok(!JSON.stringify(model).includes('modelConfig'))
       try {
         await openStandInSettings(control)
@@ -294,6 +295,7 @@ export function createDesktopScenario(options) {
         const saved = await rpc('runtime.stand_in.personal.get', { userId })
         assert.equal(saved.primary.model.model_id, model.model_id)
         assert.ok(!JSON.stringify(saved).includes(MODEL_API_KEY))
+        assert.ok(!JSON.stringify(saved).includes(INTERFACE_KEY))
         primaryAddressReady = new Promise(resolve => {
           resolvePrimaryAddress = resolve
         })
