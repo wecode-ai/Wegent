@@ -44,7 +44,7 @@ export interface TaskActivityViewProps {
   onOpenTask?: (task: LoopItemTaskBinding) => void
   /** Embedded hosts hand workspace-dependent execution details back to the task page. */
   onOpenRuntimeTask?: (address: RuntimeTaskAddress) => void
-  onRefreshExecutionArtifacts?: () => void | Promise<void>
+  onRefreshExecutionArtifacts?: (propagateFailure?: boolean) => void | Promise<void>
   /** Project members and robots that the comment composers can mention. */
   members?: CollaborationMember[]
   agents?: CollaborationAgent[]

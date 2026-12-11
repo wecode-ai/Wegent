@@ -3638,7 +3638,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         })
       )
       element.scrollIntoView({
-        block: command.value === 'start' ? 'start' : 'center',
+        block: command.value === 'start' || command.value === 'end' ? command.value : 'center',
         inline: 'nearest',
       })
       return text
@@ -4213,6 +4213,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return document.activeElement?.getAttribute('data-testid') ?? ''
     case 'getLocalExecutorStatus':
       return JSON.stringify(await getLocalExecutorStatus())
+    case 'runPluginAutoUpdatePass': {
+      const { runRealPluginAutoUpdatePass } = await import('./plugin-auto-update')
+      return JSON.stringify(
+        await runRealPluginAutoUpdatePass(
+          command.value?.trim() ?? '',
+          getDesktopE2ERuntimeConfig().cloudToken ??
+            import.meta.env.VITE_WEWORK_E2E_CLOUD_TOKEN?.trim() ??
+            null
+        )
+      )
+    }
     case 'getPluginRuntimeIdentityDiagnostics': {
       const apiBaseUrl = command.value?.trim()
       if (!apiBaseUrl) {

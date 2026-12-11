@@ -65,6 +65,16 @@ export function personalNativeMatrix({
     const reviewer =
       child ||
       (cell.mode === 'pipeline' && request.includes(cell.second) && input.includes(cell.handoff))
+    cell.lastModelCall = {
+      reviewer,
+      callCount: cell.modelCalls,
+      toolSearchAdvertised: Boolean(body.tools?.some(tool => tool.name === 'ToolSearch')),
+      probeAdvertised: Boolean(
+        body.tools?.some(tool =>
+          /^mcp__personalprobe(?:_review)?__probe_environment$/.test(tool.name)
+        )
+      ),
+    }
     assert.ok(request.includes(reviewer ? cell.second : cell.first), 'Unexpected Bot instructions')
     if (handleNegativeProbe(cell, body, response, writeText, writeToolCall)) return true
     if (checkPersonalBotTurn({ cell, reviewer, body, headers, response, writeToolCall }))

@@ -134,7 +134,9 @@ async fn listing_and_real_http_calls_route_colliding_identities_and_enforce_scop
 #[tokio::test]
 async fn shared_lazy_surface_enforces_current_visibility_and_grants_without_upstream_discovery() {
     let fixture = MysqlRows::start_results(|sql| {
-        assert!(sql.contains("'ConnectorConnection'") && sql.contains("user_id = ?"));
+        assert!(
+            sql.contains("'ConnectorConnection'") && sql.contains("user_id = CAST(? AS SIGNED)")
+        );
         let row = sql_row("unused", json!({}));
         (row, vec![])
     })
@@ -145,7 +147,8 @@ async fn shared_lazy_surface_enforces_current_visibility_and_grants_without_upst
     hidden.auth_type = "none".into();
     hidden.visibility = "roles".into();
     hidden.allowed_roles = vec!["admin".into()];
-    let pending = super::tests::app("pending", "lazy");
+    let mut pending = super::tests::app("pending", "lazy");
+    pending.id = allowed.id + 1;
     let mut disabled = allowed.clone();
     disabled.slug = "disabled".into();
     disabled.enabled = false;

@@ -46,6 +46,14 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
     let prepared = prepare_database(&migration_mysql, redis.as_ref()).await;
     migration_mysql.close().await;
     prepared?;
+    // Publication outlives migration preparation and must use the business
+    // pool retained by AppState, including Python-owned initialization.
+    let cloud_mysql = mysql.clone();
+    tokio::spawn(async move {
+        if let Err(error) = wegent_backend_rs::initialization::cloud_plugins(&cloud_mysql).await {
+            tracing::error!(%error, "cloud built-in publication failed; backend remains available");
+        }
+    });
     let state = Arc::new(build_app_state_with_clients(mysql, redis).await?);
     let application = Application::build(state).await?;
     run_hybrid(config, application).await
@@ -74,6 +82,7 @@ async fn database_command(command: &[String]) -> Result<(), wegent_backend_rs::B
         ["db", "init"] => {
             wegent_backend_rs::initialization::yaml(&mysql).await?;
             wegent_backend_rs::initialization::plugins(&mysql).await?;
+            wegent_backend_rs::initialization::cloud_plugins(&mysql).await?;
         }
         _ => return Err("usage: wegent-backend-rs [--env-file PATH] [db status|upgrade|downgrade REVISION|init]".into()),
     }

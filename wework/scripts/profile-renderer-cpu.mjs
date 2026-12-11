@@ -9,6 +9,8 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')
   const renderer = { seconds: 0, userSeconds: 0, systemSeconds: 0 }
   let executorSeconds
+  let executorUserSeconds
+  let executorSystemSeconds
   for (const row of stdout.trim().split('\n')) {
     const [pidText, ...counters] = row.trim().split(/\s+/)
     const pid = Number(pidText)
@@ -22,6 +24,8 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     )
     if (pid === executorPid) {
       executorSeconds = seconds
+      executorUserSeconds = userSeconds
+      executorSystemSeconds = systemSeconds
     } else {
       renderer.seconds += seconds
       renderer.userSeconds += userSeconds
@@ -29,7 +33,7 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     }
   }
   assert.equal(remaining.size, 0, `Missing CPU sample for PID(s): ${[...remaining].join(', ')}`)
-  return { ...renderer, executorSeconds }
+  return { ...renderer, executorSeconds, executorUserSeconds, executorSystemSeconds }
 }
 
 export async function cpuSnapshot(rendererPids, executorPid) {
@@ -47,21 +51,25 @@ export function cpuPercent(before, after, counter = 'seconds') {
   return ((after[counter] - before[counter]) * 100_000) / (after.time - before.time)
 }
 
+export function peakTenSecondCpu(samples, counter = 'seconds') {
+  return peakTenSecondCpuWindow(samples, counter).percent
+}
+
 export function peakTenSecondCpuWindow(samples, counter = 'seconds') {
   let peak
+  let window
   let end = 1
   for (const start of samples) {
     while (end < samples.length && samples[end].time - start.time < 10_000) end++
     if (end === samples.length) break
-    const percent = cpuPercent(start, samples[end], counter)
-    if (!peak || percent > peak.percent) peak = { start, end: samples[end], percent }
+    const candidate = cpuPercent(start, samples[end], counter)
+    if (!window || candidate > peak) window = { start, end: samples[end] }
+    peak = Math.max(peak ?? 0, candidate)
   }
   assert.notEqual(peak, undefined, 'Concurrent phase did not yield a ten-second CPU window')
-  return peak
-}
-
-export function peakTenSecondCpu(samples, counter = 'seconds') {
-  return peakTenSecondCpuWindow(samples, counter).percent
+  return Number.isFinite(peak)
+    ? { percent: peak, ...window }
+    : { percent: peak, unavailable: true, reason: 'non-finite-peak' }
 }
 
 export function concurrentPercent({ foreground, pending }, counter = 'seconds') {

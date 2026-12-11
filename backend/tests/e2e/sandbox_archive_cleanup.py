@@ -20,8 +20,11 @@ from uuid import uuid4
 import httpx
 from redis import Redis
 
+from app.core.config import settings
+from app.core.security import create_access_token
 from app.db.session import SessionLocal
 from app.models.task import TaskResource
+from app.services.workspace_archive.storage import ArchiveStorageService
 
 MANAGER = f"{os.environ.get('E2E_EXECUTOR_MANAGER_URL', 'http://localhost:8001')}/executor-manager"
 API = os.environ.get("E2E_API_URL", "http://localhost:8000")
@@ -100,19 +103,7 @@ def task_fixture() -> Iterator[tuple[int, str]]:
 async def sandbox(client: httpx.AsyncClient) -> AsyncIterator[Runtime]:
     with task_fixture() as (task_id, name):
         try:
-            created = json_response(
-                await client.post(
-                    f"{MANAGER}/sandboxes",
-                    json={
-                        "shell_type": "ClaudeCode",
-                        "user_id": 1,
-                        "user_name": name,
-                        "timeout": 300,
-                        "metadata": {"task_id": task_id, "task_type": "sandbox"},
-                    },
-                    timeout=45,
-                )
-            )
+            created = await activate(client, task_id, name)
             assert created["status"] == "running", created
             detail = json_response(await client.get(f"{MANAGER}/sandboxes/{task_id}"))
             container_name = created["container_name"]
@@ -133,13 +124,33 @@ async def sandbox(client: httpx.AsyncClient) -> AsyncIterator[Runtime]:
                 docker("rm", "-f", *containers)
 
 
-async def cleanup(client: httpx.AsyncClient, runtime: Runtime) -> dict[str, Any]:
+async def activate(
+    client: httpx.AsyncClient, task_id: int, name: str, **metadata: Any
+) -> dict[str, Any]:
+    return json_response(
+        await client.post(
+            f"{MANAGER}/sandboxes",
+            json={
+                "shell_type": "ClaudeCode",
+                "user_id": 1,
+                "user_name": name,
+                "timeout": 300,
+                "metadata": {"task_id": task_id, "task_type": "sandbox", **metadata},
+            },
+            timeout=45,
+        )
+    )
+
+
+async def cleanup(
+    client: httpx.AsyncClient, runtime: Runtime, *, archive: bool = True
+) -> dict[str, Any]:
     return json_response(
         await client.post(
             f"{MANAGER}/sandboxes/cleanup-by-task",
             json={
                 "task_id": runtime.task_id,
-                "archive_before_delete": True,
+                "archive_before_delete": archive,
                 "delete_on_archive_failure": False,
             },
             timeout=25,
@@ -336,12 +347,108 @@ async def interrupted_deletion(client: httpx.AsyncClient, redis: Redis) -> None:
     )
 
 
+async def cleanup_failed_restore(
+    client: httpx.AsyncClient, redis: Redis, runtime: Runtime, failed_name: str
+) -> None:
+    key = f"wegent-sandbox-session:{runtime.task_id}"
+    user = os.environ["E2E_ARCHIVE_REDIS_USER"]
+    redis.execute_command("ACL", "SETUSER", user, "-watch")
+    try:
+        interrupted = await cleanup(client, runtime, archive=False)
+    finally:
+        redis.execute_command("ACL", "SETUSER", user, "+watch")
+    assert interrupted["deleted"] and not interrupted["redis_cleared"], interrupted
+    stored = json.loads(redis.hget(key, "__sandbox__"))
+    assert stored["status"] == "terminating" and stored["cleanup_container_removed"]
+    assert stored["metadata"]["workspace_restore_pending"] is True
+    assert not docker("ps", "-aq", "--filter", f"name=^/{failed_name}$").stdout.strip()
+    for suffix in ("", "/executions"):
+        json_response(
+            await client.get(f"{MANAGER}/sandboxes/{runtime.task_id}{suffix}"), 404
+        )
+
+    cleared = await cleanup(client, runtime, archive=False)
+    assert cleared["redis_cleared"], cleared
+    stored = json.loads(redis.hget(key, "__sandbox__"))
+    assert (
+        stored["status"] == "terminated"
+        and stored["metadata"]["workspace_restore_pending"]
+    )
+    assert redis.ttl(key) >= settings.WORKSPACE_ARCHIVE_RETENTION_DAYS * 86400 - 60
+
+
+async def retry_after_skill_and_restore_failure(
+    client: httpx.AsyncClient, redis: Redis
+) -> None:
+    async with sandbox(client) as runtime:
+        filename = "before-skill-failure.txt"
+        upload = await client.post(
+            runtime.proxy_files,
+            params={"path": f"/home/user/{filename}"},
+            files={"file": (filename, PAYLOAD)},
+        )
+        upload.raise_for_status()
+        assert (await cleanup(client, runtime))["archived"]
+        archive = await uploaded(client, runtime, filename)
+        original = (
+            (await client.get(archive["download_url"])).raise_for_status().content
+        )
+        storage = ArchiveStorageService().client
+        bucket, object_name = settings.WORKSPACE_ARCHIVE_BUCKET, archive["storage_key"]
+        corrupt = b"not a gzip archive"
+        storage.put_object(bucket, object_name, io.BytesIO(corrupt), len(corrupt))
+        try:
+            skill = f"missing-archive-skill-{runtime.task_id}"
+            failed = await activate(
+                client,
+                runtime.task_id,
+                runtime.name,
+                auth_token=create_access_token({"sub": "admin", "user_id": 1}),
+                required_skills=[skill],
+                bot_config=[
+                    {
+                        "skills": [skill],
+                        "skill_refs": {
+                            skill: {"skill_id": 2**63 - 1, "namespace": "default"}
+                        },
+                    }
+                ],
+            )
+            assert (
+                failed["status"] == "failed" and "Skill deployment" in failed["message"]
+            ), failed
+            await cleanup_failed_restore(
+                client, redis, runtime, failed["container_name"]
+            )
+        finally:
+            storage.put_object(bucket, object_name, io.BytesIO(original), len(original))
+
+        recovered = await activate(client, runtime.task_id, runtime.name)
+        assert recovered["status"] == "running", recovered
+        assert recovered["container_name"] != failed["container_name"], recovered
+        assert (
+            docker(
+                "exec", recovered["container_name"], "cat", f"/home/user/{filename}"
+            ).stdout.encode()
+            == PAYLOAD
+        )
+        stored = json.loads(
+            redis.hget(f"wegent-sandbox-session:{runtime.task_id}", "__sandbox__")
+        )
+        assert "workspace_restore_pending" not in stored["metadata"]
+    print(
+        "PASS failed Skill deployment and restore survive interrupted cleanup and restore on retry",
+        flush=True,
+    )
+
+
 async def main() -> None:
     with Redis.from_url(os.environ["REDIS_URL"], socket_timeout=3) as redis:
         async with httpx.AsyncClient(timeout=8) as client:
             await empty_cleanup(client)
             await upload_during_cleanup(client)
             await interrupted_deletion(client, redis)
+            await retry_after_skill_and_restore_failure(client, redis)
 
 
 if __name__ == "__main__":

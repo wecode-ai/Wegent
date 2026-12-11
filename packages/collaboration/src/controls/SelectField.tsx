@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import type { ControlDensity, SelectionTriggerAppearance } from './recipes'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from './SelectParts'
+import { Tooltip } from './Tooltip'
 
 export interface SelectFieldOption<T extends string> {
   value: T
@@ -25,6 +26,8 @@ export interface SelectFieldProps<T extends string> {
   className?: string
   density?: ControlDensity
   appearance?: SelectionTriggerAppearance
+  hideChevron?: boolean
+  tooltip?: string
   triggerContent?: ReactNode
   footer?: ReactNode
 }
@@ -42,29 +45,43 @@ export function SelectField<T extends string>({
   className,
   density,
   appearance,
+  hideChevron,
+  tooltip,
   triggerContent,
   footer,
 }: SelectFieldProps<T>) {
+  const [open, setOpen] = useState(false)
+  const trigger = (
+    <SelectTrigger
+      density={density}
+      appearance={appearance}
+      hideChevron={hideChevron}
+      data-testid={testId}
+      data-value={value}
+      aria-label={accessibleLabel}
+      aria-invalid={invalid || undefined}
+      className={cn(invalid && 'border-destructive', className)}
+    >
+      {triggerContent ?? (value ? undefined : placeholder)}
+    </SelectTrigger>
+  )
   return (
     <SelectRoot
       value={value}
       items={[...options]}
       disabled={disabled}
+      onOpenChange={setOpen}
       onValueChange={next => {
         if (next !== null) onChange(next)
       }}
     >
-      <SelectTrigger
-        density={density}
-        appearance={appearance}
-        data-testid={testId}
-        data-value={value}
-        aria-label={accessibleLabel}
-        aria-invalid={invalid || undefined}
-        className={cn(invalid && 'border-destructive', className)}
-      >
-        {triggerContent ?? (value ? undefined : placeholder)}
-      </SelectTrigger>
+      {tooltip && !disabled ? (
+        <Tooltip label={tooltip} disabled={open} side="bottom">
+          {trigger}
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <SelectContent data-testid={menuTestId ?? testId + '-menu'} data-embedded-browser-occlusion>
         {options.map(option => (
           <SelectItem

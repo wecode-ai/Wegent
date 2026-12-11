@@ -1,15 +1,6 @@
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
-import {
-  memo,
-  useLayoutEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentProps,
-} from 'react'
+import { memo, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
@@ -21,12 +12,9 @@ import {
   isImplementationPlanRequestUserInput,
   requestUserInputPayloadKey,
 } from '@/components/chat/requestUserInputMessages'
-import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
-import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
@@ -37,12 +25,12 @@ import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBanner'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
+import { DesktopTranscript } from './DesktopTranscript'
 import {
   DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
   DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS,
   DESKTOP_STICKY_COMPOSER_FOOTER_CLASS,
   DESKTOP_STICKY_COMPOSER_LAYER_CLASS,
-  runtimeTaskForkModelOptions,
 } from './desktopWorkbenchMainHelpers'
 import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChrome'
 import { DeviceStatusPrompt } from './DeviceStatusPrompt'
@@ -58,9 +46,10 @@ import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { useRuntimeTaskTurnFork } from './useRuntimeTaskTurnFork'
+import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
+import { formatOperationError } from '@/lib/operation-error'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
-import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
@@ -101,20 +90,6 @@ const PendingInteractionView = memo(function PendingInteractionView({
   }, [observe, owner, register, viewedId])
   return null
 })
-
-function DesktopTranscript({
-  transcript,
-  ...props
-}: Omit<ComponentProps<typeof ScrollableMessageArea>, 'messages' | 'turns'> & {
-  transcript: PaneTranscript
-}) {
-  const { messages, turns } = useSyncExternalStore(
-    transcript.subscribe,
-    transcript.getSnapshot,
-    transcript.getSnapshot
-  )
-  return <ScrollableMessageArea {...props} messages={messages} turns={turns} />
-}
 
 export function DesktopWorkbenchConversationView({
   model,
@@ -174,10 +149,6 @@ function DesktopWorkbenchConversationSurface({
     workspaceFileApi,
     upgradingDevices,
     upgradeDevice,
-    loadTurnFileChangesDiff,
-    revertTurnFileChanges,
-    forkCurrentRuntimeTask,
-    startNewChat,
     services,
     t,
     currentRuntimeTask,
@@ -192,7 +163,6 @@ function DesktopWorkbenchConversationSurface({
     centralHarnessError,
     setCentralHarnessError,
     pendingSupervisorConfig,
-    currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
     refreshCurrentEventSubscription,
@@ -216,12 +186,9 @@ function DesktopWorkbenchConversationSurface({
     isBootstrapping,
     devices,
     runtimeTaskWorkspacePath,
-    pendingModelRetryRef,
-    previousTurnReviewRef,
     rightPanelExpanded,
     setRightPanelExpanded,
     conversationSelectionInsertion,
-    setHasPreviousTurnReview,
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
@@ -256,7 +223,6 @@ function DesktopWorkbenchConversationSurface({
     paneQueuedMessages,
     paneGuidanceMessages,
     paneIsBusy,
-    setModelSelectorOpenSignal,
     setProjectMenuOpenSignal,
     setProjectMenuAnchorElement,
     hasConversation,
@@ -281,7 +247,6 @@ function DesktopWorkbenchConversationSurface({
     askSelectionInSidebar,
     focusComposerFromConversationClick,
     openAssistantPlan,
-    openReviewFromDiffLoader,
     openWorkspaceFileFromMessage,
     openLocalSkillFile,
     fileChangesDiffPreviewDisabledSubtaskId,
@@ -298,7 +263,7 @@ function DesktopWorkbenchConversationSurface({
   const { forkTurn, forkRecoveryDialog } = useRuntimeTaskTurnFork({
     scopeKey: paneSession.scopeKey,
     enabled: paneActive && paneVisible && workbenchVisible && !issueExecutionReadOnly,
-    forkCurrentRuntimeTask,
+    forkCurrentRuntimeTask: model.forkCurrentRuntimeTask,
     onError: error =>
       paneSession.setError(formatOperationError(error, t('workbench.task_fork_failed'))),
   })
@@ -372,6 +337,12 @@ function DesktopWorkbenchConversationSurface({
   )
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
+  const messageActions = useDesktopConversationMessageActions(
+    model,
+    issueShareRef,
+    selectionSharingMounted,
+    forkTurn
+  )
   const parallelComposer = useWorkbenchParallelModels({
     enabled:
       canLaunchParallelTasks &&
@@ -917,72 +888,7 @@ function DesktopWorkbenchConversationSurface({
                 }
                 scrollButtonClassName={DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS}
                 devices={devices}
-                onContinueInNewConversation={
-                  !issueExecutionReadOnly && currentRuntimeTask
-                    ? () => {
-                        const reference = createConversationMentionReference(
-                          runtimeTaskSummary?.title ?? workbenchTitle ?? currentRuntimeTask.taskId,
-                          currentRuntimeConversationSource ?? currentRuntimeTask
-                        )
-                        startNewChat({ initialInput: `${reference} ` })
-                      }
-                    : undefined
-                }
-                onRetryFailedMessage={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : message => {
-                        void paneSession.retryFailedMessage(message)
-                      }
-                }
-                onSwitchModelForFailedMessage={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : message => {
-                        pendingModelRetryRef.current = message
-                        setModelSelectorOpenSignal(signal => signal + 1)
-                      }
-                }
-                onLoadFileChangesDiff={(subtaskId, fileChanges) =>
-                  loadTurnFileChangesDiff(
-                    subtaskId,
-                    transcript.getSnapshot().messages,
-                    fileChanges,
-                    currentRuntimeTask
-                  )
-                }
-                onRevertFileChanges={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : (subtaskId, fileChanges) =>
-                        revertTurnFileChanges(
-                          subtaskId,
-                          transcript.getSnapshot().messages,
-                          fileChanges,
-                          currentRuntimeTask
-                        )
-                }
-                onOpenFileChangesReview={({
-                  subtaskId,
-                  loadDiff,
-                  reviewTitle,
-                  defaultFileTreeVisible,
-                  focusFilePath,
-                }) => {
-                  previousTurnReviewRef.current = {
-                    loadDiff,
-                    defaultFileTreeVisible,
-                    sourceSubtaskId: subtaskId,
-                  }
-                  setHasPreviousTurnReview(true)
-                  void openReviewFromDiffLoader(loadDiff, {
-                    reviewTitle,
-                    reviewMode: 'previous-turn',
-                    defaultFileTreeVisible,
-                    focusFilePath,
-                    sourceSubtaskId: subtaskId,
-                  })
-                }}
+                {...messageActions}
                 fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
                 onOpenWorkspaceFile={openConversationWorkspaceFile}
                 onOpenLocalSkillFile={openLocalSkillFile}
@@ -997,35 +903,8 @@ function DesktopWorkbenchConversationSurface({
                   issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
                 }
                 canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
-                onForkMessage={
-                  !issueExecutionReadOnly &&
-                  currentRuntimeUsesCodex &&
-                  currentRuntimeTask &&
-                  (currentRuntimeTask.workspacePath || runtimeTaskWorkspacePath)
-                    ? async message => {
-                        const workspacePath =
-                          currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
-                        if (!currentRuntimeTask || !message.turnId || !workspacePath) return
-                        paneSession.clearError()
-                        await forkTurn({
-                          target: {
-                            deviceId: currentRuntimeTask.deviceId,
-                            workspacePath,
-                          },
-                          source: currentRuntimeConversationSource ?? currentRuntimeTask,
-                          lastTurnId: message.turnId,
-                          ...runtimeTaskForkModelOptions(paneModelChat),
-                        })
-                      }
-                    : undefined
-                }
                 hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
                 hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
-                onShareSelectionAsIssue={
-                  selectionSharingMounted
-                    ? (text, context) => issueShareRef.current?.openSelection(text, context)
-                    : undefined
-                }
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}
                 onOpenSubagent={openConversationSubagent}

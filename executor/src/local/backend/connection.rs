@@ -7,10 +7,38 @@ use futures_util::{
     FutureExt,
 };
 
-use super::{client::reconcile_account_plugins, *};
+use super::{
+    client::{reconcile_device_plugins, PluginReconcileTrigger},
+    *,
+};
 
 pub(super) mod retry;
+use super::reconcile_diagnostics::{Admission, Schedule, Worker};
 use retry::{RetryBackoff, AUTHENTICATION_RETRY_PREFIX};
+
+/// Low-frequency plugin drift fallback. Registration sync and change
+/// notifications carry the common paths; this only covers missed signals.
+const PLUGIN_RECONCILE_INTERVAL: Duration = Duration::from_secs(600);
+/// Extra per-runtime spread so fleets do not reconcile in lockstep.
+const PLUGIN_RECONCILE_JITTER_SECS: u64 = 120;
+
+/// Stable per-runtime offset for the plugin reconcile fallback.
+fn plugin_reconcile_delay(runtime_instance_id: &str) -> Duration {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in runtime_instance_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let interval = config::duration_from_env(
+        "LOCAL_PLUGIN_RECONCILE_INTERVAL",
+        PLUGIN_RECONCILE_INTERVAL.as_secs(),
+    );
+    let jitter = config::duration_from_env(
+        "LOCAL_PLUGIN_RECONCILE_JITTER",
+        PLUGIN_RECONCILE_JITTER_SECS,
+    );
+    interval + Duration::from_secs(hash % jitter.as_secs())
+}
 
 impl<T, R> LocalBackendRunner<T, R>
 where
@@ -130,8 +158,29 @@ where
     }
 
     pub async fn connect_and_register(&self) -> Result<(), String> {
-        if let Ok(mut route_id) = self.device_route_id.lock() {
-            *route_id = None;
+        let previous_reconcile = {
+            let _epoch = self.connection_epoch.lock().expect("connection epoch lock");
+            self.connection_status.store(false, Ordering::Release);
+            if let Ok(mut route_id) = self.device_route_id.lock() {
+                *route_id = None;
+            }
+            if let Ok(mut registration) = self.registered_device.lock() {
+                *registration = None;
+            }
+            self.plugin_reconcile_pending_registration
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            self.plugin_reconcile_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        };
+        if let Some(task) = previous_reconcile {
+            task.abort();
+            // Cancellation must drop the old admission guard before a new
+            // registration can enqueue or start its own reconciliation.
+            let _ = task.await;
         }
         let epoch = *self.connection_epoch.lock().expect("connection epoch lock");
         self.client.connect().await?;
@@ -140,14 +189,15 @@ where
             .register_device(self.client.config.registration_timeout)
             .await
         {
-            Ok(Some(route_id)) => {
+            Ok(Some(registration)) => {
+                let cloud_target = matches!(registration.device_type.as_str(), "cloud" | "remote");
                 if let Some(handler) = &self.session_handler {
                     handler
                         .lock()
                         .expect("session handler lock")
                         .prepare_terminal_reconnect();
                 }
-                if let Err(error) = self.publish_registered_connection(epoch, route_id) {
+                if let Err(error) = self.publish_registered_connection(epoch, registration) {
                     let _ = self.client.disconnect().await;
                     return Err(error);
                 }
@@ -155,6 +205,9 @@ where
                     handler.backend_device_registered();
                 }
                 self.trigger_runtime_work_poll();
+                if cloud_target {
+                    self.trigger_plugin_reconcile(PluginReconcileTrigger::Registration);
+                }
                 Ok(())
             }
             Ok(None) => {
@@ -168,18 +221,89 @@ where
         }
     }
 
+    pub(super) fn trigger_plugin_reconcile(&self, trigger: PluginReconcileTrigger) -> Admission {
+        // Close notifications must either retire the installed worker or make
+        // this trigger ineligible before it can publish another worker.
+        let _epoch = self.connection_epoch.lock().expect("connection epoch lock");
+        if !self.connection_status.load(Ordering::Acquire) {
+            return Admission::Unavailable(self.plugin_reconcile_clock.now());
+        }
+        let Some(mut registration) = self
+            .registered_device
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+        else {
+            return Admission::Unavailable(self.plugin_reconcile_clock.now());
+        };
+        let config = Arc::clone(&self.client.config);
+        if registration.route_id.trim().is_empty() {
+            registration.route_id = config.device_id.clone();
+        }
+        // Retain only the newest registration while sharing one request sequence.
+        let mut pending = self
+            .plugin_reconcile_pending_registration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if trigger == PluginReconcileTrigger::Registration {
+            *pending = Some(registration.clone());
+        }
+        let Ok(guard) = Arc::clone(&self.plugin_reconcile_lock).try_lock_owned() else {
+            return Admission::Busy(self.plugin_reconcile_clock.now());
+        };
+        let request = pending
+            .take()
+            .map(|registration| (registration, PluginReconcileTrigger::Registration))
+            .unwrap_or((registration, trigger));
+        drop(pending);
+        // The backend may answer over this same socket while reconciling.
+        // Keep registration, heartbeats and task admission independent of it.
+        let mut task = self
+            .plugin_reconcile_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let worker = Worker::new(
+            &config,
+            *_epoch,
+            guard,
+            Arc::clone(&self.plugin_reconcile_clock),
+        );
+        let worker_id = worker.id();
+        let admitted = worker.admitted_clock();
+        *task = Some(tokio::spawn(reconcile_registered_plugins(
+            config,
+            request,
+            worker,
+            Arc::clone(&self.plugin_reconcile_pending_registration),
+        )));
+        Admission::Started(worker_id, admitted)
+    }
+
     /// Publish readiness atomically with respect to connection-close notifications.
-    fn publish_registered_connection(
+    pub(super) fn publish_registered_connection(
         &self,
         registered_epoch: u64,
-        route_id: String,
+        registration: RegisteredDevice,
     ) -> Result<(), String> {
         let epoch = self.connection_epoch.lock().expect("connection epoch lock");
         if *epoch != registered_epoch {
             return Err("local backend connection closed during registration".to_owned());
         }
         if let Ok(mut slot) = self.device_route_id.lock() {
-            *slot = (!route_id.is_empty()).then_some(route_id);
+            *slot = (!registration.route_id.is_empty()).then(|| registration.route_id.clone());
+        }
+        log_executor_event(
+            "local backend device record registered",
+            &[(
+                "device_record_id",
+                registration
+                    .record_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_default(),
+            )],
+        );
+        if let Ok(mut slot) = self.registered_device.lock() {
+            *slot = Some(registration);
         }
         self.connection_status.store(true, Ordering::Release);
         crate::plugin_account_auth::broker::request_reconcile(None);
@@ -205,8 +329,14 @@ where
         tokio::pin!(heartbeat);
         let mut next_runtime_work_poll_at =
             Instant::now() + self.client.config.runtime_work_poll_interval;
-        let mut next_plugin_reconcile_at =
-            Instant::now() + plugin_reconcile_delay(&self.client.config.runtime_instance_id);
+        let reconcile_period = plugin_reconcile_delay(&self.client.config.runtime_instance_id);
+        let reconcile_epoch = *self.connection_epoch.lock().expect("connection epoch lock");
+        let (mut reconcile_schedule, mut next_plugin_reconcile_at) = Schedule::new(
+            &self.client.config,
+            reconcile_epoch,
+            reconcile_period,
+            Arc::clone(&self.plugin_reconcile_clock),
+        );
         let terminal_event_notifier = self.session_handler.as_ref().map(|handler| {
             handler
                 .lock()
@@ -223,7 +353,7 @@ where
                 _ = self.client.remote_task_access.changed(),
                     if self.client.config.device_type == "app" => RunnerTick::Heartbeat,
                 _ = sleep_until(next_runtime_work_poll_at) => RunnerTick::RuntimeWork,
-                _ = sleep_until(next_plugin_reconcile_at) => RunnerTick::PluginReconcile,
+                _ = sleep_until(next_plugin_reconcile_at.instant) => RunnerTick::PluginReconcile,
                 result = &mut terminal_relay => {
                     let error = result.expect_err("terminal relay only stops on error");
                     write_executor_error_line(&format_executor_log(
@@ -248,30 +378,11 @@ where
                 continue;
             }
             if matches!(tick, RunnerTick::PluginReconcile) {
-                // Fire-and-forget: the backend answers over this same socket
-                // while it reconciles, so the heartbeat loop must not await it.
-                let backend_url = self.client.config.backend_url.clone();
-                let auth_token = self.client.config.auth_token.clone();
-                let device_id = self
-                    .device_route_id
-                    .lock()
-                    .ok()
-                    .and_then(|slot| slot.clone())
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or_else(|| self.client.config.device_id.clone());
-                tokio::spawn(async move {
-                    if let Err(error) =
-                        reconcile_account_plugins(&backend_url, &auth_token, &device_id).await
-                    {
-                        write_executor_error_line(&format_executor_log(
-                            "plugin reconcile fallback failed",
-                            &[("error", error)],
-                        ));
-                    }
-                });
-                next_plugin_reconcile_at = Instant::now()
-                    + plugin_reconcile_delay(&self.client.config.runtime_instance_id);
+                let observed = self.plugin_reconcile_clock.now();
+                let admission = self.trigger_plugin_reconcile(PluginReconcileTrigger::Periodic);
+                let next_period = plugin_reconcile_delay(&self.client.config.runtime_instance_id);
+                next_plugin_reconcile_at =
+                    reconcile_schedule.tick(observed, admission, next_period);
                 continue;
             }
             let RunnerTick::HeartbeatResult(result) = tick else {
@@ -327,5 +438,41 @@ where
             ));
         }
         observed_successful_heartbeat
+    }
+}
+
+async fn reconcile_registered_plugins(
+    config: Arc<LocalBackendConfig>,
+    mut request: (RegisteredDevice, PluginReconcileTrigger),
+    mut worker: Worker,
+    pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
+) {
+    worker.start();
+    loop {
+        let sequence = worker.sequence(request.1);
+        if let Err(error) =
+            reconcile_device_plugins(&config, &request.0, request.1, &sequence).await
+        {
+            write_executor_error_line(&format_executor_log(
+                "plugin reconcile fallback failed",
+                &[("error", error)],
+            ));
+        }
+        let next = {
+            let mut pending = pending_registration
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let next = pending.take();
+            if next.is_none() {
+                // Release admission under the same lock used to queue registrations.
+                // A new registration must either wake this sequence or start its own.
+                worker.release();
+            }
+            next
+        };
+        let Some(registration) = next else {
+            return;
+        };
+        request = (registration, PluginReconcileTrigger::Registration);
     }
 }

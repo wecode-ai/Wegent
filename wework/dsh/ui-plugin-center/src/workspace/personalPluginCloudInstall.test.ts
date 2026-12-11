@@ -66,6 +66,27 @@ test('retains a trusted bundled card beside a same-name personal cloud listing',
   expect(isBundledMarketplacePlugin(merged[1])).toBe(true)
 })
 
+test('shows the desktop bundle once while retaining unrelated same-name cloud plugins', () => {
+  const local = item({
+    id: 'bundled@wework-personal',
+    name: 'bundled',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/bundled' },
+  })
+  const official = item({
+    id: 42,
+    name: 'bundled',
+    ownerUserId: 0,
+    visibility: 'public',
+    latestReleaseId: 7,
+    manifest: { weworkBuiltin: true },
+  })
+  const personal = item({ ...official, id: 43, ownerUserId: 8, visibility: 'personal' })
+  expect(
+    mergeMarketplaceCatalog([official, personal], [local], []).map(plugin => plugin.id)
+  ).toEqual([43, local.id])
+  expect(mergeMarketplaceCatalog([official], [], []).map(plugin => plugin.id)).toEqual([42])
+})
+
 vi.mock('@/components/plugins/workspace/marketplaceWorkspaceHelpers', async importOriginal => ({
   ...(await importOriginal<
     typeof import('@/components/plugins/workspace/marketplaceWorkspaceHelpers')

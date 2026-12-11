@@ -22,6 +22,11 @@ import {
 const OBSERVATION_MS = 6_500
 
 export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) {
+  const empty = snapshot =>
+    snapshot.workbench?.isBootstrapping === false &&
+    snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
+    snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
+    snapshot.workbench.devices?.length > 0
   return {
     appEnvironment: {
       WEWORK_E2E_CLOUD_BACKEND_URL: '',
@@ -30,12 +35,7 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
       VITE_WEWORK_E2E_CLOUD_TOKEN: '',
       WEWORK_E2E_SEED_LOCAL_MODELS: 'false',
     },
-    async verify(control, { sampleCpuPhase } = {}) {
-      const empty = snapshot =>
-        snapshot.workbench?.isBootstrapping === false &&
-        snapshot.workbench.runtimeWorkSummary?.totalTasks === 0 &&
-        snapshot.workbench.runtimeWorkSummary?.runningTaskCount === 0 &&
-        snapshot.workbench.devices?.length > 0
+    async prepareVerification(control) {
       await waitForWorkbenchDebugState(control, empty, 'The fixture must start without tasks')
       // Keep both bootstrap reconciliations from overlapping across the reload.
       const executorLog = join(resultDir, 'executor.log')
@@ -58,6 +58,8 @@ export function createDesktopScenario({ executorHome, resultDir, uiTimeoutMs }) 
         'Default bundled plugins did not finish their initial installation',
         uiTimeoutMs
       )
+    },
+    async verify(control, { sampleCpuPhase } = {}) {
       const client = await createDevtoolsClient(resultDir, uiTimeoutMs)
       const targets = await client({ action: 'targets' })
       const main = targets.find(

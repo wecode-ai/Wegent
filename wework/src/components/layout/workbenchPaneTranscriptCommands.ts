@@ -91,7 +91,10 @@ export function createPaneTranscriptCommands(sessionOwner: PaneCommandContext) {
     if (!runtimeTaskLoadTarget || !isTranscriptScopeCurrent() || signal?.aborted) return
     const { address } = runtimeTaskLoadTarget
     try {
-      const transcript = await loadRuntimeTranscriptForPane(address, { navigationOnly: true, signal })
+      const transcript = await loadRuntimeTranscriptForPane(address, {
+        navigationOnly: true,
+        signal,
+      })
       if (!signal?.aborted && isTranscriptScopeCurrent() && transcript.turnNavigation) {
         sessionOwner.actions.setTurnNavigation(transcript.turnNavigation)
       }

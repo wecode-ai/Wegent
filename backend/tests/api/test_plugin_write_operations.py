@@ -274,7 +274,10 @@ def plugin_requests(tmp_path, monkeypatch):
                 update={"acknowledged": True}
             )
 
-    async def changed_sync(*, user_id, device_id, installed_plugin_ids):
+    async def changed_sync(
+        *, user_id, device_id, installed_plugin_ids, persisted=False
+    ):
+        assert persisted
         assert user_id == user.id
         assert device_id == DEVICE_ID
         assert len(installed_plugin_ids) == 1

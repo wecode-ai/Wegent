@@ -15,6 +15,7 @@
 //! policy.
 
 pub mod auth;
+mod builtin_history;
 pub(crate) use wegent_socket_events::callback_sequencer;
 pub mod chat_control;
 pub(crate) mod chat_device_resolution;

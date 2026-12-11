@@ -27,6 +27,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import suppress
 from typing import Any, Dict, List, Optional, Tuple
 
 import redis
@@ -37,6 +38,7 @@ from executor_manager.common.distributed_lock import LOCK_KEY_PREFIX
 from executor_manager.common.redis_factory import RedisClientFactory
 from executor_manager.common.singleton import SingletonMeta
 from executor_manager.models.sandbox import (
+    WORKSPACE_RESTORE_PENDING,
     Execution,
     ExecutionStatus,
     Sandbox,
@@ -56,6 +58,20 @@ SANDBOX_FIELD_NAME = "__sandbox__"
 LEGACY_ACTIVE_SANDBOXES_ZSET = "wegent-sandbox:active"
 ACTIVE_SANDBOXES_ZSET_PREFIX = f"{LEGACY_ACTIVE_SANDBOXES_ZSET}:"
 E2B_SANDBOX_ID_INDEX_PREFIX = "wegent-sandbox-e2b-index:"
+
+_EXTEND_CURRENT_SESSION_TTL = """
+local raw = redis.call("HGET", KEYS[1], ARGV[1])
+if not raw then return 0 end
+local current = cjson.decode(raw)
+if current.created_at ~= tonumber(ARGV[2]) or current.container_name ~= ARGV[3] then
+    return 0
+end
+local ttl = redis.call("TTL", KEYS[1])
+if ttl >= 0 and ttl < tonumber(ARGV[4]) then
+    return redis.call("EXPIRE", KEYS[1], ARGV[4])
+end
+return 0
+"""
 
 # Status updates must not recreate a deleted session. Checking and writing in
 # one Redis operation also avoids losing valid updates during a keep-alive.
@@ -261,6 +277,9 @@ class SandboxRepository(metaclass=SingletonMeta):
 
             hash_key = f"{SESSION_HASH_PREFIX}{task_id}"
             data = json.dumps(sandbox_info)
+            session_ttl = self._config.timeout.session_hash_ttl
+            if sandbox.metadata.get(WORKSPACE_RESTORE_PENDING):
+                session_ttl = self._restore_record_ttl()
             e2b_sandbox_id = sandbox.metadata.get("e2b_sandbox_id")
             if lease_owner is not None:
                 lock_name, owner = lease_owner
@@ -280,7 +299,7 @@ class SandboxRepository(metaclass=SingletonMeta):
                         owner,
                         SANDBOX_FIELD_NAME,
                         data,
-                        self._config.timeout.session_hash_ttl,
+                        session_ttl,
                         str(task_id),
                         sandbox.last_activity_at,
                         "reserve" if reserve else "update",
@@ -294,7 +313,7 @@ class SandboxRepository(metaclass=SingletonMeta):
                 )
             self.redis_client.hset(hash_key, SANDBOX_FIELD_NAME, data)
             # Use session_hash_ttl (longer than redis_ttl) to ensure GC can load data
-            self.redis_client.expire(hash_key, self._config.timeout.session_hash_ttl)
+            self.redis_client.expire(hash_key, session_ttl)
 
             # Claim ownership in this deployment's active sandbox index.
             self._mark_sandbox_active(str(task_id), time.time())
@@ -507,7 +526,7 @@ class SandboxRepository(metaclass=SingletonMeta):
         *,
         lease_owner: tuple[str, str],
     ) -> bool:
-        """Remove the session and indexes if the expected runtime has not changed."""
+        """Remove runtime data while retaining any required workspace restore."""
         client = self.redis_client
         if client is None:
             return False
@@ -536,6 +555,22 @@ class SandboxRepository(metaclass=SingletonMeta):
                     return False
                 pipe.multi()
                 pipe.delete(hash_key)
+                if (current.get("metadata") or {}).get(WORKSPACE_RESTORE_PENDING):
+                    pending_restore = {
+                        "container_name": current["container_name"],
+                        "shell_type": current["shell_type"],
+                        "user_id": current["user_id"],
+                        "user_name": current["user_name"],
+                        "created_at": current["created_at"],
+                        "status": SandboxStatus.TERMINATED.value,
+                        "cleanup_container_removed": True,
+                        "metadata": {
+                            "task_id": int(task_id),
+                            WORKSPACE_RESTORE_PENDING: True,
+                        },
+                    }
+                    pipe.hset(hash_key, SANDBOX_FIELD_NAME, json.dumps(pending_restore))
+                    pipe.expire(hash_key, self._restore_record_ttl())
                 pipe.zrem(self._active_sandboxes_zset, task_id)
                 pipe.zrem(LEGACY_ACTIVE_SANDBOXES_ZSET, task_id)
                 e2b_id = (current.get("metadata") or {}).get("e2b_sandbox_id")
@@ -550,6 +585,12 @@ class SandboxRepository(metaclass=SingletonMeta):
                 "[SandboxRepository] Conditional sandbox deletion failed: %s", exc
             )
             return False
+
+    def _restore_record_ttl(self) -> int:
+        return max(
+            self._config.timeout.session_hash_ttl,
+            self._config.timeout.workspace_archive_retention_seconds,
+        )
 
     def get_active_sandbox_ids(
         self, *, require_definitive_result: bool = False
@@ -643,8 +684,8 @@ class SandboxRepository(metaclass=SingletonMeta):
             logger.error(f"[SandboxRepository] Failed to remove from active set: {e}")
             return False
 
-    def extend_session_hash_ttl(self, sandbox_id: str, ttl_seconds: int) -> bool:
-        """Extend the session hash TTL for a sandbox kept across GC retries.
+    def extend_session_hash_ttl(self, sandbox: Sandbox, ttl_seconds: int) -> bool:
+        """Extend only the same runtime's session hash TTL across GC retries.
 
         A sandbox whose archive is failing is retained until the force-delete
         threshold, which is longer than the default session hash TTL. Without
@@ -654,12 +695,21 @@ class SandboxRepository(metaclass=SingletonMeta):
             return False
 
         try:
-            hash_key = f"{SESSION_HASH_PREFIX}{sandbox_id}"
-            return bool(self.redis_client.expire(hash_key, ttl_seconds))
+            return bool(
+                self.redis_client.eval(
+                    _EXTEND_CURRENT_SESSION_TTL,
+                    1,
+                    f"{SESSION_HASH_PREFIX}{sandbox.sandbox_id}",
+                    SANDBOX_FIELD_NAME,
+                    sandbox.created_at,
+                    sandbox.container_name,
+                    ttl_seconds,
+                )
+            )
         except Exception as e:
             logger.warning(
                 "[SandboxRepository] Failed to extend session hash TTL for %s: %s",
-                sandbox_id,
+                sandbox.sandbox_id,
                 e,
             )
             return False
@@ -830,6 +880,15 @@ class SandboxRepository(metaclass=SingletonMeta):
             if not all_fields:
                 return [], f"Sandbox {sandbox_id} not found"
 
+            with suppress(ValueError):
+                record = json.loads(all_fields.get(SANDBOX_FIELD_NAME) or "{}")
+                if isinstance(record, dict) and Sandbox.is_restore_only_state(
+                    record.get("status"),
+                    bool(record.get("cleanup_container_removed")),
+                    record.get("metadata") or {},
+                ):
+                    return [], f"Sandbox {sandbox_id} not found"
+
             executions = []
             for field, data_str in all_fields.items():
                 if field == SANDBOX_FIELD_NAME:
@@ -900,6 +959,7 @@ class SandboxRepository(metaclass=SingletonMeta):
         ttl: Optional[int] = None,
         *,
         sandbox: bool = False,
+        require_pending_sandbox: bool = False,
         **extra_fields,
     ) -> bool:
         """Save executor binding for task continuity.
@@ -933,6 +993,18 @@ class SandboxRepository(metaclass=SingletonMeta):
             container_id = extra_fields.get("container_id")
             owner_key = f"{binding_key}:owner"
             with self.redis_client.pipeline() as pipe:
+                if require_pending_sandbox:
+                    session_key = f"{SESSION_HASH_PREFIX}{task_id}"
+                    pipe.watch(session_key, binding_key)
+                    current = json.loads(
+                        pipe.hget(session_key, SANDBOX_FIELD_NAME) or "{}"
+                    )
+                    if (
+                        current.get("container_name") != executor_name
+                        or current.get("status") != SandboxStatus.PENDING.value
+                    ):
+                        return False
+                    pipe.multi()
                 pipe.setex(binding_key, ttl, json.dumps(binding_value))
                 if token and container_id:
                     pipe.set(

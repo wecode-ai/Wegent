@@ -109,6 +109,7 @@ async def test_new_app_identity_registers_with_independent_record_route(
         "success": True,
         "device_id": "app-route",
         "device_route_id": replacement_route,
+        "device_type": "app",
     }
     assert len(persisted) == 2
     assert replacement.name.startswith("app-route-")
@@ -544,6 +545,7 @@ async def test_remote_runtime_mismatch_registers_a_separate_record(
         "success": True,
         "device_id": device_id,
         "device_route_id": replacement.name,
+        "device_type": "remote",
     }
     assert len(persisted_devices) == 2
     assert replacement.name.startswith(f"{device_id}-")

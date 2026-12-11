@@ -8,7 +8,10 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.services.plugin_write_errors import PluginWriteError
-from app.services.plugin_write_revision import write_revision
+from app.services.plugin_write_revision import (
+    remember_history_membership,
+    write_revision,
+)
 
 
 def kind_revision(row: Kind) -> int:
@@ -62,6 +65,8 @@ def replace_installed_kind(
         )
         if updated != 1:
             raise PluginWriteError("plugin_write_conflict")
+        if name is not None and name != row.name:
+            remember_history_membership(db, row.user_id, row.name, name)
         db.info["plugin_desired_changed"] = True
         expected = db.info.get("plugin_installation_write_revisions", {}).get(row.id)
         if expected is not None and name is not None:

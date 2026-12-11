@@ -14,6 +14,7 @@ import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices
 import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { BottomWorkspacePanel } from './workspace-panels/BottomWorkspacePanel'
+import { RightPanelResizeHandle } from './workspace-panels/RightPanelResizeHandle'
 import { RightWorkspacePanel } from './workspace-panels/RightWorkspacePanel'
 import { RightWorkspaceToggle } from './workspace-panels/WorkspacePanelActions'
 import { RightWorkspacePanelMotion } from './workspace-panels/RightWorkspacePanelMotion'
@@ -200,6 +201,9 @@ export function DesktopWorkbenchPaneView({
     isDesktop,
     setWorkbenchMainRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth,
+    rightPanelMaxWidth,
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -416,17 +420,15 @@ export function DesktopWorkbenchPaneView({
             <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
-            <div
-              data-testid="right-workspace-resize-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t('workbench.resize_right_workspace_panel')}
-              aria-controls="right-workspace-panel-shell"
-              className={cn(
-                'relative z-critical -mx-[3px] w-1.5 shrink-0 self-stretch cursor-col-resize bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors after:duration-150 after:ease-out hover:after:bg-primary/40',
-                'transition-none'
-              )}
+            <RightPanelResizeHandle
+              testId="right-workspace-resize-handle"
+              ariaLabel={t('workbench.resize_right_workspace_panel')}
+              controlsId="right-workspace-panel-shell"
+              width={rightPanelTargetPx ?? undefined}
+              minWidth={rightPanelMinWidth}
+              maxWidth={rightPanelMaxWidth}
               onPointerDown={handleRightSplitResizeStart}
+              onKeyDown={handleRightSplitResizeKeyDown}
             />
           )}
           <RightWorkspacePanelMotion

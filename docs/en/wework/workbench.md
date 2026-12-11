@@ -301,6 +301,8 @@ To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `L
 
 ## Expand the right workspace
 
+When the conversation and right workspace are side by side, drag the divider or focus it with Tab and use the Left and Right Arrow keys to resize the right workspace. Home and End reach the current minimum and maximum widths.
+
 ### Create a temporary chat directly
 
 Open **right workspace → new-tab menu → Temporary chat** to ask a separate question in the side panel. This appears when the workbench supports temporary chats and does not require selecting reply text first. It has its own composer, including while expanded. Review drafts before closing/switching panels; a side conversation is not automatically an instruction modifying the main task.

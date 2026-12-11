@@ -15,6 +15,8 @@ type Ack = {
   success?: boolean
   device_id?: string
   device_route_id?: string
+  device_record_id?: number
+  device_type?: string
   error?: string
 }
 type Device = {
@@ -116,6 +118,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
+        device_record_id: recordId,
+        device_type: 'app',
       })
     )
     expect(initial[0]).toMatchObject({
@@ -145,6 +149,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${other.id}`,
+        device_record_id: other.id,
+        device_type: 'app',
       })
       expect(other.device_id).not.toBe(routeId)
       expect(other.device_id.startsWith(routeId + '-')).toBe(true)
@@ -165,6 +171,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
+        device_record_id: recordId,
+        device_type: 'app',
       })
       const reconnected = await devices()
       expect(reconnected).toHaveLength(2)
@@ -195,6 +203,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: secondId,
         device_route_id: `app-record-${second.id}`,
+        device_record_id: second.id,
+        device_type: 'app',
       })
       const other = current.find(device => device.runtime_instance_id === 'runtime-' + otherSuffix)
       if (!other) throw new Error('Missing derived app device record')
@@ -304,6 +314,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${recordId}`,
+        device_record_id: recordId,
+        device_type: 'app',
       })
       const list = await devices()
       expect(list.filter(device => device.device_id === routeId)).toHaveLength(3)
@@ -328,6 +340,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${seeded.other_id}`,
+        device_record_id: seeded.other_id,
+        device_type: 'app',
       })
       const heartbeat = (client: AuthenticatedSocketClient, suffix: string) =>
         emitAck(client, 'device:heartbeat', {
@@ -363,6 +377,8 @@ test('keeps app identity unique across concurrent registration and reconnect wit
         success: true,
         device_id: routeId,
         device_route_id: `app-record-${seeded.other_id}`,
+        device_record_id: seeded.other_id,
+        device_type: 'app',
       })
       expect((await devices()).find(device => device.id === seeded.other_id)?.status).toBe('online')
     })
