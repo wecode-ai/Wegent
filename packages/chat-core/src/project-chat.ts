@@ -346,6 +346,10 @@ export function createProjectChatClient(
         { source: AuthorizedMessageSource; connectionRevision: number }
       >()
       const sourceReads = new Map<string, Promise<void>>()
+      const rootId = options?.waitForSourceRootId
+      const pendingThreadReads = rootId ? new Set<string>() : undefined
+      const returnedMessageIds = rootId ? new Set<string>() : undefined
+      let wakeThreadRead: (() => void) | undefined
       const pendingCompletions = new Map<string, string>()
       let reconnectRevision = 0
       let liveDuringPage: Set<string> | undefined = new Set()
@@ -356,6 +360,12 @@ export function createProjectChatClient(
         if (options?.onVerifiedMessage) options.onVerifiedMessage(message, kind)
         else onMessage(message)
       }
+      const retireSourceRead = (messageId: string) => {
+        sourceReads.delete(messageId)
+        if (pendingThreadReads?.delete(messageId)) wakeThreadRead?.()
+      }
+      const isThreadMessage = (message: ProjectChatMessage) =>
+        message.messageId === rootId || message.rootMessageId === rootId
       const resolveSource = (message: ProjectChatMessage, revision: number) => {
         const { messageId, traceRef } = message
         if (!traceRef) return
@@ -427,9 +437,17 @@ export function createProjectChatClient(
           })
           .finally(() => {
             if (sourceReads.get(message.messageId) === read)
-              sourceReads.delete(message.messageId)
+              retireSourceRead(message.messageId)
           })
         sourceReads.set(message.messageId, read)
+        if (
+          pendingThreadReads &&
+          returnedMessageIds?.has(message.messageId) &&
+          isThreadMessage(message)
+        ) {
+          pendingThreadReads.add(message.messageId)
+          wakeThreadRead?.()
+        }
       }
       const inScope = (message: ProjectChatMessage) =>
         message.projectId === projectId &&
@@ -454,6 +472,7 @@ export function createProjectChatClient(
         liveDuringPage?.add(message.messageId)
         const revision = (revisions.get(message.messageId) ?? 0) + 1
         revisions.set(message.messageId, revision)
+        retireSourceRead(message.messageId)
         resolvedSources.delete(message.messageId)
         latestMessages.set(message.messageId, message)
         onMessage(message)
@@ -540,6 +559,7 @@ export function createProjectChatClient(
           const source = authorizedMessageSource(current)
           const revision = (revisions.get(key) ?? 0) + 1
           revisions.set(key, revision)
+          retireSourceRead(key)
           if (source.traceRef)
             resolvedSources.set(key, { source, connectionRevision: reconnectRevision })
           else resolvedSources.delete(key)
@@ -569,6 +589,8 @@ export function createProjectChatClient(
         const receivedDuringRead = new Set<string>()
         liveDuringPage = receivedDuringRead
         sourceReads.clear()
+        pendingThreadReads?.clear()
+        wakeThreadRead?.()
         void emitWithAck<ProjectChatSubscription>(client, SUBSCRIBE_EVENT, {
           projectId,
           taskId,
@@ -582,10 +604,14 @@ export function createProjectChatClient(
             if (reconnectRevision === revision) {
               liveDuringPage = undefined
               acceptAuthorizedPage(snapshot.messages, true, receivedDuringRead)
+              wakeThreadRead?.()
             }
           })
           .catch((error) => {
-            if (reconnectRevision === revision) liveDuringPage = undefined
+            if (reconnectRevision === revision) {
+              liveDuringPage = undefined
+              wakeThreadRead?.()
+            }
             console.warn(
               '[Wework] Failed to refresh project chat after reconnect',
               error,
@@ -609,20 +635,33 @@ export function createProjectChatClient(
         const receivedDuringRead = liveDuringPage!
         liveDuringPage = undefined
         let { messages, supersededMessageIds } = acceptAuthorizedPage(snapshot.messages, false, receivedDuringRead)
-        const rootId = options?.waitForSourceRootId
-        if (rootId) {
-          // A one-shot thread action exits immediately after the initial page.
-          // Wait only for source checks already pending in that thread.
-          const pending = messages
-            .filter(message => message.messageId === rootId || message.rootMessageId === rootId)
-            .flatMap(message => {
-              const read = sourceReads.get(message.messageId)
-              return read ? [read] : []
-            })
-          if (pending.length) {
-            await Promise.all(pending)
-            messages = messages.map(message => latestMessages.get(message.messageId) ?? message)
+        if (pendingThreadReads && returnedMessageIds) {
+          for (const message of messages) {
+            returnedMessageIds.add(message.messageId)
+            if (isThreadMessage(message) && sourceReads.has(message.messageId))
+              pendingThreadReads.add(message.messageId)
           }
+          // Replacements and settlements wake the one-shot action. Never use
+          // an obsolete read as a completion signal for a current source.
+          const deadline = Date.now() + ACK_TIMEOUT_MS
+          while (pendingThreadReads.size || liveDuringPage) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) throw new Error('Project chat thread source timed out')
+            let timer: ReturnType<typeof setTimeout> | undefined
+            try {
+              await new Promise<void>((resolve, reject) => {
+                wakeThreadRead = resolve
+                timer = setTimeout(
+                  () => reject(new Error('Project chat thread source timed out')),
+                  remaining,
+                )
+              })
+            } finally {
+              clearTimeout(timer)
+              wakeThreadRead = undefined
+            }
+          }
+          messages = messages.map(message => latestMessages.get(message.messageId) ?? message)
         }
         return {
           snapshot: { ...snapshot, messages, supersededMessageIds },

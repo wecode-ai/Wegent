@@ -12,7 +12,7 @@ import type { useNotificationEntity } from '@/features/notifications/Notificatio
 import { notificationCommentFocus } from '@/features/notifications/notificationCommentFocus'
 import { isVersionConflict } from './taskActivityHelpers'
 import { isExecutionTerminal } from './executionStatus'
-import { mergeProjectChatMessages } from './taskAiExecution'
+import { TaskActivityMessages } from './taskActivityMessages'
 import { issueActivityTimestamp } from '@wegent/collaboration'
 import {
   mergeVerifiedProjectChatSource,
@@ -56,11 +56,15 @@ export function createTaskActivityState(
   issueId: string
 ) {
   const lifecycleTrace = createE2ELifecycleTrace('TaskActivityView')
-  const emptyMessages: ProjectChatMessage[] = []
-  let snapshot: ActivitySnapshot = {
-    messages: emptyMessages,
-    discussionStructureMessages: emptyMessages,
-    discussionOrderMessages: emptyMessages,
+  const messageStore = new TaskActivityMessages()
+  let messageView = messageStore.snapshot()
+  let structureView = messageView
+  let orderView = messageView
+  type ActivityFields = Omit<
+    ActivitySnapshot,
+    'messages' | 'discussionStructureMessages' | 'discussionOrderMessages'
+  >
+  let fields: ActivityFields = {
     projectChatAgents: [],
     chatCurrentUserId: null,
     sending: false,
@@ -71,6 +75,24 @@ export function createTaskActivityState(
     readError: null,
     notificationFocus: null,
   }
+  const createSnapshot = (): ActivitySnapshot => {
+    const messages = messageView
+    const structure = structureView
+    const order = orderView
+    return {
+      ...fields,
+      get messages() {
+        return messages()
+      },
+      get discussionStructureMessages() {
+        return structure()
+      },
+      get discussionOrderMessages() {
+        return order()
+      },
+    }
+  }
+  let snapshot = createSnapshot()
   const observers = new Map<() => void, TaskActivityInput>()
   let input: TaskActivityInput | undefined
   let generation = 0
@@ -98,9 +120,12 @@ export function createTaskActivityState(
       }
     | undefined
   const requestedBindings = new Set<string>()
+  let indexedBindings: TaskActivityInput['bindings'] | undefined
+  let boundTasks = new Map<string, Set<string>>()
   const active = () => observers.size > 0
-  const publish = (next: Partial<ActivitySnapshot>) => {
-    snapshot = { ...snapshot, ...next }
+  const publish = (next: Partial<ActivityFields>) => {
+    fields = { ...fields, ...next }
+    snapshot = createSnapshot()
     observers.forEach((_, listener) => listener())
   }
   const reportError = (error: string | null) => {
@@ -122,7 +147,7 @@ export function createTaskActivityState(
       return
     }
     const commentId = notificationCommentFocus(
-      snapshot.messages.filter(message => message.taskId === issueId),
+      messageStore.notificationCandidates(notification.sourceMessageIds, issueId),
       notification.address,
       notification.sourceMessageIds,
       current.devices
@@ -248,25 +273,32 @@ export function createTaskActivityState(
       return
     }
     if (!current.onRefreshExecutionArtifacts) return
-    const missing = snapshot.messages
-      .flatMap(message =>
-        message.sender.type === 'agent' && message.runtimeAddress ? [message.runtimeAddress] : []
-      )
-      .find(address => {
-        const key = `${address.deviceId}:${address.taskId}`
-        const firstSeen = bindingAddressFirstSeen.get(key)
-        return (
-          !current.bindings.some(
-            binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
-          ) &&
-          !requestedBindings.has(key) &&
-          !(
-            terminalCoverageThrough !== undefined &&
-            firstSeen !== undefined &&
-            firstSeen <= terminalCoverageThrough
-          )
+    let missing: ProjectChatMessage['runtimeAddress']
+    if (indexedBindings !== current.bindings) {
+      indexedBindings = current.bindings
+      boundTasks = new Map()
+      for (const binding of current.bindings) {
+        const tasks = boundTasks.get(binding.device_id) ?? new Set<string>()
+        tasks.add(binding.task_id)
+        boundTasks.set(binding.device_id, tasks)
+      }
+    }
+    for (const address of messageStore.runtimeAddresses()) {
+      const key = address.deviceId + ':' + address.taskId
+      const firstSeen = bindingAddressFirstSeen.get(key)
+      if (
+        !boundTasks.get(address.deviceId)?.has(address.taskId) &&
+        !requestedBindings.has(key) &&
+        !(
+          terminalCoverageThrough !== undefined &&
+          firstSeen !== undefined &&
+          firstSeen <= terminalCoverageThrough
         )
-      })
+      ) {
+        missing = address
+        break
+      }
+    }
     if (!missing) return
     const key = `${missing.deviceId}:${missing.taskId}`
     requestedBindings.add(key)
@@ -283,37 +315,27 @@ export function createTaskActivityState(
     verifiedKind?: ProjectChatVerifiedMessageKind
   ) {
     if (!active()) return
-    const previous =
-      verifiedKind === 'source'
-        ? snapshot.messages.find(message => message.messageId === incoming[0].messageId)
-        : undefined
+    const previous = verifiedKind === 'source' ? messageStore.get(incoming[0].messageId) : undefined
     const verified = previous && mergeVerifiedProjectChatSource(previous, incoming[0])
     if (previous && verified === previous) return
     observeMessageBatch(verified ? [verified] : incoming)
-    const messages = verified
-      ? snapshot.messages.map(message => (message === previous ? verified : message))
-      : mergeProjectChatMessages(
-          snapshot.messages,
-          incoming,
-          verifiedKind === 'page' ? new Set(incoming.map(message => message.messageId)) : undefined
-        )
-    // An existing streaming message retains its thread, mentions, and sequence.
-    // Only its display timestamp can change the timeline order.
+    if (verified) messageStore.set(verified)
+    else
+      messageStore.merge(
+        incoming,
+        verifiedKind === 'page' ? new Set(incoming.map(message => message.messageId)) : undefined
+      )
+    messageView = messageStore.snapshot()
+    // Existing streaming content retains its discussion membership and
+    // invalidates ordering only when its displayed activity time changes.
     if (previousChunkMessage?.status === 'streaming') {
-      publish({
-        messages,
-        discussionOrderMessages:
-          issueActivityTimestamp(previousChunkMessage) === issueActivityTimestamp(incoming[0])
-            ? snapshot.discussionOrderMessages
-            : messages,
-      })
+      if (issueActivityTimestamp(previousChunkMessage) !== issueActivityTimestamp(incoming[0]))
+        orderView = messageView
     } else {
-      publish({
-        messages,
-        discussionStructureMessages: messages,
-        discussionOrderMessages: messages,
-      })
+      structureView = messageView
+      orderView = messageView
     }
+    publish({})
     locateNotification()
     refreshExecutionFacts()
   }
@@ -338,7 +360,7 @@ export function createTaskActivityState(
         chunk => {
           if (epoch !== feedGeneration || !active()) return
           if (!unsubscribeFeed) liveMessageIds.add(chunk.messageId)
-          const existing = snapshot.messages.find(message => message.messageId === chunk.messageId)
+          const existing = messageStore.get(chunk.messageId)
           receiveMessages(
             [
               existing
@@ -379,12 +401,12 @@ export function createTaskActivityState(
         )
         liveMessageIds.clear()
         observeMessageBatch(incoming)
-        const messages = mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds)
+        messageStore.merge(incoming, verifiedSourceIds)
+        messageView = messageStore.snapshot()
+        structureView = messageView
+        orderView = messageView
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
-          messages,
-          discussionStructureMessages: messages,
-          discussionOrderMessages: messages,
           loading: false,
           loadedVersion: version,
         })

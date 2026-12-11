@@ -487,6 +487,11 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     traceState: 'restricted' as const,
     runtimeAddress: null,
   }
+  const history: ProjectChatMessage[] = Array.from({ length: 128 }, (_, index) => ({
+    ...terminalMessage('issue', index + 2),
+    sender: { type: 'user', id: 'me', name: 'Me' },
+    type: 'text',
+  }))
   const client = {
     async subscribe(
       _projectId: string,
@@ -501,7 +506,7 @@ test('stream chunks retain discussion membership and invalidate only a changed a
       receiveVerified = options?.onVerifiedMessage
       if (++subscriptions > 1) return refresh.promise
       return {
-        snapshot: { messages: [initial], latestSequence: 1, currentUserId: 'me' },
+        snapshot: { messages: [...history, initial], latestSequence: 129, currentUserId: 'me' },
         unsubscribe: () => {},
       }
     },
@@ -549,6 +554,9 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     )
     expect(source.getSnapshot().messages[0].content).toBe('first third')
     expect(source.getSnapshot().messages[0].metadata.workflow_task_title).toBe('Current task')
+    expect(source.getSnapshot().messages.slice(1)).toEqual(history)
+    expect(moved.messages[0].traceState).toBe('restricted')
+    expect(moved.messages[0].runtimeAddress).toBeNull()
 
     const loaded = Promise.withResolvers<void>()
     stopRefresh = source.subscribe(
@@ -571,6 +579,12 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     await loaded.promise
     expect(source.getSnapshot().loadedVersion).toBe(2)
     expect(source.getSnapshot().messages[0].content).toBe('first third fourth')
+
+    source.receiveMessages([{ ...history[0], content: 'Previous observation' }])
+    const previousSnapshot = source.getSnapshot()
+    source.receiveMessages([{ ...history[0], content: 'Current observation' }])
+    expect(previousSnapshot.messages[1].content).toBe('Previous observation')
+    expect(source.getSnapshot().messages[1].content).toBe('Current observation')
   } finally {
     stopRefresh?.()
     stop()
