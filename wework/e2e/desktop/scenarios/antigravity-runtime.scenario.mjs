@@ -159,7 +159,11 @@ export function createDesktopScenario({
           },
           models: {
             defaultModelId: ANTIGRAVITY_MODEL,
-            list: ANTIGRAVITY_MODELS.map(modelId => ({ modelId })),
+            list: ANTIGRAVITY_MODELS.map(modelId => ({
+              modelId,
+              maxTokens: 262_144,
+              maxOutputTokens: 8192,
+            })),
           },
         }),
         { mode: 0o600 }
