@@ -329,14 +329,77 @@ impl RuntimeWorkRpcHandler {
         Ok(link)
     }
 
-    pub(super) async fn fork_task_at_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
+    pub(super) async fn fork_task_at_turn(&self, mut payload: Value) -> Result<Value, AppIpcError> {
+        let keyed_receipt = ForkReceipt::keyed(&self.store, &payload)?;
+        if payload.get("forkReceiptAckChildId").is_some() {
+            let receipt = keyed_receipt.ok_or_else(|| {
+                AppIpcError::new(
+                    "bad_request",
+                    "Fork acknowledgement requires an operation ID",
+                )
+            })?;
+            let child_id = string_field(&payload, "forkReceiptAckChildId").ok_or_else(|| {
+                AppIpcError::new("bad_request", "Invalid fork acknowledgement child ID")
+            })?;
+            let source_id = runtime_task_id(&payload)
+                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            self.require_device_task_address(
+                &source_id,
+                runtime_session_id_from_payload(&payload)
+                    .or_else(|| runtime_session_id_from_payload(&payload["source"]))
+                    .as_deref(),
+            )?;
+            let operation_guard = self
+                .task_send_gate_for_canonical_id(&receipt.gate_key())
+                .lock_owned()
+                .await;
+            // Hold the gate through the blocking retirement even if the
+            // acknowledgement's IPC response is cancelled.
+            return tokio::spawn(async move {
+                let _operation_guard = operation_guard;
+                receipt.acknowledge(&child_id).await?;
+                Ok(json!({"success": true, "accepted": true}))
+            })
+            .await
+            .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?;
+        }
+        if keyed_receipt.is_some() {
+            let direct = runtime_session_id_from_payload(&payload);
+            let nested = runtime_session_id_from_payload(&payload["source"]);
+            if let Some(thread_id) = nested {
+                if direct.as_ref().is_some_and(|id| id != &thread_id) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Fork source thread IDs do not match",
+                    ));
+                }
+                // Check and resolve the same address used by the receipt
+                // fingerprint when the caller supplies a nested source.
+                if direct.is_none() {
+                    payload["threadId"] = json!(thread_id);
+                }
+            }
+        }
         let source = self.task_link_from_payload(&payload, false).await?;
         require_codex_task_action(&source, "Forking at a previous turn")?;
         let requested_turn_id = string_field(&payload, "lastTurnId")
             .or_else(|| string_field(&payload, "last_turn_id"))
             .ok_or_else(|| AppIpcError::new("bad_request", "lastTurnId is required"))?;
-        let source_thread_id = runtime_session_id_from_payload(&payload)
-            .or_else(|| runtime_session_id_from_link(&source))
+        let requested_thread_id = runtime_session_id_from_payload(&payload);
+        let linked_thread_id = runtime_session_id_from_link(&source);
+        if keyed_receipt.is_some()
+            && requested_thread_id
+                .as_ref()
+                .zip(linked_thread_id.as_ref())
+                .is_some_and(|(requested, linked)| requested != linked)
+        {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Fork source thread has changed",
+            ));
+        }
+        let source_thread_id = requested_thread_id
+            .or(linked_thread_id)
             .ok_or_else(|| AppIpcError::new("bad_request", "source task session is not ready"))?;
         log_executor_event(
             "runtime task fork starting",
@@ -378,13 +441,15 @@ impl RuntimeWorkRpcHandler {
                 ("last_turn_id", last_turn_id.clone()),
             ],
         );
-        let receipt = ForkReceipt::new(
-            &self.store,
-            &source,
-            &source_thread_id,
-            &last_turn_id,
-            &payload,
-        );
+        let receipt = keyed_receipt.unwrap_or_else(|| {
+            ForkReceipt::new(
+                &self.store,
+                &source,
+                &source_thread_id,
+                &last_turn_id,
+                &payload,
+            )
+        });
         let operation_guard = self
             .task_send_gate_for_canonical_id(&receipt.gate_key())
             .try_lock_owned()
@@ -393,9 +458,9 @@ impl RuntimeWorkRpcHandler {
             })?;
         // A cancelled IPC request cannot cancel the native mutation or its
         // recovery record. Return the guard with the result so no other fork
-        // of this intent can start until the caller acknowledges it.
+        // of this intent can start until the RPC handler finalizes the response.
         let handler = self.clone();
-        let (result, receipt, _operation_guard) = tokio::spawn(async move {
+        let (result, receipt, operation_guard) = tokio::spawn(async move {
             let result = handler
                 .execute_fork_operation(source, source_thread_id, last_turn_id, payload, &receipt)
                 .await;
@@ -403,10 +468,31 @@ impl RuntimeWorkRpcHandler {
         })
         .await
         .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?;
-        if result.as_ref().is_ok_and(|value| value["accepted"] == true) {
-            receipt.retire()?;
+        if receipt.operation_id().is_some() || !result.as_ref().is_ok_and(|v| v["accepted"] == true)
+        {
+            return result;
         }
-        result
+        // The legacy caller has no operation ID. Preserve its existing
+        // intentional repeat semantics after an accepted result is available.
+        // A keyed receipt stays until its caller acknowledges acceptance.
+        tokio::spawn(async move {
+            let _operation_guard = operation_guard;
+            let mut value = result?;
+            if let Err(error) = receipt.retire().await {
+                log_executor_event(
+                    "accepted fork receipt cleanup failed",
+                    &[("error", error.message.clone())],
+                );
+                let message = match value["setupError"].as_str() {
+                    Some(previous) => format!("{previous}; {}", error.message),
+                    None => error.message,
+                };
+                value["setupError"] = json!(message);
+            }
+            Ok(value)
+        })
+        .await
+        .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?
     }
 
     async fn execute_fork_operation(
@@ -430,12 +516,86 @@ impl RuntimeWorkRpcHandler {
             request.model_config = model_config;
         }
         store_runtime_execution_request(&mut source_for_fork.runtime_handle, &request);
+        // Use the same named-home client for creation, recovery, and deletion.
+        let codex_client = self
+            .codex_app_server
+            .for_request(&request)
+            .map_err(|error| AppIpcError::new("fork_recovery_required", error))?;
         self.ensure_notification_router().await;
+        let confirmed_recovery = payload
+            .get("forkRecoveryToken")
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid fork recovery token"))
+            })
+            .transpose()?;
         let recovered = match receipt.read().await? {
-            Some(ForkReceiptState::Creating) => {
+            Some(ForkReceiptState::Creating { recovery_token }) => {
+                if let Some(confirmed) = confirmed_recovery {
+                    if recovery_token.as_deref() != Some(confirmed) {
+                        return Err(AppIpcError::new(
+                            "fork_recovery_required",
+                            "The pending fork has changed. Review it again before retrying.",
+                        ));
+                    }
+                    // The caller explicitly confirmed that this exact attempt
+                    // has no surviving native child. A new attempt gets a new token.
+                    receipt.retire().await?;
+                    None
+                } else {
+                    let token = match recovery_token {
+                        Some(token) => token,
+                        None => {
+                            // Upgrade a legacy ambiguous receipt without dispatching.
+                            let token = receipt.recovery_token().to_owned();
+                            receipt
+                                .write(&ForkReceiptState::Creating {
+                                    recovery_token: Some(token.clone()),
+                                })
+                                .await?;
+                            token
+                        }
+                    };
+                    return Ok(fork_recovery_response(&source, &token,
+                        "The prior native fork outcome is unknown. Confirm that no child exists before retrying."));
+                }
+            }
+            Some(ForkReceiptState::Committed { thread_id }) => {
+                let child_guard = self.task_send_gate(&thread_id).lock_owned().await;
+                let store = self.store.clone();
+                let child_id = thread_id.clone();
+                let stored = tokio::task::spawn_blocking(move || {
+                    if store.is_deleted_archived_task_id(&child_id) {
+                        return None;
+                    }
+                    store.find_summary_by_thread_id(&child_id).filter(|link| {
+                        link.thread_id.as_deref() == Some(child_id.as_str())
+                            && link.runtime.eq_ignore_ascii_case("codex")
+                            && !store.is_deleted_archived_task_id(&link.local_task_id)
+                            && fork_parent_matches(link, &source_thread_id, &last_turn_id)
+                    })
+                })
+                .await
+                .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?;
+                let link = stored.ok_or_else(|| {
+                    AppIpcError::new(
+                        "fork_recovery_required",
+                        format!("Committed fork {thread_id} is no longer available"),
+                    )
+                })?;
+                drop(child_guard);
+                return self
+                    .completed_fork_response(&source, &link, receipt, None)
+                    .await;
+            }
+            state
+                if confirmed_recovery.is_some()
+                    && (receipt.operation_id().is_none() || state.is_none()) =>
+            {
                 return Err(AppIpcError::new(
                     "fork_recovery_required",
-                    "The prior native fork outcome is unknown. Review the source conversation before retrying.",
+                    "The pending fork has changed. Review it again before retrying.",
                 ));
             }
             Some(ForkReceiptState::Child { thread_id }) => {
@@ -453,14 +613,13 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
                 let associated = self.fork_child_is_associated(&thread_id);
-                let recovery = self
-                    .codex_app_server
+                let recovery = codex_client
                     .recover_fork_thread(&source_thread_id, &thread_id, &request, associated)
                     .await;
                 match recovery {
                     Ok(()) => Some((thread_id, child_guard)),
                     Err(error) if !associated && fork_thread_not_found(&error, &thread_id) => {
-                        receipt.retire()?;
+                        receipt.retire().await?;
                         None
                     }
                     Err(error) => {
@@ -476,21 +635,8 @@ impl RuntimeWorkRpcHandler {
         let (thread_id, child_guard, fork) = if let Some((thread_id, child_guard)) = recovered {
             (thread_id, child_guard, None)
         } else {
-            if let Err(error) = receipt.write(&ForkReceiptState::Creating).await {
-                // No native request has been dispatched.
-                receipt.retire()?;
-                return Err(error);
-            }
-            let dispatched = AtomicBool::new(false);
-            let fork = match self
-                .codex_app_server
-                .fork_thread_at(
-                    &source_thread_id,
-                    None,
-                    &last_turn_id,
-                    &request,
-                    &dispatched,
-                )
+            let fork = match codex_client
+                .fork_thread_at(&source_thread_id, None, &last_turn_id, &request, receipt)
                 .await
             {
                 Ok(fork) => fork,
@@ -504,16 +650,20 @@ impl RuntimeWorkRpcHandler {
                             ("error", error.clone()),
                         ],
                     );
-                    if !dispatched.load(Ordering::Acquire)
+                    if !receipt.dispatched()
                         || error == "fork turn was not found"
                         || fork_thread_not_found(&error, &source_thread_id)
                     {
-                        receipt.retire()?;
+                        receipt.retire().await?;
+                        if receipt.dispatch_write_failed() {
+                            return Err(AppIpcError::new("storage_error", error));
+                        }
                         return Ok(task_action_failure(&source, error));
                     }
-                    return Err(AppIpcError::new(
-                        "fork_recovery_required",
-                        format!("Native fork outcome is unknown: {error}"),
+                    return Ok(fork_recovery_response(
+                        &source,
+                        receipt.recovery_token(),
+                        &format!("Native fork outcome is unknown: {error}"),
                     ));
                 }
             };
@@ -530,7 +680,7 @@ impl RuntimeWorkRpcHandler {
             {
                 let mut message = format!("Failed to record fork {thread_id}: {}", error.message);
                 if !self.fork_child_is_associated(&thread_id) {
-                    match fork.discard(&self.codex_app_server).await {
+                    match fork.discard(&codex_client).await {
                         Err(cleanup_error)
                             if !fork_thread_not_found(&cleanup_error, &thread_id) =>
                         {
@@ -545,7 +695,7 @@ impl RuntimeWorkRpcHandler {
                         _ => {
                             self.remove_thread_event_route(&thread_id);
                             message.push_str("; native fork was deleted");
-                            if let Err(error) = receipt.retire() {
+                            if let Err(error) = receipt.retire().await {
                                 message.push_str(&format!("; {}", error.message));
                             }
                         }
@@ -557,6 +707,14 @@ impl RuntimeWorkRpcHandler {
                 }
                 return Err(AppIpcError::new("storage_error", message));
             }
+            if !self.fork_child_is_associated(&thread_id) {
+                fork.bind_route().map_err(|error| {
+                    AppIpcError::new(
+                        "fork_recovery_required",
+                        format!("Could not restore the model route for fork {thread_id}: {error}"),
+                    )
+                })?;
+            }
             (thread_id, child_guard, Some(fork))
         };
         if self.store.is_deleted_archived_task_id(&thread_id) {
@@ -565,11 +723,10 @@ impl RuntimeWorkRpcHandler {
                 format!("Pending fork {thread_id} was deleted and is still being cleaned up"),
             ));
         }
-        let local_task_id = thread_id.clone();
         let title = string_field(&payload, "title").unwrap_or_else(|| source.title.clone());
         let link = forked_task_link(
             &source_for_fork,
-            local_task_id.clone(),
+            thread_id.clone(),
             thread_id.clone(),
             title,
             json!({
@@ -579,9 +736,23 @@ impl RuntimeWorkRpcHandler {
             }),
         );
         let store = self.store.clone();
-        let stored = tokio::task::spawn_blocking(move || store.try_insert_fork_task(link))
-            .await
-            .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?;
+        let child_thread_id = thread_id.clone();
+        let stored = tokio::task::spawn_blocking(move || {
+            let mut link = link;
+            // A previous attempt may have persisted the child without writing
+            // its committed receipt. Transcript sync can then rekey the task
+            // while preserving the native thread and fork parent. Persist the
+            // original association again rather than inserting a duplicate.
+            if let Some(current) = store.find_summary_by_thread_id(&child_thread_id) {
+                link.local_task_id.clone_from(&current.local_task_id);
+                if fork_parent_matches(&current, &source_thread_id, &last_turn_id) {
+                    link.parent = current.parent;
+                }
+            }
+            store.try_insert_fork_task(link)
+        })
+        .await
+        .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?;
         let link = match stored {
             Ok(link) => link,
             Err(error) => {
@@ -593,7 +764,7 @@ impl RuntimeWorkRpcHandler {
                         "; preserved the child because its task link may already be associated",
                     );
                 } else if let Some(fork) = fork {
-                    match fork.discard(&self.codex_app_server).await {
+                    match fork.discard(&codex_client).await {
                         Err(cleanup_error)
                             if !fork_thread_not_found(&cleanup_error, &thread_id) =>
                         {
@@ -604,7 +775,7 @@ impl RuntimeWorkRpcHandler {
                         _ => {
                             self.remove_thread_event_route(&thread_id);
                             message.push_str("; native fork was deleted");
-                            if let Err(error) = receipt.retire() {
+                            if let Err(error) = receipt.retire().await {
                                 message.push_str(&format!("; {error:?}"));
                             }
                         }
@@ -620,30 +791,64 @@ impl RuntimeWorkRpcHandler {
             }
         };
         drop(fork);
+        let receipt_error = if receipt.operation_id().is_some() {
+            receipt
+                .write(&ForkReceiptState::Committed { thread_id })
+                .await
+                .err()
+                .map(|error| {
+                    // The child link is already durable, so report acceptance
+                    // even if marking the receipt fails. The earlier Child
+                    // receipt still prevents another native fork.
+                    log_executor_event(
+                        "accepted fork receipt commit failed",
+                        &[("error", error.message.clone())],
+                    );
+                    error.message
+                })
+        } else {
+            None
+        };
         drop(child_guard);
         self.project_runtime_link_status(&link);
+        self.completed_fork_response(&source, &link, receipt, receipt_error)
+            .await
+    }
+
+    async fn completed_fork_response(
+        &self,
+        source: &RuntimeTaskLink,
+        link: &RuntimeTaskLink,
+        receipt: &ForkReceipt,
+        mut setup_error: Option<String>,
+    ) -> Result<Value, AppIpcError> {
+        let local_task_id = &link.local_task_id;
         let (transcript, setup_error) =
             match self.transcript(json!({ "taskId": local_task_id })).await {
-                Ok(transcript) => (Some(transcript), None),
+                Ok(transcript) => (Some(transcript), setup_error),
                 Err(error) => {
                     log_executor_event(
                         "runtime task fork transcript failed",
                         &[
-                            ("target_task_id", local_task_id.clone()),
+                            ("target_task_id", local_task_id.to_owned()),
                             ("error", error.message.clone()),
                         ],
                     );
-                    (None, Some(error.message))
+                    let message = match setup_error.take() {
+                        Some(previous) => format!("{previous}; {}", error.message),
+                        None => error.message,
+                    };
+                    (None, Some(message))
                 }
             };
         log_executor_event(
             "runtime task fork completed",
             &[
                 ("local_task_id", source.local_task_id.clone()),
-                ("target_task_id", local_task_id.clone()),
+                ("target_task_id", local_task_id.to_owned()),
             ],
         );
-        Ok(json!({
+        let mut response = json!({
             "success": true,
             "accepted": true,
             "source": {
@@ -654,12 +859,17 @@ impl RuntimeWorkRpcHandler {
             "target": {
                 "deviceId": self.device_id,
                 "taskId": local_task_id,
-                "workspacePath": source.workspace_path,
+                "workspacePath": link.workspace_path,
             },
             "runtime": "codex",
             "transcript": transcript,
             "setupError": setup_error,
-        }))
+        });
+        if let Some(operation_id) = receipt.operation_id() {
+            response["forkOperationId"] = json!(operation_id);
+            response["target"]["threadId"] = json!(link.thread_id);
+        }
+        Ok(response)
     }
 
     fn fork_child_is_associated(&self, thread_id: &str) -> bool {
@@ -4731,6 +4941,19 @@ fn detach_collaboration_manager_from_backend_execution(
             origin.remove("execution_id");
         }
     }
+}
+
+fn fork_recovery_response(source: &RuntimeTaskLink, token: &str, error: &str) -> Value {
+    let mut response = task_action_failure(source, error.to_owned());
+    response["code"] = json!("fork_recovery_required");
+    response["forkRecoveryToken"] = json!(token);
+    response
+}
+
+fn fork_parent_matches(link: &RuntimeTaskLink, thread_id: &str, turn_id: &str) -> bool {
+    link.parent
+        .as_ref()
+        .is_some_and(|parent| parent["threadId"] == thread_id && parent["lastTurnId"] == turn_id)
 }
 
 pub(super) fn forked_task_link(

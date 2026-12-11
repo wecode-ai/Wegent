@@ -125,6 +125,40 @@ fn index_parent(index_path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+pub(super) fn index_writer_path(index_path: &Path) -> io::Result<PathBuf> {
+    let mut name = index_path
+        .file_name()
+        .ok_or_else(|| io::Error::other("Runtime task index path has no file name"))?
+        .to_os_string();
+    name.push(".writer.lock");
+    Ok(index_path.with_file_name(name))
+}
+
+/// Serialize legacy index writers even when opened by different stores or
+/// processes. Keep this sibling file in place so all writers lock one inode.
+pub(super) fn lock_index_writer(index_path: &Path) -> io::Result<fs::File> {
+    let path = index_writer_path(index_path)?;
+    fs::create_dir_all(index_parent(index_path))?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|error| io_error_with_context("open index writer lock", &path, error))?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "Runtime index writer lock must be a regular file",
+        ));
+    }
+    fs2::FileExt::lock_exclusive(&file)
+        .map_err(|error| io_error_with_context("lock index writer", &path, error))?;
+    Ok(file)
+}
+
 #[cfg(unix)]
 pub(crate) fn sync_parent_directory(parent: &Path) -> io::Result<()> {
     fs::File::open(parent)?.sync_all()

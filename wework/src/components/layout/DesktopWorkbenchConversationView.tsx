@@ -57,6 +57,7 @@ import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskI
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
+import { useRuntimeTaskTurnFork } from './useRuntimeTaskTurnFork'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { PaneTranscript } from './workbenchPaneConversationPresentation'
@@ -294,6 +295,13 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const { forkTurn, forkRecoveryDialog } = useRuntimeTaskTurnFork({
+    scopeKey: paneSession.scopeKey,
+    enabled: paneActive && paneVisible && workbenchVisible && !issueExecutionReadOnly,
+    forkCurrentRuntimeTask,
+    onError: error =>
+      paneSession.setError(formatOperationError(error, t('workbench.task_fork_failed'))),
+  })
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
@@ -409,6 +417,7 @@ function DesktopWorkbenchConversationSurface({
       frameClassName={cn('relative flex h-full min-w-0 flex-1', 'transition-none')}
     >
       <>
+        {forkRecoveryDialog}
         {pendingRequestUserInput && (
           <PendingInteractionView
             deviceId={currentRuntimeTask?.deviceId}
@@ -998,23 +1007,15 @@ function DesktopWorkbenchConversationSurface({
                           currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
                         if (!currentRuntimeTask || !message.turnId || !workspacePath) return
                         paneSession.clearError()
-                        try {
-                          await forkCurrentRuntimeTask(
-                            {
-                              deviceId: currentRuntimeTask.deviceId,
-                              workspacePath,
-                            },
-                            {
-                              source: currentRuntimeConversationSource ?? currentRuntimeTask,
-                              lastTurnId: message.turnId,
-                              ...runtimeTaskForkModelOptions(paneModelChat),
-                            }
-                          )
-                        } catch (error) {
-                          paneSession.setError(
-                            formatOperationError(error, t('workbench.task_fork_failed'))
-                          )
-                        }
+                        await forkTurn({
+                          target: {
+                            deviceId: currentRuntimeTask.deviceId,
+                            workspacePath,
+                          },
+                          source: currentRuntimeConversationSource ?? currentRuntimeTask,
+                          lastTurnId: message.turnId,
+                          ...runtimeTaskForkModelOptions(paneModelChat),
+                        })
                       }
                     : undefined
                 }

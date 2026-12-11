@@ -788,6 +788,27 @@ describe('createLocalAppServices', () => {
     )
   })
 
+  test('acknowledges a received fork without preparing its model again', async () => {
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const api = createRuntimeWorkApiFromIpc(request, async () => 'device-1')
+    const data = {
+      source: { deviceId: 'device-1', taskId: 'source-task' },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/fork-test' },
+      lastTurnId: 'completed-turn',
+      modelSelection: { modelName: 'gpt-5.6-sol', modelType: 'runtime' as const },
+      forkOperationId: '9b920042-2387-4624-a04f-70ff4a3a26c8',
+      forkReceiptAckChildId: 'child',
+    }
+
+    await api.forkRuntimeTask(data)
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'runtime.tasks.fork_at_turn',
+      { ...data, taskId: data.source.taskId },
+      'device-1'
+    )
+  })
+
   test('reuses the runtime event stream for the same local transport', () => {
     const request = vi.fn().mockResolvedValue({})
     const subscribe = vi.fn().mockResolvedValue(vi.fn())

@@ -835,6 +835,9 @@ export interface RuntimeTaskForkRequest {
   lastTurnId?: string
   title?: string
   modelSelection?: ModelSelectionConfig | null
+  forkRecoveryToken?: string
+  forkOperationId?: string
+  forkReceiptAckChildId?: string
 }
 
 export interface RuntimeTaskForkResponse {
@@ -845,6 +848,9 @@ export interface RuntimeTaskForkResponse {
   transcript?: RuntimeTranscriptResponse | null
   setupError?: string | null
   error?: string | null
+  code?: string
+  forkRecoveryToken?: string
+  forkOperationId?: string
 }
 
 export interface UpdateProjectRequest {

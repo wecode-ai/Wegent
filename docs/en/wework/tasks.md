@@ -395,4 +395,6 @@ After you choose a save location, the export window continues to show packaging 
 
 To branch from a completed AI response, move the pointer to its message actions and choose **Continue in new task**. The new task keeps the conversation context through that response and uses the same workspace. The source task and later messages remain unchanged. The action is hidden for streaming, cancelled, or unmappable Codex turns.
 
+If new task creation is unconfirmed, cancel the prompt and check the Codex instance used by the original task, including archived conversations. The workbench list may omit unassociated child conversations in a dedicated instance. Open the new task if it exists. Only after confirming none was created, choose **Continue in new task** on the original message again and select **No task was created. Retry**.
+
 When you switch away while viewing the bottom of a conversation, Wework preserves its follow-latest state. Returning to a conversation that continued streaming in the background shows its newest content. If you scrolled upward before switching, Wework restores that reading position instead.

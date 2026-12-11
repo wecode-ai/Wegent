@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   isJsonObject,
@@ -7,7 +7,7 @@ import {
   parseLocalJson,
   readLocalJson,
 } from '../runtime/local-json.js'
-import { atomicReleaseWrite } from '../runtime/release-store.js'
+import { atomicReleaseWrite, optionalText } from '../runtime/release-store.js'
 
 interface RendererStorageState {
   version: 1
@@ -31,6 +31,36 @@ export interface RendererStorageCleanup {
 
 export class RendererStorageStore {
   private retirements?: Map<string, Map<string, string>>
+
+  readPendingForkOperation(key: string): Promise<string | null> {
+    return this.serial(() => readForkOperationId(this.forkOperationPath(key)))
+  }
+
+  createPendingForkOperation(key: string, operationId: string): Promise<void> {
+    return this.write(async () => {
+      const path = this.forkOperationPath(key)
+      validateForkOperationId(operationId)
+      const previous = await readForkOperationId(path)
+      if (previous === operationId) return
+      if (previous !== null) throw new Error('A different fork operation is pending')
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      await atomicReleaseWrite(path, operationId)
+    })
+  }
+
+  retirePendingForkOperation(key: string, operationId: string): Promise<void> {
+    return this.write(async () => {
+      const path = this.forkOperationPath(key)
+      validateForkOperationId(operationId)
+      if ((await readForkOperationId(path)) === operationId) await rm(path, { force: true })
+    })
+  }
+
+  private forkOperationPath(key: string): string {
+    if (key.length !== 64 || !/^[a-f0-9]{64}$/.test(key))
+      throw new Error('Invalid pending fork key')
+    return join(this.dataDirectory, 'runtime-fork-operations', `${key}.uuid`)
+  }
 
   private indexRetirement(key: string, value: string | null): void {
     if (!this.retirements || !key.startsWith('wework.assistant-retirement.')) return
@@ -316,6 +346,21 @@ export class RendererStorageStore {
     )
     return result
   }
+}
+
+function validateForkOperationId(operationId: string): void {
+  if (
+    operationId.length !== 36 ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId)
+  ) {
+    throw new Error('Invalid fork operation ID')
+  }
+}
+
+async function readForkOperationId(path: string): Promise<string | null> {
+  const operationId = await optionalText(path)
+  if (operationId !== null) validateForkOperationId(operationId)
+  return operationId
 }
 
 function validRendererStorage(value: unknown, path: string): value is RendererStorageState {

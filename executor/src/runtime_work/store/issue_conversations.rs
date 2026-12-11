@@ -158,6 +158,7 @@ impl RuntimeWorkStore {
             .write_lock
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        let _file_guard = self.lock_legacy_index_file()?;
         self.refresh_index_with_write_lock(true);
         let mut current = self
             .index

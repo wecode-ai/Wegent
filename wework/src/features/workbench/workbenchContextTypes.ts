@@ -428,6 +428,8 @@ export interface WorkbenchContextValue {
       lastTurnId?: string
       title?: string
       modelSelection?: ModelSelectionConfig | null
+      forkRecoveryToken?: string
+      forkOperationId?: string
     }
   ) => Promise<void>
   getRuntimeGoal: (address: RuntimeTaskAddress) => Promise<RuntimeGoalGetResponse>

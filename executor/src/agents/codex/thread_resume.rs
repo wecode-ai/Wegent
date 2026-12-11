@@ -21,7 +21,7 @@ impl CodexAppServerClient {
         params: Value,
         launch_config: Option<&'a CodexLaunchConfig>,
         admission: Option<&'a CodexScopedInputAdmission>,
-        dispatched: Option<&'a AtomicBool>,
+        dispatch: Option<&'a dyn CodexForkDispatch>,
     ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
@@ -35,10 +35,13 @@ impl CodexAppServerClient {
                     let (request_id, handle, response_rx) = self
                         .prepare_request_with_process(true, launch_config, method, &params)
                         .await?;
-                    if let Some(dispatched) = dispatched {
-                        // A process/setup error above cannot have issued the
-                        // native request. A transport error below may have.
-                        dispatched.store(true, Ordering::Release);
+                    if let Some(dispatch) = dispatch {
+                        // Process/setup above cannot have issued the native
+                        // request. Record possible dispatch before transport.
+                        if let Err(error) = dispatch.before_dispatch().await {
+                            handle.remove_pending(request_id).await;
+                            return Err(error);
+                        }
                     }
                     Self::send_request_and_wait(
                         method,

@@ -1,4 +1,5 @@
 import { useScopedDraft, type ScopedDraftStore } from '@/features/workbench/scopedDraftStore'
+import { webcrypto } from 'node:crypto'
 import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
@@ -20,6 +21,8 @@ import {
   RUNTIME_RETRY_CONTINUATION_PROMPT,
   useWorkbenchPaneSession,
 } from '@/components/layout/useWorkbenchPaneSession'
+import { useRuntimeTaskTurnFork } from '@/components/layout/useRuntimeTaskTurnFork'
+import { runRuntimeTaskFork } from './runtimeTaskForkOperation'
 import {
   getWorkbenchPaneKey,
   type WorkbenchPaneIdentity,
@@ -83,6 +86,7 @@ import type {
   RuntimeLocalProjectUpsertRequest,
   RuntimeTaskAddress,
   RuntimeTaskCreateResponse,
+  RuntimeTaskForkRequest,
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
   RuntimeTranscriptTurn,
@@ -1094,8 +1098,22 @@ function RuntimeTaskPinProbe() {
   )
 }
 
-function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: boolean) => void }) {
+function RuntimeTaskForkProbe({
+  onForkSettled,
+  turnFork = false,
+  sourceTaskId = 'runtime-a',
+}: {
+  onForkSettled: (created: boolean) => void
+  turnFork?: boolean
+  sourceTaskId?: string
+}) {
   const workbench = useWorkbench()
+  const { forkTurn, forkRecoveryDialog } = useRuntimeTaskTurnFork({
+    scopeKey: workbench.state.currentRuntimeTask?.taskId ?? 'none',
+    enabled: turnFork,
+    forkCurrentRuntimeTask: workbench.forkCurrentRuntimeTask,
+    onError: () => onForkSettled(false),
+  })
 
   return (
     <div>
@@ -1128,7 +1146,7 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
           void workbench.openRuntimeTask({
             deviceId: 'device-1',
             workspacePath: '/workspace/project-alpha',
-            taskId: 'runtime-a',
+            taskId: sourceTaskId,
           })
         }
       >
@@ -1137,7 +1155,19 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
       <button
         type="button"
         data-testid="fork-current-runtime-task-action"
-        onClick={() =>
+        onClick={() => {
+          if (turnFork && workbench.state.currentRuntimeTask) {
+            void forkTurn({
+              source: workbench.state.currentRuntimeTask,
+              target: {
+                deviceId: 'device-1',
+                workspacePath: '/workspace/project-alpha',
+              },
+              lastTurnId: 'completed-turn',
+              modelSelection: { modelName: 'fork-model', modelType: 'runtime' },
+            })
+            return
+          }
           void workbench
             .forkCurrentRuntimeTask({
               deviceId: 'device-1',
@@ -1147,10 +1177,11 @@ function RuntimeTaskForkProbe({ onForkSettled }: { onForkSettled: (created: bool
               () => onForkSettled(true),
               () => onForkSettled(false)
             )
-        }
+        }}
       >
         fork current runtime task
       </button>
+      {forkRecoveryDialog}
     </div>
   )
 }
@@ -3468,6 +3499,218 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
   )
 
+  test('requires confirmation before retrying an unconfirmed turn fork', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const source = {
+      deviceId: 'device-1',
+      workspacePath: '/workspace/project-alpha',
+      taskId: 'runtime-a',
+    }
+    const target = { deviceId: source.deviceId, workspacePath: source.workspacePath }
+    const request = {
+      source,
+      target,
+      lastTurnId: 'completed-turn',
+      modelSelection: { modelName: 'fork-model', modelType: 'runtime' },
+    }
+    const ambiguous = {
+      accepted: false,
+      code: 'fork_recovery_required',
+      error: 'Native fork outcome is unknown',
+      forkRecoveryToken: 'pending-attempt',
+    }
+    const retryResponse = deferred<typeof ambiguous>()
+    const forkRuntimeTask = vi
+      .fn()
+      .mockResolvedValueOnce(ambiguous)
+      .mockResolvedValueOnce(ambiguous)
+      .mockReturnValueOnce(retryResponse.promise)
+      .mockResolvedValueOnce({
+        accepted: true,
+        source,
+        target: { ...target, taskId: 'runtime-fork' },
+        runtime: 'codex',
+      })
+    const runtimeWork = createRuntimeWork()
+    runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.runtime = 'codex'
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask,
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    const onForkSettled = vi.fn()
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} turnFork />, services)
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    )
+
+    await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+    expect(await screen.findByTestId('fork-recovery-dialog')).toBeVisible()
+    expect(forkRuntimeTask).toHaveBeenCalledTimes(1)
+    expect(forkRuntimeTask).toHaveBeenLastCalledWith(expect.objectContaining(request))
+    expect(forkRuntimeTask.mock.calls[0]![0].forkOperationId).toEqual(expect.any(String))
+    await userEvent.click(screen.getByTestId('fork-recovery-cancel'))
+    expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+    expect(forkRuntimeTask).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+
+    await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+    await userEvent.click(await screen.findByTestId('fork-recovery-confirm'))
+    expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
+    expect(forkRuntimeTask).toHaveBeenLastCalledWith({
+      ...forkRuntimeTask.mock.calls[0]![0],
+      forkRecoveryToken: 'pending-attempt',
+    })
+    expect(screen.getByTestId('fork-recovery-confirm')).toBeDisabled()
+    expect(screen.getByTestId('fork-recovery-cancel')).toBeDisabled()
+
+    await act(async () => retryResponse.resolve({ ...ambiguous, forkRecoveryToken: 'new-attempt' }))
+    expect(screen.getByTestId('fork-recovery-confirm')).toBeEnabled()
+    expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
+    await userEvent.click(screen.getByTestId('fork-recovery-confirm'))
+    expect(forkRuntimeTask).toHaveBeenLastCalledWith({
+      ...forkRuntimeTask.mock.calls[0]![0],
+      forkRecoveryToken: 'new-attempt',
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-fork')
+    )
+    expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+    expect(onForkSettled).not.toHaveBeenCalled()
+  })
+
+  test('reuses a lost turn-fork response after remounting and retires only an observed child', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const runtimeWork = createRuntimeWork()
+    const sourceTask = runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!
+    sourceTask.runtime = 'codex'
+    sourceTask.threadId = 'source-native-thread'
+    let ackOpenedTask: string | null = null
+    const forkRuntimeTask = vi
+      .fn(async (request: RuntimeTaskForkRequest) => {
+        if (request.forkReceiptAckChildId) {
+          ackOpenedTask = screen.getByTestId('fork-current-runtime-task').textContent
+          return { accepted: false, error: 'Receipt cleanup failed' }
+        }
+        return {
+          accepted: true,
+          source: request.source,
+          target: { ...request.target, taskId: 'runtime-fork' },
+          runtime: 'codex',
+          forkOperationId: request.forkOperationId,
+        }
+      })
+      .mockRejectedValueOnce(new Error('Fork response was lost'))
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask,
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    const onForkSettled = vi.fn()
+    const openSource = async () => {
+      await userEvent.click(await screen.findByTestId('open-fork-source'))
+      await waitFor(() =>
+        expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent(sourceTask.taskId)
+      )
+      await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+    }
+    const first = renderWorkbench(
+      <RuntimeTaskForkProbe onForkSettled={onForkSettled} turnFork />,
+      services
+    )
+    await openSource()
+    await waitFor(() => expect(onForkSettled).toHaveBeenCalledWith(false))
+    const originalOperation = forkRuntimeTask.mock.calls[0]![0]
+    expect(originalOperation.forkOperationId).toEqual(expect.any(String))
+    first.unmount()
+
+    sourceTask.taskId = 'runtime-rekeyed'
+    navigateTo('/')
+    renderWorkbench(
+      <RuntimeTaskForkProbe
+        onForkSettled={onForkSettled}
+        turnFork
+        sourceTaskId={sourceTask.taskId}
+      />,
+      services
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-runtime-task-titles')).toHaveTextContent(sourceTask.taskId)
+    )
+    await openSource()
+    await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(3))
+    const recoveredOperation = {
+      ...originalOperation,
+      source: { ...originalOperation.source, taskId: sourceTask.taskId },
+    }
+    expect(forkRuntimeTask.mock.calls[1]![0]).toMatchObject(recoveredOperation)
+    expect(forkRuntimeTask.mock.calls[2]![0]).toMatchObject({
+      ...recoveredOperation,
+      forkReceiptAckChildId: 'runtime-fork',
+    })
+    expect(ackOpenedTask).toBe('runtime-fork')
+    expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-fork')
+    expect(onForkSettled).toHaveBeenCalledTimes(1)
+
+    await openSource()
+    await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(5))
+    const nextOperation = forkRuntimeTask.mock.calls[3]![0]
+    expect(nextOperation).toMatchObject({
+      ...recoveredOperation,
+      forkOperationId: expect.any(String),
+    })
+    expect(nextOperation.forkOperationId).not.toBe(originalOperation.forkOperationId)
+    expect(forkRuntimeTask.mock.calls[4]![0]).toMatchObject({
+      ...recoveredOperation,
+      forkOperationId: nextOperation.forkOperationId,
+      forkReceiptAckChildId: 'runtime-fork',
+    })
+  })
+
+  test('rejects a concurrent turn fork instead of queuing a second child', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const request: RuntimeTaskForkRequest = {
+      source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+    }
+    const started = deferred<void>()
+    const release = deferred<void>()
+    const send = vi.fn(async (operation: RuntimeTaskForkRequest) => {
+      if (!operation.forkReceiptAckChildId) {
+        started.resolve()
+        await release.promise
+      }
+      return {
+        accepted: true,
+        source: operation.source,
+        target: { ...operation.target, taskId: 'child' },
+        runtime: 'codex',
+        forkOperationId: operation.forkOperationId,
+      }
+    })
+    const consume = vi.fn(async () => {})
+    const first = runRuntimeTaskFork('fork-test', request, send, consume)
+    try {
+      await started.promise
+      await expect(runRuntimeTaskFork('fork-test', request, send, consume)).rejects.toThrow(
+        'This fork is already in progress'
+      )
+      expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await first
+    }
+    expect(consume).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[1]![0].forkReceiptAckChildId).toBe('child')
+  })
+
   test('keeps a project task globally pinned while executor refresh is stale', async () => {
     const pinRequest = deferred<void>()
     const runtimeWork = createRuntimeWork({
@@ -5258,6 +5501,7 @@ describe('WorkbenchProvider runtime tasks', () => {
   })
 
   afterEach(async () => {
+    vi.unstubAllGlobals()
     await i18n.changeLanguage('zh-CN')
   })
 

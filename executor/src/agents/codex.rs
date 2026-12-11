@@ -288,6 +288,11 @@ pub trait CodexTurnInterrupter: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
+/// Persist the fork intent at the last boundary before a native request can be sent.
+pub(crate) trait CodexForkDispatch: Send + Sync {
+    fn before_dispatch(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodexCancellationState {
     active_turn: Option<ActiveCodexTurn>,
@@ -1227,7 +1232,7 @@ impl CodexAppServerClient {
         thread_path: Option<&str>,
         last_turn_id: &str,
         request: &ExecutionRequest,
-        dispatched: &AtomicBool,
+        dispatch: &dyn CodexForkDispatch,
     ) -> Result<CodexForkedThread, String> {
         let request = request.clone();
         let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
@@ -1240,7 +1245,7 @@ impl CodexAppServerClient {
                 &launch_config,
                 None,
                 None,
-                Some(dispatched),
+                Some(dispatch),
             )
             .await?;
         let forked_thread_id = thread_id_from_response(
@@ -1250,9 +1255,6 @@ impl CodexAppServerClient {
         )?;
         if forked_thread_id.trim().is_empty() || forked_thread_id == thread_id {
             return Err("thread/fork did not return a distinct child thread ID".to_owned());
-        }
-        if let Some(registration) = launch_config.local_proxy_registration.as_deref() {
-            local_model_proxy::bind_fork_thread(&registration.0, &forked_thread_id)?;
         }
         Ok(CodexForkedThread {
             id: forked_thread_id,
@@ -5180,6 +5182,13 @@ pub(crate) struct CodexForkedThread {
 impl CodexForkedThread {
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    pub(crate) fn bind_route(&self) -> Result<(), String> {
+        if let Some(registration) = self.launch_config.local_proxy_registration.as_deref() {
+            local_model_proxy::bind_fork_thread(&registration.0, &self.id)?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn discard(self, client: &CodexAppServerClient) -> Result<(), String> {

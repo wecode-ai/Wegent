@@ -1324,11 +1324,15 @@ async fn app_runtime_fork_retries_preserved_child_after_restart() {
     let _lock = env_lock().await;
     for associated_conflict in [false, true] {
         let root = tempfile::tempdir().unwrap();
+        let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", root.path().to_str().unwrap());
         let executor_home = root.path().join("executor");
         let codex_home = root.path().join("codex");
+        let workbench_home = root.path().join("workbench");
         let workspace = root.path().join("workspace");
         fs::create_dir_all(&workspace).unwrap();
         let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+        let _workbench_home =
+            EnvGuard::set("WEGENT_WORKBENCH_HOME", workbench_home.to_str().unwrap());
         let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
         let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
         let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
@@ -1344,6 +1348,22 @@ async fn app_runtime_fork_retries_preserved_child_after_restart() {
                 serde_json::to_vec(&json!({
                     "version": 1,
                     "tasks": {
+                        "source-thread": {
+                            "local_task_id": "source-thread",
+                            "thread_id": "source-thread",
+                            "workspace_path": workspace,
+                            "title": "Source",
+                            "runtime": "codex",
+                            "continuable": true,
+                            "runtime_handle": {"executionRequest": {
+                                "user_id": 1,
+                                "bot": [{"id": 42, "shell_type": "codex"}],
+                                "team_id": 7,
+                                "team_namespace": "default",
+                                "team_name": "assistant",
+                                "user_name": "alice"
+                            }}
+                        },
                         "thread-1": {
                             "local_task_id": "thread-1",
                             "thread_id": "thread-1",
@@ -1366,6 +1386,33 @@ async fn app_runtime_fork_retries_preserved_child_after_restart() {
         fs::rename(write_fake_codex(&log_path), &binary).unwrap();
         set_fake_codex_delete_error(&binary, "native deletion failed");
         set_fake_codex_incrementing_forks(&binary);
+        if associated_conflict {
+            let expected_home = workbench_home.join("agents/alice/default/assistant");
+            fs::write(
+                format!("{}.expected-home", log_path.display()),
+                expected_home.as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
+            let script = fs::read_to_string(&binary).unwrap();
+            let guard = r#"      if [ "$CODEX_HOME" != "$(cat "$LOG_PATH.expected-home")" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"thread not found: thread-1"}}'
+        continue
+      fi
+"#;
+            fs::write(
+                &binary,
+                script
+                    .replace(
+                        "    *'\"method\":\"thread/read\"'*)\n",
+                        &format!("    *'\"method\":\"thread/read\"'*)\n{guard}"),
+                    )
+                    .replace(
+                        "    *'\"method\":\"thread/fork\"'*)\n",
+                        &format!("    *'\"method\":\"thread/fork\"'*)\n{guard}"),
+                    ),
+            )
+            .unwrap();
+        }
         let request = json!({
             "method": "runtime.tasks.fork_at_turn",
             "payload": {
@@ -1442,6 +1489,335 @@ async fn app_runtime_fork_retries_preserved_child_after_restart() {
             2
         );
     }
+}
+
+#[tokio::test]
+async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() {
+    let _lock = env_lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", root.path().to_str().unwrap());
+    let executor_home = root.path().join("executor");
+    let codex_home = root.path().join("codex");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+    let _no_managed_auth = EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false");
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+    let index_path = executor_home.join("runtime-work/index.json");
+    fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+    fs::write(
+        &index_path,
+        serde_json::to_vec(&json!({
+            "version":1, "tasks":{"source-thread":{
+                "local_task_id":"source-thread", "thread_id":"source-thread",
+                "workspace_path":workspace, "title":"Source", "runtime":"codex", "continuable":true
+            }}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let log_path = root.path().join("codex.jsonl");
+    let binary = root.path().join("fake-codex.sh");
+    fs::rename(write_fake_codex(&log_path), &binary).unwrap();
+    set_fake_codex_incrementing_forks(&binary);
+    let operation_id = "550e8400-e29b-41d4-a716-446655440000";
+    let request = json!({
+        "method": "runtime.tasks.fork_at_turn",
+        "payload": {
+            "taskId":"source-thread", "workspacePath":workspace,
+            "runtimeHandle":{"threadId":"source-thread"},
+            "source":{"taskId":"source-thread","deviceId":"device-1",
+                "runtimeHandle":{"threadId":"source-thread","snapshotRevision":"before"}},
+            "target":{"deviceId":"device-1","workspacePath":workspace},
+            "lastTurnId":"01a0b60e-ba6d-7582-bc98-2025c7e40015",
+            "forkOperationId":operation_id,
+        }
+    });
+    let fork_count = || {
+        read_json_lines(&log_path)
+            .iter()
+            .filter(|call| call["method"] == "thread/fork")
+            .count()
+    };
+    let receipt = index_path.with_file_name(format!("fork-pending-{operation_id}.json"));
+    {
+        let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+        let lost_reply = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+        assert_eq!(lost_reply["accepted"], true);
+        assert_eq!(lost_reply["target"]["taskId"], "thread-1");
+        assert_eq!(lost_reply["target"]["threadId"], "thread-1");
+        // The response is never acknowledged by its caller.
+        drop(lost_reply);
+        // Transcript synchronization may change the local task IDs but must
+        // keep the native source and child threads available for a replay.
+        for (task_id, transcript_id) in [
+            ("source-thread", "rekeyed-source"),
+            ("thread-1", "rekeyed-child"),
+        ] {
+            let sync = handler
+                .handle_runtime_rpc(json!({
+                    "method": "runtime.tasks.transcript.acknowledge",
+                    "payload": {
+                        "taskId": task_id,
+                        "transcriptId": transcript_id,
+                        "sequence": 1,
+                        "rolloutEnd": 240,
+                    }
+                }))
+                .await
+                .unwrap();
+            assert_eq!(sync["taskId"], transcript_id);
+            assert_eq!(sync["available"], true);
+        }
+    }
+    assert!(receipt.is_file());
+    assert_eq!(fork_count(), 1);
+
+    // A refreshed address can have a new local ID and runtime metadata while
+    // still identifying the same native source thread and requested turn.
+    let mut request = request;
+    request["payload"]["taskId"] = json!("rekeyed-source");
+    request["payload"]["source"]["taskId"] = json!("rekeyed-source");
+    request["payload"]["source"]["runtimeHandle"]["snapshotRevision"] = json!("after");
+    request["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("runtimeHandle");
+
+    let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+    let replay = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+    assert_eq!(replay["accepted"], true);
+    assert_eq!(replay["target"]["taskId"], "rekeyed-child");
+    assert_eq!(replay["target"]["threadId"], "thread-1");
+    assert_eq!(replay["forkOperationId"], operation_id);
+    assert_eq!(fork_count(), 1);
+    let mut stale_source = request.clone();
+    stale_source["payload"]["forkOperationId"] = json!("550e8400-e29b-41d4-a716-446655440002");
+    stale_source["payload"]["source"]["runtimeHandle"]["threadId"] = json!("stale-thread");
+    assert!(handler.handle_runtime_rpc(stale_source).await.is_err());
+    assert_eq!(fork_count(), 1);
+    let mut different_intent = request.clone();
+    different_intent["payload"]["title"] = json!("Another fork");
+    assert!(handler
+        .handle_runtime_rpc(different_intent.clone())
+        .await
+        .is_err());
+    different_intent["payload"]["forkReceiptAckChildId"] = json!("thread-1");
+    assert!(handler.handle_runtime_rpc(different_intent).await.is_err());
+
+    let mut acknowledgement = request.clone();
+    // The receipt tracks the native child, even if its local ID has changed.
+    acknowledgement["payload"]["forkReceiptAckChildId"] = json!("rekeyed-child");
+    assert!(handler
+        .handle_runtime_rpc(acknowledgement.clone())
+        .await
+        .is_err());
+    assert!(receipt.is_file());
+    assert_eq!(fork_count(), 1);
+
+    acknowledgement["payload"]["forkReceiptAckChildId"] = json!("thread-1");
+    // A cleanup failure remains independent from both the committed result
+    // and any new intentional fork.
+    let retained = receipt.with_extension("retained");
+    fs::rename(&receipt, &retained).unwrap();
+    fs::create_dir(&receipt).unwrap();
+    assert!(handler
+        .handle_runtime_rpc(acknowledgement.clone())
+        .await
+        .is_err());
+
+    let next_id = "550e8400-e29b-41d4-a716-446655440001";
+    let mut next = request;
+    next["payload"]["forkOperationId"] = json!(next_id);
+    let result = handler.handle_runtime_rpc(next.clone()).await.unwrap();
+    assert_eq!(result["accepted"], true);
+    assert_eq!(result["target"]["taskId"], "thread-2");
+    assert_eq!(fork_count(), 2);
+    let next_receipt = index_path.with_file_name(format!("fork-pending-{next_id}.json"));
+    assert!(next_receipt.is_file());
+
+    fs::remove_dir(&receipt).unwrap();
+    fs::rename(&retained, &receipt).unwrap();
+    for _ in 0..2 {
+        let ack = handler
+            .handle_runtime_rpc(acknowledgement.clone())
+            .await
+            .unwrap();
+        assert_eq!(ack["accepted"], true);
+    }
+    assert!(!receipt.exists());
+    assert!(next_receipt.is_file());
+    next["payload"]["forkReceiptAckChildId"] = json!("thread-2");
+    assert_eq!(
+        handler.handle_runtime_rpc(next).await.unwrap()["accepted"],
+        true
+    );
+    assert!(!next_receipt.exists());
+    assert_eq!(fork_count(), 2);
+}
+
+#[tokio::test]
+async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome() {
+    let _lock = env_lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", root.path().to_str().unwrap());
+    let executor_home = root.path().join("executor");
+    let codex_home = root.path().join("codex");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+    let _no_managed_auth = EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false");
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+    let index_path = executor_home.join("runtime-work/index.json");
+    fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+    fs::write(
+        &index_path,
+        serde_json::to_vec(&json!({
+            "version":1, "tasks":{"source-thread":{
+                "local_task_id":"source-thread", "thread_id":"source-thread",
+                "workspace_path":workspace, "title":"Source", "runtime":"codex", "continuable":true
+            }}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let log_path = root.path().join("codex.jsonl");
+    let binary = root.path().join("fake-codex.sh");
+    fs::rename(write_fake_codex(&log_path), &binary).unwrap();
+    set_fake_codex_incrementing_forks(&binary);
+    let mut script = fs::read_to_string(&binary).unwrap();
+    let branch = script.find("    *'\"method\":\"thread/read\"'*)").unwrap();
+    let start = branch + script[branch..].find('\n').unwrap() + 1;
+    let end = branch + script[branch..].find("      ;;").unwrap();
+    let read_response =
+        script[start..end].replace(r#""id":"thread-1""#, r#""id":"'"$thread_id"'""#);
+    script.replace_range(
+        start..end,
+        &format!(
+            r#"      thread_id=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+{read_response}"#
+        ),
+    );
+    let startup = r#"      if [ -f "$LOG_PATH.fail-startup" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"startup failed"}}'
+        continue
+      fi
+"#;
+    let ambiguous = r#"      if [ "$(grep -c '"method":"thread/fork"' "$LOG_PATH")" -eq 1 ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"native outcome unknown"}}'
+        continue
+      fi
+"#;
+    // The transcript read occurs after the index mutation, before receipt retirement.
+    let unlink_failure = r#"      if [ -f "$LOG_PATH.fail-retire" ]; then
+        rm "$LOG_PATH.fail-retire"
+        for receipt in "$(dirname "$LOG_PATH")"/executor/runtime-work/fork-pending-*.json; do
+          mv "$receipt" "$receipt.retained" && mkdir "$receipt"
+        done
+      fi
+"#;
+    fs::write(
+        &binary,
+        script
+            .replace(
+                "    *'\"method\":\"initialize\"'*)\n",
+                &format!("    *'\"method\":\"initialize\"'*)\n{startup}"),
+            )
+            .replace(
+                "    *'\"method\":\"thread/fork\"'*)\n",
+                &format!("    *'\"method\":\"thread/fork\"'*)\n{ambiguous}"),
+            )
+            .replace(
+                "    *'\"method\":\"thread/timeline/list\"'*)\n",
+                &format!("    *'\"method\":\"thread/timeline/list\"'*)\n{unlink_failure}"),
+            ),
+    )
+    .unwrap();
+    let request = json!({
+        "method": "runtime.tasks.fork_at_turn",
+        "payload": {
+            "taskId": "source-thread", "workspacePath": workspace,
+            "runtimeHandle": {"threadId": "source-thread"},
+            "lastTurnId": "01a0b60e-ba6d-7582-bc98-2025c7e40015"
+        }
+    });
+    let fork_count = || {
+        read_json_lines(&log_path)
+            .iter()
+            .filter(|call| call["method"] == "thread/fork")
+            .count()
+    };
+    let receipts = || {
+        fs::read_dir(index_path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name().is_some_and(|name| {
+                    name.to_string_lossy().starts_with("fork-pending-")
+                        && name.to_string_lossy().ends_with(".json")
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let startup_marker = format!("{}.fail-startup", log_path.display());
+    fs::write(&startup_marker, "").unwrap();
+    let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+    let first = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+    assert_eq!(first["accepted"], false);
+    assert!(first["forkRecoveryToken"].is_null());
+    assert_eq!(fork_count(), 0);
+    assert!(
+        receipts().is_empty(),
+        "pre-dispatch failure must not create ambiguity"
+    );
+    fs::remove_file(startup_marker).unwrap();
+    let unknown = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+    assert_eq!(unknown["code"], "fork_recovery_required");
+    let token = unknown["forkRecoveryToken"].as_str().unwrap();
+    assert_eq!(fork_count(), 1);
+    let receipt = receipts().pop().unwrap();
+    // A new handler must read the same persisted attempt instead of dispatching.
+    let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+    let repeated = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+    assert_eq!(repeated["forkRecoveryToken"], token);
+    let mut confirmed = request.clone();
+    confirmed["payload"]["forkRecoveryToken"] = json!("stale-token");
+    assert!(handler.handle_runtime_rpc(confirmed.clone()).await.is_err());
+    assert_eq!(fork_count(), 1);
+
+    confirmed["payload"]["forkRecoveryToken"] = json!(token);
+    fs::write(format!("{}.fail-retire", log_path.display()), "").unwrap();
+    let result = handler.handle_runtime_rpc(confirmed.clone()).await.unwrap();
+    assert_eq!(result["accepted"], true);
+    assert_eq!(result["target"]["taskId"], "thread-2");
+    assert!(result["setupError"]
+        .as_str()
+        .unwrap()
+        .contains("retire fork receipt"));
+    assert_eq!(fork_count(), 2);
+    let persisted: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["tasks"]["thread-2"]["parent"]["threadId"],
+        "source-thread"
+    );
+
+    // Restore the retained receipt, then verify successful reuse and retirement.
+    fs::remove_dir(&receipt).unwrap();
+    fs::rename(format!("{}.retained", receipt.display()), &receipt).unwrap();
+    assert!(handler.handle_runtime_rpc(confirmed).await.is_err());
+    assert_eq!(fork_count(), 2);
+    let replay = handler.handle_runtime_rpc(request).await.unwrap();
+    assert_eq!(replay["accepted"], true);
+    assert_eq!(replay["target"]["taskId"], "thread-2");
+    assert_eq!(fork_count(), 2);
+    assert!(receipts().is_empty());
 }
 
 fn set_fake_codex_incrementing_forks(path: &Path) {

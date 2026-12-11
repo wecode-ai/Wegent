@@ -105,6 +105,7 @@ impl RuntimeWorkStore {
     ) -> io::Result<RuntimeTaskLink> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+        let file_guard = self.lock_legacy_index_file()?;
         self.refresh_index_with_write_lock(true);
         let (payload, new_task) = {
             let mut index = self.index.lock().map_err(|_| poisoned())?;
@@ -180,6 +181,7 @@ impl RuntimeWorkStore {
             staged_signature: None,
         };
         drop(staged);
+        drop(file_guard);
         drop(write_guard);
         if let Some(error) = uncertain {
             return Err(error);
@@ -375,13 +377,11 @@ mod tests {
         let mut discovered = fork.clone();
         discovered.parent = None;
         store.materialize_discovered_task(discovered).unwrap();
-        store
-            .try_upsert_task(RuntimeTaskLink::new_pending(
-                "source".into(),
-                "/workspace".into(),
-                "Source".into(),
-            ))
-            .unwrap();
+        let mut source =
+            RuntimeTaskLink::new_pending("source".into(), "/workspace".into(), "Source".into());
+        source.runtime_handle["origin"] =
+            serde_json::json!({"type":"stand_in_schedule","userId":7});
+        store.try_upsert_task(source).unwrap();
 
         std::thread::scope(|scope| {
             store
@@ -393,13 +393,15 @@ mod tests {
                         let (read, observed) = std::sync::mpsc::channel();
                         let reader = store.clone();
                         scope.spawn(move || {
-                            read.send(reader.get_task("fork").unwrap()).unwrap();
+                            let fork = reader.get_task("fork").unwrap();
+                            let active = reader.active_assistant_tasks(7, "@primary").unwrap();
+                            read.send((fork, active)).unwrap();
                         });
-                        assert!(observed
+                        let (committed_fork, active) = observed
                             .recv_timeout(std::time::Duration::from_secs(5))
-                            .unwrap()
-                            .parent
-                            .is_none());
+                            .unwrap();
+                        assert!(committed_fork.parent.is_none());
+                        assert_eq!(active, ["source"]);
                         let (updated, visible) = std::sync::mpsc::channel();
                         let writer = store.clone();
                         scope.spawn(move || {
@@ -425,6 +427,62 @@ mod tests {
             reopened.get_task("source").unwrap().title,
             "Updated during sync"
         );
+    }
+
+    #[test]
+    fn legacy_fork_serializes_independent_store_writers() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.json");
+        let store = RuntimeWorkStore::new(path.clone());
+        store
+            .try_upsert_task(RuntimeTaskLink::new_pending(
+                "source".into(),
+                "/workspace".into(),
+                "Source".into(),
+            ))
+            .unwrap();
+        let peer = RuntimeWorkStore::new(path.clone());
+        let fork = fork_link();
+        let mut peer_fork = fork_link();
+        peer_fork.local_task_id = "peer-fork".into();
+        peer_fork.thread_id = Some("peer-fork".into());
+        let (started, observed) = mpsc::channel();
+
+        std::thread::scope(|scope| {
+            store
+                .try_insert_legacy_fork_task(fork.clone(), |payload| {
+                    store.write_staged_fork_payload(payload, |parent| {
+                        // Probe the actual sibling lock via a separate file
+                        // handle while the first fork has been renamed.
+                        let lock_path = persistence::index_writer_path(&path).unwrap();
+                        let probe = fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(lock_path)
+                            .unwrap();
+                        let error = fs2::FileExt::try_lock_exclusive(&probe).unwrap_err();
+                        assert_eq!(
+                            error.raw_os_error(),
+                            fs2::lock_contended_error().raw_os_error()
+                        );
+                        scope.spawn(move || {
+                            started.send(()).unwrap();
+                            peer.try_insert_fork_task(peer_fork).unwrap();
+                        });
+                        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+                        persistence::sync_parent_directory(parent)
+                    })
+                })
+                .unwrap();
+        });
+
+        let reopened = RuntimeWorkStore::new(path);
+        assert_eq!(reopened.get_task("fork").unwrap().parent, fork.parent);
+        assert_eq!(reopened.get_task("peer-fork").unwrap().parent, fork.parent);
+        assert!(reopened.get_task("source").is_some());
     }
 
     #[test]

@@ -17,6 +17,41 @@ async function createStore(): Promise<{ root: string; store: RendererStorageStor
 }
 
 describe('RendererStorageStore', () => {
+  it('persists each fork operation independently and ignores stale retirement after restart', async () => {
+    const { root, store } = await createStore()
+    const key = 'a'.repeat(64)
+    const otherKey = 'b'.repeat(64)
+    const firstId = '00000000-0000-4000-8000-000000000001'
+    const nextId = '00000000-0000-4000-8000-000000000002'
+    expect(await store.readPendingForkOperation(key)).toBeNull()
+    await store.createPendingForkOperation(key, firstId)
+    await store.createPendingForkOperation(otherKey, nextId)
+    await store.close()
+    expect(await readdir(root)).toEqual(['runtime-fork-operations'])
+
+    const reopened = new RendererStorageStore(root)
+    expect(await reopened.readPendingForkOperation(key)).toBe(firstId)
+    await reopened.createPendingForkOperation(key, firstId)
+    await expect(reopened.createPendingForkOperation(key, nextId)).rejects.toThrow(
+      'A different fork operation is pending'
+    )
+    await reopened.retirePendingForkOperation(key, firstId)
+    expect(await reopened.readPendingForkOperation(key)).toBeNull()
+    await reopened.createPendingForkOperation(key, nextId)
+    await reopened.retirePendingForkOperation(key, firstId)
+    expect(await reopened.readPendingForkOperation(key)).toBe(nextId)
+    expect(await reopened.readPendingForkOperation(otherKey)).toBe(nextId)
+
+    await expect(reopened.readPendingForkOperation('../other-file')).rejects.toThrow(
+      'Invalid pending fork key'
+    )
+    await expect(reopened.createPendingForkOperation(key, 'invalid')).rejects.toThrow(
+      'Invalid fork operation ID'
+    )
+    expect(await reopened.readPendingForkOperation(key)).toBe(nextId)
+    await reopened.close()
+  })
+
   it('indexes existing retirement records and preserves a newer window’s intent on late acknowledgement', async () => {
     const { root, store } = await createStore()
     const scope =

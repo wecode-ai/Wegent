@@ -1,18 +1,39 @@
 //! Durable recovery of a native fork whose task link is not yet acknowledged.
 use super::*;
+use crate::agents::CodexForkDispatch;
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(super) enum ForkReceiptState {
-    Creating,
-    Child { thread_id: String },
+    Creating {
+        // Older receipts did not carry a confirmation token.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery_token: Option<String>,
+    },
+    Child {
+        thread_id: String,
+    },
+    Committed {
+        thread_id: String,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+struct KeyedForkReceipt {
+    intent: String,
+    receipt: ForkReceiptState,
 }
 
 pub(super) struct ForkReceipt {
     key: String,
     path: PathBuf,
+    intent: Option<String>,
+    recovery_token: String,
+    dispatched: AtomicBool,
+    dispatch_write_failed: AtomicBool,
 }
 
 impl ForkReceipt {
@@ -23,49 +44,104 @@ impl ForkReceipt {
         turn_id: &str,
         payload: &Value,
     ) -> Self {
-        // Materialized model credentials and refreshed auth tokens are not
-        // operation identity. The receipt contains only the hash and native ID.
-        let model = payload
-            .get("modelConfig")
-            .or_else(|| payload.get("model_config"));
-        let mut selection = payload_model_selection(payload);
-        if let Some(selection) = selection.as_mut() {
-            redact_execution_profile_secrets(selection);
-        }
-        let model = if selection.is_none() { model } else { None };
-        let identity = json!({
-            "runtime": source.runtime.to_ascii_lowercase(),
-            "threadId": thread_id,
-            "turnId": turn_id,
-            "title": string_field(payload, "title"),
-            "modelSelection": selection,
-            "modelId": model.and_then(|value| value.get("model_id")),
-            "modelProvider": model.and_then(|value| value.get("model_provider")),
-            "model": model.and_then(|value| value.get("model")),
-            "reasoningEffort": model.and_then(|value| value.get("reasoning_effort")),
-        });
-        let key = format!(
-            "{:x}",
-            Sha256::digest(wegent_protocol::connection_events::canonical_json(
-                &identity
-            ))
-        );
+        let mut identity = fork_payload_identity(payload);
+        identity["runtime"] = json!(source.runtime.to_ascii_lowercase());
+        identity["threadId"] = json!(thread_id);
+        identity["turnId"] = json!(turn_id);
+        let key = intent_fingerprint(&identity);
+        Self::with_key(store, key, None)
+    }
+
+    pub(super) fn keyed(
+        store: &RuntimeWorkStore,
+        payload: &Value,
+    ) -> Result<Option<Self>, AppIpcError> {
+        let Some(operation_id) = payload.get("forkOperationId") else {
+            return Ok(None);
+        };
+        let key = operation_id
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid fork operation ID"))?
+            .to_string();
+        // Bind the receipt to the submitted intent so acknowledgement needs
+        // neither the native provider nor a still-active source task.
+        let mut identity = fork_payload_identity(payload);
+        let source = &payload["source"];
+        let target = &payload["target"];
+        identity["sourceDeviceId"] =
+            json!(string_field(source, "deviceId").or_else(|| string_field(source, "device_id")));
+        identity["sourceId"] = json!(runtime_session_id_from_payload(payload)
+            .or_else(|| runtime_session_id_from_payload(source))
+            .or_else(|| runtime_task_id(payload)));
+        identity["turnId"] =
+            json!(string_field(payload, "lastTurnId")
+                .or_else(|| string_field(payload, "last_turn_id")));
+        identity["targetDeviceId"] =
+            json!(string_field(target, "deviceId").or_else(|| string_field(target, "device_id")));
+        identity["targetWorkspacePath"] = json!(workspace_path(target));
+        Ok(Some(Self::with_key(
+            store,
+            key,
+            Some(intent_fingerprint(&identity)),
+        )))
+    }
+
+    fn with_key(store: &RuntimeWorkStore, key: String, intent: Option<String>) -> Self {
         let path = store
             .index_path()
             .with_file_name(format!("fork-pending-{key}.json"));
-        Self { key, path }
+        Self {
+            key,
+            path,
+            intent,
+            recovery_token: uuid::Uuid::new_v4().to_string(),
+            dispatched: AtomicBool::new(false),
+            dispatch_write_failed: AtomicBool::new(false),
+        }
+    }
+
+    pub(super) fn operation_id(&self) -> Option<&str> {
+        self.intent.as_ref().map(|_| self.key.as_str())
     }
 
     pub(super) fn gate_key(&self) -> String {
         format!("fork-intent:{}", self.key)
     }
 
+    pub(super) fn recovery_token(&self) -> &str {
+        &self.recovery_token
+    }
+
+    pub(super) fn dispatched(&self) -> bool {
+        self.dispatched.load(Ordering::Acquire)
+    }
+
+    pub(super) fn dispatch_write_failed(&self) -> bool {
+        self.dispatch_write_failed.load(Ordering::Acquire)
+    }
+
     pub(super) async fn read(&self) -> Result<Option<ForkReceiptState>, AppIpcError> {
         let path = self.path.clone();
+        let intent = self.intent.clone();
         tokio::task::spawn_blocking(move || match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|error| storage_error("read fork receipt", error)),
+            Ok(bytes) => {
+                if let Some(intent) = intent {
+                    let receipt: KeyedForkReceipt = serde_json::from_slice(&bytes)
+                        .map_err(|error| storage_error("read fork receipt", error))?;
+                    if receipt.intent != intent {
+                        return Err(AppIpcError::new(
+                            "bad_request",
+                            "Fork operation ID belongs to a different request",
+                        ));
+                    }
+                    Ok(Some(receipt.receipt))
+                } else {
+                    serde_json::from_slice(&bytes)
+                        .map(Some)
+                        .map_err(|error| storage_error("read fork receipt", error))
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(storage_error("read fork receipt", error)),
         })
@@ -74,8 +150,14 @@ impl ForkReceipt {
     }
 
     pub(super) async fn write(&self, state: &ForkReceiptState) -> Result<(), AppIpcError> {
-        let bytes = serde_json::to_vec(state)
-            .map_err(|error| storage_error("encode fork receipt", error))?;
+        let bytes = match &self.intent {
+            Some(intent) => serde_json::to_vec(&json!({
+                "intent": intent,
+                "receipt": state,
+            })),
+            None => serde_json::to_vec(state),
+        }
+        .map_err(|error| storage_error("encode fork receipt", error))?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
             crate::runtime_work::store::atomic_write_file(&path, &bytes)
@@ -85,11 +167,26 @@ impl ForkReceipt {
         .map_err(|error| storage_error("persist fork receipt", error))?
     }
 
-    pub(super) fn retire(&self) -> Result<(), AppIpcError> {
-        match fs::remove_file(&self.path) {
+    pub(super) async fn acknowledge(&self, child_id: &str) -> Result<(), AppIpcError> {
+        match self.read().await? {
+            None => Ok(()),
+            Some(ForkReceiptState::Committed { thread_id }) if thread_id == child_id => {
+                self.retire().await
+            }
+            _ => Err(AppIpcError::new(
+                "bad_request",
+                "Fork acknowledgement does not match a committed child",
+            )),
+        }
+    }
+
+    pub(super) async fn retire(&self) -> Result<(), AppIpcError> {
+        let path = self.path.clone();
+        let key = self.key.clone();
+        tokio::task::spawn_blocking(move || match fs::remove_file(&path) {
             Ok(()) => {
                 if let Err(error) = crate::runtime_work::store::sync_parent_directory(
-                    self.path.parent().expect("fork receipt has a parent"),
+                    path.parent().expect("fork receipt has a parent"),
                 ) {
                     // The operation is terminal and the receipt is absent in
                     // the live filesystem. Returning an error now could make
@@ -97,17 +194,65 @@ impl ForkReceipt {
                     // failure restores the receipt, a retry can recover its child.
                     log_executor_event(
                         "fork receipt retirement sync failed",
-                        &[
-                            ("operation", self.key.clone()),
-                            ("error", error.to_string()),
-                        ],
+                        &[("operation", key), ("error", error.to_string())],
                     );
                 }
                 Ok(())
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(storage_error("retire fork receipt", error)),
-        }
+        })
+        .await
+        .map_err(|error| storage_error("retire fork receipt", error))?
+    }
+}
+
+fn fork_payload_identity(payload: &Value) -> Value {
+    // Refreshed model credentials do not change the operation identity. The
+    // durable receipt stores only the resulting hash and native child ID.
+    let model = payload
+        .get("modelConfig")
+        .or_else(|| payload.get("model_config"));
+    let mut selection = payload_model_selection(payload);
+    if let Some(selection) = selection.as_mut() {
+        redact_execution_profile_secrets(selection);
+    }
+    let model = if selection.is_none() { model } else { None };
+    json!({
+        "title": string_field(payload, "title"),
+        "modelSelection": selection,
+        "modelId": model.and_then(|value| value.get("model_id")),
+        "modelProvider": model.and_then(|value| value.get("model_provider")),
+        "model": model.and_then(|value| value.get("model")),
+        "reasoningEffort": model.and_then(|value| value.get("reasoning_effort")),
+    })
+}
+
+fn intent_fingerprint(identity: &Value) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(wegent_protocol::connection_events::canonical_json(identity))
+    )
+}
+
+impl CodexForkDispatch for ForkReceipt {
+    fn before_dispatch(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            if self.dispatched() {
+                return Ok(());
+            }
+            if let Err(error) = self
+                .write(&ForkReceiptState::Creating {
+                    recovery_token: Some(self.recovery_token.clone()),
+                })
+                .await
+            {
+                self.dispatch_write_failed.store(true, Ordering::Release);
+                return Err(error.message);
+            }
+            self.dispatched.store(true, Ordering::Release);
+            Ok(())
+        })
     }
 }
 

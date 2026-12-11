@@ -1856,6 +1856,21 @@ export function registerRendererStorageCapabilities(
       stringParam(params, 'expected')
     )
   )
+  router.register('rendererStorage.readPendingForkOperation', params =>
+    rendererStorage.readPendingForkOperation(rawStringParam(params, 'key'))
+  )
+  router.register('rendererStorage.createPendingForkOperation', params =>
+    rendererStorage.createPendingForkOperation(
+      rawStringParam(params, 'key'),
+      rawStringParam(params, 'operationId')
+    )
+  )
+  router.register('rendererStorage.retirePendingForkOperation', params =>
+    rendererStorage.retirePendingForkOperation(
+      rawStringParam(params, 'key'),
+      rawStringParam(params, 'operationId')
+    )
+  )
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )

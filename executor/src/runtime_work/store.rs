@@ -1407,6 +1407,16 @@ impl RuntimeWorkStore {
         self.sqlite.is_none() && !self.persistence_unavailable
     }
 
+    // Acquire after the store's writer mutex and before reading the index for
+    // persistence. Separate stores have independent in-memory state.
+    fn lock_legacy_index_file(&self) -> io::Result<Option<fs::File>> {
+        if self.uses_legacy_storage() {
+            persistence::lock_index_writer(&self.index_path).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn from_env() -> Self {
         let database = crate::task_runtime::LocalTaskStore::default_path();
         let initialize_fresh = std::env::var("WEWORK_DESKTOP_DATA_SCHEMA").as_deref() == Ok("3");
@@ -3227,6 +3237,7 @@ impl RuntimeWorkStore {
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
+        let _file_guard = self.lock_legacy_index_file()?;
         self.refresh_index_with_write_lock(true);
         let mut index = self.index.lock().map_err(|_| poisoned())?;
         if issue_identity.is_some_and(|identity| {
@@ -3645,6 +3656,16 @@ impl RuntimeWorkStore {
             return;
         }
 
+        let _file_guard = match self.lock_legacy_index_file() {
+            Ok(guard) => guard,
+            Err(error) => {
+                eprintln!(
+                    "[runtime-work-store] failed to lock index {}: {error}",
+                    self.index_path.display()
+                );
+                return;
+            }
+        };
         #[cfg(test)]
         self.write_attempts.fetch_add(1, Ordering::Relaxed);
         if let Err(error) = self.write_index_payload(&payload) {
@@ -3674,8 +3695,9 @@ impl RuntimeWorkStore {
         // through that local write, but external changes still require refresh.
         let signature = index_file_signature(&self.index_path);
         if self.index_file.lock().ok().is_some_and(|file| {
-            (file.signature == signature && (!retry_unreadable || file.readable))
-                || (!retry_unreadable && signature.is_some() && file.staged_signature == signature)
+            (!retry_unreadable || file.readable)
+                && (file.signature == signature
+                    || (signature.is_some() && file.staged_signature == signature))
         }) {
             return;
         }
@@ -3685,8 +3707,9 @@ impl RuntimeWorkStore {
         self.refresh_index_with_write_lock(retry_unreadable);
     }
 
-    // The caller holds write_lock. Recheck the signature at replacement so a
-    // write cannot bless an index we failed to load or overwrite a newer file.
+    // The caller holds both the store and legacy file writer guards. Recheck
+    // the signature so a write cannot bless an index we failed to load or
+    // overwrite a newer file.
     fn write_index_payload(&self, payload: &[u8]) -> io::Result<()> {
         self.write_index_payload_with(payload, |_| {}, persistence::sync_parent_directory)
     }

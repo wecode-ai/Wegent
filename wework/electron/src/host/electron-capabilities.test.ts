@@ -1224,6 +1224,9 @@ describe('registerRendererStorageCapabilities', () => {
     const rendererStorage = {
       initialize: vi.fn(async entries => entries),
       update: vi.fn(async () => undefined),
+      readPendingForkOperation: vi.fn(async () => null),
+      createPendingForkOperation: vi.fn(async () => undefined),
+      retirePendingForkOperation: vi.fn(async () => undefined),
     } as unknown as RendererStorageStore
 
     registerRendererStorageCapabilities(router, rendererStorage)
@@ -1253,6 +1256,23 @@ describe('registerRendererStorageCapabilities', () => {
         { principal: 'test' }
       )
     ).rejects.toThrow('clear is invalid')
+
+    const key = 'a'.repeat(64)
+    const operationId = '00000000-0000-4000-8000-000000000001'
+    await expect(
+      handlers.get('rendererStorage.readPendingForkOperation')?.({ key }, { principal: 'test' })
+    ).resolves.toBeNull()
+    await handlers.get('rendererStorage.createPendingForkOperation')?.(
+      { key, operationId },
+      { principal: 'test' }
+    )
+    await handlers.get('rendererStorage.retirePendingForkOperation')?.(
+      { key, operationId },
+      { principal: 'test' }
+    )
+    expect(rendererStorage.readPendingForkOperation).toHaveBeenCalledWith(key)
+    expect(rendererStorage.createPendingForkOperation).toHaveBeenCalledWith(key, operationId)
+    expect(rendererStorage.retirePendingForkOperation).toHaveBeenCalledWith(key, operationId)
   })
 })
 

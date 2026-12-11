@@ -140,7 +140,7 @@ impl CodexAppServerClient {
         launch_config: &CodexLaunchConfig,
         recovery: Option<&mut CodexTurnRequestContext>,
         admission: Option<&CodexScopedInputAdmission>,
-        dispatched: Option<&AtomicBool>,
+        dispatch: Option<&dyn CodexForkDispatch>,
     ) -> Result<Value, String> {
         let result = self
             .request_with_thread_admission_observed(
@@ -148,7 +148,7 @@ impl CodexAppServerClient {
                 params.clone(),
                 Some(launch_config),
                 admission,
-                dispatched,
+                dispatch,
             )
             .await;
         let Err(error) = &result else {
@@ -177,7 +177,7 @@ impl CodexAppServerClient {
             params,
             Some(launch_config),
             admission,
-            dispatched,
+            dispatch,
         )
         .await
     }
