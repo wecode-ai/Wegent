@@ -21,9 +21,30 @@ impl RuntimeEventOwnershipReader {
 
     pub(crate) fn addresses_are_public(&self, addresses: &[Option<&str>]) -> bool {
         let Ok(mut slot) = self.connection.try_lock() else {
+            if crate::runtime_work::codex_stream_debug_enabled() {
+                eprintln!("[streaming-diagnostic] ownership_reader_unavailable");
+            }
             return false;
         };
-        read_public_event_addresses(&self.path, &mut slot, addresses).unwrap_or(false)
+        let result = read_public_event_addresses(&self.path, &mut slot, addresses);
+        drop(slot);
+        match result {
+            Ok(public) => public,
+            Err(error) => {
+                if crate::runtime_work::codex_stream_debug_enabled() {
+                    match error {
+                        rusqlite::Error::SqliteFailure(error, _) => {
+                            eprintln!(
+                                "[streaming-diagnostic] ownership_sqlite_error={:?}",
+                                error.code
+                            );
+                        }
+                        _ => eprintln!("[streaming-diagnostic] ownership_read_error"),
+                    }
+                }
+                false
+            }
+        }
     }
 }
 
