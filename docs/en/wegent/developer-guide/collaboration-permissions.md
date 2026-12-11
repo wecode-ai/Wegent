@@ -217,6 +217,8 @@ Personal recall of project-coordinator memories also requires a currently connec
 
 Spaces define the administrative boundary. Projects inherit space membership by default. Resources participate through explicit use grants and project bindings. Lists and mutations share one server-side authorization policy. This document is a human-approved product contract, protected by tests.
 
+Conversation Issue links load the current account’s authorized Issue projection and check both the Issue and project IDs against the link. Issue-only invitees open the same detail editor without loading project metadata or the project Issue list. Project and Issue operations use their existing server-side permission checks. The desktop detail contract covers invited reads and rejects mismatched identifiers or denied detail access. CP01–CP20 remain unchanged.
+
 Project details reuse the project list's permission query and response construction (CP13), preserving inherited space roles and permission sources. Personal stand-in settings are saved on the selected Executor. Saving and enabling do not query cloud permissions, agent catalogs, model catalogs or workspace readiness. Personal Issue tasks and stand-in tasks share the same Issue execution permission, without project device bindings or project environment initialization. The server still checks the current user’s execution permission when binding a cloud Issue. The CI-covered `stand-in-personal-task` desktop checkpoint verifies both manual and automatic tasks complete on the current device for an ordinary member with no device bindings.
 
 ```mermaid
