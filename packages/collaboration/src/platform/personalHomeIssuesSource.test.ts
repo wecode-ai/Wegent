@@ -482,6 +482,13 @@ it('preserves a focused issue when independently loaded groups trigger virtualiz
 })
 
 it('extends a measured block layout across pages and recalculates only the partial tail', () => {
+  const estimated = new PersonalIssueBlockLayout(6)
+  const equal = estimated.measure(0, 5, 380).measure(1, 1, 76)
+  expect(equal.height).toBe(estimated.height)
+  expect(equal.isMeasured(0)).toBe(true)
+  expect(equal.isMeasured(1)).toBe(true)
+  expect(equal.measure(0, 5, 380)).toBe(equal)
+
   let layout = new PersonalIssueBlockLayout(6).measure(0, 5, 410).measure(1, 1, 100)
   expect(layout.height).toBe(510)
   layout = layout.resize(10)

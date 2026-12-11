@@ -109,7 +109,7 @@ export class PersonalIssueBlockLayout {
     const position = this.spanIndex(index)
     const span = this.spans.getAt(position)!
     const previous = span.end - span.start === 1 ? span.height : BLOCK_HEIGHT
-    if (height === previous) return this
+    if (span.measured && height === previous) return this
     const spans = this.spans.snapshot()
     spans.remove(span)
     if (span.start < index) spans.insert(estimate(span.start, index))

@@ -11,7 +11,9 @@ import {
   pressFocusedIssueKey,
 } from '../modules/independent-issue-draft.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
@@ -838,23 +840,56 @@ export function createDesktopScenario({
         await control.command('scrollToRatioAsUser', viewport, { value: '0' })
         await wait(control, loadMore)
         const backendLog = join(resultDir, 'cloud-backend.log')
-        const logOffset = (await readFile(backendLog, 'utf8')).length
-        const pageRequests = async () =>
-          (await readFile(backendLog, 'utf8'))
-            .slice(logOffset)
-            .split('\n')
-            .filter(
+        let logOffset = (await stat(backendLog)).size
+        let partialLine = ''
+        let requestCount = 0
+        const decoder = new StringDecoder('utf8')
+        const pageRequests = async () => {
+          const size = (await stat(backendLog)).size
+          if (size <= logOffset) return requestCount
+          for await (const chunk of createReadStream(backendLog, {
+            start: logOffset,
+            end: size - 1,
+          })) {
+            logOffset += chunk.length
+            const lines = (partialLine + decoder.write(chunk)).split('\n')
+            partialLine = lines.pop() ?? ''
+            requestCount += lines.filter(
               line =>
                 line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
                 line.includes('scope=participating') &&
                 line.includes('limit=30') &&
                 line.includes('cursor=')
-            )
+            ).length
+          }
+          return requestCount
+        }
         await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
         // Establish the pre-scroll state with the real cursor still available.
         // An in-flight or completed page caused by opening the detail fails here.
-        await wait(control, loadMore)
+        try {
+          await wait(control, loadMore)
+        } catch (error) {
+          try {
+            console.error(
+              '[personal-home-pagination] Cursor before user scroll:',
+              await pageRequests(),
+              await control.command(
+                'getElementMetrics',
+                [
+                  viewport,
+                  '[data-testid="personal-home-items-region"]',
+                  '[data-testid="personal-home-stand-in"]',
+                  projectSection,
+                ].join(', ')
+              )
+            )
+          } catch (diagnosticError) {
+            console.error('[personal-home-pagination] Failed to capture geometry:', diagnosticError)
+          }
+          throw error
+        }
         assert.equal(
           await loadedCount(),
           initialRowCount,
@@ -866,7 +901,7 @@ export function createDesktopScenario({
           'The second page must not be mounted before the user scrolls'
         )
         assert.equal(
-          (await pageRequests()).length,
+          await pageRequests(),
           0,
           'Opening detail must not request the next server cursor'
         )
@@ -882,7 +917,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
         await waitForBoardValue(
-          async () => (await pageRequests()).length > 0,
+          async () => (await pageRequests()) > 0,
           true,
           'User scroll must request the next cursor from the real Backend',
           uiTimeoutMs

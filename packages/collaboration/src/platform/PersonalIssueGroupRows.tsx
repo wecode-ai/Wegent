@@ -12,6 +12,7 @@ import type { PersonalHomeGroupView } from './personalHomeGroups'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT } from './personalHomeGroupLayout'
 import { PersonalIssueBlockLayout, ROWS_PER_BLOCK } from './personalIssueBlockLayout'
+import { setPersonalHomeScrollTop } from './personalHomeScroll'
 
 const BLOCK_OVERSCAN = ROWS_PER_BLOCK * ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT
 const savedGroupMeasurements = new WeakMap<PersonalHomeGroupView, PersonalIssueBlockLayout>()
@@ -174,7 +175,7 @@ function VirtualGroupRows({
     const viewport = ownerRef.current
     if (!delta || !viewport) return
     const previous = viewport.scrollTop
-    viewport.scrollTop = previous + delta
+    setPersonalHomeScrollTop(viewport, previous + delta)
     scrollDirection.current.offset = viewport.scrollTop
     // A virtualized outer group may publish its new height after this commit.
     // Retry the unapplied forward correction when its scroll range grows.

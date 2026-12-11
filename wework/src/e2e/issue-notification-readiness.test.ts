@@ -29,7 +29,6 @@ async function fixture(closeError?: Error) {
   let currentIssue = ''
   let replyDraft = ''
   let projectAccessRevoked = false
-  let longIssueId = ''
   let progressIssueId = ''
   let progressExpanded = false
   const progressMessages: { messageId: string; sequenceNumber: number }[] = []
@@ -83,7 +82,6 @@ async function fixture(closeError?: Error) {
         value = { user_id: 1, role: 'Developer' }
       } else if (path.endsWith('/activity-comments')) {
         const issueId = path.split('/').at(-2)!
-        longIssueId = issueId
         const seq = ++commentCount
         commentSequences.push(seq)
         const entry = items.get(issueId)
@@ -169,10 +167,8 @@ async function fixture(closeError?: Error) {
         expect(action).toBe('clickWhenEnabled')
         if (closeError) throw closeError
         const index = closed.length
-        if (index < entered.length) {
-          entered[index].release()
-          await ready[index].promise
-        }
+        entered[index].release()
+        await ready[index].promise
         closed.push(currentIssue)
       } else if (action === 'waitFor' && selector === detail && options?.visible === false) {
         expect(closed).toContain(currentIssue)
@@ -198,7 +194,7 @@ async function fixture(closeError?: Error) {
     authToken: 'fixture-token',
     executeDatabase,
   })
-  return { command, control, scenario, notices, closed, entered, ready, longIssueId }
+  return { command, control, scenario, notices, closed, entered, ready }
 }
 
 test('both notification entry points wait for the refreshed drawer before closing it', async () => {
@@ -217,12 +213,7 @@ test('both notification entry points wait for the refreshed drawer before closin
       state.ready[index].release()
     }
     await verification
-    expect(state.closed).toEqual([
-      state.notices[0].item_id,
-      state.notices[1].item_id,
-      state.longIssueId,
-      state.longIssueId,
-    ])
+    expect(state.closed).toEqual([state.notices[0].item_id, state.notices[1].item_id])
     expect(state.notices).toHaveLength(5)
     expect(state.notices.every(item => item.read_at === 'read')).toBe(true)
   } finally {

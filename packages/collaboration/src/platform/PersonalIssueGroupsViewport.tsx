@@ -10,6 +10,7 @@ import { readElementSizeRect, useElementGeometry, useWindowEvent } from '../dom-
 import type { PersonalHomeGroupList, PersonalHomeGroupView } from './personalHomeGroups'
 import type { PersonalHomeGroupLayoutItem } from './personalHomeGroupLayout'
 import { personalHomeScrollOwner } from './PersonalIssueGroupRows'
+import { setPersonalHomeScrollTop } from './personalHomeScroll'
 
 const GROUP_VIRTUALIZATION_THRESHOLD = 30
 const GROUP_OVERSCAN = 400
@@ -136,7 +137,8 @@ export function PersonalIssueGroupsViewport({
   useLayoutEffect(() => {
     const delta = pendingScrollCorrection.current
     pendingScrollCorrection.current = 0
-    if (delta && owner.current) owner.current.scrollTop += delta
+    if (delta && owner.current)
+      setPersonalHomeScrollTop(owner.current, owner.current.scrollTop + delta)
   }, [snapshot])
 
   return (

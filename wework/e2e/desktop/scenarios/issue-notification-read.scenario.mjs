@@ -125,7 +125,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         token: memberToken,
         body: { title: 'Collapsed agent progress read cursor', notify_assignee: false },
       })
-      const progressIds = [1, 2].map(index => `read-progress-${process.pid}-${index}`)
+      const progressIds = [1, 2, 3].map(index => `read-progress-${process.pid}-${index}`)
       for (const [index, id] of progressIds.entries()) {
         await executeDatabase(
           'INSERT INTO project_chat_messages (message_id, client_message_id, project_id, task_id, sender_type, sender_id, sender_name, message_type, content, metadata, runtime_activity_key, status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
@@ -161,7 +161,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       progressMessages = history.filter(message => progressIds.includes(message.messageId))
       assert.equal(
         progressMessages.length,
-        2,
+        3,
         'Progress fixture must be persisted and returned by the real Backend'
       )
       issues = []
@@ -191,10 +191,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-refresh"]')
+      // The initial feed subscription loads the pre-created notifications.
       await control.command('waitFor', BADGE, { text: '3' })
-      await control.command('click', '[data-testid="wework-notifications-button"]')
 
       for (const [index, action] of ['activateSystemNotification', 'openWeworkScheme'].entries()) {
         await control.command(action, 'body', {
@@ -228,10 +226,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         body: 'Open the same Issue again',
         url: `wework://boards/${project.id}/issues/${issues[2].id}`,
       })
-      await control.command('click', '[data-testid="wework-notifications-button"]')
-      await control.command('click', '[data-testid="wework-notifications-refresh"]')
+      // Notification creation refreshes the mounted inbox through its real event stream.
       await control.command('waitFor', BADGE, { text: '1' })
-      await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('activateSystemNotification', 'body', { value: later.url })
       await control.command('waitFor', BADGE, { visible: false })
       assert.ok(
@@ -318,13 +314,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           unreadAfter.activity_read_sequence < firstHiddenSequence,
         'Failed explicit mark-read must leave the hidden activity unread on the backend'
       )
-      // Reopen the restored discussion directly at the draft anchor. Keep the one
-      // full renderer reload for the final persisted-read assertion.
-      await control.command('clickWhenEnabled', `${ACTIVE} [data-testid="cloud-todo-detail-close"]`)
-      await control.command('waitFor', `${ACTIVE} [data-testid="collaboration-issue-detail"]`, {
-        visible: false,
-      })
-
+      // The restored grant already permits this open discussion to receive a
+      // comment deep link. Focus #4 without another drawer close and reopen.
       // Focus comment #4, open reply composer and keep an unsent draft.
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${longIssue.id}/comments/${draftAnchor.id}`,
@@ -410,32 +401,15 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         (persistedRead.activity_read_sequence ?? 0) >= (latestComment.sequence_number ?? 1),
         'Explicit mark-read must advance activity_read_sequence through the latest comment'
       )
-      await reloadMainWindow(control, 'The desktop did not reconnect after explicit mark-read')
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${project.id}/issues/${longIssue.id}`,
-      })
-      await control.command(
-        'waitFor',
-        `${longActivity} [data-testid="cloud-task-activity-message-${latestComment.id}"]`,
-        { timeoutMs: uiTimeoutMs }
-      )
-      assert.equal(
-        Number(await control.command('getElementCount', longMarkRead)),
-        0,
-        'Explicit mark-read must remain cleared after reloading the window'
-      )
-
-      await control.command('clickWhenEnabled', `${ACTIVE} [data-testid="cloud-todo-detail-close"]`)
-      await control.command('waitFor', `${ACTIVE} [data-testid="collaboration-issue-detail"]`, {
-        visible: false,
-      })
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${progressIssue.id}`,
       })
       const progressActivity = `${ACTIVE} [data-testid="cloud-task-activity-${progressIssue.id}"]`
-      const progressTrigger = `${progressActivity} [data-testid="issue-agent-progress-trigger-${progressMessages[0].messageId}"]`
+      // The controller pins the first unread progress message as the unread anchor.
+      // The two following messages must still form an unread collapsed group.
+      const progressTrigger = `${progressActivity} [data-testid="issue-agent-progress-trigger-${progressMessages[1].messageId}"]`
       const progressMarkRead = `${progressActivity} [data-testid="issue-discussion-mark-read"]`
-      const first = progressMessages[0].sequenceNumber
+      const first = progressMessages[1].sequenceNumber
       const last = progressMessages.at(-1).sequenceNumber
       const lastRow = `${progressActivity} [data-activity-sequence="${last}"]`
       await control.command(
@@ -466,6 +440,23 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         'Visible expanded progress must advance the Backend cursor'
       )
       assert.equal(expanded.is_unread, false)
+
+      // Reconnect only once, after both discussion stories, and reopen the
+      // long thread to verify its previously persisted read state.
+      await reloadMainWindow(control, 'The desktop did not reconnect after explicit mark-read')
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${longIssue.id}`,
+      })
+      await control.command(
+        'waitFor',
+        `${longActivity} [data-testid="cloud-task-activity-message-${latestComment.id}"]`,
+        { timeoutMs: uiTimeoutMs }
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', longMarkRead)),
+        0,
+        'Explicit mark-read must remain cleared after reloading the window'
+      )
     },
   }
 }
