@@ -355,6 +355,35 @@ async function verifyManualSessionReply(
           assert.equal(replyText.trim(), CONTINUATION_RESULT)
           return { content, replyId }
         },
+        async secondReplyMissing() {
+          const messages = await readProjectChatMessages(cloud, issueId, 3_000)
+          const prompt = messages.find(
+            message => message.sender.type === 'user' && message.content.trim() === QUEUED
+          )
+          const replies = messages.filter(
+            message =>
+              message.sender.type === 'agent' &&
+              ((prompt && message.triggerMessageId === prompt.messageId) ||
+                message.content.trim() === QUEUED_RESULT ||
+                message.metadata?.public_execution_reply === QUEUED_RESULT)
+          )
+          console.log('[desktop-e2e] Queued Issue reply snapshot', {
+            promptId: prompt?.messageId,
+            replies: replies.map(message => {
+              const reply = message.metadata?.public_execution_reply
+              return {
+                messageId: message.messageId,
+                status: message.status,
+                traceState: message.traceState,
+                runtimeSequence: message.metadata?.runtime_event_sequence,
+                contentLength: message.content.length,
+                contentMatches: message.content.trim() === QUEUED_RESULT,
+                publicReplyLength: typeof reply === 'string' ? reply.length : 0,
+                publicReplyMatches: reply === QUEUED_RESULT,
+              }
+            }),
+          })
+        },
         async completed({ content, replyId }) {
           const replyMessages = await waitForValue(
             () => readProjectChatMessages(cloud, issueId, timeoutMs),

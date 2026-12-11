@@ -150,3 +150,113 @@ fn failure_message_prefers_terminal_result_over_stderr_warning() {
         "Invalid model ID"
     );
 }
+
+#[test]
+fn a_bound_claude_followup_rejects_conflicting_root_receipts() {
+    let id = "21133dc0-f181-411a-86a8-06a4a7bd9d96";
+    let request = ExecutionRequest {
+        bound_claude_session_id: Some(id.to_owned()),
+        ..Default::default()
+    };
+    let output = [
+        serde_json::json!({"type":"system","subtype":"init","session_id":id}),
+        serde_json::json!({"type":"result","subtype":"error_during_execution",
+            "parentToolUseId":"child","session_id":"child-session","is_error":true,
+            "errors":["API Error: Cannot read properties of undefined"]}),
+        serde_json::json!({"type":"result","subtype":"success","result":"foreign","session_id":"foreign"}),
+    ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    let summary = claude_launch_summary(&request, &output, None);
+    assert!(matches!(summary.outcome, ExecutionOutcome::Failed { .. }));
+    assert!(summary.session_id.is_none());
+    assert!(summary.deferred_tool_use.is_none());
+    assert!(!summary.retryable_api_error);
+
+    let matching = output.replace(
+        r#""session_id":"foreign""#,
+        &format!(r#""session_id":"{id}""#),
+    );
+    let summary = claude_launch_summary(&request, &matching, None);
+    assert_eq!(summary.session_id.as_deref(), Some(id));
+    assert!(matches!(
+        summary.outcome,
+        ExecutionOutcome::Completed { .. }
+    ));
+    assert!(!summary.retryable_api_error);
+}
+
+#[tokio::test]
+async fn edit_fork_arguments_are_used_once_and_root_receipts_must_match_the_target() {
+    use crate::protocol::{ClaudeEditBoundary, ClaudeEditFork};
+
+    let source = "52d067be-b52e-46d4-9061-da8d9ecbe902";
+    let target = "8dd3069d-5f82-4355-9aea-f56f5bcce3fc";
+    let prefix = "1718b82c-2002-4f45-a6bd-836d5277affa";
+    let old_user = "acdd0f7a-98ce-4ec6-a89e-9c6b4f4f629a";
+    let request = ExecutionRequest {
+        bound_claude_session_id: Some(source.into()),
+        claude_input_id: Some("3d94cc64-3453-4f6b-85d3-5d251a15d52f".into()),
+        claude_edit: Some(ClaudeEditFork {
+            target_session_id: target.into(),
+            replaced_user_id: old_user.into(),
+            boundary: ClaudeEditBoundary::After {
+                parent_id: prefix.into(),
+            },
+        }),
+        ..Default::default()
+    };
+    let base = CommandSpec::new("claude")
+        .arg("-p")
+        .arg("--resume")
+        .arg(source);
+    let launch = claude_resume::edit_launch_spec(&base, &request)
+        .await
+        .unwrap();
+    assert_eq!(
+        launch.args(),
+        [
+            "-p",
+            "--session-id",
+            target,
+            "--resume",
+            source,
+            "--fork-session",
+            "--resume-session-at",
+            prefix,
+            "--resume-drops-turn",
+            old_user,
+        ],
+    );
+    for query in [
+        ClaudeFollowUpQuery::Prompt("Retry to proceed".into()),
+        ClaudeFollowUpQuery::ToolResult(json!({"type":"user", "message":{"role":"user"}})),
+    ] {
+        let next = claude_follow_up_resume_spec(&base, target, query);
+        assert_eq!(
+            next.args()
+                .windows(2)
+                .find(|args| args[0] == "--resume")
+                .unwrap()[1],
+            target,
+        );
+        assert!(!next.args().iter().any(|arg| arg == "--session-id"));
+        assert!(!next.args().iter().any(|arg| {
+            [
+                "--fork-session",
+                "--resume-session-at",
+                "--resume-drops-turn",
+            ]
+            .contains(&arg.as_str())
+        }));
+    }
+    let wrong = json!({"type":"result","subtype":"success","session_id":source});
+    let summary = claude_launch_summary(&request, &wrong.to_string(), Some(source));
+    assert!(matches!(summary.outcome, ExecutionOutcome::Failed { .. }));
+    assert!(summary.session_id.is_none());
+    let right = json!({"type":"result","subtype":"success","session_id":target});
+    let summary = claude_launch_summary(&request, &right.to_string(), Some(source));
+    assert!(matches!(
+        summary.outcome,
+        ExecutionOutcome::Completed { .. }
+    ));
+    assert_eq!(summary.session_id.as_deref(), Some(target));
+}

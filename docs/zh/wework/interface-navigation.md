@@ -55,7 +55,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 指定周期任务时区                | 左侧栏 → 已安排 → 对应任务 → 频率右侧齿轮 → 时区                                           | 仅周期安排显示；助理日历编辑页也提供同一入口，见[日历安排](./personal-stand-in.md)                                                                                                                                                                              |
 | 打开代码目录 / 添加项目         | 左侧栏 → 项目分组旁的添加按钮 → 本地项目                                                   | 选择本机目录；远程目录选云端项目，见[项目与工作区](./projects.md)                                                                                                                                                                                               |
 | 在项目里新建对话                | 左侧栏 → 对应项目 → 新对话入口                                                             | 先添加或打开项目；与独立对话的工作区不同                                                                                                                                                                                                                        |
-| 打开协作看板 / 项目空间 / Issue | 顶部标签栏 → + → 协作 → 项目 → 选择项目                                                    | 已打开协作标签时直接切换；Issue 状态和优先级等属性在标题下查看，通过展开更多属性查看父任务等次要信息；窄窗口关闭详情后恢复项目导航，见[编辑 Issue 属性](./projects.md#issue-properties)                                                                                       |
+| 打开协作看板 / 项目空间 / Issue | 顶部标签栏 → + → 协作 → 项目 → 选择项目                                                    | 已打开协作标签时直接切换；标题下可查看事项状态及其他属性，通过展开更多属性查看父任务等次要信息；窄窗口关闭详情后恢复项目导航，见[编辑 Issue 属性](./projects.md#issue-properties)                                                                                       |
 | 置顶或取消置顶协作项目 | 协作 → 项目行右侧的 … → 置顶项目 / 取消置顶项目 | 置顶项目显示在侧栏上方，见[项目入口](./projects.md#workspace-resource-controls)。 |
 | 切换基础看板与协作视图 | 协作 → 选择项目 → 看板右侧视图菜单 | 基础看板按状态顺序展示；默认自定义视图带“默认”标记，见[保存和切换看板视图](./projects.md#board-views) |
 | 查看分配给我的 Issue 和助理任务 | 顶部标签栏 → + → 协作 → 首页                                                               | 记录事项、创建任务、收起或显示侧栏、空列表恢复及助理工作状态，见[我的协作首页](./projects.md#我的协作首页)                                                                                                                                                      |
@@ -98,6 +98,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 检查助理后台评估的账号连接 | 我的助理 → 助理详情 → 待处理事项的详情 → 检查云端连接 | 后台评估因账号不匹配被拒绝时显示，打开连接设置。见[助理详情](./personal-stand-in.md)。 |
 | 恢复已归档的助理来源工作        | 我的助理 → 助理详情 → 近期活动 → 查看全部活动 → 对应工作 → 取消归档                                 | 仅在工作已归档时显示；恢复不自动执行，见[来源会话策略](./personal-stand-in.md#stand-in-source-session-policy)                                                                                                                                                   |
 | 修改默认助理模型 | 我的助理 → 右上角助理详情 → 管理助理 → 运行环境 | 默认助理配置执行设备后可用。打开运行环境行，选择模型后保存。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
+| 为默认助理选择首个模型 | 我的助理 → 默认助理对话 → 输入框模型选择器 | 默认助理没有保存模型时可用。选择执行工具和模型后发送首条消息。见[模型选择](./personal-stand-in.md#stand-in-model-selection)。 |
 | 选择后台复盘模型 | 我的助理 → 默认助理 → 助理详情 → 管理助理 → 运行环境 → 复盘模型 | 选择 Codex 模型后保存，下一次后台记忆整理，以及未单独指定学习模型的默认助理学习评估生效。见[助理自主学习](./personal-stand-in.md#assistant-learning)。 |
 | 配置助理任务权限 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 任务默认权限；单条任务在其对话底部调整 | 适用于你主动交办后由助理创建的 Codex 任务。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
 | 配置助理工具审核 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 运行环境 → 人工审核工具调用 | 控制谁审核需要确认的工具调用。见[助理任务权限](./personal-stand-in.md#stand-in-task-permissions)。 |
@@ -113,6 +114,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 接收钉钉群聊的每条新消息 | 我的助理 → 助理详情 → 管理助理 → 连接 → 钉钉 → 添加接收范围 → 群聊 | 选好群聊范围后，在触发条件中选「每条新消息」，再保存。见[群消息接收范围](./personal-stand-in.md#dingtalk-group-message-scope)。 |
 | 排除钉钉群聊或联系人 | 我的助理 → 助理详情 → 管理助理 → 连接 → 钉钉 → 添加接收范围 → 群聊或私聊 | 在范围规则中选择「排除所选」，勾选要排除的来源，再保存。见[排除钉钉来源](./personal-stand-in.md#dingtalk-blacklist)。 |
 | 换模型 / 调推理等级             | 任务输入区 → 模型选择器                                                                    | 没有可用模型时去设置添加，见[模型设置](./user-guide/model-settings.md)                                                                                                                                                                                          |
+| 选择会话执行工具 | 桌面任务输入区 → 执行工具菜单 | 在 **设置 → 个人 → 通用** 开启 **实验性功能** 后显示。见[选择模型](./tasks.md)。 |
 | 多模型分屏                       | 桌面端 → 新任务 → 模型选择器 → 多选模型                                                      | 新建普通 Codex 任务且有其他可用模型时显示。发送后，各任务窗口的标题栏显示对应模型。见[多模型分屏](./user-guide/model-settings.md#parallel-models)。 |
 | 添加附件、选择 Skill / 插件     | 任务输入区 → + 或能力选择入口                                                              | 见[与 AI 协作](./tasks.md)和[插件与 Skills](./plugins-and-skills.md)                                                                                                                                                                                            |
 | 预览和编辑图片 | 桌面任务输入区或对话 → 图片缩略图 | 见[图片预览](./tasks.md#image-preview)。 |
@@ -125,7 +127,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 确认浏览器敏感操作 / 浏览器权限 | 主窗口右上角悬浮确认卡 → 仅本次允许 / 取消 / 浏览器权限；或浏览器地址栏下方 → 继续 / 取消 / 浏览器权限 | 默认关闭“完全控制”且 AI 触发敏感操作时出现；对应浏览器不可见时在主窗口右上角弹出（可见时仅显示地址栏下方提示条），超时后提供超时提示与权限设置入口，见[敏感操作确认与浏览器权限入口](./browser.md#browser-agent-approvals) |
 | 打开终端                        | 底部面板 → + → Terminal                                                                    | 从当前任务工作目录启动；不会因展开面板而自动创建                                                                                                                                                                                                                |
 | 查看版本 / 检查更新             | 左下角账户菜单 → 关于 / 检查更新                                                           | 检查更新与关于是不同操作，见[设置与数据](./settings.md)                                                                                                                                                                                                         |
-| 按顺序发送消息 | 个人任务输入区 → 列表图标「按顺序发送」 | 编辑并确认一组普通、计划或 Goal 消息。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
+| 按顺序发送消息 | 个人任务输入区 → 列表图标「按顺序发送」 | 编辑并确认一组消息，可用模式取决于会话工具。见[按顺序发送消息](./tasks.md#sequential-messages)。 |
 
 输入框上方的红色错误条可通过右侧 **关闭提示** 收起，见[输入区逐项操作](./tasks.md#task-controls)。
 
@@ -155,6 +157,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 
 从 **项目设置 → AI 配置** 编辑智能体定义；项目 Maintainer 可以编辑项目内的非私有定义，共享源定义仍按原权限控制。导入和手动创建使用相同入口，分配设备冲突的排查步骤见[智能体配置](./projects.md#agent-capabilities)。
 
+在 **项目设置 → AI 配置 → 智能体 → 编辑 → 运行方式 → 执行器** 选择项目智能体的执行工具。ACP 需要选择配置了对应工具的设备和模型。见[智能体配置](./projects.md#agent-capabilities)。
+
 云端项目的 **添加智能体 → 接入外部智能体** 可配置 Hook 或 Worker。见[接入外部智能体](./projects.md#external-agents)。
 
 ## 侧栏的功能入口
@@ -175,6 +179,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 桌面端一步配置连接与模型、模型搜索、单模型测试、手机版单独配置、模型能力和 Catalog  | [模型页逐项操作](./user-guide/model-settings.md#model-controls)                                            |
 | 附件、绘图、编辑草图、计划模式、Goal、排队、任务视图、个人定时任务                                           | [输入区与任务控制](./tasks.md#task-controls)                                                                      |
 | 对话内操作、选择结果、补充表单或跳转功能                                            | [向 Codex 描述需要完成的操作](./tasks.md#conversation-interactions)                                        |
+| 在任务会话右侧查看云端项目 Issue | [点击用户消息或 AI 回复中的事项引用](./tasks.md#conversation-interactions) |
 | 工具调用、连接事件来源摘要和完整结果                                                | [查看处理过程](./tasks.md#processing-activity)                                                             |
 | 项目菜单、成员、转派、归档所有聊天、归档恢复、看板和执行环境                        | [项目操作](./projects.md#project-controls)                                                                 |
 | 文件路径菜单、IDE、终端、消息操作、Diff 审核、标签页                                | [工作台操作](./workbench.md#workspace-controls)                                                            |
@@ -245,7 +250,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 下载目录、浏览器数据与缓存                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | OpenCode、Claude Code、Kimi Code；实验性功能                                          | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 选择[会话执行工具与终端编码工具](./settings.md#local-coding-harnesses)；实验性功能                                          | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

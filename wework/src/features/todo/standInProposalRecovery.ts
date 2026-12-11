@@ -1,8 +1,10 @@
 import type {
   PersonalStandInSettings,
   StandInRole,
+  StandInIdentity,
   StandInSourceConnection,
 } from '@/api/personalStandIn'
+import { assistantNativeModel } from '@/api/personalAssistantAccount'
 import type { StandInExecutorApi, StandInProposalInFlightStep } from '@/api/standIn'
 import type { DeviceInfo } from '@/types/api'
 import { dequal } from 'dequal'
@@ -287,7 +289,8 @@ async function reconcileRoleCloudSync(
   prevRole: StandInRole | undefined,
   wantedRole: StandInRole,
   hadPrevious: boolean,
-  devices?: readonly DeviceInfo[]
+  devices?: readonly DeviceInfo[],
+  recoveredModel?: NonNullable<Parameters<StandInExecutorApi['personalSave']>[4]>['recoveredModel']
 ): Promise<StandInRole | undefined> {
   if (observedFull.cloudDefinitionRevision === undefined) {
     return observedFull.roles.find(row => row.id === wantedRole.id)
@@ -311,6 +314,7 @@ async function reconcileRoleCloudSync(
       // without separate cloud permissions), skip only when taskPermissions already match;
       // otherwise cloudOnly create is an idempotent no-op when synced and repairs missing cloud defs.
       if (
+        !recoveredModel &&
         wantedRole.taskPermissions !== undefined &&
         dequal(liveRole.taskPermissions, wantedRole.taskPermissions)
       ) {
@@ -325,7 +329,12 @@ async function reconcileRoleCloudSync(
       { ...observedFull, roles },
       targetDeviceId,
       undefined,
-      { kind: 'create', roleId: wantedRole.id, cloudOnly: true }
+      {
+        kind: 'create',
+        roleId: wantedRole.id,
+        cloudOnly: true,
+        ...(recoveredModel && { recoveredModel }),
+      }
     )
     return synced.roles.find(row => row.id === wantedRole.id) ?? wantedRole
   }
@@ -336,8 +345,8 @@ async function reconcileRoleCloudSync(
     prevRole,
     devices
   )
-  if (!needsSync) return liveRole
-  const executionDeviceOnly = !nonDeviceCloudChanged && !portableChanged
+  if (!needsSync && !recoveredModel) return liveRole
+  const executionDeviceOnly = !nonDeviceCloudChanged && !portableChanged && !recoveredModel
   const synced = await api.personalSave(
     userId,
     {
@@ -351,16 +360,29 @@ async function reconcileRoleCloudSync(
       roleId: wantedRole.id,
       ...(portableChanged ? { settingsChanged: true } : {}),
       ...(executionDeviceOnly ? { executionDeviceOnly: true } : {}),
+      ...(recoveredModel && { recoveredModel }),
       cloudOnly: true,
     }
   )
   return synced.roles.find(row => row.id === wantedRole.id) ?? merged
 }
 
+function recoveredNativeModel(
+  before: StandInIdentity | StandInRole | undefined,
+  saved: StandInIdentity | StandInRole | undefined
+) {
+  if (!saved || saved.teamRef || saved.model === undefined) return
+  const beforeModel = before?.teamRef ? undefined : assistantNativeModel(before?.model)
+  const afterModel = assistantNativeModel(saved.model)
+  if (dequal(beforeModel, afterModel)) return
+  return { before: beforeModel, after: afterModel }
+}
+
 async function reconcileLocalStepCloudSync(
   api: StandInExecutorApi,
   userId: number,
   observedFull: PersonalStandInSettings,
+  observedDevice: PersonalStandInSettings,
   step: Extract<
     StandInProposalInFlightStep,
     { kind: 'local_primary' | 'local_role' | 'remove_local_role' }
@@ -385,17 +407,24 @@ async function reconcileLocalStepCloudSync(
         needsSync = true
       }
     }
-    if (!needsSync) return
+    const recoveredModel = recoveredNativeModel(prevPrimary, observedDevice.primary)
+    if (!needsSync && !recoveredModel) return
     await api.personalSave(userId, { ...observedFull, primary: merged }, step.deviceId, undefined, {
       kind: 'update',
       roleId: '@primary',
       ...(portableChanged ? { settingsChanged: true } : {}),
+      ...(recoveredModel && { recoveredModel }),
       cloudOnly: true,
     })
     return
   }
   if (step.kind === 'local_role') {
     const prevRole = step.sourceSnapshot.roles.find(row => row.id === step.roleId)
+    const observedRole = observedDevice.roles.find(row => row.id === step.roleId)
+    const recoveredModel =
+      observedRole?.executionDeviceId === observedDevice.executionDeviceId
+        ? recoveredNativeModel(prevRole, observedRole)
+        : undefined
     await reconcileRoleCloudSync(
       api,
       userId,
@@ -403,7 +432,9 @@ async function reconcileLocalStepCloudSync(
       observedFull,
       prevRole,
       step.role,
-      step.hadPrevious
+      step.hadPrevious,
+      undefined,
+      recoveredModel
     )
     return
   }
@@ -835,7 +866,7 @@ export async function reconcileInFlightStep(
   if (observedFull.version !== observedDevice.version) {
     throw versionConflictError()
   }
-  await reconcileLocalStepCloudSync(api, userId, observedFull, step)
+  await reconcileLocalStepCloudSync(api, userId, observedFull, observedDevice, step)
   if (step.kind === 'local_primary') recovery.appliedPrimary = true
   else if (step.kind === 'local_role') recovery.appliedLocalRoleIds.add(step.roleId)
   else recovery.removedLocalRoleIds.add(step.roleId)

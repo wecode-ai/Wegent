@@ -56,7 +56,9 @@ interface PackagedComponentManifest {
   schemaVersion: number
   appVersion: string
   channel?: string
-  components: Record<ManagedComponentId, PackagedComponent>
+  components: Record<Exclude<ManagedComponentId, 'codex'>, PackagedComponent> & {
+    codex?: PackagedComponent
+  }
 }
 
 interface RemoteComponent {
@@ -96,10 +98,10 @@ export interface ComponentPaths {
   weworkCorePlugins: string
   bundledPlugins: string
   executor: string
-  codex: string
+  codex?: string
   dws: string
   dwsSource: 'bundled' | 'managed'
-  contentSha256: Record<ManagedComponentId, string>
+  contentSha256: Record<Exclude<ManagedComponentId, 'codex'>, string> & { codex?: string }
 }
 
 export interface ComponentCacheUsage {
@@ -118,6 +120,7 @@ interface SupersededBlob {
 interface ResolvedComponent {
   id: ManagedComponentId
   path: string
+  executable?: string
   contentSha256: string
   source: ComponentPaths['dwsSource']
 }
@@ -136,6 +139,7 @@ export interface ComponentUpdateManagerOptions {
   log?: (event: Record<string, unknown>) => void
   validateExecutor?: (path: string) => Promise<void>
   deferBundledExecutorValidation?: boolean
+  allowUnavailableCodex?: boolean
   reportPreparation?: ComponentPreparationReporter
 }
 
@@ -161,12 +165,14 @@ export class ComponentUpdateManager {
   private packaged: PackagedComponentManifest | null = null
   private readonly validateExecutor: (path: string) => Promise<void>
   private readonly deferBundledExecutorValidation: boolean
+  private readonly allowUnavailableCodex: boolean
   private readonly reportPreparation?: ComponentPreparationReporter
   private usingPackagedFallback = false
 
   constructor(options: ComponentUpdateManagerOptions) {
     this.validateExecutor = options.validateExecutor ?? (async () => undefined)
     this.deferBundledExecutorValidation = options.deferBundledExecutorValidation ?? false
+    this.allowUnavailableCodex = options.allowUnavailableCodex ?? false
     this.reportPreparation = options.reportPreparation
     this.log = event => options.log?.({ stageId: this.activeStage?.id, ...event })
     this.resourcesRoot = resolve(options.resourcesRoot)
@@ -267,7 +273,7 @@ export class ComponentUpdateManager {
     const previous =
       state.previous?.appVersion === this.currentAppVersion ? state.previous : undefined
     // Never select an older executor that could mutate a newer on-disk layout.
-    await this.checkedPaths(await this.packagedManifest(), previous)
+    await this.checkedPaths(await this.packagedManifest(), previous, false)
     await this.writeState({
       schemaVersion: 1,
       ...(previous ? { current: previous } : {}),
@@ -277,9 +283,10 @@ export class ComponentUpdateManager {
 
   private async checkedPaths(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ComponentPaths> {
-    const paths = await this.resolvePaths(packaged, current)
+    const paths = await this.resolvePaths(packaged, current, allowUnavailableCodex)
     await this.validateExecutor(paths.executor)
     return paths
   }
@@ -354,14 +361,17 @@ export class ComponentUpdateManager {
     const changed = MANAGED_COMPONENT_IDS.some(
       id =>
         remote.components[id].contentSha256 !==
-        (effective?.[id].contentSha256 ?? packaged.components[id].sha256)
+        (effective?.[id].contentSha256 ?? packaged.components[id]?.sha256)
     )
-    if (!changed && appVersion === this.currentAppVersion) return false
+    if (
+      !changed &&
+      appVersion === this.currentAppVersion &&
+      (!this.allowUnavailableCodex || (await this.resolveComponent('codex', packaged, current)))
+    )
+      return false
 
     const reusable = await this.resolveComponents(packaged, current)
-    const reusablePaths = Object.fromEntries(
-      reusable.map(component => [component.id, component.path])
-    ) as Record<ManagedComponentId, string>
+    const reusableComponents = new Map(reusable.map(component => [component.id, component]))
     const stagedComponents = {} as Record<ManagedComponentId, RemoteComponent>
 
     const downloads: Array<{ id: ManagedComponentId; component: RemoteComponent }> = []
@@ -369,13 +379,16 @@ export class ComponentUpdateManager {
       MANAGED_COMPONENT_IDS.map(async id => {
         const component = remote.components[id]
         const effectiveComponent = effective?.[id]
-        const expectedCurrentContentSha256 =
-          effectiveComponent?.contentSha256 ?? packaged.components[id].sha256
+        const reusable = reusableComponents.get(id)
         const reusesCurrentContent =
           appVersion === this.currentAppVersion &&
-          component.contentSha256 === expectedCurrentContentSha256
-        const reusableContentSha256 = await hashComponentPath(reusablePaths[id])
-        if (reusesCurrentContent || component.contentSha256 === reusableContentSha256) {
+          component.contentSha256 === reusable?.contentSha256
+        const reusableContentSha256 = reusable ? await hashComponentPath(reusable.path) : undefined
+        if (
+          reusable &&
+          reusableContentSha256 &&
+          (reusesCurrentContent || component.contentSha256 === reusableContentSha256)
+        ) {
           this.log({
             event: 'component-reused',
             id,
@@ -383,19 +396,19 @@ export class ComponentUpdateManager {
           })
           // Packaged binaries may have changed during signing or stripping.
           // Cache the installed bytes with their actual hash, independently of the app bundle.
-          const reusable =
+          const descriptor =
             effectiveComponent?.contentSha256 === reusableContentSha256
               ? effectiveComponent
               : await this.packagedComponentDescriptor(
-                  packaged.components[id].version,
-                  reusablePaths[id],
+                  component.version,
+                  reusable.path,
                   reusableContentSha256
                 )
           stagedComponents[id] = {
-            ...reusable,
+            ...descriptor,
             version: component.version,
           }
-          await this.ensureReusableComponent(id, stagedComponents[id], reusablePaths[id])
+          await this.ensureReusableComponent(id, stagedComponents[id], reusable.path)
         } else {
           const target = this.componentRoot(id, component.archiveSha256)
           const componentPath =
@@ -487,6 +500,7 @@ export class ComponentUpdateManager {
     }
     for (const id of MANAGED_COMPONENT_IDS) {
       const component = parsed.components?.[id]
+      if (!component && id === 'codex' && this.allowUnavailableCodex) continue
       if (
         !component ||
         !isText(component.version) ||
@@ -502,16 +516,19 @@ export class ComponentUpdateManager {
 
   private async resolvePaths(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ComponentPaths> {
-    const resolved = await this.resolveComponents(packaged, current)
+    const resolved = await this.resolveComponents(packaged, current, allowUnavailableCodex)
     const paths = {} as Record<ManagedComponentId, string>
     const fingerprints = {} as Record<ManagedComponentId, string>
     const sources = {} as Record<ManagedComponentId, ResolvedComponent['source']>
+    let codex: string | undefined
     for (const entry of resolved) {
       paths[entry.id] = entry.path
       fingerprints[entry.id] = entry.contentSha256
       sources[entry.id] = entry.source
+      if (entry.id === 'codex') codex = entry.executable
     }
     this.reportPreparation?.('compose-core-plugins', 'started')
     const composedCorePlugins = await this.composeCorePlugins(
@@ -531,7 +548,7 @@ export class ComponentUpdateManager {
       weworkCorePlugins: composedCorePlugins,
       bundledPlugins: paths.bundledPlugins,
       executor: paths.executor,
-      codex: await this.resolveCodexBinary(paths.codex),
+      ...(codex ? { codex } : {}),
       dws: paths.dws,
       dwsSource: sources.dws,
       contentSha256: fingerprints,
@@ -567,32 +584,60 @@ export class ComponentUpdateManager {
 
   private async resolveComponents(
     packaged: PackagedComponentManifest,
-    current?: ComponentSet
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
   ): Promise<ResolvedComponent[]> {
-    return Promise.all(
-      MANAGED_COMPONENT_IDS.map(async id => {
-        const packagedComponent = packaged.components[id]
-        const active = current?.components[id]
-        const contentSha256 = active?.contentSha256 ?? packagedComponent.sha256
-        let path: string
-        let source: ResolvedComponent['source'] = 'bundled'
-        if (!active) {
-          path = await this.packagedComponentPath(id, packagedComponent)
-        } else {
-          const root = this.componentRoot(id, active.archiveSha256)
-          const managedPath = active.entryPath === '.' ? root : join(root, active.entryPath)
-          if (await componentMatches(managedPath, active.contentSha256)) {
-            path = managedPath
-            source = 'managed'
-          } else if (active.contentSha256 === packagedComponent.sha256) {
-            path = await this.packagedComponentPath(id, packagedComponent)
-          } else {
-            throw new Error(`Managed component checksum mismatch: ${id}`)
-          }
-        }
-        return { id, path, contentSha256, source }
-      })
+    const components = await Promise.all(
+      MANAGED_COMPONENT_IDS.map(id =>
+        this.resolveComponent(id, packaged, current, allowUnavailableCodex)
+      )
     )
+    return components.filter(component => component !== null)
+  }
+
+  private async resolveComponent(
+    id: ManagedComponentId,
+    packaged: PackagedComponentManifest,
+    current?: ComponentSet,
+    allowUnavailableCodex = this.allowUnavailableCodex
+  ): Promise<ResolvedComponent | null> {
+    const bundled = packaged.components[id]
+    const active = current?.components[id]
+    const optional = id === 'codex' && allowUnavailableCodex
+    if (!bundled && !active && optional) return null
+    try {
+      const component = await this.resolveComponentSource(id, bundled, active)
+      if (id === 'codex') component.executable = await this.resolveCodexBinary(component.path)
+      return component
+    } catch (error) {
+      if (!optional) throw error
+      this.log({ event: 'optional-component-unavailable', id, error: String(error) })
+      return null
+    }
+  }
+
+  private async resolveComponentSource(
+    id: ManagedComponentId,
+    bundled: PackagedComponent | undefined,
+    active: RemoteComponent | undefined
+  ): Promise<ResolvedComponent> {
+    if (active) {
+      const root = this.componentRoot(id, active.archiveSha256)
+      const path = active.entryPath === '.' ? root : join(root, active.entryPath)
+      if (await componentMatches(path, active.contentSha256)) {
+        return { id, path, contentSha256: active.contentSha256, source: 'managed' }
+      }
+      if (active.contentSha256 !== bundled?.sha256) {
+        throw new Error(`Managed component checksum mismatch: ${id}`)
+      }
+    }
+    if (!bundled) throw new Error(`Bundled component metadata is missing: ${id}`)
+    return {
+      id,
+      path: await this.packagedComponentPath(id, bundled),
+      contentSha256: bundled.sha256,
+      source: 'bundled',
+    }
   }
 
   private async packagedComponentPath(

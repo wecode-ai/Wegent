@@ -82,13 +82,15 @@ fn skill_packages_preserve_server_versions_and_reject_invalid_identifiers() {
     let version = format!("sha256:{}", "0".repeat(64));
     let package = publish_skill_archive(root.path(), &bytes, Some(&version)).unwrap();
     assert_eq!(package.archive_hash, version);
-    let metadata = fs::read_to_string(
-        root.path()
-            .join("shared/metadata")
-            .join(format!("skills-{}.json", "0".repeat(64))),
-    )
-    .unwrap();
-    assert!(!metadata.contains("files_hash"));
+    let snapshot = tempfile::tempdir().unwrap();
+    let snapshot_skill = snapshot.path().join("SKILL.md");
+    fs::copy(package.path.join("SKILL.md"), &snapshot_skill).unwrap();
+    verify_skill_snapshot(root.path(), &version, snapshot.path()).unwrap();
+    fs::write(snapshot_skill, "modified").unwrap();
+    assert_eq!(
+        verify_skill_snapshot(root.path(), &version, snapshot.path()).unwrap_err(),
+        "Skill snapshot content differs from its publication record"
+    );
     let reused = publish_skill_archive(
         root.path(),
         &zip(&[("SKILL.md", "different")]),

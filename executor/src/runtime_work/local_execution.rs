@@ -16,6 +16,18 @@ pub(super) struct PersistedLocalExecution {
 
 impl PersistedLocalExecution {
     pub(super) fn from_runtime(task: &RuntimeTaskLink) -> Option<Self> {
+        Self::from_runtime_with_latest_message(
+            task,
+            task.runtime_handle["messages"]
+                .as_array()
+                .and_then(|messages| messages.last()),
+        )
+    }
+
+    pub(super) fn from_runtime_with_latest_message(
+        task: &RuntimeTaskLink,
+        latest_message: Option<&serde_json::Value>,
+    ) -> Option<Self> {
         if task.runtime == "codex" {
             // Persist a completed turn's fact, never native process liveness.
             if task.running
@@ -37,17 +49,12 @@ impl PersistedLocalExecution {
                 },
             });
         }
-        if task.runtime != "claude_code" {
+        if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
             return None;
         }
         // Completion and its message must survive even if the process exits before
         // the separate in-memory execution control has been released.
-        if let Some(message) = task
-            .runtime_handle
-            .get("messages")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|messages| messages.last())
-        {
+        if let Some(message) = latest_message {
             let status = message.get("status").and_then(serde_json::Value::as_str);
             if message.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
                 && matches!(status, Some("done" | "failed" | "cancelled"))
@@ -103,7 +110,7 @@ impl PersistedLocalExecution {
             .into();
             return;
         }
-        if task.runtime != "claude_code" {
+        if !matches!(task.runtime.as_str(), "claude_code" | "acp") {
             return;
         }
         // A saved process state is never evidence that a process survived restart.

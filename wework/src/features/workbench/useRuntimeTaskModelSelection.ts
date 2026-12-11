@@ -1,7 +1,11 @@
+import { protectedTaskModelName } from '../../../dsh/ui-core-settings/src/providers'
 import { useCallback, useMemo } from 'react'
 import { modelSelectionKey } from '@/lib/model-ui'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'
-import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
+import {
+  modelFromTaskSnapshot,
+  restoreNativeModelOptions,
+} from '@wegent/chat-core/runtime-model-selection'
 import type {
   ModelOptions,
   ModelSelectionConfig,
@@ -16,6 +20,7 @@ import { getRuntimeTaskChatScopeKey } from './workbenchProviderHelpers'
 interface RuntimeTaskModelStore {
   models: UnifiedModel[]
   hasSelectionForScope: (scopeKey: string) => boolean
+  /** Resolve the scoped selection against the current catalog when available. */
   getSelectedModelForScope: (scopeKey: string) => UnifiedModel | null
   getSelectedModelOptionsForScope: (scopeKey: string) => ModelOptions
   setSelectionForScope: (
@@ -87,6 +92,19 @@ export function useRuntimeTaskModelSelection({
       const selectionResolved = Boolean(task || handleSelection)
       // A loaded summary without a selection uses the runtime's native model.
       const taskSelection = task ? (task.modelSelection ?? null) : (handleSelection ?? null)
+      const fixedModelName = protectedTaskModelName(address, task)
+      if (fixedModelName) {
+        const snapshot = modelFromTaskSnapshot(taskSelection)
+        return {
+          fixedModelName,
+          selectionResolved: true,
+          selectionReady: true,
+          taskSelection,
+          activeModel: snapshot,
+          selectedModel: snapshot,
+          selectedModelOptions: restoreNativeModelOptions(snapshot, taskSelection?.options ?? {}),
+        }
+      }
       const catalogTaskModel = modelIndex.selection.find(taskSelection)
       const taskModel = catalogTaskModel ?? modelFromTaskSnapshot(taskSelection)
       const scopeKey = runtimeTaskModelScopeKey(userId, address)
@@ -125,6 +143,7 @@ export function useRuntimeTaskModelSelection({
       // resolve a hidden cloud model that the discovery catalog omits. Reuse that
       // validation instead of treating the absent catalog entry as unavailable.
       const activeTaskSelectionReady = resolveActiveTaskSelectionReady?.(address) === true
+      const savedOptions = restoreNativeModelOptions(taskModel, taskSelection?.options ?? {})
       return {
         // A model chosen in this pane is authoritative even before the task
         // summary arrives. An empty scoped entry is not.
@@ -142,10 +161,10 @@ export function useRuntimeTaskModelSelection({
         // An options-only scoped entry must not drop saved routing options.
         selectedModelOptions:
           scopedModelOptions === null
-            ? (taskSelection?.options ?? {})
+            ? savedOptions
             : hasScopedModel
               ? scopedModelOptions
-              : { ...(taskSelection?.options ?? {}), ...scopedModelOptions },
+              : { ...savedOptions, ...scopedModelOptions },
       }
     },
     [
@@ -160,9 +179,11 @@ export function useRuntimeTaskModelSelection({
   )
   const ensureTaskSelection = useCallback(
     (address: RuntimeTaskAddress) => {
+      const task = resolveTask(address)
+      if (protectedTaskModelName(address, task)) return null
       const scopeKey = runtimeTaskModelScopeKey(userId, address)
       if (!hasSelectionForScope(scopeKey)) {
-        const selection = resolveRuntimeTaskModelSelection(address)
+        const selection = resolveRuntimeTaskModelSelection(address, task)
         // Seeding an unavailable saved model would make it look catalog-backed on
         // the next resolve: its synthesized snapshot has no compatibility flag.
         // Leave the scope unseeded so availability keeps coming from the task.
@@ -177,23 +198,32 @@ export function useRuntimeTaskModelSelection({
       }
       return scopeKey
     },
-    [hasSelectionForScope, resolveRuntimeTaskModelSelection, setSelectionForScope, userId]
+    [
+      hasSelectionForScope,
+      resolveRuntimeTaskModelSelection,
+      resolveTask,
+      setSelectionForScope,
+      userId,
+    ]
   )
   const setRuntimeTaskSelectedModel = useCallback(
     (address: RuntimeTaskAddress, model: UnifiedModel | null) => {
-      setSelectedModelForScope(ensureTaskSelection(address), model)
+      const scope = ensureTaskSelection(address)
+      if (scope) setSelectedModelForScope(scope, model)
     },
     [ensureTaskSelection, setSelectedModelForScope]
   )
   const setRuntimeTaskSelectedModelAndOptions = useCallback(
     (address: RuntimeTaskAddress, model: UnifiedModel, options: ModelOptions) => {
-      setSelectedModelAndOptionsForScope(ensureTaskSelection(address), model, options)
+      const scope = ensureTaskSelection(address)
+      if (scope) setSelectedModelAndOptionsForScope(scope, model, options)
     },
     [ensureTaskSelection, setSelectedModelAndOptionsForScope]
   )
   const setRuntimeTaskSelectedModelOption = useCallback(
     (address: RuntimeTaskAddress, optionId: string, value: string) => {
-      setSelectedModelOptionForScope(ensureTaskSelection(address), optionId, value)
+      const scope = ensureTaskSelection(address)
+      if (scope) setSelectedModelOptionForScope(scope, optionId, value)
     },
     [ensureTaskSelection, setSelectedModelOptionForScope]
   )

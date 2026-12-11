@@ -15,15 +15,18 @@ export function useAgentRuntimeSettings(routing: ReturnType<typeof useAgentRouti
           (policy?.mode === 'fixed' && policy.environment_id
             ? t('workbench.agent_creator_environment_configured')
             : t('workbench.runner_choose_environment')))
+  const selectedModel = routing.model && routing.modelsByKey.get(runnerModelKey(routing.model))
+  const modelName =
+    selectedModel?.label ??
+    routing.model?.cloud_model?.name ??
+    routing.model?.model_id ??
+    t('workbench.agent_creator_model_placeholder')
   const modelLabel =
     routing.modelMode === 'user_select'
       ? t('workbench.runner_user_select')
-      : (routing.models.find(
-          model => routing.model && runnerModelKey(model) === runnerModelKey(routing.model)
-        )?.label ??
-        routing.model?.cloud_model?.name ??
-        routing.model?.model_id ??
-        t('workbench.agent_creator_model_placeholder'))
+      : routing.model?.runtime === 'acp'
+        ? `${selectedModel?.account_label || routing.model.provider} · ${modelName}`
+        : modelName
   const error =
     routing.error ||
     (!routing.activated

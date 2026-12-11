@@ -36,7 +36,7 @@ interface ProjectEntry {
 
 interface TaskMultiplicity {
   count: number
-  waitingCount: number
+  nonWaitingCount: number
 }
 
 interface KeyMembership extends TaskMultiplicity {
@@ -64,11 +64,11 @@ function getProjectInventory(project: RuntimeProjectWork) {
   let listedWaitingCount = 0
   for (const { workspace, task } of getRuntimeSidebarTaskItems(workspaces)) {
     const key = getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task))
-    const count = counts.get(key) ?? { count: 0, waitingCount: 0 }
+    const count = counts.get(key) ?? { count: 0, nonWaitingCount: 0 }
     counts.set(key, count)
     count.count++
     if (isRuntimeTaskWaiting(task)) listedWaitingCount++
-    else count.waitingCount++
+    else count.nonWaitingCount++
   }
   const inventory = { counts, listedWaitingCount }
   projectInventories.set(workspaces, inventory)
@@ -125,9 +125,9 @@ export function createRuntimeSidebarProjectStatusSource(
       indexed.memberships.push({ entry, ...multiplicity })
       if (indexed.running) {
         entry.running.add(key)
-        entry.activeCount += multiplicity.count
+        if (!indexed.waiting) entry.activeCount += multiplicity.nonWaitingCount
       }
-      if (indexed.waiting) entry.waitingCount += multiplicity.waitingCount
+      if (indexed.waiting) entry.waitingCount += multiplicity.nonWaitingCount
       if (indexed.unread) entry.unreadCount += multiplicity.count
     }
     entry.snapshot = projectSnapshot(entry, true)
@@ -146,19 +146,20 @@ export function createRuntimeSidebarProjectStatusSource(
       const runningDelta = Number(running) - Number(indexed.running)
       const waitingDelta = Number(waiting) - Number(indexed.waiting)
       const unreadDelta = Number(visibleUnread) - Number(indexed.unread)
+      const activeDelta = Number(running && !waiting) - Number(indexed.running && !indexed.waiting)
       if (!runningDelta && !waitingDelta && !unreadDelta) continue
       indexed.running = running
       indexed.waiting = waiting
       indexed.unread = visibleUnread
-      for (const { entry, count, waitingCount } of indexed.memberships) {
-        entry.activeCount += runningDelta * count
-        entry.waitingCount += waitingDelta * waitingCount
+      for (const { entry, count, nonWaitingCount } of indexed.memberships) {
+        entry.activeCount += activeDelta * nonWaitingCount
+        entry.waitingCount += waitingDelta * nonWaitingCount
         entry.unreadCount += unreadDelta * count
         if (runningDelta) {
           if (running) entry.running.add(key)
           else entry.running.delete(key)
         }
-        if (runningDelta || waitingDelta * waitingCount || unreadDelta)
+        if (runningDelta || waitingDelta * nonWaitingCount || unreadDelta)
           affected.set(entry, Boolean(runningDelta) || (affected.get(entry) ?? false))
       }
     }

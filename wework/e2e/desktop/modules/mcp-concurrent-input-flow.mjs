@@ -205,13 +205,14 @@ async function verifyConcurrentCases(control, runtime) {
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
-      const [, , transcript] = await Promise.all([
-        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS).then(() =>
-          visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
-        ),
+      // The control queue is shared with transcript reads. Complete the renderer
+      // checks first so a slow read cannot block them during the form deadline.
+      await Promise.all([
+        waitForRestoredTranscript(control, taskId, WORKBENCH_READY_TIMEOUT_MS),
         assertWaiting(control, runtime, taskId, true),
-        runtime.transcript(taskId),
       ])
+      await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
+      const transcript = await runtime.transcript(taskId)
       const interactions = await readMcpInteractions(control, taskId, () => transcript)
       const original = interactions.find(
         payload => payload.interactionKind === 'mcp_form' && payload.interactionStatus === 'pending'

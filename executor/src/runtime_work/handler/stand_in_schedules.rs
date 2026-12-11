@@ -1,7 +1,11 @@
 //! Scheduled work reuses Automations and resolves its identity at execution time.
+use super::providers::validate_independent_schedule_runtime;
+use super::stand_in_arrangements::arrangement_run_command;
 use super::stand_in_tasks::required;
 use super::*;
-use crate::runtime_work::automations::{Automation, ConversationMode};
+use crate::runtime_work::automations::{
+    Automation, AutomationRun, AutomationRunStatus, ConversationMode,
+};
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::stand_in_identities;
 
@@ -13,18 +17,42 @@ fn schedule_asks_before_act(automation: &Automation, role: &Value) -> bool {
     ) || role["calendar"]["policy"]["askBeforeAct"] == true
 }
 
+fn arrangement_run_is_active(run: &AutomationRun) -> bool {
+    matches!(
+        run.status,
+        AutomationRunStatus::Pending | AutomationRunStatus::Running
+    )
+}
+
+struct AuthorizedStandInSchedule {
+    automation: Automation,
+    run: Option<AutomationRun>,
+    user: i64,
+}
+
 impl RuntimeWorkRpcHandler {
+    fn bound_scheduled_run(&self, schedule: &Value, task_id: &str) -> Option<AutomationRun> {
+        let run = self.automation_store.get_run(schedule["runId"].as_str()?)?;
+        let binding = run.coordination.as_ref()?;
+        if run.automation_id != schedule["id"].as_str()?
+            || binding.user_id != schedule["userId"].as_i64()?
+            || binding.role_id != schedule["roleId"].as_str()?
+            || binding.automation_version != schedule["version"].as_u64()?
+            || binding.task_id != task_id
+        {
+            return None;
+        }
+        Some(run)
+    }
+
     pub(super) fn scheduled_read_automation(
         &self,
         actor: &RuntimeTaskLink,
         identity: &StandInMcpIdentity,
     ) -> Option<Automation> {
-        use crate::runtime_work::automations::AutomationRunStatus;
-
         let origin = &actor.runtime_handle["origin"];
         let schedule = &actor.runtime_handle["executionRequest"]["standInSchedule"];
         let id = schedule["id"].as_str()?;
-        let run_id = schedule["runId"].as_str()?;
         let role_id = identity.role.as_deref().unwrap_or("@primary");
         let automation = self.automation_store.get(id)?;
         if origin["type"] != "stand_in_schedule"
@@ -40,22 +68,8 @@ impl RuntimeWorkRpcHandler {
         {
             return None;
         }
-        let run = self
-            .automation_store
-            .list_runs(Some(id))
-            .into_iter()
-            .find(|run| run.id == run_id)?;
-        if !matches!(
-            run.status,
-            AutomationRunStatus::Pending | AutomationRunStatus::Running
-        ) || !run.coordination.as_ref().is_some_and(|binding| {
-            binding.user_id == identity.user
-                && binding.role_id == role_id
-                && binding.automation_version == automation.version
-                && binding.task_id == actor.local_task_id
-        }) {
-            return None;
-        }
+        self.bound_scheduled_run(schedule, &actor.local_task_id)
+            .filter(arrangement_run_is_active)?;
         Some(automation)
     }
 
@@ -64,16 +78,20 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         task_id: &str,
     ) -> Result<(), String> {
-        if let Some(info) = request.extra.get("automation_info") {
+        let schedule = request.extra.get("standInSchedule");
+        if let Some(info) = request
+            .extra
+            .get("automation_info")
+            .filter(|_| schedule.is_none())
+        {
             if let (Some(id), Some(run_id)) =
                 (info["automationId"].as_str(), info["runId"].as_str())
             {
                 if let Some(automation) = self.automation_store.get(id) {
                     if let Some(run) = self
                         .automation_store
-                        .list_runs(Some(id))
-                        .into_iter()
-                        .find(|run| run.id == run_id)
+                        .get_run(run_id)
+                        .filter(|run| run.automation_id == id)
                     {
                         if !self.automation_store.allow_dispatch(
                             &automation,
@@ -90,75 +108,29 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let Some(schedule) = request.extra.get("standInSchedule") else {
+        let Some(schedule) = schedule else {
             return Ok(());
         };
-        if let Some(at) = schedule.get("scheduledFor") {
-            if !at
-                .as_str()
-                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
-                .is_some_and(|at| at <= chrono::Utc::now())
+        let AuthorizedStandInSchedule {
+            automation,
+            run,
+            user,
+        } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
+        if let Some(run) = run {
+            if !self
+                .automation_store
+                .allow_dispatch(&automation, &run, chrono::Utc::now())?
             {
-                return Err("The arrangement deadline has not arrived".into());
+                self.emit_automation_runs_changed(&run.automation_id, &run.id);
+                return Err("Scheduled execution skipped on a China non-workday".into());
             }
-        }
-        let id = schedule["id"]
-            .as_str()
-            .ok_or("Missing arrangement identity")?;
-        let current = self
-            .automation_store
-            .get(id)
-            .ok_or("The arrangement was cancelled before starting")?;
-        if schedule["manual"] != true
+        } else if schedule["manual"] != true
             && !wegent_automation::scheduled_dispatch_allowed(
-                &current.schedule,
+                &automation.schedule,
                 chrono::Utc::now(),
             )?
         {
             return Err("Scheduled execution skipped on a China non-workday".into());
-        }
-        if json!(current.version) != schedule["version"]
-            || (!current.enabled
-                && schedule["manual"] != true
-                && schedule["claimedOneTime"] != true)
-            || current.task_request["standInOwner"]["userId"] != schedule["userId"]
-            || current.task_request["standInOwner"]["roleId"] != schedule["roleId"]
-        {
-            return Err("The arrangement changed or was paused before starting".into());
-        }
-        let user = schedule["userId"]
-            .as_i64()
-            .ok_or("Missing arrangement owner")?;
-        let store =
-            LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|e| e.to_string())?;
-        let settings = store
-            .personal_stand_in(user, &self.device_id)
-            .map_err(|e| e.to_string())?;
-        if schedule["settingsVersion"] != settings["version"] {
-            return Err("The identity settings changed before starting".into());
-        }
-        let role_id = schedule["roleId"]
-            .as_str()
-            .ok_or("Missing arrangement identity")?;
-        let memory_review = role_id == "@primary"
-            && current.task_request["standInCalendar"]["template"]
-                == crate::runtime_work::automations::MEMORY_REVIEW_TEMPLATE;
-        let identities = stand_in_identities(&settings);
-        let role = if role_id == "@primary"
-            && (settings["primary"]["enabled"] != false || memory_review)
-        {
-            Some(&settings["primary"])
-        } else {
-            identities
-                .iter()
-                .find(|role| role["id"] == role_id && role["enabled"] == true)
-        };
-        let role = role.ok_or("The scheduled work identity is paused or no longer exists")?;
-        if schedule["askBeforeAct"]
-            .as_bool()
-            .is_some_and(|ask| ask != schedule_asks_before_act(&current, role))
-        {
-            return Err("The scheduled approval policy changed before starting".into());
         }
         if schedule["continuation"] == true {
             let link = self
@@ -177,6 +149,176 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    // Resolve current authorization without settling the run. Dispatch owns calendar skips.
+    fn authorize_stand_in_schedule(
+        &self,
+        request: &ExecutionRequest,
+        schedule: &Value,
+        task_id: &str,
+    ) -> Result<AuthorizedStandInSchedule, String> {
+        if let Some(at) = schedule.get("scheduledFor") {
+            if !at
+                .as_str()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|at| at <= chrono::Utc::now())
+            {
+                return Err("The arrangement deadline has not arrived".into());
+            }
+        }
+        let id = schedule["id"]
+            .as_str()
+            .ok_or("Missing arrangement identity")?;
+        let current = self
+            .automation_store
+            .get(id)
+            .ok_or("The arrangement was cancelled before starting")?;
+        if json!(current.version) != schedule["version"]
+            || (!current.enabled
+                && schedule["manual"] != true
+                && schedule["claimedOneTime"] != true)
+            || current.task_request["standInOwner"]["userId"] != schedule["userId"]
+            || current.task_request["standInOwner"]["roleId"] != schedule["roleId"]
+        {
+            return Err("The arrangement changed or was paused before starting".into());
+        }
+        let user = schedule["userId"]
+            .as_i64()
+            .ok_or("Missing arrangement owner")?;
+        let store =
+            LocalTaskStore::open(self.task_store_path.as_ref()).map_err(|e| e.to_string())?;
+        let settings = store
+            .read_personal_stand_in(user, &self.device_id)
+            .map_err(|e| e.to_string())?;
+        if schedule["settingsVersion"] != settings["version"] {
+            return Err("The identity settings changed before starting".into());
+        }
+        let role_id = schedule["roleId"]
+            .as_str()
+            .ok_or("Missing arrangement identity")?;
+        let memory_review = role_id == "@primary"
+            && current.task_request["standInCalendar"]["template"]
+                == crate::runtime_work::automations::MEMORY_REVIEW_TEMPLATE;
+        let role = if role_id == "@primary"
+            && (settings["primary"]["enabled"] != false || memory_review)
+        {
+            Some(&settings["primary"])
+        } else {
+            settings["roles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|role| role["id"] == role_id && role["enabled"] == true)
+        };
+        let role = role.ok_or("The scheduled work identity is paused or no longer exists")?;
+        if schedule["askBeforeAct"]
+            .as_bool()
+            .is_some_and(|ask| ask != schedule_asks_before_act(&current, role))
+        {
+            return Err("The scheduled approval policy changed before starting".into());
+        }
+        let run = if let Some(command_run) = arrangement_run_command(request) {
+            let run = self
+                .bound_scheduled_run(schedule, task_id)
+                .filter(|run| run.id == command_run && arrangement_run_is_active(run))
+                .ok_or("The arrangement no longer owns this execution")?;
+            if run.scheduled_for > chrono::Utc::now() {
+                return Err("The arrangement deadline has not arrived".into());
+            }
+            if schedule["manual"].as_bool().unwrap_or(false) != (run.trigger == "manual")
+                || schedule["continuation"].as_bool().unwrap_or(false)
+                    != matches!(current.conversation_mode, ConversationMode::ContinueThread)
+                || (schedule["claimedOneTime"] == true
+                    && !matches!(
+                        current.schedule,
+                        crate::runtime_work::automations::AutomationSchedule::OneTime { .. }
+                    ))
+            {
+                return Err("The arrangement execution mode changed before starting".into());
+            }
+            Some(run)
+        } else {
+            None
+        };
+        Ok(AuthorizedStandInSchedule {
+            automation: current,
+            run,
+            user,
+        })
+    }
+
+    pub(super) async fn lock_schedule_operation_for_request(
+        &self,
+        request: &ExecutionRequest,
+    ) -> Option<super::collection::TaskSendGuard> {
+        let id = request.extra.get("standInSchedule")?["id"].as_str()?;
+        Some(
+            self.task_send_gate(&format!("automation-operation:{id}"))
+                .lock_owned()
+                .await,
+        )
+    }
+
+    pub(super) fn validate_protected_schedule_authority(
+        &self,
+        request: &ExecutionRequest,
+        task_id: &str,
+    ) -> Result<(), String> {
+        let origin = request.extra.get("origin").unwrap_or(&Value::Null);
+        let Some(schedule) = request.extra.get("standInSchedule") else {
+            let saved_arrangement = self.store.read_loaded_task(task_id, |link| {
+                super::super::util::runtime_origin(&link.runtime_handle)
+                    .is_some_and(|origin| origin["type"] == "stand_in_schedule")
+                    || link
+                        .runtime_handle
+                        .pointer("/executionRequest/standInSchedule")
+                        .is_some()
+            });
+            return if origin["type"] == "stand_in_schedule" || saved_arrangement == Some(true) {
+                Err("Protected execution requires its saved arrangement".into())
+            } else {
+                Ok(())
+            };
+        };
+        let AuthorizedStandInSchedule {
+            automation,
+            run,
+            user,
+        } = self.authorize_stand_in_schedule(request, schedule, task_id)?;
+        let run = run.ok_or("Protected execution requires the original arrangement command")?;
+        if !protected_schedule_origin(origin)
+            || origin["automationId"] != automation.id
+            || origin["userId"] != user
+            || request.extra.get("user_id") != Some(&schedule["userId"])
+            || origin["standInId"] != schedule["roleId"]
+            || origin["deviceId"] != self.device_id
+            || automation.task_request["deviceId"] != self.device_id
+            || schedule["askBeforeAct"] != true
+            || schedule["continuation"] == true
+        {
+            return Err("The arrangement no longer authorizes this protected execution".into());
+        }
+        let task_bound = self.store.read_loaded_task(task_id, |link| {
+            super::super::util::runtime_origin(&link.runtime_handle) == Some(origin)
+                && link.runtime_handle["executionRequest"]["standInSchedule"] == *schedule
+                && link.runtime_handle.get("standInTaskPermissionsAccount")
+                    == request.extra.get(super::turns::SAVED_TASK_GRANT_ACCOUNT)
+        });
+        if task_bound != Some(true) {
+            return Err("The protected execution no longer belongs to the scheduled task".into());
+        }
+        self.validate_saved_task_grant_account(task_id, request)
+            .map_err(|error| error.message)?;
+        if run.trigger != "manual"
+            && !wegent_automation::scheduled_dispatch_allowed(
+                &automation.schedule,
+                chrono::Utc::now(),
+            )?
+        {
+            return Err("Scheduled execution skipped on a China non-workday".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn reject_stand_in_schedule_turn(
         &self,
         request: &ExecutionRequest,
@@ -185,23 +327,36 @@ impl RuntimeWorkRpcHandler {
     ) {
         let owner = ReservationOwner::from_request(request);
         let schedule = &request.extra["standInSchedule"];
-        if let Some(run) = schedule["runId"].as_str() {
+        let command_run = arrangement_run_command(request);
+        let owned_run = command_run.and_then(|command_run| {
+            self.bound_scheduled_run(schedule, task_id)
+                .filter(|run| run.id == command_run)
+        });
+        if let Some(run) = owned_run
+            .as_ref()
+            .filter(|run| arrangement_run_is_active(run))
+        {
             let _ = self.automation_store.settle_coordinated_run(
-                run,
+                &run.id,
                 AutomationRunStatus::NeedsAttention,
                 None,
                 Some(error.clone()),
             );
+            self.emit_automation_runs_changed(&run.automation_id, &run.id);
         }
-        if let (Some(id), Some(run)) = (schedule["id"].as_str(), schedule["runId"].as_str()) {
-            self.emit_automation_runs_changed(id, run);
-        }
-        if schedule["continuation"] != true {
+        let fail_task = match owned_run {
+            Some(run) => {
+                matches!(run.conversation_mode, Some(ConversationMode::Independent))
+                    && (arrangement_run_is_active(&run)
+                        || run.status == AutomationRunStatus::Skipped)
+            }
+            None => command_run.is_none() && schedule["continuation"] != true,
+        };
+        if fail_task {
+            let error = AppIpcError::new("arrangement_changed", error);
             let _ = self.with_reservation_owner(task_id, owner, || {
                 self.store.update_task(task_id, |link| {
-                    link.status = "failed".into();
-                    link.turn_status = Some("failed".into());
-                    link.runtime_handle["lastError"] = json!(error);
+                    apply_local_task_failure(link, &error);
                 });
             });
         }
@@ -338,7 +493,10 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-schedule:{id}"));
         let _guard = gate.lock().await;
         if let Some(automation) = self.automation_store.get(&id) {
-            return Ok(json!({"automation":automation,"alreadyExists":true}));
+            return Ok(json!({
+                "automation": super::automation_rpc::automation_for_client(automation),
+                "alreadyExists": true
+            }));
         }
         let schedule = schedule_from_args(args)?;
         if args.get("taskId").is_some() {
@@ -398,8 +556,10 @@ impl RuntimeWorkRpcHandler {
             }
             calendar["historyTaskIds"] = json!(self.capture_scheduled_history(identity, tasks)?);
         }
-        let request = json!({"schemaVersion":2,"runtime":"codex","deviceId":self.device_id,"message":required(args,"message")?,"title":required(args,"title")?,"standInOwner":{"userId":identity.user,"roleId":role_id},"standInCalendar":calendar});
-        self.create_automation(json!({"automation":{"id":id,"version":0,"name":required(args,"title")?,"prompt":required(args,"message")?,"schedule":schedule,"timezone":args["timezone"].as_str().unwrap_or("UTC"),"enabled":true,"conversationMode":"independent","notificationPolicy":"attention_only","taskRequest":request,"taskPayload":{"runtime":"codex"},"continuationPayload":null}})).await
+        let title = required(args, "title")?;
+        let message = required(args, "message")?;
+        let request = json!({"schemaVersion":2,"deviceId":self.device_id,"message":message,"title":title,"standInOwner":{"userId":identity.user,"roleId":role_id},"standInCalendar":calendar});
+        self.create_automation(json!({"automation":{"id":id,"version":0,"name":title,"prompt":message,"schedule":schedule,"timezone":args["timezone"].as_str().unwrap_or("UTC"),"enabled":true,"conversationMode":"independent","notificationPolicy":"attention_only","taskRequest":request,"taskPayload":{},"continuationPayload":null}})).await
     }
 
     /// Revalidate the scheduled identity and prepare work from its current device-owned settings.
@@ -488,12 +648,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.prepare_stand_in_execution(payload, &config).await?
         };
-        if prepared["runtime"].as_str().is_some_and(is_claude_runtime) {
-            return Err(AppIpcError::new(
-                "confirmation_runtime_unsupported",
-                "Choose Codex for scheduled operation review controls",
-            ));
-        }
+        validate_independent_schedule_runtime(&prepared)?;
         if review || memory_review {
             let invalid = || AppIpcError::new("bad_request", "Invalid review execution context");
             let request = prepared["executionRequest"]
@@ -585,6 +740,16 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) fn protected_schedule_origin(origin: &Value) -> bool {
+    origin["type"] == "stand_in_schedule"
+        && origin["initiatedBy"] == "stand_in"
+        && origin["askBeforeAct"] == true
+        && origin["weeklyReview"] != true
+        && origin["memoryReview"] != true
+        && origin["scheduledSourceRead"] != true
+        && origin["scheduledHistoryRead"] != true
+}
+
 fn schedule_from_args(args: &Value) -> Result<Value, AppIpcError> {
     for key in ["at", "cron"] {
         if args.get(key).is_some() {
@@ -619,6 +784,47 @@ fn schedule_from_args(args: &Value) -> Result<Value, AppIpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_schedule_admission_preserves_existing_provider_protection() {
+        for provider in ["antigravity", "acp-opencode", "custom"] {
+            let prepared = json!({"runtime":"acp","providerInstanceId":provider});
+            assert_eq!(
+                validate_independent_schedule_runtime(&prepared)
+                    .unwrap_err()
+                    .code,
+                "unsupported_execution_policy"
+            );
+        }
+        let prepared = json!({"runtime":"claude_code"});
+        assert_eq!(
+            validate_independent_schedule_runtime(&prepared)
+                .unwrap_err()
+                .code,
+            "confirmation_runtime_unsupported"
+        );
+        assert!(validate_independent_schedule_runtime(&json!({"runtime":"codex"})).is_ok());
+        let mut protected = json!({
+            "runtime":"claude_code",
+            "origin":{"type":"stand_in_schedule","initiatedBy":"stand_in","askBeforeAct":true},
+            "modelSelection":{"modelType":"public"}
+        });
+        assert_eq!(
+            validate_independent_schedule_runtime(&protected).is_ok(),
+            cfg!(target_os = "macos")
+        );
+        protected["origin"]["askBeforeAct"] = json!(false);
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
+        protected["origin"]["askBeforeAct"] = json!(true);
+        protected["origin"]["weeklyReview"] = json!(true);
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
+        protected["origin"]
+            .as_object_mut()
+            .unwrap()
+            .remove("weeklyReview");
+        protected["modelSelection"]["modelType"] = json!("local");
+        assert!(validate_independent_schedule_runtime(&protected).is_err());
+    }
 
     fn owner() -> StandInMcpIdentity {
         StandInMcpIdentity {
@@ -884,7 +1090,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn memory_review_rejects_a_non_codex_primary_model_before_creating_work() {
+    async fn memory_review_rejects_an_unavailable_primary_model_before_creating_work() {
         let root = tempfile::tempdir().unwrap();
         let handler = fixture(root.path());
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -900,7 +1106,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert_eq!(error.code, "model_unavailable");
+        assert_eq!(error.code, "model_unavailable", "{}", error.message);
         assert!(handler.local_task_links(true).is_empty());
         assert_eq!(store.personal_stand_in(7, "mac").unwrap(), settings);
     }
@@ -932,9 +1138,13 @@ mod tests {
             json!({})
         );
         assert_eq!(saved["automation"]["conversationMode"], "independent");
+        assert!(saved["automation"]["taskRequest"].get("runtime").is_none());
+        assert_eq!(saved["automation"]["taskPayload"], json!({}));
         let entry: Automation = serde_json::from_value(saved["automation"].clone()).unwrap();
+        let mut payload = entry.task_payload.clone();
+        payload["message"] = json!(entry.prompt);
         let (prepared, _) = handler
-            .prepare_stand_in_schedule(&entry, json!({"message":entry.prompt}))
+            .prepare_stand_in_schedule(&entry, payload)
             .await
             .unwrap();
         assert_eq!(prepared["title"], "Review");
@@ -1110,8 +1320,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let handler = fixture(root.path());
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
-        let settings = store.personal_stand_in(7, "mac").unwrap();
-        let automation: Automation = serde_json::from_value(json!({"id":"once","version":0,"name":"Once","prompt":"Review","taskPayload":{"runtime":"codex"},"schedule":{"type":"one_time","execute_at":"2000-01-01T00:00:00Z"},"taskRequest":{"standInOwner":{"userId":7,"roleId":"@primary"}}})).unwrap();
+        let mut settings = store.personal_stand_in(7, "mac").unwrap();
+        settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+        settings["primary"]["calendar"] = json!({"policy":{"automatic":true,"askBeforeAct":true}});
+        let settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
+        let automation: Automation = serde_json::from_value(json!({"id":"once","version":0,"name":"Once","prompt":"Review","taskPayload":{"runtime":"codex"},"schedule":{"type":"one_time","execute_at":"2000-01-01T00:00:00Z"},"taskRequest":{"deviceId":"mac","standInOwner":{"userId":7,"roleId":"@primary"}}})).unwrap();
         handler.automation_store.create(automation).unwrap();
         let (current, run) = handler
             .automation_store
@@ -1120,13 +1333,75 @@ mod tests {
             .pop()
             .unwrap();
         assert!(!current.enabled);
-        let mut request: ExecutionRequest =
-            serde_json::from_value(json!({"task_id":"task","subtask_id":"turn","prompt":"Review"}))
-                .unwrap();
-        request.extra.insert("standInSchedule".into(), json!({"id":current.id,"version":current.version,"userId":7,"roleId":"@primary","claimedOneTime":true,"settingsVersion":settings["version"]}));
+        let task_id = &run.coordination.as_ref().unwrap().task_id;
+        let mut request: ExecutionRequest = serde_json::from_value(
+            json!({"task_id":task_id,"subtask_id":"turn","prompt":"Review","user_id":7}),
+        )
+        .unwrap();
+        request.extra.insert("standInSchedule".into(), json!({"id":current.id,"version":current.version,"runId":run.id,"userId":7,"roleId":"@primary","claimedOneTime":true,"askBeforeAct":true,"settingsVersion":settings["version"]}));
+        request.extra.insert(
+            "runtime_command_id".into(),
+            json!(format!("arrangement-run:{}", run.id)),
+        );
+        request.extra.insert(
+            "origin".into(),
+            json!({
+                "type":"stand_in_schedule",
+                "initiatedBy":"stand_in",
+                "automationId":current.id,
+                "userId":7,
+                "standInId":"@primary",
+                "deviceId":"mac",
+                "askBeforeAct":true
+            }),
+        );
         assert!(handler
-            .validate_stand_in_schedule_start(&request, "task")
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        let mut task = RuntimeTaskLink::new_pending(task_id.clone(), "".into(), "Review".into());
+        task.runtime_handle = json!({
+            "origin":request.extra["origin"],
+            "executionRequest":{"standInSchedule":request.extra["standInSchedule"]}
+        });
+        handler.store.upsert_task(task);
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
             .is_ok());
+        let schedule = request.extra.remove("standInSchedule").unwrap();
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        request.extra.insert("standInSchedule".into(), schedule);
+        request.extra.get_mut("origin").unwrap()["deviceId"] = json!("different-device");
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+        request.extra.get_mut("origin").unwrap()["deviceId"] = json!("mac");
+        let authorized = handler
+            .authorize_stand_in_schedule(&request, &request.extra["standInSchedule"], task_id)
+            .unwrap();
+        assert_eq!(authorized.user, 7);
+        assert_eq!(authorized.automation.id, current.id);
+        assert_eq!(authorized.run.unwrap().id, run.id);
+        assert_eq!(
+            handler.automation_store.get_run(&run.id).unwrap().status,
+            AutomationRunStatus::Pending
+        );
+        assert!(handler
+            .validate_stand_in_schedule_start(&request, task_id)
+            .is_ok());
+        assert!(handler
+            .validate_stand_in_schedule_start(&request, "another-task")
+            .is_err());
+        request.extra.get_mut("standInSchedule").unwrap()["manual"] = json!(true);
+        assert_eq!(
+            handler
+                .validate_stand_in_schedule_start(&request, task_id)
+                .unwrap_err(),
+            "The arrangement execution mode changed before starting"
+        );
+        request.extra.get_mut("standInSchedule").unwrap()["manual"] = json!(false);
+
         handler
             .automation_store
             .mark_needs_attention(&run.id, "Keep original question".into())
@@ -1139,11 +1414,32 @@ mod tests {
             handler.automation_store.list_runs(Some(&current.id))[0].status,
             AutomationRunStatus::NeedsAttention
         );
+        assert_eq!(
+            handler
+                .validate_stand_in_schedule_start(&request, task_id)
+                .unwrap_err(),
+            "The arrangement no longer owns this execution"
+        );
+
+        assert!(handler
+            .validate_protected_schedule_authority(&request, task_id)
+            .is_err());
+
+        // An answer uses the saved execution profile and a new owner command.
+        request
+            .extra
+            .insert("runtime_command_id".into(), json!("owner-reply"));
+        assert!(handler
+            .validate_stand_in_schedule_start(&request, task_id)
+            .is_ok());
         let mut changed = current.clone();
         changed.prompt = "Changed".into();
         handler.automation_store.update(changed).unwrap();
-        assert!(handler
-            .validate_stand_in_schedule_start(&request, "task")
-            .is_err());
+        assert_eq!(
+            handler
+                .validate_stand_in_schedule_start(&request, task_id)
+                .unwrap_err(),
+            "The arrangement changed or was paused before starting"
+        );
     }
 }

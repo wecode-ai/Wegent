@@ -345,7 +345,11 @@ export function DesktopWorkbenchLayoutView({
             }}
           />
         )}
-        <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
+        <div
+          style={{ display: settingsOpen ? 'none' : 'contents' }}
+          aria-hidden={settingsOpen}
+          inert={settingsOpen}
+        >
           {taskBoardOpen && routeActive && !settingsOpen ? (
             <TitlebarActionsPortal>
               <TaskBoardCreateButton

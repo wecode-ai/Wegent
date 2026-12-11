@@ -28,6 +28,7 @@ export interface SlashCommand<App = unknown, Skill = unknown> {
     command: string
     menuId: string
   }
+  insertText?: string
   onSelect?: () => void
 }
 

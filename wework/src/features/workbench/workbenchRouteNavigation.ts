@@ -1,4 +1,4 @@
-import { buildTrayMenuTaskGroups } from '@/desktop/trayMenuState'
+import { buildTrayMenuTaskGroups, getTrayTaskIndex } from '@/desktop/trayMenuState'
 import {
   createRuntimeTaskRouteCoordinator,
   type RouteTrayInput,
@@ -26,7 +26,7 @@ export function createWorkbenchRouteNavigation(
     const trayLifecycle = state.lifecycleStore.getSidebarSnapshot()
     const { trayUnreadEnabled, trayRunningEnabled } = reminders.preferences
     const sources = [
-      current.runtimeWork,
+      getTrayTaskIndex(current.runtimeWork),
       trayLifecycle.runningTaskKeys,
       reminders.unreadTaskKeys,
       reminders.unreadCount,

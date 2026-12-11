@@ -15,7 +15,7 @@ use tokio::{
     process::{Child, Command},
 };
 
-const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
 
 pub(super) struct AdapterResult {
     pub frame: Option<Value>,
@@ -76,9 +76,17 @@ pub(super) async fn invoke(
         frame,
         working_directory,
         deadline,
-        &|| Ok(()),
+        InvocationPolicy {
+            output_limit: MAX_STDOUT_BYTES,
+            admit: &|| Ok(()),
+        },
     )
     .await
+}
+
+pub(super) struct InvocationPolicy<'a> {
+    pub(super) output_limit: u64,
+    pub(super) admit: &'a super::execution::Admission<'a>,
 }
 
 pub(super) async fn invoke_checked(
@@ -88,8 +96,12 @@ pub(super) async fn invoke_checked(
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
-    admit: &super::execution::Admission<'_>,
+    policy: InvocationPolicy<'_>,
 ) -> Result<AdapterResult, AuthError> {
+    let InvocationPolicy {
+        output_limit,
+        admit,
+    } = policy;
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -114,6 +126,15 @@ pub(super) async fn invoke_checked(
             .as_ref()
             .map_or(interpreter, |python| python.path.as_path()),
     );
+    // The owner retains the adapter's download scratch space through child cleanup.
+    let scratch = (output_limit > MAX_STDOUT_BYTES)
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("wework-dws-download-")
+                .tempdir()
+        })
+        .transpose()
+        .map_err(|_| AuthError("plugin_auth_transport_unavailable"))?;
     let local_configuration = super::local_configuration::capture(
         adapter.definition.local_environment.as_ref(),
         arguments.first().map(String::as_str),
@@ -130,6 +151,11 @@ pub(super) async fn invoke_checked(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    if let Some(scratch) = &scratch {
+        command.env("TMPDIR", scratch.path());
+        command.env("TMP", scratch.path());
+        command.env("TEMP", scratch.path());
+    }
     if requires_python {
         let result = if let Some(selected) = &selected {
             selected.configure(&mut command)
@@ -179,11 +205,11 @@ pub(super) async fn invoke_checked(
         let output = async {
             let mut bytes = Vec::new();
             stdout
-                .take(MAX_STDOUT_BYTES + 1)
+                .take(output_limit + 1)
                 .read_to_end(&mut bytes)
                 .await
                 .map_err(|_| AuthError("plugin_auth_execution_failed"))?;
-            if bytes.len() as u64 > MAX_STDOUT_BYTES {
+            if bytes.len() as u64 > output_limit {
                 return Err(AuthError("plugin_auth_output_too_large"));
             }
             stdout_finished.store(true, Ordering::Relaxed);

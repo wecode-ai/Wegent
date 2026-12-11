@@ -6,7 +6,10 @@ import type { WorkbenchServices } from './workbenchServices'
 export interface WorkbenchDataRefreshOptions {
   user: User
   ownershipKey?: string
-  stateSource: Pick<WorkbenchSessionState, 'getSnapshot' | 'dispatch'>
+  stateSource: Pick<
+    WorkbenchSessionState,
+    'getSnapshot' | 'dispatch' | 'applyRuntimeTaskSnapshot' | 'lifecycleStore'
+  >
   executorClient: ExecutorClient
   services: WorkbenchServices
   canNavigate?: () => boolean
