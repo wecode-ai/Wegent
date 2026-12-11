@@ -46,6 +46,48 @@ test('preserves the idle window without exporting the gap before the task', () =
   ])
 })
 
+test('exports only native GC reasons and static task posting locations', () => {
+  const base = { pid: 10, tid: 2, ph: 'X', ts: 2, dur: 1 }
+  const task = (args, extra = {}) => ({ ...base, name: 'ThreadPool_RunTask', args, ...extra })
+  const gc = reason => ({
+    ...base,
+    name: 'V8.GCIncrementalMarkingStart',
+    args: { value: { gc_reason: reason, reason: 'private' } },
+  })
+  const trace = {
+    traceEvents: [
+      { ...base, ph: 'I', name: 'wework-profile:idle-start', ts: 1 },
+      gc('memory reducer'),
+      gc('private'),
+      gc(1),
+      task({ src_file: '../../gin/v8_platform.cc', src_func: 'PostJob', src_line: 123 }),
+      task({ src: 'base/task/thread_pool/thread_pool_impl.cc' }),
+      task({ src_file: '/Users/private/base/task.cc', src_func: 'private' }),
+      task({ src_file: 'base/../private.cc', src_func: 'private' }),
+      task({ src_file: 'https://private/base/task.cc' }),
+      task({ src_file: 'base/private.cc?token=private' }),
+      task({ src_file: 'gin/v8_platform.cc' }, { pid: 11 }),
+      task({ src_file: 'gin/v8_platform.cc' }, { name: 'FunctionCall' }),
+      { ...base, ph: 'I', name: 'wework-profile:idle-end', ts: 4 },
+    ],
+  }
+  const result = formatRendererThreadTiming(trace, [10])
+  expect(result.traceEvents.filter(event => event.gcReason || event.postedFrom)).toEqual([
+    { ...base, name: 'V8.GCIncrementalMarkingStart', gcReason: 'memory reducer' },
+    {
+      ...base,
+      name: 'ThreadPool_RunTask',
+      postedFrom: { file: 'gin/v8_platform.cc', function: 'PostJob', line: 123 },
+    },
+    {
+      ...base,
+      name: 'ThreadPool_RunTask',
+      postedFrom: { file: 'base/task/thread_pool/thread_pool_impl.cc' },
+    },
+  ])
+  expect(JSON.stringify(result)).not.toContain('private')
+})
+
 test('exports only allowlisted renderer trace timing and preserves missing thread duration', () => {
   const primary = { pid: 10, tid: 2 }
   const worker = { pid: 10, tid: 3 }

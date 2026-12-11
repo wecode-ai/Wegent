@@ -178,6 +178,48 @@ function rendererInitiatorLocation(args, rendererOrigin) {
   return {}
 }
 
+const nativeGcReasons = new Set([
+  'allocation failure',
+  'allocation limit',
+  'global allocation limit',
+  'context disposal',
+  'idle context disposal',
+  'external memory pressure',
+  'memory pressure',
+  'memory reducer',
+  'debugger',
+  'unknown',
+])
+
+function nativeTraceCause(name, args) {
+  if (
+    (name === 'V8.GCIncrementalMarkingStart' || name === 'V8.GCMinorIncrementalMarkingStart') &&
+    nativeGcReasons.has(args?.value?.gc_reason)
+  )
+    return { gcReason: args.value.gc_reason }
+  if (!rendererTaskEventNames.has(name)) return {}
+  const source = args?.src_file ?? args?.src
+  if (typeof source !== 'string' || source.length > 240) return {}
+  const file = source.replace(/^(?:\.\.\/)+/, '')
+  if (
+    !/^(?:base|gin|v8|content|cc|components|mojo|third_party\/(?:blink|perfetto))\/[A-Za-z0-9_/-]+\.(?:cc|cpp|h|mm)$/.test(
+      file
+    )
+  )
+    return {}
+  const functionName = args?.src_func
+  return {
+    postedFrom: {
+      file,
+      ...(typeof functionName === 'string' &&
+        /^[A-Za-z_~][A-Za-z0-9_:~<> ,*&()[\]-]{0,159}$/.test(functionName) && {
+          function: functionName,
+        }),
+      ...(Number.isSafeInteger(args?.src_line) && args.src_line >= 0 && { line: args.src_line }),
+    },
+  }
+}
+
 // Export only renderer timing and static asset locations. The source trace and CDP events can
 // contain request headers, application data, and arbitrary script arguments.
 export function formatRendererThreadTiming(trace, rendererPids, profile, rendererOrigin) {
@@ -326,6 +368,7 @@ export function formatRendererThreadTiming(trace, rendererPids, profile, rendere
         ...(Number.isFinite(tts) && { tts }),
         ...((name === 'Layout' || name === 'UpdateLayoutTree') &&
           rendererInitiatorLocation(args, rendererOrigin)),
+        ...nativeTraceCause(name, args),
       },
     ]
   })

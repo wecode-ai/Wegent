@@ -103,15 +103,62 @@ pub(super) async fn record(
     projected: &mut Projected,
 ) -> MysqlResult<()> {
     let Some((message, _)) = projected.terminal_activity.as_mut() else {
+        if identity.event_name == "response.completed" {
+            tracing::info!(
+                execution_id = execution.id,
+                stage = "no_terminal_activity",
+                "Temporary public reply projection diagnostic"
+            );
+        }
         return Ok(());
     };
     if !is_public_completion(user_id, device_id, execution, identity, message) {
+        if identity.event_name == "response.completed" {
+            let trigger = execution_origin(execution);
+            tracing::info!(
+                execution_id = execution.id,
+                stage = "identity_rejected",
+                public_context = identity.payload["conversationContext"].is_null(),
+                completed = execution.status_or_empty() == "completed",
+                owner_matches = execution.executor_owner_user_id == Some(user_id),
+                device_matches = execution.runtime_device_id.as_deref() == Some(device_id),
+                task_matches =
+                    execution.runtime_task_id.as_deref() == Some(identity.runtime_task_id.as_str()),
+                turn_matches = matches_execution_turn(identity.payload, execution),
+                request_turn_present = identity.payload.pointer("/data/requestTurnId").is_some(),
+                trigger_present = !trigger.is_empty(),
+                scope_matches = execution.execution_scope.as_deref()
+                    == Some(format!("comment:{trigger}").as_str()),
+                client_matches =
+                    activity::client_message_id(identity.payload) == Some(trigger.as_str()),
+                message_trigger_matches = message.trigger_message_id == trigger,
+                message_completed = message.status == "completed",
+                message_owner_matches =
+                    message.sender_type == "agent" && !activity::is_subagent_activity(message),
+                message_project_matches =
+                    execution.cloud_project_id.as_deref() == Some(message.project_id.as_str()),
+                message_issue_matches =
+                    execution.loop_item_id.as_deref() == Some(message.task_id.as_str()),
+                message_agent_matches =
+                    execution.agent_id.as_deref() == Some(message.agent_id.as_str()),
+                message_device_matches = message.runtime_device_id == device_id,
+                message_task_matches = message.runtime_task_id == identity.runtime_task_id,
+                message_execution_matches =
+                    activity::raw_execution_id_matches(message, execution.id),
+                "Temporary public reply projection diagnostic"
+            );
+        }
         return Ok(());
     }
     let Some(text) = final_text(identity.payload).filter(|text| !text.trim().is_empty()) else {
         return Ok(());
     };
     if !currently_authorized(tx, execution, message).await? {
+        tracing::info!(
+            execution_id = execution.id,
+            stage = "authority_rejected",
+            "Temporary public reply projection diagnostic"
+        );
         return Ok(());
     }
     // Compatibility replay can change the general activity text. The public
@@ -123,5 +170,18 @@ pub(super) async fn record(
     .await?;
     message.metadata.0[PUBLIC_REPLY] = json!(text);
     projected.message = projected_view(message);
+    tracing::info!(
+        execution_id = execution.id,
+        stage = "saved",
+        "Temporary public reply projection diagnostic"
+    );
     Ok(())
+}
+
+fn execution_origin(execution: &ExecutionRow) -> String {
+    activity::execution_origin_context(execution)
+        .get("comment_trigger_message_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }

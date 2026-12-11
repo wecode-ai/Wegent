@@ -448,10 +448,34 @@ export function createBoardReplyModelRegression({
           `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
         )
         await control.command('scrollIntoView', initialMessage)
-        await control.command('waitFor', initialMessage, {
-          text: `${INITIAL}_DONE`,
-          timeoutMs: uiTimeoutMs,
-        })
+        try {
+          await control.command('waitFor', initialMessage, {
+            text: `${INITIAL}_DONE`,
+            timeoutMs: uiTimeoutMs,
+          })
+        } catch (error) {
+          const projection = await cloud
+            .queryDatabase(
+              `SELECT m.status, m.message_type, m.trigger_message_id,
+                    m.runtime_device_id, m.runtime_task_id,
+                    JSON_EXTRACT(m.metadata, '$.execution_id') AS execution_id,
+                    JSON_EXTRACT(m.metadata, '$.runtime_turn_id') AS runtime_turn_id,
+                    CHAR_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(m.metadata, '$.public_execution_reply'))) AS public_reply_length,
+                    e.status AS execution_status, e.execution_scope,
+                    e.runtime_device_id AS execution_device_id,
+                    JSON_EXTRACT(e.execution_payload, '$.origin_context.comment_trigger_message_id') AS admitted_trigger
+             FROM project_chat_messages m
+             LEFT JOIN loop_item_executions e ON e.id=JSON_EXTRACT(m.metadata, '$.execution_id')
+             WHERE m.message_id = %s`,
+              [initialRun.messageId]
+            )
+            .catch(() => ({ diagnostic: 'Projection row could not be read' }))
+          console.error(
+            '[board-reply-model] Public result failure diagnostics',
+            JSON.stringify(projection)
+          )
+          throw error
+        }
         await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
         const [persistedReply] = await readProjectChatMessages(
           cloud,
