@@ -1684,8 +1684,30 @@ class AllGroupedSummary(BaseModel):
     personal_count: int
     group_count: int
     organization_count: int
-    shared_count: int | None = None
-    has_code_knowledge_bases: bool | None = None
+
+
+class KnowledgeNavigationGroup(BaseModel):
+    group_name: str
+    group_display_name: str
+    kb_count: int | None
+
+
+class KnowledgeNavigationOrganization(BaseModel):
+    namespace: str | None
+    display_name: str | None
+    kb_count: int | None
+
+
+class KnowledgeNavigationCounts(AllGroupedSummary):
+    shared_count: int
+    has_code_knowledge_bases: bool
+
+
+class KnowledgeNavigationSummaryResponse(BaseModel):
+    kind: Literal["navigation"]
+    groups: list[KnowledgeNavigationGroup]
+    organization: KnowledgeNavigationOrganization
+    summary: KnowledgeNavigationCounts | None
 
 
 class AllGroupedKnowledgeResponse(BaseModel):

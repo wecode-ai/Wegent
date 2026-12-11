@@ -4,15 +4,14 @@
 
 'use client'
 
-import React, { useEffect, useState, useMemo, useCallback } from 'react'
+import React, { useEffect, useState, useCallback } from 'react'
 import { X } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer'
 import { Button } from '@/components/ui/button'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { taskKnowledgeBaseApi } from '@/apis/task-knowledge-base'
-import type { KnowledgeBase } from '@/types/api'
-import type { AllGroupedKnowledgeResponse, KnowledgeBaseWithGroupInfo } from '@/types/knowledge'
+import type { KnowledgeNavigationSummary } from '@/types/knowledge'
 import type { BoundKnowledgeBaseDetail } from '@/types/task-knowledge-base'
 import type { ContextItem } from '@/types/context'
 import { useExternalKnowledgeSources } from '@/features/knowledge/externalKnowledgeSourceRegistry'
@@ -20,7 +19,7 @@ import { useUser } from '@/features/common/UserContext'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import { cn } from '@/lib/utils'
-import { KnowledgeSourcePicker, type GroupedKnowledgeBases } from './KnowledgeSourcePicker'
+import { KnowledgeSourcePicker } from './KnowledgeSourcePicker'
 
 interface ContextSelectorProps {
   open: boolean
@@ -41,35 +40,6 @@ interface ContextSelectorProps {
   isGroupChat?: boolean
   /** Knowledge base ID to exclude from the list (used in notebook mode to hide current KB) */
   excludeKnowledgeBaseId?: number
-}
-
-function toKnowledgeBase(kb: KnowledgeBaseWithGroupInfo): KnowledgeBase {
-  return {
-    id: kb.id,
-    name: kb.name,
-    description: kb.description,
-    user_id: kb.user_id,
-    namespace: kb.namespace,
-    document_count: kb.document_count,
-    is_active: true,
-    summary_enabled: false,
-    kb_type: kb.kb_type || 'notebook',
-    max_calls_per_conversation: 10,
-    exempt_calls_before_check: 5,
-    created_at: kb.created_at,
-    updated_at: kb.updated_at,
-  }
-}
-
-function filterKnowledgeBases(
-  items: KnowledgeBaseWithGroupInfo[],
-  boundIds: Set<number>,
-  excludeKnowledgeBaseId?: number
-): KnowledgeBase[] {
-  return items
-    .filter(kb => !boundIds.has(kb.id))
-    .filter(kb => excludeKnowledgeBaseId === undefined || kb.id !== excludeKnowledgeBaseId)
-    .map(toKnowledgeBase)
 }
 
 /**
@@ -96,15 +66,14 @@ export default function ContextSelector({
 }: ContextSelectorProps) {
   const { t, i18n } = useTranslation()
   const { user } = useUser()
-  const [groupedSnapshot, setGroupedSnapshot] = useState<{
-    userId: number | undefined
-    data: AllGroupedKnowledgeResponse
+  const [navigationSnapshot, setNavigationSnapshot] = useState<{
+    userId: number
+    data: KnowledgeNavigationSummary
   } | null>(null)
   const [needsGroupNames, setNeedsGroupNames] = useState(false)
   const [groupRequest, setGroupRequest] = useState(0)
   const accountId = user?.id
-  const allGroupedKnowledge =
-    groupedSnapshot?.userId === accountId ? groupedSnapshot?.data : undefined
+  const navigation = navigationSnapshot?.userId === accountId ? navigationSnapshot?.data : undefined
   const [boundKnowledgeBases, setBoundKnowledgeBases] = useState<BoundKnowledgeBaseDetail[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -113,14 +82,14 @@ export default function ContextSelector({
   const isMobile = useIsMobile()
 
   useEffect(() => {
-    if (!open || (accountId !== undefined && !needsGroupNames)) return
+    if (!open || accountId === undefined || !needsGroupNames) return
     let cancelled = false
     setLoading(true)
     setError(null)
     knowledgeBaseApi
-      .getAllGrouped({ metadataOnly: true, includeCounts: false, includeCode: true })
+      .getNavigationSummary({ includeCounts: false, includeCode: true })
       .then(data => {
-        if (!cancelled) setGroupedSnapshot({ userId: accountId, data })
+        if (!cancelled) setNavigationSnapshot({ userId: accountId, data })
       })
       .catch(() => {
         if (!cancelled) setError(t('knowledge:fetch_error'))
@@ -153,63 +122,6 @@ export default function ContextSelector({
   useEffect(() => {
     if (open) void fetchBoundKnowledgeBases()
   }, [open, fetchBoundKnowledgeBases])
-
-  // Group knowledge bases by category (personal, group, organization)
-  // and exclude bound ones and current notebook KB from user list
-  const groupedKnowledgeBases = useMemo((): GroupedKnowledgeBases => {
-    const boundIds = new Set(boundKnowledgeBases.map(kb => kb.id))
-    const groups: GroupedKnowledgeBases = {
-      personal: [],
-      group: new Map(),
-      organization: [],
-    }
-
-    if (!allGroupedKnowledge) {
-      return groups
-    }
-
-    groups.personal = filterKnowledgeBases(
-      [
-        ...allGroupedKnowledge.personal.created_by_me,
-        ...allGroupedKnowledge.personal.shared_with_me,
-      ],
-      boundIds,
-      excludeKnowledgeBaseId
-    )
-
-    groups.organization = filterKnowledgeBases(
-      allGroupedKnowledge.organization.knowledge_bases,
-      boundIds,
-      excludeKnowledgeBaseId
-    )
-
-    for (const group of allGroupedKnowledge.groups) {
-      const items = filterKnowledgeBases(group.knowledge_bases, boundIds, excludeKnowledgeBaseId)
-      groups.group.set(group.group_name, {
-        name: group.group_name,
-        displayName: group.group_display_name || group.group_name,
-        items,
-        metadataOnly: allGroupedKnowledge.summary.shared_count != null,
-      })
-    }
-
-    // Sort personal and organization by name
-    groups.personal.sort((a, b) => a.name.localeCompare(b.name))
-    groups.organization.sort((a, b) => a.name.localeCompare(b.name))
-
-    // Sort each group's knowledge bases by name
-    for (const group of groups.group.values()) {
-      group.items.sort((a, b) => a.name.localeCompare(b.name))
-    }
-
-    // Sort group display names while keeping namespace as the stable key.
-    const sortedGroupEntries = Array.from(groups.group.entries()).sort(
-      (a, b) => a[1].displayName.localeCompare(b[1].displayName) || a[0].localeCompare(b[0])
-    )
-    groups.group = new Map(sortedGroupEntries)
-
-    return groups
-  }, [allGroupedKnowledge, boundKnowledgeBases, excludeKnowledgeBaseId])
 
   const handleKnowledgeBaseRetry = () => {
     setGroupRequest(value => value + 1)
@@ -275,7 +187,7 @@ export default function ContextSelector({
 
       <div className="flex h-full min-h-0 flex-1 flex-col">
         <KnowledgeSourcePicker
-          groupedKnowledgeBases={groupedKnowledgeBases}
+          groups={navigation?.groups}
           catalogAccountId={open ? user?.id : undefined}
           onOpenGroupSources={() => setNeedsGroupNames(true)}
           excludeKnowledgeBaseId={excludeKnowledgeBaseId}

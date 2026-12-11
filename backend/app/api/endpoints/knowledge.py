@@ -79,6 +79,7 @@ from app.schemas.knowledge import (
     KnowledgeFolderCreate,
     KnowledgeFolderResponse,
     KnowledgeFolderUpdate,
+    KnowledgeNavigationSummaryResponse,
     PersonalKnowledgeBaseGroup,
     ResourceScope,
     SortOrder,
@@ -410,7 +411,10 @@ def get_personal_knowledge_bases_grouped(
     )
 
 
-@router.get("/all-grouped", response_model=AllGroupedKnowledgeResponse)
+@router.get(
+    "/all-grouped",
+    response_model=KnowledgeNavigationSummaryResponse | AllGroupedKnowledgeResponse,
+)
 @trace_sync("get_all_knowledge_bases_grouped", "knowledge.api")
 def get_all_knowledge_bases_grouped(
     current_user: User = Depends(security.get_current_user),
@@ -429,7 +433,7 @@ def get_all_knowledge_bases_grouped(
     - **organization**: Organization-level knowledge bases (visible to all)
     - **summary**: Counts for each category
 
-    This is the recommended endpoint for the knowledge base navigation sidebar.
+    With metadata_only, return a navigation summary without knowledge-base rows.
     """
     if metadata_only:
         return get_catalog_navigation(

@@ -1,7 +1,8 @@
 import { renderHook, waitFor } from '@testing-library/react'
+import { getKnowledgeCatalogPage, type KnowledgeCatalogRow } from '@/apis/knowledge'
 import { useKnowledgeUrlSync } from '@/features/knowledge/document/hooks/useKnowledgeUrlSync'
-import type { KnowledgeBase } from '@/types/knowledge'
 
+jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
 let mockPathname = '/knowledge/public/工程与算法'
 const mockSearchParams = new URLSearchParams()
 const mockRouter = { push: jest.fn(), replace: jest.fn() }
@@ -11,9 +12,31 @@ jest.mock('next/navigation', () => ({
   useRouter: () => mockRouter,
 }))
 
-const company = { id: 202, name: '工程与算法', namespace: 'acme-org' } as KnowledgeBase
-const team = { id: 101, name: '工程与算法', namespace: 'team' } as KnowledgeBase
-const personal = { id: 303, name: '工程与算法', namespace: 'default' } as KnowledgeBase
+const company: KnowledgeCatalogRow = {
+  id: 202,
+  name: '工程与算法',
+  namespace: 'acme-org',
+  namespace_level: 'organization',
+  namespace_display_name: 'Acme',
+  user_id: 1,
+  description: null,
+  document_count: 0,
+  created_at: '',
+  updated_at: '',
+  kb_type: 'notebook',
+}
+const team: KnowledgeCatalogRow = {
+  ...company,
+  id: 101,
+  namespace: 'team',
+  namespace_level: 'group',
+}
+const personal: KnowledgeCatalogRow = {
+  ...company,
+  id: 303,
+  namespace: 'default',
+  namespace_level: 'personal',
+}
 const callbacks = {
   selectKb: jest.fn(),
   selectGroup: jest.fn(),
@@ -21,237 +44,137 @@ const callbacks = {
   selectSourceView: jest.fn(),
   clearSelection: jest.fn(),
 }
+let rows: KnowledgeCatalogRow[]
+const api = jest.mocked(getKnowledgeCatalogPage)
+const useUrl = (catalogRevision = 0, catalogAccountId: number | undefined = 7) =>
+  useKnowledgeUrlSync({ ...callbacks, catalogAccountId, catalogRevision })
 
 beforeEach(() => {
   jest.clearAllMocks()
   mockPathname = '/knowledge/public/工程与算法'
-  for (const key of Array.from(mockSearchParams.keys())) mockSearchParams.delete(key)
+  for (const key of [...mockSearchParams.keys()]) mockSearchParams.delete(key)
+  rows = [team, personal, company]
+  api.mockReset().mockImplementation(async (filters, offset) => {
+    const items = rows.filter(
+      row =>
+        (!filters.space_level || row.namespace_level === filters.space_level) &&
+        (!filters.space_namespace || row.namespace === filters.space_namespace) &&
+        (!filters.exact_name || row.name === filters.exact_name) &&
+        (!filters.candidate_ids || filters.candidate_ids.includes(row.id))
+    )
+    return {
+      items,
+      total: null,
+      returned_count: items.length,
+      limit: 2,
+      offset,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    }
+  })
 })
 
 afterEach(() => jest.restoreAllMocks())
 
-it('selects the company ID when newer team and personal KBs have the same name', async () => {
-  renderHook(() =>
-    useKnowledgeUrlSync({
-      ...callbacks,
-      allKnowledgeBases: [team, personal, company],
-      organizationKnowledgeBases: [company],
-      isGroupsLoading: false,
-    })
-  )
-  await waitFor(() => expect(callbacks.selectKb).toHaveBeenCalledWith(company))
-  expect(callbacks.selectKb).not.toHaveBeenCalledWith(team)
-})
-
-it('waits for loading, then resolves without a URL change', () => {
+it('waits for the account and selects the organization library among same-name results', async () => {
   const { result, rerender } = renderHook(
-    ({ loading, organizations }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: [team, personal, ...organizations],
-        organizationKnowledgeBases: organizations,
-        isGroupsLoading: loading,
-      }),
-    { initialProps: { loading: true, organizations: [] as KnowledgeBase[] } }
+    ({ hydrated }) =>
+      useKnowledgeUrlSync({ ...callbacks, catalogAccountId: hydrated ? 7 : undefined }),
+    { initialProps: { hydrated: false } }
   )
-  expect(callbacks.selectKb).not.toHaveBeenCalled()
   expect(result.current.kbResolution?.status).toBe('loading')
-  rerender({ loading: false, organizations: [company] })
-  expect(callbacks.selectKb).toHaveBeenCalledWith(company)
-  expect(result.current.kbResolution?.status).toBe('resolved')
+  expect(api).not.toHaveBeenCalled()
+  rerender({ hydrated: true })
+  await waitFor(() =>
+    expect(callbacks.selectKb).toHaveBeenCalledWith(expect.objectContaining({ id: 202 }))
+  )
+  expect(api).toHaveBeenCalledWith(
+    expect.objectContaining({
+      exact_name: company.name,
+      space_level: 'organization',
+      limit: 2,
+    }),
+    0,
+    expect.any(AbortSignal)
+  )
 })
 
-it('does not select a different scope when the company KB is missing', () => {
-  const { result } = renderHook(() =>
-    useKnowledgeUrlSync({
-      ...callbacks,
-      allKnowledgeBases: [team, personal],
-      organizationKnowledgeBases: [],
-      isGroupsLoading: false,
-    })
-  )
-  expect(result.current.kbResolution?.status).toBe('not-found')
+it('does not select a different scope when the organization library is missing', async () => {
+  rows = [team, personal]
+  const { result } = renderHook(() => useUrl())
+  await waitFor(() => expect(result.current.kbResolution?.status).toBe('not-found'))
   expect(callbacks.selectKb).not.toHaveBeenCalled()
   expect(callbacks.clearSelection).toHaveBeenCalled()
 })
 
-it('rejects different IDs with the same company name and recovers when ambiguity is removed', () => {
-  const duplicate = { ...company, id: 404 }
-  const { result, rerender } = renderHook(
-    ({ organizations }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: [team, ...organizations],
-        organizationKnowledgeBases: organizations,
-        isGroupsLoading: false,
-      }),
-    { initialProps: { organizations: [company, duplicate] } }
-  )
-  expect(result.current.kbResolution?.status).toBe('ambiguous')
+it('rejects different IDs and deduplicates the same ID before resolving a name', async () => {
+  rows = [company, { ...company, id: 404 }]
+  const { result, rerender } = renderHook(({ revision }) => useUrl(revision), {
+    initialProps: { revision: 0 },
+  })
+  await waitFor(() => expect(result.current.kbResolution?.status).toBe('ambiguous'))
   expect(callbacks.selectKb).not.toHaveBeenCalled()
-  rerender({ organizations: [company, company] })
-  expect(result.current.kbResolution?.status).toBe('resolved')
-  expect(callbacks.selectKb).toHaveBeenCalledWith(company)
+  rows = [company, company]
+  rerender({ revision: 1 })
+  await waitFor(() =>
+    expect(callbacks.selectKb).toHaveBeenCalledWith(expect.objectContaining({ id: 202 }))
+  )
 })
 
-it('keeps the company ID after reordering and renaming the team KB', () => {
-  const { result, rerender } = renderHook(
-    ({ all }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: all,
-        organizationKnowledgeBases: [company],
-        isGroupsLoading: false,
-      }),
-    { initialProps: { all: [team, personal, company] } }
-  )
-  rerender({ all: [company, personal, { ...team, name: 'renamed' }] })
-  expect(result.current.kbResolution).toEqual({ status: 'resolved', knowledgeBase: company })
-  expect(callbacks.selectKb).toHaveBeenCalledTimes(1)
-})
-
-it('does not treat a failed list request as a missing KB', () => {
-  const { result } = renderHook(() =>
-    useKnowledgeUrlSync({
-      ...callbacks,
-      allKnowledgeBases: [],
-      organizationKnowledgeBases: [],
-      isGroupsLoading: false,
-      hasLoadError: true,
-    })
-  )
-  expect(result.current.kbResolution?.status).toBe('error')
-  expect(callbacks.selectKb).not.toHaveBeenCalled()
-})
-
-it('retains only the already resolved route ID across refresh and failure', () => {
-  const { result, rerender } = renderHook(
-    ({ loading, error }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: [team, company],
-        organizationKnowledgeBases: [company],
-        isGroupsLoading: loading,
-        hasLoadError: error,
-      }),
-    { initialProps: { loading: false, error: false } }
-  )
-  expect(result.current.retainedKbId).toBe(202)
-  rerender({ loading: true, error: false })
-  expect(result.current.kbResolution?.status).toBe('loading')
-  expect(result.current.retainedKbId).toBe(202)
-  rerender({ loading: false, error: true })
-  expect(result.current.kbResolution?.status).toBe('error')
+it('retains the resolved detail across refresh failure and resets retention when the URL changes', async () => {
+  mockSearchParams.set('kb', '202')
+  const { result, rerender } = renderHook(({ revision }) => useUrl(revision), {
+    initialProps: { revision: 0 },
+  })
+  await waitFor(() => expect(result.current.retainedKbId).toBe(202))
+  api.mockRejectedValueOnce(new Error('offline'))
+  rerender({ revision: 1 })
+  await waitFor(() => expect(result.current.kbResolution?.status).toBe('error'))
   expect(result.current.retainedKbId).toBe(202)
   expect(callbacks.clearSelection).not.toHaveBeenCalled()
-  mockPathname = '/knowledge/team/工程与算法'
-  rerender({ loading: true, error: false })
+  mockSearchParams.set('kb', '404')
+  rerender({ revision: 2 })
   expect(result.current.retainedKbId).toBeUndefined()
 })
 
-it('keeps the clicked ID in its URL and resolves the same-name target after refresh', () => {
+it('carries the clicked ID in its URL and resolves it after refresh', async () => {
   const selected = { ...company, id: 404 }
-  const pushState = jest.spyOn(window.history, 'pushState')
-  const props = {
-    ...callbacks,
-    allKnowledgeBases: [company, selected],
-    organizationKnowledgeBases: [company, selected],
-    isGroupsLoading: false,
-  }
-  const { result, rerender, unmount } = renderHook(() => useKnowledgeUrlSync(props))
-  result.current.navigateToKbViaHistory(selected, [
-    { ...company, group_type: 'organization' },
-    { ...selected, group_type: 'organization' },
-  ])
-  const url = new URL(String(pushState.mock.calls[0][2]), 'https://example.com')
+  rows = [company, selected]
+  const push = jest.spyOn(window.history, 'pushState')
+  const { result, unmount } = renderHook(() => useUrl())
+  result.current.navigateToKbViaHistory(selected, [])
+  const url = new URL(String(push.mock.calls[0][2]), 'https://example.com')
   expect(url.searchParams.get('kb')).toBe('404')
-  mockSearchParams.set('kb', '404')
-  rerender()
-  expect(callbacks.selectKb).toHaveBeenLastCalledWith(selected)
   unmount()
-  callbacks.selectKb.mockClear()
-  renderHook(() => useKnowledgeUrlSync(props))
-  expect(callbacks.selectKb).toHaveBeenCalledWith(selected)
+  mockSearchParams.set('kb', '404')
+  renderHook(() => useUrl())
+  await waitFor(() =>
+    expect(callbacks.selectKb).toHaveBeenLastCalledWith(expect.objectContaining({ id: 404 }))
+  )
 })
 
-it('canonicalizes a stale name without losing document or task parameters', () => {
-  const replaceState = jest.spyOn(window.history, 'replaceState')
+it('canonicalizes a stale name without losing document or task parameters', async () => {
+  const replace = jest.spyOn(window.history, 'replaceState')
   mockPathname = '/knowledge/public/旧名称/folder/doc.md'
   mockSearchParams.set('kb', '202')
   mockSearchParams.set('taskId', '123')
   mockSearchParams.set('documentId', '7')
-  renderHook(() =>
-    useKnowledgeUrlSync({
-      ...callbacks,
-      allKnowledgeBases: [company],
-      organizationKnowledgeBases: [company],
-      isGroupsLoading: false,
-    })
-  )
-  expect(callbacks.selectKb).toHaveBeenCalledWith(company)
-  const url = new URL(String(replaceState.mock.calls[0][2]), 'https://example.com')
+  renderHook(() => useUrl())
+  await waitFor(() => expect(replace).toHaveBeenCalled())
+  const url = new URL(String(replace.mock.calls[0][2]), 'https://example.com')
   expect(decodeURIComponent(url.pathname)).toBe('/knowledge/public/工程与算法/folder/doc.md')
-  expect(url.searchParams.get('kb')).toBe('202')
-  expect(url.searchParams.get('taskId')).toBe('123')
-  expect(url.searchParams.get('documentId')).toBe('7')
-})
-
-it('does not retain the old target when only the requested ID changes during loading', () => {
-  mockSearchParams.set('kb', '202')
-  const { result, rerender } = renderHook(
-    ({ loading }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: [company],
-        organizationKnowledgeBases: [company],
-        isGroupsLoading: loading,
-      }),
-    { initialProps: { loading: false } }
-  )
-  expect(result.current.retainedKbId).toBe(202)
-  mockSearchParams.set('kb', '404')
-  rerender({ loading: true })
-  expect(result.current.retainedKbId).toBeUndefined()
-})
-
-it('lets Next synchronize the canonical ID before same-name candidates change', () => {
-  const originalReplaceState = window.history.replaceState.bind(window.history)
-  originalReplaceState({ __NA: true }, '', '/knowledge/public/工程与算法')
-  jest.spyOn(window.history, 'replaceState').mockImplementation((data, unused, url) => {
-    originalReplaceState(data, unused, url)
-    // Next bypasses hook synchronization for its own internal history writes.
-    if (data?.__NA || data?._N) return
-    const next = new URL(String(url), window.location.origin)
-    mockPathname = next.pathname
-    for (const key of Array.from(mockSearchParams.keys())) mockSearchParams.delete(key)
-    next.searchParams.forEach((value, key) => mockSearchParams.set(key, value))
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    kb: '202',
+    taskId: '123',
+    documentId: '7',
   })
-  const { result, rerender } = renderHook(
-    ({ organizations }) =>
-      useKnowledgeUrlSync({
-        ...callbacks,
-        allKnowledgeBases: organizations,
-        organizationKnowledgeBases: organizations,
-        isGroupsLoading: false,
-      }),
-    { initialProps: { organizations: [company] } }
-  )
-  expect(mockSearchParams.get('kb')).toBe('202')
-  rerender({ organizations: [company, { ...company, id: 404 }] })
-  expect(result.current.kbResolution).toEqual({ status: 'resolved', knowledgeBase: company })
 })
 
-it('clears a stale index-page selection when its ID is unavailable', () => {
+it('clears an unavailable legacy ID selection on the index route', async () => {
   mockPathname = '/knowledge'
   mockSearchParams.set('kb', '999')
-  renderHook(() =>
-    useKnowledgeUrlSync({
-      ...callbacks,
-      allKnowledgeBases: [company],
-      organizationKnowledgeBases: [company],
-      isGroupsLoading: false,
-    })
-  )
+  renderHook(() => useUrl())
+  await waitFor(() => expect(callbacks.clearSelection).toHaveBeenCalled())
   expect(callbacks.selectKb).not.toHaveBeenCalled()
-  expect(callbacks.clearSelection).toHaveBeenCalled()
 })

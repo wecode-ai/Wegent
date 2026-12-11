@@ -16,12 +16,11 @@ interface CatalogState {
   key: string
   revision: number
   page: KnowledgeCatalogPage | null
-  pages: KnowledgeCatalogRow[][]
   pending: boolean
   failed: boolean
 }
 
-const EMPTY_PAGES: KnowledgeCatalogRow[][] = []
+const EMPTY_ITEMS: KnowledgeCatalogRow[] = []
 
 export function useKnowledgeCatalog(
   filters: KnowledgeCatalogFilters,
@@ -37,7 +36,6 @@ export function useKnowledgeCatalog(
     { accountId: number; params: string; query: string; revision: number } | undefined
   >(undefined)
   const [state, setState] = useState<CatalogState | null>(null)
-  const seenIds = useRef(new Set<number>())
   const [request, setRequest] = useState({ key, revision, offset: 0, attempt: 0 })
   const requestMatches = request.key === key && request.revision === revision
   if (!requestMatches) setRequest({ key, revision, offset: 0, attempt: 0 })
@@ -63,7 +61,6 @@ export function useKnowledgeCatalog(
       key,
       revision,
       page: previous?.key === key ? previous.page : null,
-      pages: previous?.key === key ? previous.pages : [],
       pending: true,
       failed: false,
     }))
@@ -76,20 +73,20 @@ export function useKnowledgeCatalog(
       getKnowledgeCatalogPage(requestFilters, offset, controller.signal)
         .then(page => {
           if (controller.signal.aborted) return
-          const append = offset > 0
-          if (!append) seenIds.current = new Set()
-          const items = page.items.filter(row => {
-            if (seenIds.current.has(row.id)) return false
-            seenIds.current.add(row.id)
-            return true
-          })
           setState(previous => {
-            if (previous?.key !== key) return previous
+            if (previous?.key !== key || previous.revision !== revision) return previous
+            const append = offset > 0 && previous.page
+            const items = new Map<number, KnowledgeCatalogRow>()
+            for (const row of append ? append.items : EMPTY_ITEMS) items.set(row.id, row)
+            for (const row of page.items) {
+              if (!items.has(row.id)) items.set(row.id, row)
+            }
             return {
               key,
               revision,
               page: {
                 ...page,
+                items: [...items.values()],
                 ...(append &&
                   previous.page && {
                     total: previous.page.total,
@@ -99,7 +96,6 @@ export function useKnowledgeCatalog(
                     has_code_knowledge_bases: previous.page.has_code_knowledge_bases,
                   }),
               },
-              pages: append ? [...previous.pages, items] : [items],
               pending: false,
               failed: false,
             }
@@ -108,7 +104,9 @@ export function useKnowledgeCatalog(
         .catch(() => {
           if (controller.signal.aborted) return
           setState(previous =>
-            previous?.key === key ? { ...previous, pending: false, failed: true } : previous
+            previous?.key === key && previous.revision === revision
+              ? { ...previous, pending: false, failed: true }
+              : previous
           )
         })
     }
@@ -124,7 +122,7 @@ export function useKnowledgeCatalog(
   const page = current?.page ?? null
   return {
     page,
-    pages: current?.pages ?? EMPTY_PAGES,
+    items: page?.items ?? EMPTY_ITEMS,
     pending: accountId !== undefined && (current?.revision !== revision || current.pending),
     failed: current?.revision === revision && current.failed,
     retry: () => setRequest({ key, revision, offset, attempt: attempt + 1 }),

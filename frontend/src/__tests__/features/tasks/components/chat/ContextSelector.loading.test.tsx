@@ -1,9 +1,11 @@
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ContextSelector from '@/features/tasks/components/chat/ContextSelector'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { taskKnowledgeBaseApi } from '@/apis/task-knowledge-base'
 
-jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: jest.fn() } }))
+jest.mock('@/apis/knowledge-base', () => ({
+  knowledgeBaseApi: { getNavigationSummary: jest.fn() },
+}))
 jest.mock('@/apis/task-knowledge-base', () => ({
   taskKnowledgeBaseApi: { getBoundKnowledgeBases: jest.fn() },
 }))
@@ -15,16 +17,19 @@ jest.mock('@/features/layout/hooks/useMediaQuery', () => ({ useIsMobile: () => f
 jest.mock('@/features/knowledge/externalKnowledgeSourceRegistry', () => ({
   useExternalKnowledgeSources: () => [],
 }))
+jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
 jest.mock('@/features/tasks/components/chat/KnowledgeSourcePicker', () => ({
-  KnowledgeSourcePicker: () => null,
+  KnowledgeSourcePicker: ({ onOpenGroupSources }: { onOpenGroupSources: () => void }) => (
+    <button onClick={onOpenGroupSources}>Groups</button>
+  ),
 }))
 
-it('loads catalogs only on open, and refreshes them when reopened', async () => {
-  jest.mocked(knowledgeBaseApi.getAllGrouped).mockResolvedValue({
-    personal: { created_by_me: [], shared_with_me: [] },
+it('loads group metadata only when group sources are opened', async () => {
+  jest.mocked(knowledgeBaseApi.getNavigationSummary).mockResolvedValue({
+    kind: 'navigation',
     groups: [],
-    organization: { namespace: null, display_name: null, kb_count: 0, knowledge_bases: [] },
-    summary: { total_count: 0, personal_count: 0, group_count: 0, organization_count: 0 },
+    organization: { namespace: null, display_name: null, kb_count: 0 },
+    summary: null,
   })
   jest
     .mocked(taskKnowledgeBaseApi.getBoundKnowledgeBases)
@@ -40,13 +45,17 @@ it('loads catalogs only on open, and refreshes them when reopened', async () => 
     children: <button>Knowledge</button>,
   }
   const { rerender } = render(<ContextSelector {...props} open={false} />)
-  expect(knowledgeBaseApi.getAllGrouped).not.toHaveBeenCalled()
+  expect(knowledgeBaseApi.getNavigationSummary).not.toHaveBeenCalled()
   expect(taskKnowledgeBaseApi.getBoundKnowledgeBases).not.toHaveBeenCalled()
   rerender(<ContextSelector {...props} open />)
-  await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(1))
+  expect(knowledgeBaseApi.getNavigationSummary).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Groups' }))
+  await waitFor(() => expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(1))
   expect(taskKnowledgeBaseApi.getBoundKnowledgeBases).toHaveBeenCalledWith(10)
   rerender(<ContextSelector {...props} open={false} />)
   rerender(<ContextSelector {...props} open taskId={11} />)
-  await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(2))
+  expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Groups' }))
+  await waitFor(() => expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(2))
   expect(taskKnowledgeBaseApi.getBoundKnowledgeBases).toHaveBeenLastCalledWith(11)
 })

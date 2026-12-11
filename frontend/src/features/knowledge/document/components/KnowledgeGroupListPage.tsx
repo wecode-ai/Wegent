@@ -382,17 +382,15 @@ export function KnowledgeGroupListPage({
   const filteredKbs = useMemo(
     (): KbDataItem[] =>
       catalogEnabled
-        ? catalog.pages.flatMap(rows =>
-            rows.map(row => ({
-              ...sourceById.get(row.id),
-              ...row,
-              group_id: row.namespace,
-              group_name: row.namespace_display_name ?? row.namespace,
-              group_type: row.namespace_level,
-            }))
-          )
+        ? catalog.items.map(row => ({
+            ...sourceById.get(row.id),
+            ...row,
+            group_id: row.namespace,
+            group_name: row.namespace_display_name ?? row.namespace,
+            group_type: row.namespace_level,
+          }))
         : sortKbs(candidateKbs.filter(kb => !spaceFilter || matchesSpaceFilter(kb, spaceFilter))),
-    [catalogEnabled, catalog.pages, sourceById, candidateKbs, spaceFilter, sortKbs]
+    [catalogEnabled, catalog.items, sourceById, candidateKbs, spaceFilter, sortKbs]
   )
   const hasActiveFilters = Boolean(searchQuery || category !== 'all' || spaceFilter)
   const canClearFilters = Boolean(

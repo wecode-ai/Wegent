@@ -14,15 +14,14 @@ from app.models.kind import Kind
 from app.models.knowledge import KnowledgeDocument
 from app.models.namespace import Namespace
 from app.schemas.knowledge import (
-    AllGroupedKnowledgeResponse,
-    AllGroupedOrganization,
-    AllGroupedPersonal,
-    AllGroupedSummary,
-    AllGroupedTeamGroup,
     KnowledgeBaseType,
     KnowledgeCatalogId,
     KnowledgeCatalogItem,
     KnowledgeCatalogResponse,
+    KnowledgeNavigationCounts,
+    KnowledgeNavigationGroup,
+    KnowledgeNavigationOrganization,
+    KnowledgeNavigationSummaryResponse,
     ResourceScope,
 )
 from app.services.group_member_helper import get_user_groups_with_roles
@@ -299,7 +298,7 @@ def get_document_counts(db: Session, knowledge_base_ids: list[int]) -> dict[int,
 
 def get_catalog_navigation(
     db: Session, user_id: int, *, include_counts: bool, include_code: bool
-) -> AllGroupedKnowledgeResponse:
+) -> KnowledgeNavigationSummaryResponse:
     group_names = [name for name, _ in get_user_groups_with_roles(db, user_id)]
     spaces = (
         db.query(Namespace.name, Namespace.display_name, Namespace.level)
@@ -336,31 +335,33 @@ def get_catalog_navigation(
         counts.get(space.name, 0) for space in spaces if space.level == "organization"
     )
     total_count = sum(counts.values())
-    return AllGroupedKnowledgeResponse(
-        personal=AllGroupedPersonal(created_by_me=[], shared_with_me=[]),
+    return KnowledgeNavigationSummaryResponse(
+        kind="navigation",
         groups=[
-            AllGroupedTeamGroup(
+            KnowledgeNavigationGroup(
                 group_name=space.name,
                 group_display_name=space.display_name or space.name,
-                kb_count=counts.get(space.name, 0),
-                knowledge_bases=[],
+                kb_count=counts.get(space.name, 0) if include_counts else None,
             )
             for space in spaces
             if space.level != "organization"
         ],
-        organization=AllGroupedOrganization(
+        organization=KnowledgeNavigationOrganization(
             namespace=organization.name if organization else None,
             display_name=organization.display_name if organization else None,
-            kb_count=company_count,
-            knowledge_bases=[],
+            kb_count=company_count if include_counts else None,
         ),
-        summary=AllGroupedSummary(
-            total_count=total_count,
-            personal_count=personal_count,
-            group_count=total_count - counts.get("default", 0) - company_count,
-            organization_count=company_count,
-            shared_count=total_count - personal_count - company_count,
-            has_code_knowledge_bases=has_code,
+        summary=(
+            KnowledgeNavigationCounts(
+                total_count=total_count,
+                personal_count=personal_count,
+                group_count=total_count - counts.get("default", 0) - company_count,
+                organization_count=company_count,
+                shared_count=total_count - personal_count - company_count,
+                has_code_knowledge_bases=has_code,
+            )
+            if include_counts
+            else None
         ),
     )
 

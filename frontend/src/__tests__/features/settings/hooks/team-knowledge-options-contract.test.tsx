@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@testing-library/jest-dom'
-import { fireEvent, render, screen, waitFor, renderHook, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { getKnowledgeCatalogPage, type KnowledgeCatalogRow } from '@/apis/knowledge'
-import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { registerKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'
-import { useKnowledgeBaseOptions } from '@/features/settings/hooks/useKnowledgeBaseOptions'
 import { KnowledgeBaseMultiSelector } from '@/features/settings/components/knowledge/KnowledgeBaseMultiSelector'
 
-jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: jest.fn() } }))
 jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
 let mockUserId: number | undefined
 let mockIsMobile = false
@@ -48,22 +45,25 @@ const ownedTeam = {
   group_type: 'group',
   my_role: 'Developer',
 }
-const grouped = {
-  personal: { created_by_me: [], shared_with_me: [] },
-  groups: [
-    {
-      group_name: 'source',
-      group_display_name: 'Source team',
-      kb_count: 1,
-      knowledge_bases: [ownedTeam],
-    },
-  ],
-  organization: { namespace: null, display_name: null, kb_count: 0, knowledge_bases: [] },
-  summary: { total_count: 1, personal_count: 0, group_count: 1, organization_count: 0 },
-}
-
 beforeEach(() => {
-  jest.mocked(knowledgeBaseApi.getAllGrouped).mockResolvedValue(grouped as never)
+  mockUserId = 1
+  jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+    items: [
+      {
+        ...ownedTeam,
+        kb_type: 'notebook',
+        namespace_level: 'group',
+        namespace_display_name: 'Source team',
+      },
+    ],
+    total: 1,
+    returned_count: 1,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: {},
+    organization_count: 0,
+  })
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: jest.fn((media: string) => ({
@@ -80,19 +80,6 @@ afterEach(() => {
   mockIsMobile = false
   jest.mocked(getKnowledgeCatalogPage).mockReset()
   registerKnowledgeLevelSources([])
-})
-
-it('keeps an owned native team library classified as a team option', async () => {
-  const { result } = renderHook(() => useKnowledgeBaseOptions())
-  await waitFor(() => expect(result.current.loading).toBe(false))
-  expect(result.current.options).toEqual([
-    expect.objectContaining({
-      id: 72,
-      namespace: 'source',
-      source: 'group',
-      groupName: 'Source team',
-    }),
-  ])
 })
 
 it('allows that library in team agent and bot configuration without personal sources', async () => {
@@ -120,6 +107,44 @@ it('allows that library in team agent and bot configuration without personal sou
   expect(row).toBeChecked()
   await user.click(screen.getByTestId('default-knowledge-base-done'))
   expect(change).toHaveBeenCalledWith([{ id: 72, name: 'Owned team library' }])
+})
+
+it('keeps one row per library when a later catalog page overlaps', async () => {
+  const catalog = jest.mocked(getKnowledgeCatalogPage)
+  const first = {
+    ...ownedTeam,
+    kb_type: 'notebook' as const,
+    namespace_level: 'group' as const,
+    namespace_display_name: 'Source team',
+  }
+  const page = {
+    items: [first],
+    total: 2,
+    returned_count: 1,
+    limit: 1,
+    offset: 0,
+    has_more: true,
+    space_counts: {},
+    organization_count: 0,
+  }
+  catalog.mockResolvedValueOnce(page).mockResolvedValueOnce({
+    ...page,
+    items: [first, { ...first, id: 73, name: 'Another library' }],
+    offset: 1,
+    returned_count: 2,
+    has_more: false,
+  })
+  render(<KnowledgeBaseMultiSelector value={[]} onChange={jest.fn()} />)
+  const user = userEvent.setup()
+  await user.click(screen.getByTestId('default-knowledge-base-trigger'))
+  await user.click(await screen.findByTestId('default-knowledge-base-more'))
+  expect(await screen.findByTestId('default-knowledge-base-option-73')).toBeInTheDocument()
+  expect(screen.getAllByTestId('default-knowledge-base-option-72')).toHaveLength(1)
+  expect(catalog).toHaveBeenLastCalledWith(
+    expect.objectContaining({ include_counts: false }),
+    1,
+    expect.any(AbortSignal)
+  )
 })
 
 it.each([false, true])('keeps selection across level filters (mobile: %s)', async isMobile => {

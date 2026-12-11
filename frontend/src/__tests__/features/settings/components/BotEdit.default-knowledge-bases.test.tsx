@@ -942,11 +942,12 @@ describe('BotEdit default knowledge bases', () => {
     }
   )
 
-  test('keeps a successful empty catalog query separate from previous grouped results', async () => {
+  test('waits for the account before fetching the catalog and shows an empty result', async () => {
     mockCatalogUserId = undefined
     const { rerender } = await renderBotEdit()
     fireEvent.click(screen.getByTestId('default-knowledge-base-trigger'))
-    expect(await screen.findByTestId('default-knowledge-base-option-202')).toBeInTheDocument()
+    expect(screen.queryByTestId('default-knowledge-base-option-202')).not.toBeInTheDocument()
+    expect(getKnowledgeCatalogPage).not.toHaveBeenCalled()
 
     mockCatalogUserId = 7
     jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({

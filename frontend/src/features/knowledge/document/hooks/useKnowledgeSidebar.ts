@@ -25,6 +25,7 @@ import { useUser } from '@/features/common/UserContext'
 import type {
   KnowledgeBase,
   AllGroupedKnowledgeResponse,
+  KnowledgeNavigationSummary,
   KnowledgeBaseWithGroupInfo,
   KbGroupInfo,
 } from '@/types/knowledge'
@@ -91,7 +92,7 @@ export interface UseKnowledgeSidebarReturn {
   selectedKb: KnowledgeBase | null
   detailRequest: { kbId: number; status: 'loading' | 'ready' | 'error' } | null
   retrySelectedKb: () => void
-  selectKb: (kb: KnowledgeBase, fromCatalog?: boolean) => void
+  selectKb: (kb: KnowledgeBase) => void
   syncKnowledgeBase: (kb: KnowledgeBase) => void
   saveKnowledgeBaseSettings: typeof updateKnowledgeBase
   viewRefreshErrors: number[]
@@ -239,7 +240,7 @@ export function useKnowledgeSidebar({
 
   // Data state - using the new all-grouped API response
   const [allGroupedData, setAllGroupedData] = useState<AllGroupedKnowledgeResponse | null>(null)
-  const isMetadataSnapshot = useRef(false)
+  const [navigation, setNavigation] = useState<KnowledgeNavigationSummary | null>(null)
 
   // Loading state
   const [isLoading, setIsLoading] = useState(true)
@@ -264,7 +265,7 @@ export function useKnowledgeSidebar({
     status: 'loading' | 'ready' | 'error'
   } | null>(null)
   const detailVersion = useRef(0)
-  const detailTarget = useRef<{ kb: KnowledgeBase; fromCatalog: boolean } | null>(null)
+  const detailTarget = useRef<KnowledgeBaseSelection | null>(null)
 
   // View mode state
   const [viewMode, setViewMode] = useState<ViewMode>('all')
@@ -281,7 +282,7 @@ export function useKnowledgeSidebar({
     detailVersion.current++
     setStateScope(scope)
     setAllGroupedData(null)
-    isMetadataSnapshot.current = false
+    setNavigation(null)
     setSelectedKbId(null)
     setSelectedKb(null)
     setSelectedGroupId(null)
@@ -304,10 +305,7 @@ export function useKnowledgeSidebar({
       const current = () => scopeRef.current === scope && requestRef.current === request
       setIsLoading(true)
       setLoadError(null)
-      const catalogTarget =
-        revalidateSelected && (detailTarget.current?.fromCatalog || isMetadataSnapshot.current)
-          ? latestSelectedKbIdRef.current
-          : null
+      const catalogTarget = revalidateSelected ? latestSelectedKbIdRef.current : null
       const selectionGeneration = detailVersion.current
       if (catalogTarget !== null) {
         void getKnowledgeBase(catalogTarget, { cache: 'no-store' }).catch(error => {
@@ -326,30 +324,24 @@ export function useKnowledgeSidebar({
         })
       }
       try {
-        const response = await knowledgeBaseApi.getAllGrouped(
-          needsGroupedLibraries
-            ? undefined
-            : {
-                metadataOnly: true,
-                includeCounts: true,
-                includeCode: showAdvancedKnowledge,
-              }
-        )
-        if (!current()) return
-        isMetadataSnapshot.current = response.summary.shared_count != null
-        setAllGroupedData(
-          mapGroupedLibraries(response, kb =>
-            preserveSavedView(kb, savedViews.current, readRevision)
+        if (needsGroupedLibraries) {
+          const response = await knowledgeBaseApi.getAllGrouped()
+          if (!current()) return
+          setAllGroupedData(
+            mapGroupedLibraries(response, kb =>
+              preserveSavedView(kb, savedViews.current, readRevision)
+            )
           )
-        )
-        setHasLoaded(true)
-        if (response.summary.shared_count == null && !detailTarget.current?.fromCatalog) {
-          const ids = new Set(collectNavigationKnowledge(response).map(kb => kb.id))
-          if (latestSelectedKbIdRef.current !== null && !ids.has(latestSelectedKbIdRef.current))
-            latestSelectedKbIdRef.current = null
-          setSelectedKb(prev => (prev && ids.has(prev.id) ? prev : null))
-          setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
+          setNavigation(null)
+        } else {
+          const response = await knowledgeBaseApi.getNavigationSummary({
+            includeCounts: true,
+            includeCode: showAdvancedKnowledge,
+          })
+          if (!current()) return
+          setNavigation(response)
         }
+        setHasLoaded(true)
       } catch (error) {
         if (current()) setLoadError(error instanceof Error ? error.message : String(error))
       } finally {
@@ -360,7 +352,7 @@ export function useKnowledgeSidebar({
   )
 
   useEffect(() => {
-    if (user) void loadInitialData()
+    if (user?.id !== undefined) void loadInitialData()
     else setIsLoading(false)
     return () => {
       requestRef.current++
@@ -449,25 +441,31 @@ export function useKnowledgeSidebar({
 
   const visibleCounts = useMemo(() => {
     const rows = visibleKnowledgeBases.allWithGroupInfo
+    const groupCounts = new Map<string, number>()
+    let groupCount = 0
+    let organizationCount = 0
+    for (const kb of rows) {
+      if (kb.team_ids?.length) groupCount += 1
+      if (kb.namespace_level === 'organization') organizationCount += 1
+      for (const group of kb.team_ids ?? []) {
+        groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1)
+      }
+    }
     return {
-      groupCounts: new Map(
-        allGroupedData?.groups.map(group => [
-          group.group_name,
-          rows.filter(kb => kb.team_ids?.includes(group.group_name)).length,
-        ]) ?? []
-      ),
+      groupCounts,
       summary: {
         total_count: rows.length,
         personal_count: visibleKnowledgeBases.personalCreatedByMe.length,
-        group_count: rows.filter(kb => kb.team_ids?.length).length,
-        organization_count: rows.filter(kb => kb.namespace_level === 'organization').length,
+        group_count: groupCount,
+        organization_count: organizationCount,
       },
     }
-  }, [allGroupedData, visibleKnowledgeBases])
+  }, [visibleKnowledgeBases])
 
   // Build groups list with KB counts
   const groups = useMemo((): KnowledgeGroup[] => {
-    if (!allGroupedData) return []
+    const spaces = navigation ?? allGroupedData
+    if (!spaces) return []
 
     const result: KnowledgeGroup[] = []
 
@@ -477,10 +475,7 @@ export function useKnowledgeSidebar({
       type: 'personal',
       name: 'personal',
       displayName: t('document.navigation.personalSpace'),
-      kbCount:
-        allGroupedData.summary.shared_count == null
-          ? visibleCounts.summary.personal_count
-          : allGroupedData.summary.personal_count,
+      kbCount: navigation?.summary?.personal_count ?? visibleCounts.summary.personal_count,
     })
 
     result.push({
@@ -489,17 +484,17 @@ export function useKnowledgeSidebar({
       name: 'shared',
       displayName: t('document.navigation.shared'),
       kbCount:
-        allGroupedData.summary.shared_count ?? visibleKnowledgeBases.personalSharedWithMe.length,
+        navigation?.summary?.shared_count ?? visibleKnowledgeBases.personalSharedWithMe.length,
     })
 
     const companyNamespaces = new Set([
-      allGroupedData.organization.namespace,
+      spaces.organization.namespace,
       ...allKnowledgeBasesWithGroupInfo
         .filter(kb => kb.namespace_level === 'organization')
         .map(kb => kb.namespace),
     ])
     const teamNames = new Map(
-      allGroupedData.groups
+      spaces.groups
         .filter(group => !companyNamespaces.has(group.group_name))
         .map(group => [group.group_name, group])
     )
@@ -509,10 +504,7 @@ export function useKnowledgeSidebar({
         type: 'group',
         name,
         displayName: group.group_display_name || name,
-        kbCount:
-          allGroupedData.summary.shared_count == null
-            ? (visibleCounts.groupCounts.get(name) ?? 0)
-            : group.kb_count,
+        kbCount: navigation ? (group.kb_count ?? 0) : (visibleCounts.groupCounts.get(name) ?? 0),
       })
     })
 
@@ -520,16 +512,20 @@ export function useKnowledgeSidebar({
     result.push({
       id: 'organization',
       type: 'organization',
-      name: allGroupedData.organization.namespace || 'organization',
-      displayName: allGroupedData.organization.display_name || t('document.navigation.company'),
-      kbCount:
-        allGroupedData.summary.shared_count == null
-          ? visibleCounts.summary.organization_count
-          : allGroupedData.organization.kb_count,
+      name: spaces.organization.namespace || 'organization',
+      displayName: spaces.organization.display_name || t('document.navigation.company'),
+      kbCount: navigation?.organization.kb_count ?? visibleCounts.summary.organization_count,
     })
 
     return result
-  }, [allGroupedData, allKnowledgeBasesWithGroupInfo, visibleCounts, visibleKnowledgeBases, t])
+  }, [
+    navigation,
+    allGroupedData,
+    allKnowledgeBasesWithGroupInfo,
+    visibleCounts,
+    visibleKnowledgeBases,
+    t,
+  ])
 
   const recentIds = recentAccessItems.map(item => item.kbId)
   const recentCatalog = useKnowledgeCatalog(
@@ -619,7 +615,7 @@ export function useKnowledgeSidebar({
 
   // Selection management
   const selectKb = useCallback(
-    (kb: KnowledgeBaseSelection, fromCatalog = false) => {
+    (kb: KnowledgeBaseSelection) => {
       // Record the intended selection before starting any async work
       if (
         latestSelectedKbIdRef.current === kb.id &&
@@ -628,7 +624,7 @@ export function useKnowledgeSidebar({
       )
         return
       const version = ++detailVersion.current
-      detailTarget.current = { kb, fromCatalog }
+      detailTarget.current = kb
       setDetailRequest({ kbId: kb.id, status: 'loading' })
       latestSelectedKbIdRef.current = kb.id
       setSelectedKbId(kb.id)
@@ -901,8 +897,8 @@ export function useKnowledgeSidebar({
     detailRequest,
     retrySelectedKb: () => {
       const target = detailTarget.current
-      if (target && target.kb.id === detailRequest?.kbId) {
-        selectKb(selectedKb ?? target.kb, target.fromCatalog)
+      if (target && target.id === detailRequest?.kbId) {
+        selectKb(selectedKb ?? target)
       }
     },
     selectKb,
@@ -934,17 +930,12 @@ export function useKnowledgeSidebar({
     currentUser: user,
 
     // Summary from backend
-    summary:
-      allGroupedData?.summary.shared_count == null
-        ? hasLoaded
-          ? visibleCounts.summary
-          : undefined
-        : allGroupedData.summary,
+    summary: navigation?.summary ?? (hasLoaded ? visibleCounts.summary : undefined),
 
     scopeKey: scope,
     loadError,
     hasLoaded,
-    hasCodeKnowledgeBases: allGroupedData?.summary.has_code_knowledge_bases ?? false,
+    hasCodeKnowledgeBases: navigation?.summary?.has_code_knowledge_bases ?? false,
     listRevision,
     // Refresh
     refreshAll,

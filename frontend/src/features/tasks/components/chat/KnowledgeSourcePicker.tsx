@@ -4,6 +4,8 @@
 
 'use client'
 
+import type { KnowledgeNavigationSummary } from '@/types/knowledge'
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
@@ -104,24 +106,11 @@ type KnowledgeBaseRow = KnowledgeBase & {
   organizationName?: string | null
 }
 
-export interface GroupedKnowledgeBases {
-  personal: KnowledgeBase[]
-  group: Map<string, GroupedKnowledgeBaseGroup>
-  organization: KnowledgeBase[]
-}
-
-export interface GroupedKnowledgeBaseGroup {
-  name: string
-  displayName: string
-  items: KnowledgeBase[]
-  metadataOnly?: boolean
-}
-
 const INTERNAL_DOCUMENT_PAGE_SIZE = 200
 const DEFAULT_EXTERNAL_SCOPE_ICON = 'cloud'
 
 interface KnowledgeSourcePickerProps {
-  groupedKnowledgeBases: GroupedKnowledgeBases
+  groups?: KnowledgeNavigationSummary['groups']
   catalogAccountId?: number
   excludeKnowledgeBaseId?: number
   onOpenGroupSources?: () => void
@@ -598,7 +587,7 @@ function toExternalDocumentContext(
 }
 
 export function KnowledgeSourcePicker({
-  groupedKnowledgeBases,
+  groups,
   catalogAccountId,
   excludeKnowledgeBaseId,
   onOpenGroupSources,
@@ -713,17 +702,15 @@ export function KnowledgeSourcePicker({
   )
   const catalogItems = useMemo(
     () =>
-      catalog.pages.flatMap(rows =>
-        rows
-          .filter(row => row.id !== excludeKnowledgeBaseId && !boundIds.has(row.id))
-          .map(row => ({
-            ...toKnowledgeBase(row),
-            spaceName: row.namespace_display_name,
-            knowledgeLevel: row.knowledge_level,
-            organizationName: row.organization_name,
-          }))
-      ),
-    [catalog.pages, excludeKnowledgeBaseId, boundIds]
+      catalog.items
+        .filter(row => row.id !== excludeKnowledgeBaseId && !boundIds.has(row.id))
+        .map(row => ({
+          ...toKnowledgeBase(row),
+          spaceName: row.namespace_display_name,
+          knowledgeLevel: row.knowledge_level,
+          organizationName: row.organization_name,
+        })),
+    [catalog.items, excludeKnowledgeBaseId, boundIds]
   )
   const dingtalkTrees = useDingTalkDocTrees({ enabled: activeSource.startsWith('dingtalk') })
   const {
@@ -797,8 +784,21 @@ export function KnowledgeSourcePicker({
   }, [activeExternalSource, activeSource, externalScope, selectSource])
 
   const groupEntries = useMemo(
-    () => Array.from(groupedKnowledgeBases.group.entries()),
-    [groupedKnowledgeBases.group]
+    () =>
+      (groups ?? [])
+        .map(
+          group =>
+            [
+              group.group_name,
+              { displayName: group.group_display_name || group.group_name, count: group.kb_count },
+            ] as const
+        )
+        .sort(([, a], [, b]) => a.displayName.localeCompare(b.displayName)),
+    [groups]
+  )
+  const groupNames = useMemo(
+    () => new Map(groupEntries.map(([name, group]) => [name, group.displayName])),
+    [groupEntries]
   )
   const boundKnowledgeBaseItems = useMemo<KnowledgeBase[]>(
     () =>
@@ -839,20 +839,19 @@ export function KnowledgeSourcePicker({
             {
               key: 'personal' as KnowledgeSourceKey,
               label: t('picker.sources.personal'),
-              count: catalogAccountId === undefined ? groupedKnowledgeBases.personal.length : null,
+              count: null,
               icon: User,
             },
             {
               key: 'group' as KnowledgeSourceKey,
               label: t('picker.sources.group'),
-              count: catalogAccountId === undefined ? groupedKnowledgeBases.group.size : null,
+              count: null,
               icon: Users,
             },
             {
               key: 'organization' as KnowledgeSourceKey,
               label: t('picker.sources.organization'),
-              count:
-                catalogAccountId === undefined ? groupedKnowledgeBases.organization.length : null,
+              count: null,
               icon: Building2,
             },
           ]),
@@ -870,17 +869,7 @@ export function KnowledgeSourcePicker({
         icon: Cloud,
       })),
     ],
-    [
-      browseableExternalSources,
-      catalogAccountId,
-      levelSources,
-      externalKnowledgeBaseCounts,
-      groupedKnowledgeBases.group.size,
-      groupedKnowledgeBases.organization.length,
-      groupedKnowledgeBases.personal.length,
-      t,
-      tChat,
-    ]
+    [browseableExternalSources, levelSources, externalKnowledgeBaseCounts, t, tChat]
   )
 
   const replaceContexts = onReplaceContexts
@@ -1363,8 +1352,8 @@ export function KnowledgeSourcePicker({
     void loadExternalKnowledgeBases(source, scope, searchValue)
   }
 
-  const filteredGroupEntries = groupEntries.filter(([, group]) =>
-    groupMatchesSearch([group.name, group.displayName].join(' '), searchValue)
+  const filteredGroupEntries = groupEntries.filter(([name, group]) =>
+    groupMatchesSearch([name, group.displayName].join(' '), searchValue)
   )
 
   const dingtalkSections = [
@@ -1398,7 +1387,7 @@ export function KnowledgeSourcePicker({
             key={name}
             icon={Users}
             label={group.displayName}
-            count={group.metadataOnly ? undefined : group.items.length}
+            count={group.count ?? undefined}
             onClick={() => selectGroup(name)}
             testId={`knowledge-picker-responsive-group-${name}`}
           />
@@ -1441,35 +1430,19 @@ export function KnowledgeSourcePicker({
   )
 
   const renderMiddleColumn = () => {
-    const isInternalSource = nativeSource || activeSource === 'group'
-
-    if (catalogEnabled || activeSource === 'all') {
-      if (!catalogEnabled && loading) {
+    if (nativeSource) {
+      if (catalogAccountId === undefined) {
         return <PickerLoading label={t('picker.loading')} />
-      }
-      if (!catalogEnabled && error) {
-        return <PickerError message={error} onRetry={onRetry} />
       }
       const currentId =
         activeKnowledgeBase?.source === 'internal'
           ? activeKnowledgeBase.knowledgeBase.id
           : undefined
-      const fallbackItems = catalogEnabled
-        ? catalogItems
-        : [
-            ...new Map(
-              [
-                ...groupedKnowledgeBases.personal,
-                ...groupedKnowledgeBases.organization,
-                ...Array.from(groupedKnowledgeBases.group.values()).flatMap(group => group.items),
-              ].map(kb => [kb.id, kb])
-            ).values(),
-          ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)
       return (
         <div className="flex min-h-0 flex-col">
           {activeSource === 'group' && activeGroup && (
             <ResponsiveDrilldownHeader
-              label={groupedKnowledgeBases.group.get(activeGroup)?.displayName ?? activeGroup}
+              label={groupNames.get(activeGroup) ?? activeGroup}
               onBack={navigateBack}
               testId="knowledge-picker-responsive-group-back"
             />
@@ -1490,13 +1463,13 @@ export function KnowledgeSourcePicker({
                 />
               </div>
             )}
-          {catalogEnabled && catalog.pending && !catalog.page ? (
+          {catalog.pending && !catalog.page ? (
             <PickerLoading label={t('picker.loading')} />
           ) : (
-            (!catalogEnabled || catalog.page) && (
+            catalog.page && (
               <KnowledgeBaseRows
-                items={fallbackItems}
-                query={catalogEnabled ? '' : searchValue}
+                items={catalogItems}
+                query=""
                 selectedContexts={selectedContexts}
                 activeId={currentId}
                 onOpen={selectInternalKb}
@@ -1504,7 +1477,7 @@ export function KnowledgeSourcePicker({
               />
             )
           )}
-          {catalogEnabled && (catalog.failed || catalog.page?.has_more) && (
+          {(catalog.failed || catalog.page?.has_more) && (
             <div className="p-2">
               {catalog.failed ? (
                 <PickerError message={t('fetch_error')} onRetry={catalog.retry} />
@@ -1525,98 +1498,16 @@ export function KnowledgeSourcePicker({
       )
     }
 
-    if (isInternalSource && loading) {
-      return <PickerLoading label={t('picker.loading')} />
-    }
-    if (isInternalSource && error) {
-      return <PickerError message={error} onRetry={onRetry} />
-    }
-
-    if (activeSource === 'personal') {
-      return (
-        <div className="flex min-h-0 flex-col">
-          {boundKnowledgeBaseItems.length > 0 ? (
-            <div className="border-b border-border pb-2">
-              <div className="px-3 pt-3 text-xs font-medium text-text-muted">
-                {t('picker.boundKnowledgeBases')}
-              </div>
-              <KnowledgeBaseRows
-                items={boundKnowledgeBaseItems}
-                query={searchValue}
-                selectedContexts={selectedContexts}
-                activeId={
-                  activeKnowledgeBase?.source === 'internal'
-                    ? activeKnowledgeBase.knowledgeBase.id
-                    : undefined
-                }
-                onOpen={selectInternalKb}
-                onToggle={toggleInternalKnowledgeBase}
-              />
-            </div>
-          ) : null}
-          <KnowledgeBaseRows
-            items={groupedKnowledgeBases.personal}
-            query={searchValue}
-            selectedContexts={selectedContexts}
-            activeId={
-              activeKnowledgeBase?.source === 'internal'
-                ? activeKnowledgeBase.knowledgeBase.id
-                : undefined
-            }
-            onOpen={selectInternalKb}
-            onToggle={toggleInternalKnowledgeBase}
-          />
-        </div>
-      )
-    }
-    if (activeSource === 'organization') {
-      return (
-        <KnowledgeBaseRows
-          items={groupedKnowledgeBases.organization}
-          query={searchValue}
-          selectedContexts={selectedContexts}
-          activeId={
-            activeKnowledgeBase?.source === 'internal'
-              ? activeKnowledgeBase.knowledgeBase.id
-              : undefined
-          }
-          onOpen={selectInternalKb}
-          onToggle={toggleInternalKnowledgeBase}
-        />
-      )
-    }
     if (activeSource === 'group') {
-      if (!activeGroup) {
-        return (
-          <>
-            {renderResponsiveGroupOptions()}
-            <div className="hidden h-full lg:block">
-              <PickerEmpty label={t('picker.selectKnowledgeBase')} />
-            </div>
-          </>
-        )
-      }
-      const group = groupedKnowledgeBases.group.get(activeGroup)
+      if (loading) return <PickerLoading label={t('picker.loading')} />
+      if (error) return <PickerError message={error} onRetry={onRetry} />
       return (
-        <div className="flex h-full min-h-0 flex-col">
-          <ResponsiveDrilldownHeader
-            label={group?.displayName ?? activeGroup}
-            onBack={navigateBack}
-            testId="knowledge-picker-responsive-group-back"
-          />
-          <KnowledgeBaseRows
-            items={group?.items ?? []}
-            query={searchValue}
-            selectedContexts={selectedContexts}
-            activeId={
-              activeKnowledgeBase?.source === 'internal'
-                ? activeKnowledgeBase.knowledgeBase.id
-                : undefined
-            }
-            onOpen={selectInternalKb}
-            onToggle={toggleInternalKnowledgeBase}
-          />
-        </div>
+        <>
+          {renderResponsiveGroupOptions()}
+          <div className="hidden h-full lg:block">
+            <PickerEmpty label={t('picker.selectKnowledgeBase')} />
+          </div>
+        </>
       )
     }
 
@@ -1857,9 +1748,9 @@ export function KnowledgeSourcePicker({
                           className="text-sm font-medium"
                         />
                       </span>
-                      {!group.metadataOnly && (
+                      {group.count != null && (
                         <Badge variant="secondary" size="sm">
-                          {group.items.length}
+                          {group.count}
                         </Badge>
                       )}
                     </button>

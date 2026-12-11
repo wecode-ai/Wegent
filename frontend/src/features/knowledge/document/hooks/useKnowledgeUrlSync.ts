@@ -16,7 +16,6 @@ import {
   getCanonicalKbUrl,
   parseKbUrl,
   parseKnowledgeBaseId,
-  resolveKbByVirtualPath,
 } from '@/utils/knowledgeUrl'
 import type { KnowledgeBase } from '@/types/knowledge'
 import { toKnowledgeBase } from '../navigation'
@@ -28,11 +27,7 @@ interface UseKnowledgeUrlSyncParams {
   catalogRevision?: number
   initialKbNamespace?: string
   initialKbName?: string
-  organizationKnowledgeBases: KnowledgeBase[]
-  hasLoadError?: boolean
-  allKnowledgeBases: KnowledgeBase[]
-  isGroupsLoading: boolean
-  selectKb: (kb: KnowledgeBase, fromCatalog?: boolean) => void
+  selectKb: (kb: KnowledgeBase) => void
   selectGroup: (groupId: string) => void
   selectGroups: () => void
   selectSourceView: (sourceViewId: string) => void
@@ -45,10 +40,6 @@ export function useKnowledgeUrlSync({
   catalogRevision,
   initialKbNamespace,
   initialKbName,
-  allKnowledgeBases,
-  organizationKnowledgeBases,
-  hasLoadError,
-  isGroupsLoading,
   selectKb,
   selectGroup,
   selectGroups,
@@ -65,44 +56,14 @@ export function useKnowledgeUrlSync({
   const [lastResolved, setLastResolved] = useState<{
     routeKey: string
     id: number
-    fromCatalog: boolean
   } | null>(null)
   const retainedKbId = lastResolved?.routeKey === routeKey ? lastResolved.id : undefined
 
   const parsedKbUrl = useMemo(() => (pathname ? parseKbUrl(pathname) : null), [pathname])
-  const groupedResolution = useMemo(
-    () =>
-      parsedKbUrl
-        ? resolveKbByVirtualPath({
-            allKnowledgeBases,
-            organizationKnowledgeBases,
-            namespace: parsedKbUrl.namespace,
-            name: parsedKbUrl.kbName,
-            knowledgeBaseId: requestedKbId,
-            isLoading: isGroupsLoading,
-            hasError: hasLoadError,
-          })
-        : null,
-    [
-      parsedKbUrl,
-      requestedKbId,
-      allKnowledgeBases,
-      organizationKnowledgeBases,
-      isGroupsLoading,
-      hasLoadError,
-    ]
-  )
   const catalogId = parseKnowledgeBaseId(requestedKbId)
   const lookupName = requestedKbId === null ? parsedKbUrl?.kbName : undefined
-  const retainingGroupedDetail =
-    retainedKbId !== undefined &&
-    !lastResolved?.fromCatalog &&
-    (groupedResolution?.status === 'loading' || groupedResolution?.status === 'error')
-  const resolveViaCatalog =
-    catalogAccountId !== undefined &&
-    (catalogId !== null || lookupName !== undefined) &&
-    !retainingGroupedDetail &&
-    groupedResolution?.status !== 'resolved'
+  const needsLookup = requestedKbId !== null || lookupName !== undefined
+  const lookupValid = catalogId !== null || lookupName !== undefined
   const catalog = useKnowledgeCatalog(
     {
       query: '',
@@ -115,12 +76,14 @@ export function useKnowledgeUrlSync({
       space_namespace: parsedKbUrl?.namespace ?? undefined,
       candidate_ids: catalogId === null ? undefined : [catalogId],
     },
-    resolveViaCatalog ? catalogAccountId : undefined,
+    lookupValid ? catalogAccountId : undefined,
     catalogRevision,
     scopeKey
   )
   const kbResolution = useMemo(() => {
-    if (!resolveViaCatalog) return groupedResolution
+    if (!needsLookup) return null
+    if (!lookupValid) return { status: 'not-found' as const }
+    if (catalogAccountId === undefined) return { status: 'loading' as const }
     if (catalog.pending) return { status: 'loading' as const }
     if (catalog.failed) return { status: 'error' as const }
     const rows = catalog.page?.items ?? []
@@ -135,8 +98,9 @@ export function useKnowledgeUrlSync({
     catalog.pending,
     catalogId,
     lookupName,
-    groupedResolution,
-    resolveViaCatalog,
+    catalogAccountId,
+    needsLookup,
+    lookupValid,
   ])
 
   useEffect(() => {
@@ -152,8 +116,6 @@ export function useKnowledgeUrlSync({
   // Keep sidebar selection in sync with the current URL.
   // This handles initial load, client-side history updates, and browser back/forward.
   useEffect(() => {
-    if (isGroupsLoading && !kbResolution) return
-
     // Exclude taskId-related params so that adding/removing taskId doesn't trigger re-sync
     // (which would call clearSelection and lose the current KB selection)
     // Support all three param formats for backward compatibility with existing URLs
@@ -164,16 +126,13 @@ export function useKnowledgeUrlSync({
     const navUrlKey = `${scopeKey ?? ''}:${pathname}?${navParams.toString()}`
     if (kbResolution) {
       if (kbResolution.status === 'loading') return
-      // A grouped refresh can clear the selection before the catalog resolves the same ID.
-      const selectionKey = `${navUrlKey}:${kbResolution.status}:${kbResolution.status === 'resolved' ? kbResolution.knowledgeBase.id : ''}:${resolveViaCatalog}`
+      const selectionKey = `${navUrlKey}:${kbResolution.status}:${kbResolution.status === 'resolved' ? kbResolution.knowledgeBase.id : ''}`
       if (lastSyncedUrlRef.current === selectionKey) return
       if (kbResolution.status === 'resolved') {
-        if (resolveViaCatalog) selectKb(kbResolution.knowledgeBase, true)
-        else selectKb(kbResolution.knowledgeBase)
+        selectKb(kbResolution.knowledgeBase)
         setLastResolved({
           routeKey,
           id: kbResolution.knowledgeBase.id,
-          fromCatalog: resolveViaCatalog,
         })
       } else if (kbResolution.status !== 'error' || retainedKbId === undefined) {
         clearSelection()
@@ -184,15 +143,9 @@ export function useKnowledgeUrlSync({
     }
     if (lastSyncedUrlRef.current === navUrlKey && initialUrlSyncDone) return
 
-    const kbParam = searchParams.get('kb')
     const groupParam = searchParams.get('group')
 
-    if (kbParam !== null) {
-      const kbId = parseKnowledgeBaseId(kbParam)
-      const found = allKnowledgeBases.find(kb => kb.id === kbId)
-      if (found) selectKb(found)
-      else clearSelection()
-    } else if (groupParam === 'all-groups') {
+    if (groupParam === 'all-groups') {
       selectGroups()
     } else if (groupParam?.startsWith('source:')) {
       const sourceViewId = groupParam.slice('source:'.length)
@@ -213,11 +166,8 @@ export function useKnowledgeUrlSync({
     kbResolution,
     routeKey,
     retainedKbId,
-    resolveViaCatalog,
     pathname,
     searchParams,
-    allKnowledgeBases,
-    isGroupsLoading,
     selectKb,
     selectGroup,
     selectGroups,
@@ -295,7 +245,7 @@ export function useKnowledgeUrlSync({
     initialUrlSyncDone,
     kbResolution,
     retainedKbId,
-    retryKbResolution: resolveViaCatalog ? catalog.retry : undefined,
+    retryKbResolution: lookupValid ? catalog.retry : undefined,
     updateUrlParams,
     navigateToKbViaHistory,
   }

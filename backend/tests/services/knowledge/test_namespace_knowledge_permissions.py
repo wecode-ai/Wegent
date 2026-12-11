@@ -32,6 +32,7 @@ from app.schemas.namespace import GroupRole
 from app.services.knowledge import catalog_providers, knowledge_visibility_query
 from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
+    get_catalog_navigation,
     get_knowledge_catalog_response,
     list_knowledge_catalog,
 )
@@ -289,6 +290,25 @@ def test_catalog_organization_count_is_independent_of_space_filter(
         test_db, owner.id, KnowledgeCatalogFilters(keyword="catalog-group")
     )
     assert grouped_only.organization_count == 0
+
+    navigation = get_catalog_navigation(
+        test_db, owner.id, include_counts=True, include_code=True
+    ).model_dump()
+    assert set(navigation) == {"kind", "groups", "organization", "summary"}
+    assert navigation["kind"] == "navigation"
+    assert navigation["summary"]["total_count"] == 3
+    assert navigation["groups"] == [
+        {
+            "group_name": group_namespace.name,
+            "group_display_name": group_namespace.display_name or group_namespace.name,
+            "kb_count": 1,
+        }
+    ]
+    directory = get_catalog_navigation(
+        test_db, owner.id, include_counts=False, include_code=True
+    )
+    assert directory.summary is None
+    assert directory.groups[0].kb_count is None
 
 
 @pytest.mark.unit

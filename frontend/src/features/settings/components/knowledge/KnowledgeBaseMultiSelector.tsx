@@ -50,7 +50,6 @@ import {
   toCatalogKnowledgeBaseOption,
   useKnowledgeBindingValidation,
   type KnowledgeBindingValidation,
-  useKnowledgeBaseOptions,
 } from '../../hooks/useKnowledgeBaseOptions'
 
 interface KnowledgeBaseMultiSelectorProps {
@@ -63,24 +62,8 @@ interface KnowledgeBaseMultiSelectorProps {
   bindingValidation?: KnowledgeBindingValidation
 }
 
-interface GroupedKnowledgeBaseOption {
-  option: KnowledgeBaseOption
-  group: KnowledgeBaseOptionSource
-  headerKey: string
-  headerLabel: string
-}
-
 const pickerRowColumns =
   'grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 px-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)_2rem]'
-
-function matchesSearch(option: KnowledgeBaseOption, search: string): boolean {
-  const normalizedSearch = search.trim().toLowerCase()
-  if (!normalizedSearch) {
-    return true
-  }
-
-  return option.name.toLowerCase().includes(normalizedSearch)
-}
 
 function getSourceIcon(source: KnowledgeBaseOptionSource) {
   switch (source) {
@@ -104,17 +87,6 @@ function getSourceLabel(source: KnowledgeBaseOptionSource, t: TFunction) {
   }
 }
 
-function getGroupTitle(source: KnowledgeBaseOptionSource, t: TFunction) {
-  switch (source) {
-    case 'personal':
-      return t('common:bot.default_knowledge_bases_group_personal', '个人知识库')
-    case 'group':
-      return t('common:bot.default_knowledge_bases_group_group', '群组知识库')
-    case 'organization':
-      return t('common:bot.default_knowledge_bases_group_organization', '公司知识库')
-  }
-}
-
 function buildFallbackOption(item: KnowledgeBaseDefaultRef): KnowledgeBaseOption {
   return {
     id: item.id,
@@ -127,62 +99,6 @@ function buildFallbackOption(item: KnowledgeBaseDefaultRef): KnowledgeBaseOption
     source: 'personal',
     isShared: false,
   }
-}
-
-function groupAvailableKnowledgeBases(
-  availableItems: KnowledgeBaseOption[],
-  t: TFunction
-): GroupedKnowledgeBaseOption[] {
-  const grouped: GroupedKnowledgeBaseOption[] = []
-  const groupItemsByName = new Map<string, KnowledgeBaseOption[]>()
-
-  for (const item of availableItems) {
-    if (item.source !== 'group') {
-      continue
-    }
-
-    const groupName = item.groupName || item.namespace
-    if (!groupItemsByName.has(groupName)) {
-      groupItemsByName.set(groupName, [])
-    }
-    groupItemsByName.get(groupName)?.push(item)
-  }
-
-  grouped.push(
-    ...availableItems
-      .filter(item => item.source === 'personal')
-      .map(item => ({
-        option: item,
-        group: 'personal' as const,
-        headerKey: 'personal',
-        headerLabel: getGroupTitle('personal', t),
-      }))
-  )
-
-  for (const groupName of Array.from(groupItemsByName.keys()).sort()) {
-    const items = groupItemsByName.get(groupName) ?? []
-    grouped.push(
-      ...items.map(item => ({
-        option: item,
-        group: 'group' as const,
-        headerKey: `group-${groupName}`,
-        headerLabel: `${getGroupTitle('group', t)} - ${groupName}`,
-      }))
-    )
-  }
-
-  grouped.push(
-    ...availableItems
-      .filter(item => item.source === 'organization')
-      .map(item => ({
-        option: item,
-        group: 'organization' as const,
-        headerKey: 'organization',
-        headerLabel: getGroupTitle('organization', t),
-      }))
-  )
-
-  return grouped
 }
 
 interface KnowledgeBaseOptionRowProps {
@@ -321,7 +237,6 @@ export function KnowledgeBaseMultiSelector({
   const { user } = useUser()
   const isMobile = useIsMobile()
   const { showAdvancedKnowledge } = useAdvancedKnowledgeMode()
-  const { options, loading, error } = useKnowledgeBaseOptions(user?.id === undefined)
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
   const [search, setSearch] = useState('')
@@ -374,56 +289,19 @@ export function KnowledgeBaseMultiSelector({
     open && !disabled ? user?.id : undefined
   )
   const catalogOptions = useMemo(
-    () =>
-      catalog.pages.flatMap(rows =>
-        rows.map(row => toCatalogKnowledgeBaseOption(row, user?.id ?? 0))
-      ),
-    [catalog.pages, user?.id]
+    () => catalog.items.map(row => toCatalogKnowledgeBaseOption(row, user?.id ?? 0)),
+    [catalog.items, user?.id]
   )
-
-  const filteredOptions = useMemo(() => {
-    return options.filter(option => {
-      if (allowedSources && allowedSources.length > 0 && !allowedSources.includes(option.source)) {
-        return false
-      }
-
-      if (
-        option.source === 'group' &&
-        allowedGroupNamespaces &&
-        allowedGroupNamespaces.length > 0 &&
-        !allowedGroupNamespaces.includes(option.namespace)
-      ) {
-        return false
-      }
-
-      return true
-    })
-  }, [options, allowedSources, allowedGroupNamespaces])
 
   const selectedIds = useMemo(() => new Set(draft.map(item => item.id)), [draft])
   const optionsById = useMemo(
-    () =>
-      new Map(
-        (user?.id === undefined ? filteredOptions : catalogOptions).map(option => [
-          option.id,
-          option,
-        ])
-      ),
-    [filteredOptions, catalogOptions, user?.id]
+    () => new Map(catalogOptions.map(option => [option.id, option])),
+    [catalogOptions]
   )
 
   const selectedItems = useMemo(
     () => value.map(item => optionsById.get(item.id) ?? buildFallbackOption(item)),
     [optionsById, value]
-  )
-
-  const groupedAvailableItems = useMemo(
-    () =>
-      groupAvailableKnowledgeBases(
-        filteredOptions.filter(option => matchesSearch(option, search)),
-        t
-      ),
-    [filteredOptions, search, t]
   )
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -454,19 +332,11 @@ export function KnowledgeBaseMultiSelector({
   }
 
   const renderListContent = () => {
-    if (user?.id === undefined ? loading : catalog.pending && !catalog.page) {
+    if (user?.id === undefined || (catalog.pending && !catalog.page)) {
       return (
         <div className="flex items-center justify-center gap-2 py-8 text-sm text-text-muted">
           <Loader2 className="h-4 w-4 animate-spin" />
           <span>{t('common:bot.default_knowledge_bases_loading', '知识库加载中...')}</span>
-        </div>
-      )
-    }
-
-    if (user?.id === undefined && error) {
-      return (
-        <div className="py-8 text-center text-sm text-text-muted">
-          {t('common:bot.default_knowledge_bases_load_failed', '知识库加载失败')}
         </div>
       )
     }
@@ -479,76 +349,37 @@ export function KnowledgeBaseMultiSelector({
       </div>
     )
 
-    if (user?.id !== undefined) {
-      return (
-        <>
-          {!catalogOptions.length && !catalog.failed && !catalog.page?.has_more && emptyResult}
-          {catalogOptions.map(option => (
-            <KnowledgeBaseOptionRow
-              key={option.id}
-              item={option}
-              disabled={disabled}
-              selected={selectedIds.has(option.id)}
-              onToggle={handleToggle}
-              t={t}
-            />
-          ))}
-          {(catalog.failed || catalog.page?.has_more) && (
-            <div className="flex flex-col items-center gap-2 p-3">
-              {catalog.failed && <p role="alert">{t('knowledge:fetch_error')}</p>}
-              <Button
-                type="button"
-                variant="outline"
-                disabled={catalog.pending}
-                data-testid={
-                  catalog.failed ? 'default-knowledge-base-retry' : 'default-knowledge-base-more'
-                }
-                onClick={catalog.failed ? catalog.retry : catalog.loadMore}
-              >
-                {t(catalog.failed ? 'common:actions.retry' : 'common:actions.loadMore')}
-              </Button>
-            </div>
-          )}
-        </>
-      )
-    }
-
-    if (groupedAvailableItems.length === 0) {
-      return emptyResult
-    }
-
-    let currentHeaderKey: string | null = null
-    const elements: React.ReactNode[] = []
-
-    for (const { option, group, headerKey, headerLabel } of groupedAvailableItems) {
-      if (currentHeaderKey !== headerKey) {
-        currentHeaderKey = headerKey
-        const HeaderIcon = getSourceIcon(group)
-        elements.push(
-          <div
-            key={`header-${headerKey}`}
-            className="flex items-center gap-1.5 border-b border-border bg-muted/50 px-3 py-2 text-xs font-medium text-text-muted"
-            data-testid={`default-knowledge-base-group-${group}`}
-          >
-            <HeaderIcon className="h-3 w-3" />
-            {headerLabel}
+    return (
+      <>
+        {!catalogOptions.length && !catalog.failed && !catalog.page?.has_more && emptyResult}
+        {catalogOptions.map(option => (
+          <KnowledgeBaseOptionRow
+            key={option.id}
+            item={option}
+            disabled={disabled}
+            selected={selectedIds.has(option.id)}
+            onToggle={handleToggle}
+            t={t}
+          />
+        ))}
+        {(catalog.failed || catalog.page?.has_more) && (
+          <div className="flex flex-col items-center gap-2 p-3">
+            {catalog.failed && <p role="alert">{t('knowledge:fetch_error')}</p>}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={catalog.pending}
+              data-testid={
+                catalog.failed ? 'default-knowledge-base-retry' : 'default-knowledge-base-more'
+              }
+              onClick={catalog.failed ? catalog.retry : catalog.loadMore}
+            >
+              {t(catalog.failed ? 'common:actions.retry' : 'common:actions.loadMore')}
+            </Button>
           </div>
-        )
-      }
-
-      elements.push(
-        <KnowledgeBaseOptionRow
-          key={`${option.id}-${option.namespace}`}
-          item={option}
-          disabled={disabled}
-          selected={selectedIds.has(option.id)}
-          onToggle={handleToggle}
-          t={t}
-        />
-      )
-    }
-
-    return elements
+        )}
+      </>
+    )
   }
 
   const pickerTitle = tKnowledge('picker.selectDefaultKnowledgeBases')

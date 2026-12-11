@@ -274,15 +274,6 @@ function KnowledgeDocumentSession({
   const knowledgeDefaultTeamId = knowledgeTeamInfo.id
   const knowledgeBindModel = knowledgeTeamInfo.bindModel
 
-  const organizationKnowledgeBases = useMemo(() => {
-    const namespaces = new Set(
-      sidebar.allKnowledgeBasesWithGroupInfo
-        .filter(kb => kb.namespace_level === 'organization')
-        .map(kb => kb.namespace)
-    )
-    return sidebar.allKnowledgeBases.filter(kb => namespaces.has(kb.namespace))
-  }, [sidebar.allKnowledgeBases, sidebar.allKnowledgeBasesWithGroupInfo])
-
   // URL sync and navigation
   const {
     initialUrlSyncDone,
@@ -297,10 +288,6 @@ function KnowledgeDocumentSession({
     scopeKey: sidebar.scopeKey,
     catalogAccountId: user?.id,
     catalogRevision: permissionRevision,
-    organizationKnowledgeBases,
-    hasLoadError: Boolean(sidebar.loadError),
-    allKnowledgeBases: sidebar.allKnowledgeBases,
-    isGroupsLoading: sidebar.isGroupsLoading,
     selectKb: sidebar.selectKb,
     selectGroup: sidebar.selectGroup,
     selectGroups: sidebar.selectGroups,
@@ -436,7 +423,7 @@ function KnowledgeDocumentSession({
         // Use history.pushState instead of router.push so Next.js doesn't unmount/remount
         // the entire page component. This works for both the main page and detail pages.
         setNavigationOpen(false)
-        sidebar.selectKb(fullKb, !groupedKb)
+        sidebar.selectKb(fullKb)
         if (isKbSwitch) {
           setCurrentView(getDefaultKnowledgeView(fullKb.kb_type))
         }
