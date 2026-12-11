@@ -31,9 +31,10 @@ def _mock_db_session(db):
     yield db
 
 
-def test_database_handler_updates_subtask_status_through_store():
+@pytest.mark.parametrize("deletion_pending", [False, True])
+def test_database_handler_updates_subtask_status_through_store(deletion_pending):
     """Runtime executor callbacks should mutate subtasks through SubtaskStore."""
-    from app.services.chat.storage.db import DatabaseHandler
+    from app.services.chat.storage.db import DatabaseHandler, TerminalPersistenceError
 
     db = MagicMock()
     subtask = SimpleNamespace(
@@ -41,16 +42,19 @@ def test_database_handler_updates_subtask_status_through_store():
         task_id=1385,
         status=SubtaskStatus.PENDING,
         result=None,
-        executor_name="",
+        executor_name="device-workstation",
     )
     handler = DatabaseHandler()
     task = _build_existing_task(task_id=1385, user_id=7)
     task.is_active = TaskResource.STATE_ACTIVE
+    if deletion_pending:
+        task.is_active = TaskResource.STATE_PROJECT_DELETING
+        task.json["_project_deletion_claim"] = {"token": "pending"}
 
     with (
         patch(
             "app.services.chat.storage.db._db_session",
-            return_value=_mock_db_session(db),
+            side_effect=lambda: _mock_db_session(db),
         ),
         patch(
             "app.services.chat.storage.db.task_stores.subtask_store.get_basic_by_id",
@@ -69,13 +73,19 @@ def test_database_handler_updates_subtask_status_through_store():
         ),
         patch.object(handler, "_update_task_status_in_session") as update_task_mock,
     ):
+        if deletion_pending:
+            with pytest.raises(TerminalPersistenceError):
+                handler._update_subtask_sync(subtask_id=1861, status="COMPLETED")
+            update_mock.assert_not_called()
+            task.is_active = TaskResource.STATE_ACTIVE
+            del task.json["_project_deletion_claim"]
         handler._update_subtask_sync(
             subtask_id=1861,
             status="COMPLETED",
             result={"value": "done"},
         )
 
-    get_subtask_mock.assert_called_once_with(db, subtask_id=1861)
+    get_subtask_mock.assert_called_with(db, subtask_id=1861)
     update_task_mock.assert_called_once_with(db, task, 1861, terminal=True)
     update_kwargs = update_mock.call_args.kwargs
     assert update_kwargs["subtask"] is subtask

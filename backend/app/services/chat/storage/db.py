@@ -233,6 +233,16 @@ class DatabaseHandler:
                         db, task_id=task_id
                     )
                     if (
+                        task is not None
+                        and status in {"COMPLETED", "FAILED"}
+                        and task.is_active == TaskResource.STATE_PROJECT_DELETING
+                        and (task.json or {}).get("_project_deletion_claim")
+                        and (subtask.executor_name or "").startswith("device-")
+                    ):
+                        raise TerminalPersistenceError(
+                            "Device task deletion is pending"
+                        )
+                    if (
                         task is None
                         or task.kind != "Task"
                         or task.is_active not in TaskResource.is_active_query()
@@ -380,6 +390,8 @@ class DatabaseHandler:
                         )
                     return update
             return self._update_task_status_sync(task_id, changed_subtask_id=subtask_id)
+        except TerminalPersistenceError:
+            raise
         except Exception as exc:
             logger.exception("Error updating subtask %s status", subtask_id)
             if status in _TERMINAL_STATUSES:
