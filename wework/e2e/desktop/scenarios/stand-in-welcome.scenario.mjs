@@ -517,9 +517,12 @@ export function createDesktopScenario(options) {
       await fixture.install(control, rpc, target)
       await fixture.setAuthState('scoped-ready')
     },
-    publishDingTalk: cloud => fixture.publish(cloud),
     setDingTalkAuthState: state => fixture.setAuthState(state),
-    dingTalkOperations: () => fixture.operations(),
+    dingTalkAuthState: () => fixture.authState(),
+    dingTalkFixturePaths: () => ({
+      ...fixture.paths(),
+      messagesPath,
+    }),
     async prepareApp(context) {
       await fixture.prepareApp(context)
       await writeFile(messagesPath, dingTalkMessages([]))

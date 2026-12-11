@@ -190,17 +190,30 @@ test('remote inline login prepares local dependencies and polls until the remote
   const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
   const { services } = personalStandInFixture()
   const installConnectionDependencies = vi.fn().mockResolvedValue({ success: true })
-  const connectionProviders = vi.fn().mockResolvedValue({
-    items: [
-      {
-        id: STAND_IN_DINGTALK_PROVIDER,
-        displayName: 'DingTalk',
-        resourceKinds: ['group', 'direct'],
-        dependencies: [{ alias: 'dingtalk', status: 'missing' }],
-        availability: { status: 'dependency_missing' },
-      },
-    ],
-  })
+  const connectionProviders = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [{ alias: 'dingtalk', status: 'missing' }],
+          availability: { status: 'dependency_missing' },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [{ alias: 'dingtalk', status: 'ready' }],
+          availability: { status: 'ready' },
+        },
+      ],
+    })
   const api = {
     ...services.standInApi!,
     connectionProviders,
@@ -425,4 +438,144 @@ test('remote login surfaces local catalog read failure with retry instead of ope
   fireEvent.click(screen.getByTestId('stand-in-dingtalk-prepare-retry'))
   await waitFor(() => expect(screen.getByTestId('local-connector-auth-dialog')).toBeInTheDocument())
   expect(connectionProviders).toHaveBeenCalledTimes(2)
+})
+
+test('remote login installs missing and enables disabled dependencies and blocks auth until all are ready', async () => {
+  const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
+  const { services } = personalStandInFixture()
+  const installConnectionDependencies = vi.fn().mockResolvedValue({ success: true })
+  const enableConnectionDependencies = vi.fn().mockResolvedValue({ success: true })
+  const connectionProviders = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [
+            { alias: 'dep-missing', status: 'missing' },
+            { alias: 'dep-disabled', status: 'disabled' },
+          ],
+          availability: { status: 'dependency_missing' },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [
+            { alias: 'dep-missing', status: 'ready' },
+            { alias: 'dep-disabled', status: 'disabled' },
+          ],
+          availability: { status: 'dependency_disabled' },
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      items: [
+        {
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          dependencies: [
+            { alias: 'dep-missing', status: 'ready' },
+            { alias: 'dep-disabled', status: 'incompatible' },
+          ],
+          availability: { status: 'dependency_incompatible' },
+        },
+      ],
+    })
+  const api = {
+    ...services.standInApi!,
+    connectionProviders,
+    installConnectionDependencies,
+    enableConnectionDependencies,
+  }
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const input = {
+    role,
+    provider: {
+      id: STAND_IN_DINGTALK_PROVIDER,
+      displayName: 'DingTalk',
+      resourceKinds: ['group', 'direct'],
+      allResourceKinds: ['group', 'direct'],
+      dependencies: [
+        { alias: 'dep-missing', status: 'ready' },
+        { alias: 'dep-disabled', status: 'ready' },
+      ],
+      authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+      availability: { status: 'auth_required' },
+    },
+    api,
+    deviceId: 'cloud-1',
+    localDeviceId: 'local',
+    disabled: false,
+    onChange: () => {},
+    allResourcesLabel: 'All',
+    allMessagesLabel: 'All messages',
+  }
+  const model = createSourceConnectionsModel(input)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await model.openAuth()
+    expect(installConnectionDependencies).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      STAND_IN_DINGTALK_PROVIDER,
+      ['dep-missing']
+    )
+    expect(enableConnectionDependencies).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      STAND_IN_DINGTALK_PROVIDER,
+      ['dep-disabled']
+    )
+    expect(connectionProviders).toHaveBeenCalledTimes(3)
+    expect(model.getSnapshot().authOpen).toBe(false)
+    expect(model.getSnapshot().error).toMatchObject({ source: 'prepare' })
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('remote sync stops within the overall wall-clock timeout even when readiness checks hang', async () => {
+  const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
+  const { services } = personalStandInFixture()
+  const onReady = vi.fn(() => new Promise<void>(() => {}))
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const input = {
+    role,
+    provider: {
+      id: STAND_IN_DINGTALK_PROVIDER,
+      displayName: 'DingTalk',
+      resourceKinds: ['group', 'direct'],
+      allResourceKinds: ['group', 'direct'],
+      dependencies: [],
+      authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+      availability: { status: 'auth_required' },
+    },
+    api: services.standInApi!,
+    deviceId: 'cloud-1',
+    localDeviceId: 'local',
+    disabled: false,
+    onChange: () => {},
+    onReady,
+    allResourcesLabel: 'All',
+    allMessagesLabel: 'All messages',
+    remoteSyncIntervalMs: 10,
+    remoteSyncMaxAttempts: 15,
+    remoteSyncTimeoutMs: 40,
+  }
+  const model = createSourceConnectionsModel(input)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    model.authorized()
+    expect(model.getSnapshot().syncing).toBe(true)
+    await waitFor(() => expect(model.getSnapshot().syncing).toBe(false), { timeout: 500 })
+    expect(onReady).toHaveBeenCalledTimes(1)
+  } finally {
+    unsubscribe()
+  }
 })

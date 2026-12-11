@@ -23,6 +23,8 @@ import {
 import type { TurnFileChangesSummary, User } from '@/types/api'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import * as codexPlugins from './codexPlugins'
+import * as coreDshPlugins from '@/features/dsh-plugins/coreDshPlugins'
+import * as dshExtensions from '@/features/dsh-runtime/dshExtensions'
 import {
   assignmentCloudExecutionFields,
   createAutomationApiFromIpc,
@@ -103,6 +105,40 @@ describe('createLocalAppServices', () => {
       catalogSource: 'device',
       checkAccounts: false,
     })
+  })
+
+  test('rolls back local connection plugin enablement when hot activation fails', async () => {
+    const setEnabled = vi.spyOn(coreDshPlugins, 'setCoreDshPluginEnabled').mockResolvedValue([])
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({ code: 'connection_unavailable' })
+      expect(setEnabled.mock.calls).toEqual([
+        ['@wegent/dsh-connection-dingtalk', true],
+        ['@wegent/dsh-connection-dingtalk', false],
+      ])
+    } finally {
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
   })
 
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {

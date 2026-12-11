@@ -105,7 +105,6 @@ export function createDesktopScenario({
 }) {
   let cloud
   const appEnvironment = {}
-  let remoteDingTalkEnv
   let faultProxy
   let electronUserDataDir
   const remoteClient = createCloudDeviceRpcClient({
@@ -644,14 +643,18 @@ export function createDesktopScenario({
     },
     async prepareRemoteEnvironment(environment) {
       await support.prepareEnvironment(environment)
-      remoteDingTalkEnv = {
-        DWS_BINARY_PATH: environment.appEnvironment.DWS_BINARY_PATH,
-        WEWORK_E2E_DINGTALK_AUTH_STATE: environment.appEnvironment.WEWORK_E2E_DINGTALK_AUTH_STATE,
-        WEWORK_E2E_DINGTALK_OPERATIONS: environment.appEnvironment.WEWORK_E2E_DINGTALK_OPERATIONS,
-      }
+      environment.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_INTERVAL_MS = '1000'
+      environment.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER = join(
+        resultDir,
+        'cloud-account-reconcile.log'
+      )
     },
     async prepareApp(context) {
-      if (remoteDingTalkEnv) Object.assign(context.appEnvironment, remoteDingTalkEnv)
+      context.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_INTERVAL_MS = '1000'
+      context.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER = join(
+        resultDir,
+        'local-account-reconcile.log'
+      )
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)
     },

@@ -337,6 +337,57 @@ it('refreshes the catalog directory when returning to the list before an enable 
   }
 })
 
+it('reuses an in-flight account check and forwards abort signals on reload', async () => {
+  const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
+  const signals: Array<AbortSignal | undefined> = []
+  let accountCalls = 0
+  const provider = {
+    id: 'sync-provider',
+    displayName: 'Sync provider',
+    resourceKinds: ['group'],
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const api = {
+    connectionProviders: vi.fn(
+      async (_deviceId: string, options?: { checkAccounts?: boolean; signal?: AbortSignal }) => {
+        if (options?.checkAccounts) {
+          accountCalls += 1
+          signals.push(options.signal)
+          return pendingAccount.promise
+        }
+        return { items: [provider] }
+      }
+    ),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'cloud-1',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    model.setView(provider.id)
+    await waitFor(() => expect(accountCalls).toBe(1))
+    expect(signals[0]?.aborted).toBe(false)
+    const reloadPromise = model.reload()
+    expect(accountCalls).toBe(1)
+    expect(signals[0]?.aborted).toBe(true)
+    pendingAccount.resolve({
+      items: [{ ...provider, availability: { status: 'ready' } }],
+    })
+    await reloadPromise
+    expect(model.getSnapshot().provider?.availability.status).toBe('ready')
+  } finally {
+    pendingAccount.resolve({ items: [] })
+    stop()
+  }
+})
+
 it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {
   const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
   const connectionProviders = vi.fn(async () => ({

@@ -35,6 +35,7 @@ export interface SourceConnectionsInput {
   cliUnavailableLabel?: string
   remoteSyncIntervalMs?: number
   remoteSyncMaxAttempts?: number
+  remoteSyncTimeoutMs?: number
 }
 
 export function hasAllDingTalkMessages(rows: StandInSourceConnection[]) {
@@ -59,6 +60,7 @@ interface State {
 }
 const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
 const DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS = 15
+const DEFAULT_REMOTE_SYNC_TIMEOUT_MS = 30_000
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   let input = initial
@@ -78,6 +80,8 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   let syncGeneration = 0
   let syncTimer: ReturnType<typeof setTimeout> | null = null
   let syncSleepResolve: (() => void) | null = null
+  let syncDeadlineTimer: ReturnType<typeof setTimeout> | null = null
+  let syncDeadlineResolve: (() => void) | null = null
   let syncInFlight = false
   let authorizationRequired = initial.provider.availability.status === 'auth_required'
   const listeners = new Set<() => void>()
@@ -125,10 +129,20 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     syncSleepResolve = null
     resolve?.()
   }
+  const clearSyncDeadline = () => {
+    if (syncDeadlineTimer !== null) {
+      clearTimeout(syncDeadlineTimer)
+      syncDeadlineTimer = null
+    }
+    const resolve = syncDeadlineResolve
+    syncDeadlineResolve = null
+    resolve?.()
+  }
   const stopRemoteSync = () => {
     syncGeneration += 1
     syncInFlight = false
     clearSyncSleep()
+    clearSyncDeadline()
     setSyncing(false)
   }
   const waitSyncInterval = (ms: number, generation: number) =>
@@ -151,28 +165,50 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const startRemoteSync = () => {
     const generation = ++syncGeneration
     clearSyncSleep()
+    clearSyncDeadline()
     setSyncing(true)
     const maxAttempts = Math.max(1, input.remoteSyncMaxAttempts ?? DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS)
     const intervalMs = input.remoteSyncIntervalMs ?? DEFAULT_REMOTE_SYNC_INTERVAL_MS
+    const totalTimeoutMs = Math.max(1, input.remoteSyncTimeoutMs ?? DEFAULT_REMOTE_SYNC_TIMEOUT_MS)
+    const deadlineAt = Date.now() + totalTimeoutMs
     void (async () => {
       try {
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           if (!isSyncActive(generation)) return
+          const remainingForCheck = deadlineAt - Date.now()
+          if (remainingForCheck <= 0) return
           syncInFlight = true
           try {
-            await Promise.resolve(input.onReady?.()).catch(() => undefined)
+            const check = Promise.resolve(input.onReady?.()).catch(() => undefined)
+            let checkTimedOut = false
+            await Promise.race([
+              check,
+              new Promise<void>(resolve => {
+                syncDeadlineResolve = resolve
+                syncDeadlineTimer = setTimeout(() => {
+                  syncDeadlineTimer = null
+                  syncDeadlineResolve = null
+                  checkTimedOut = true
+                  resolve()
+                }, remainingForCheck)
+              }),
+            ])
+            clearSyncDeadline()
+            if (checkTimedOut) return
           } finally {
             if (generation === syncGeneration) syncInFlight = false
           }
           if (!isSyncActive(generation)) return
-          if (attempt < maxAttempts) {
-            await waitSyncInterval(intervalMs, generation)
+          const remainingForWait = deadlineAt - Date.now()
+          if (attempt < maxAttempts && remainingForWait > 0) {
+            await waitSyncInterval(Math.min(intervalMs, remainingForWait), generation)
           }
         }
       } finally {
         if (generation === syncGeneration) {
           syncInFlight = false
           clearSyncSleep()
+          clearSyncDeadline()
           setSyncing(false)
         }
       }
@@ -225,31 +261,45 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
         if (!listeners.size) return
       }
-      if (localProvider.availability.status === 'dependency_missing') {
-        const missing = localProvider.dependencies
-          .filter(dependency => dependency.status === 'missing')
-          .map(dependency => dependency.alias)
-        if (missing.length) {
-          await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
+      const missing = localProvider.dependencies
+        .filter(dependency => dependency.status === 'missing')
+        .map(dependency => dependency.alias)
+      if (missing.length) {
+        await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
+        if (!listeners.size) return
+        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+      }
+      const disabledDependencies = localProvider.dependencies
+        .filter(dependency => dependency.status === 'disabled')
+        .map(dependency => dependency.alias)
+      if (disabledDependencies.length) {
+        if (!ownerApi.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
         }
-      } else if (localProvider.availability.status === 'dependency_disabled') {
-        const disabledDependencies = localProvider.dependencies
-          .filter(dependency => dependency.status === 'disabled')
-          .map(dependency => dependency.alias)
-        if (disabledDependencies.length) {
-          if (!ownerApi.enableConnectionDependencies) {
-            throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
-          }
-          await ownerApi.enableConnectionDependencies(
-            ownerLocalDeviceId,
-            ownerProviderId,
-            disabledDependencies
-          )
-        }
-      } else if (
+        await ownerApi.enableConnectionDependencies(
+          ownerLocalDeviceId,
+          ownerProviderId,
+          disabledDependencies
+        )
+        if (!listeners.size) return
+        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+      }
+      const unreadyDependency = localProvider.dependencies.find(
+        dependency => dependency.status !== 'ready'
+      )
+      if (
+        unreadyDependency ||
         !['unchecked', 'ready', 'auth_required'].includes(localProvider.availability.status)
       ) {
-        const code = localProvider.availability.code ?? 'connection_unavailable'
+        const code =
+          localProvider.availability.code ??
+          (unreadyDependency?.status === 'disabled'
+            ? 'dependency_conflict'
+            : unreadyDependency?.status === 'missing'
+              ? 'dependency_not_ready'
+              : 'connection_unavailable')
         throw Object.assign(new Error(code), { code })
       }
       if (listeners.size) setAuthOpen(true)
@@ -586,6 +636,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         syncGeneration += 1
         syncInFlight = false
         clearSyncSleep()
+        clearSyncDeadline()
         if (state.syncing) state = { ...state, syncing: false }
       }
       if (lostAuthorization) invalidateSearch()

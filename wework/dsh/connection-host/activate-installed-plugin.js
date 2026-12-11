@@ -3,9 +3,36 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const PACKAGE_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
+const DEFAULT_ACTIVATION_TIMEOUT_MS = 15_000
 
 function defaultConnectionError(code, message, options) {
   return Object.assign(new Error(message, options), { name: 'ConnectionError', code })
+}
+
+function abortReason(signal, createError) {
+  if (signal.reason instanceof Error) return signal.reason
+  return createError('connection_unavailable', 'Connection plugin activation timed out')
+}
+
+function raceWithSignal(promise, signal, createError) {
+  if (signal.aborted) {
+    void Promise.resolve(promise).catch(() => undefined)
+    return Promise.reject(abortReason(signal, createError))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal, createError))
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
 }
 
 function outside(root, target) {
@@ -40,107 +67,139 @@ export function createInstalledPluginActivator({
   publishHost,
   createError = defaultConnectionError,
   importModule = specifier => import(specifier),
+  activationTimeoutMs = DEFAULT_ACTIVATION_TIMEOUT_MS,
 }) {
   const pending = new Map()
 
-  async function activate(packageName, signal) {
+  async function activate(packageName, externalSignal) {
     if (typeof packageName !== 'string' || !PACKAGE_PATTERN.test(packageName)) {
       throw createError('invalid_connection', 'Invalid installed plugin identity')
     }
     if (!profileRoot) {
       throw createError('connection_unavailable', 'Connection profile root is required')
     }
-    const manifestPath = join(profileRoot, 'package.json')
-    let manifest
-    try {
-      manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-    } catch (error) {
-      throw createError('connection_unavailable', 'Connection profile manifest unavailable', {
-        cause: error,
-      })
-    }
-    const enabled = new Set(manifest.dsh?.profile?.bundles ?? [])
-    if (!Object.hasOwn(manifest.dependencies ?? {}, packageName) || !enabled.has(packageName)) {
-      throw createError('plugin_disabled', 'Connection plugin is not enabled')
-    }
-    const packageDir = join(profileRoot, 'node_modules', ...packageName.split('/'))
-    let declaration
-    try {
-      declaration = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'))
-    } catch (error) {
-      throw createError('connection_unavailable', 'Connection plugin manifest unavailable', {
-        cause: error,
-      })
-    }
-    if (declaration.name !== packageName) {
-      throw createError(
-        'invalid_connection',
-        'Installed plugin identity does not match its manifest'
+    const controller = new AbortController()
+    const onExternalAbort = () =>
+      controller.abort(
+        externalSignal?.reason instanceof Error
+          ? externalSignal.reason
+          : createError('connection_unavailable', 'Connection plugin activation cancelled')
       )
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort()
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
     }
-    const definition = parseConnections(declaration)
-    if (!definition) {
-      throw createError('invalid_connection', 'Missing wework.connections declaration')
-    }
-    const expectedProviderIds = definition.providers.map(
-      provider => `${packageName}/${provider.id}`
-    )
-    if (expectedProviderIds.every(id => registry.entries.has(id))) {
-      await publishHost(false, signal)
-      return { activated: true, providerIds: expectedProviderIds }
-    }
-    const canonicalPackageDir = await realpath(packageDir)
-    const entryCandidate = resolve(
-      canonicalPackageDir,
-      typeof declaration.main === 'string' && declaration.main.trim()
-        ? declaration.main.trim()
-        : 'index.js'
-    )
-    const canonicalEntry = await realpath(entryCandidate).catch(error => {
-      throw createError('connection_unavailable', 'Connection plugin entrypoint unavailable', {
-        cause: error,
-      })
-    })
-    if (outside(canonicalPackageDir, canonicalEntry)) {
-      throw createError(
-        'invalid_connection',
-        'Connection plugin entrypoint escapes its package root'
+    const timeout = setTimeout(() => {
+      controller.abort(
+        createError('connection_unavailable', 'Connection plugin activation timed out')
       )
-    }
-    const loaded = await importModule(pathToFileURL(canonicalEntry).href)
-    const plugin =
-      loaded && typeof loaded.apply === 'function'
-        ? loaded
-        : loaded?.default &&
-            (typeof loaded.default === 'function' || typeof loaded.default?.apply === 'function')
-          ? loaded.default
-          : null
-    if (!plugin) {
-      throw createError('invalid_connection', 'Connection plugin does not export apply()')
-    }
-    const missingService = requiredServices(plugin.inject).find(
-      service => !hasService(ctx, service)
-    )
-    if (missingService) {
-      throw createError(
-        'connection_unavailable',
-        `Required host service is unavailable: ${missingService}`
-      )
-    }
-    const fiber = ctx.plugin(plugin)
+    }, activationTimeoutMs)
+    const signal = controller.signal
+    let fiber
     try {
-      await fiber
+      const manifestPath = join(profileRoot, 'package.json')
+      let manifest
+      try {
+        manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      } catch (error) {
+        throw createError('connection_unavailable', 'Connection profile manifest unavailable', {
+          cause: error,
+        })
+      }
+      const enabled = new Set(manifest.dsh?.profile?.bundles ?? [])
+      if (!Object.hasOwn(manifest.dependencies ?? {}, packageName) || !enabled.has(packageName)) {
+        throw createError('plugin_disabled', 'Connection plugin is not enabled')
+      }
+      const packageDir = join(profileRoot, 'node_modules', ...packageName.split('/'))
+      let declaration
+      try {
+        declaration = JSON.parse(await readFile(join(packageDir, 'package.json'), 'utf8'))
+      } catch (error) {
+        throw createError('connection_unavailable', 'Connection plugin manifest unavailable', {
+          cause: error,
+        })
+      }
+      if (declaration.name !== packageName) {
+        throw createError(
+          'invalid_connection',
+          'Installed plugin identity does not match its manifest'
+        )
+      }
+      const definition = parseConnections(declaration)
+      if (!definition) {
+        throw createError('invalid_connection', 'Missing wework.connections declaration')
+      }
+      const expectedProviderIds = definition.providers.map(
+        provider => `${packageName}/${provider.id}`
+      )
+      if (expectedProviderIds.every(id => registry.entries.has(id))) {
+        await raceWithSignal(publishHost(false, signal), signal, createError)
+        return { activated: true, providerIds: expectedProviderIds }
+      }
+      const canonicalPackageDir = await realpath(packageDir)
+      const entryCandidate = resolve(
+        canonicalPackageDir,
+        typeof declaration.main === 'string' && declaration.main.trim()
+          ? declaration.main.trim()
+          : 'index.js'
+      )
+      const canonicalEntry = await realpath(entryCandidate).catch(error => {
+        throw createError('connection_unavailable', 'Connection plugin entrypoint unavailable', {
+          cause: error,
+        })
+      })
+      if (outside(canonicalPackageDir, canonicalEntry)) {
+        throw createError(
+          'invalid_connection',
+          'Connection plugin entrypoint escapes its package root'
+        )
+      }
+      const loaded = await raceWithSignal(
+        importModule(pathToFileURL(canonicalEntry).href),
+        signal,
+        createError
+      )
+      if (signal.aborted) throw abortReason(signal, createError)
+      const plugin =
+        loaded && typeof loaded.apply === 'function'
+          ? loaded
+          : loaded?.default &&
+              (typeof loaded.default === 'function' || typeof loaded.default?.apply === 'function')
+            ? loaded.default
+            : null
+      if (!plugin) {
+        throw createError('invalid_connection', 'Connection plugin does not export apply()')
+      }
+      const missingService = requiredServices(plugin.inject).find(
+        service => !hasService(ctx, service)
+      )
+      if (missingService) {
+        throw createError(
+          'connection_unavailable',
+          `Required host service is unavailable: ${missingService}`
+        )
+      }
+      fiber = ctx.plugin(plugin)
+      await raceWithSignal(fiber, signal, createError)
+      if (signal.aborted) throw abortReason(signal, createError)
       if (!expectedProviderIds.every(id => registry.entries.has(id))) {
         throw createError(
           'connection_unavailable',
           'Connection plugin did not register all declared providers'
         )
       }
-      await publishHost(false, signal)
+      await raceWithSignal(publishHost(false, signal), signal, createError)
       return { activated: true, providerIds: expectedProviderIds }
     } catch (error) {
-      await Promise.resolve(fiber?.dispose?.()).catch(() => undefined)
+      if (fiber) {
+        const disposeFiber = () => Promise.resolve(fiber?.dispose?.()).catch(() => undefined)
+        await disposeFiber()
+        void Promise.resolve(fiber).then(disposeFiber, () => undefined)
+      }
       throw error
+    } finally {
+      clearTimeout(timeout)
+      externalSignal?.removeEventListener('abort', onExternalAbort)
     }
   }
 

@@ -10,6 +10,7 @@ import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDepen
 import { createStandInExecutorApi } from '@/api/standIn'
 import { setCoreDshPluginEnabled } from '@/features/dsh-plugins/coreDshPlugins'
 import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import {
   modelInterfaceRuntimeConfig,
   modelHarnessUpstream,
@@ -4458,21 +4459,34 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
-      (method, payload) => request(method, payload),
+      (method, payload, deviceId, options) =>
+        options ? request(method, payload, deviceId, options) : request(method, payload),
       deps.connectionDependencyPlugins,
       {
         enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {
           await setCoreDshPluginEnabled(packageName, true)
-          const host = getDshExtensionHost()
-          if (!host) {
-            throw Object.assign(new Error('connection_unavailable'), {
-              code: 'connection_unavailable',
-            })
+          try {
+            const host = getDshExtensionHost()
+            if (!host) {
+              throw Object.assign(new Error('connection_unavailable'), {
+                code: 'connection_unavailable',
+              })
+            }
+            await raceWithTimeout(
+              host.backend
+                .scope('wework-connection-host')
+                .request('activateInstalledPlugin', { packageName }),
+              20_000,
+              () =>
+                Object.assign(new Error('connection_unavailable'), {
+                  code: 'connection_unavailable',
+                })
+            )
+            return { success: true }
+          } catch (error) {
+            await setCoreDshPluginEnabled(packageName, false).catch(() => undefined)
+            throw error
           }
-          await host.backend
-            .scope('wework-connection-host')
-            .request('activateInstalledPlugin', { packageName })
-          return { success: true }
         },
       }
     ),

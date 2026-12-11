@@ -171,3 +171,55 @@ export async function apply() {}
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('times out hanging plugin activation and disposes late-mounted fibers so retry succeeds', async () => {
+  const { home, profileRoot } = await createProfileFixture()
+  try {
+    const entries = new Map()
+    let releaseHungFiber
+    let disposedCount = 0
+    let attempt = 0
+    const ctx = {
+      weworkConnections: {
+        register(id) {
+          entries.set(id, { id })
+        },
+      },
+      plugin(mod) {
+        attempt += 1
+        if (attempt === 1) {
+          const hung = new Promise(resolve => {
+            releaseHungFiber = resolve
+          })
+          return Object.assign(hung, {
+            dispose() {
+              disposedCount += 1
+            },
+          })
+        }
+        const promise = Promise.resolve(mod.apply(ctx))
+        return Object.assign(promise, { dispose: () => {} })
+      },
+    }
+    const activate = createInstalledPluginActivator({
+      ctx,
+      profileRoot,
+      registry: { entries },
+      parseConnections,
+      publishHost: async () => {},
+      activationTimeoutMs: 25,
+    })
+
+    await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    assert.equal(disposedCount, 1)
+    releaseHungFiber()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(disposedCount, 2)
+
+    const retried = await activate('@test/mail')
+    assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(entries.has('@test/mail/inbox'), true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

@@ -396,7 +396,12 @@ export interface StandInReworkReport {
   memoryComparison?: StandInReworkComparison | null
 }
 
-type Request = <T>(method: string, payload: Record<string, unknown>, deviceId: string) => Promise<T>
+type Request = <T>(
+  method: string,
+  payload: Record<string, unknown>,
+  deviceId: string,
+  options?: { signal?: AbortSignal }
+) => Promise<T>
 type ProjectStore = 'local' | 'cloud'
 
 export interface ProjectCoordinatorTarget {
@@ -565,6 +570,7 @@ export interface StandInExecutorApi {
       checkAccounts?: boolean
       providerId?: string
       catalogSource?: 'device' | 'account' | 'temporary'
+      signal?: AbortSignal
     }
   ): Promise<{ items: ConnectionProviderDescriptor[] }>
   connectionReadiness(
@@ -920,8 +926,15 @@ export function createStandInExecutorApi(
     acknowledgeTelemetry: async (userId, deviceId, ids) => {
       await request('runtime.stand_in.telemetry.ack', { userId, ids }, deviceId)
     },
-    connectionProviders: (deviceId, options) =>
-      request('runtime.connections.catalog', options ?? {}, deviceId),
+    connectionProviders: (deviceId, options) => {
+      const { signal, ...params } = options ?? {}
+      return request(
+        'runtime.connections.catalog',
+        params,
+        deviceId,
+        signal ? { signal } : undefined
+      )
+    },
     connectionReadiness: (deviceId, providerId, profile, sources) =>
       request(
         'runtime.connections.readiness',

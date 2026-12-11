@@ -183,6 +183,10 @@ export function createConnectionSettingsModel(
     providerId?: string,
     checkAccounts = false
   ) {
+    let inFlight: {
+      promise: Promise<ConnectionProviderDescriptor[]>
+      controller: AbortController
+    } | null = null
     return createAsyncResource(
       JSON.stringify([
         'connection-providers',
@@ -192,22 +196,45 @@ export function createConnectionSettingsModel(
         providerId,
         checkAccounts,
       ]),
-      async () => {
+      async signal => {
         if (!owner.api) return []
+        const active =
+          inFlight ??
+          (() => {
+            const controller = new AbortController()
+            const promise = owner.api
+              .connectionProviders(owner.deviceId, {
+                providerId,
+                catalogSource,
+                checkAccounts,
+                signal: controller.signal,
+              })
+              .then(result =>
+                result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
+              )
+            const entry = { promise, controller }
+            inFlight = entry
+            const clearInFlight = () => {
+              if (inFlight === entry) inFlight = null
+            }
+            void promise.then(clearInFlight, clearInFlight)
+            return entry
+          })()
+        const onAbort = () => active.controller.abort()
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
         try {
-          const result = await raceWithTimeout(
-            owner.api.connectionProviders(owner.deviceId, {
-              providerId,
-              catalogSource,
-              checkAccounts,
-            }),
-            15_000,
-            () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
-          )
-          return result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
+          return await raceWithTimeout(active.promise, 15_000, () => {
+            active.controller.abort()
+            return Object.assign(new Error('App catalog timed out'), {
+              code: 'app_catalog_timeout',
+            })
+          })
         } catch (cause) {
           reportStandInError('load_connection_catalog', cause, owner.deviceId)
           throw cause
+        } finally {
+          signal.removeEventListener('abort', onAbort)
         }
       },
       { refreshOnSubscribe: true }
