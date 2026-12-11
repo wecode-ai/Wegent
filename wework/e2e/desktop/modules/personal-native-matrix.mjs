@@ -15,6 +15,7 @@ import {
 import { createPersonalTeamCloudAdoption } from './personal-team-cloud-adoption.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
+import { verifyAssistantDelivery } from './stand-in-source-story-evidence.mjs'
 import { finishStandInOnboarding } from './stand-in-instance-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from './preferences-automation-flows.mjs'
 import {
@@ -396,15 +397,16 @@ export function personalNativeMatrix({
       }
       const approvals =
         runtime === 'claude_code' ? await approvePersonalClaude(approvalContext) : undefined
-      await control.command('waitFor', chat + ' [data-testid="message-assistant"]', {
+      const task = await verifyAssistantDelivery(control, {
+        chat,
         text: cell.result,
-        timeoutMs: 60000,
+        timeoutMs: 60_000,
+        resolveTaskId: () => taskId,
+        readTask: taskId => rpc('runtime.tasks.get', { taskId }),
+        runtime,
       })
       if (mode !== 'solo') assert.ok(cell.reviewed, 'The worker Bot must execute before delivery')
       await captureScreenshot(control, id + '-delivery.png', chat)
-      const { task } = await rpc('runtime.tasks.get', { taskId })
-      assert.equal(task.taskId, taskId)
-      assert.equal(task.runtime, runtime)
       assert.deepEqual(
         Object.keys(cell.observed).sort(),
         cell.boundBots.map(bot => String(bot.id)).sort()

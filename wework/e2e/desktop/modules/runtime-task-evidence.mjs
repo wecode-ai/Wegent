@@ -2,6 +2,28 @@ import { readFileSync, statSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { until } from './plugin-regression-fixture.mjs'
+import { waitForValue } from './wait.mjs'
+
+export function waitForArchivedRuntimeTasks(readArchive, taskIds, timeoutMs) {
+  return waitForValue(
+    readArchive,
+    ({ items }) => {
+      const archivedIds = new Set(items.map(item => item.taskId))
+      return taskIds.every(id => archivedIds.has(id))
+    },
+    `The Executor did not archive conversations: ${taskIds.join(', ')}`,
+    timeoutMs
+  )
+}
+
+export function waitForSettledRuntimeSequence(readSequence, taskId, timeoutMs) {
+  return waitForValue(
+    readSequence,
+    snapshot => snapshot.steps.length === 0 && snapshot.stopReason === null,
+    `The Executor did not settle the message sequence for ${taskId}`,
+    timeoutMs
+  )
+}
 
 export function waitForBackendRuntimeTerminal(cloud, deviceId, taskId, timeoutMs) {
   return until(

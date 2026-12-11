@@ -448,6 +448,11 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
+        let auto_approve_shell = launch.is_antigravity()
+            && !scoped_capabilities
+            && request.stand_in_task_permissions.is_none()
+            && !crate::runtime_work::stand_in_requires_confirmation(&request)
+            && crate::agents::codex_auto_approve_commands(&request);
         trace_stage("prompt");
         let mut sequence_started = false;
 
@@ -498,12 +503,29 @@ impl RuntimeWorkRpcHandler {
                         let control = control.clone();
                         let revocation = lease.revocation();
                         let approval_id = format!("acp-{execution_id}-{request_id}");
+                        let handler = self.clone();
+                        let task_id = id.to_owned();
                         approvals.spawn(async move {
                             let allow_once =
                                 options.iter().any(|option| option.kind == "allow_once");
-                            let allowed = sink
-                                .decide_acp(approval_id, tool_call, allow_once, Some(revocation))
-                                .await;
+                            let allowed = if auto_approve_shell
+                                && tool_call["kind"] == "execute"
+                                && allow_once
+                            {
+                                !*revocation.borrow()
+                                    && handler.is_local_task_execution_accepting_notifications(
+                                        &task_id,
+                                        execution_id,
+                                    )
+                            } else {
+                                sink.decide_acp(
+                                    approval_id,
+                                    tool_call,
+                                    allow_once,
+                                    Some(revocation),
+                                )
+                                .await
+                            };
                             let decision = permission_decision(request_id, allowed, options);
                             let _ = control.send(decision).await;
                         });

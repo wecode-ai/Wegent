@@ -71,9 +71,9 @@ export function createAntigravityModelFixture() {
       const messages = body.messages ?? []
       // Antigravity appends its own user-role instructions after a resumed prompt.
       const commandPattern =
-        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_SEQUENCE_FIRST_[a-f0-9]+)' > 'antigravity-(?:stop|sequence)-[a-f0-9]+\.txt'/
+        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|ASSISTANT|ISSUE)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)
