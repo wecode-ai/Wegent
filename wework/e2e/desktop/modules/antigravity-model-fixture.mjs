@@ -69,16 +69,20 @@ export function createAntigravityModelFixture() {
       const body = await readRequestBody(request)
       assert.ok(ANTIGRAVITY_MODELS.includes(body.model), 'Unexpected Antigravity upstream model ID')
       const messages = body.messages ?? []
-      const userIndex = messages.findLastIndex(message => message.role === 'user')
-      const latest = messages.slice(Math.max(0, userIndex))
-      const prompt = latest.map(promptText).join('\n')
-      const command = prompt.match(
+      // Antigravity appends its own user-role instructions after a resumed prompt.
+      const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_SEQUENCE_FIRST_[a-f0-9]+)' > 'antigravity-(?:stop|sequence)-[a-f0-9]+\.txt'/
-      )?.[0]
-      const marker = prompt.match(
+      const markerPattern =
         /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|ASSISTANT|ISSUE)_[a-f0-9]+/
-      )?.[0]
-      const toolResult = latest.find(message => message.role === 'tool')
+      const userIndex = messages.findLastIndex(message => {
+        if (message.role !== 'user') return false
+        const text = promptText(message)
+        return markerPattern.test(text) || commandPattern.test(text)
+      })
+      const prompt = userIndex < 0 ? '' : promptText(messages[userIndex])
+      const command = prompt.match(commandPattern)?.[0]
+      const marker = prompt.match(markerPattern)?.[0]
+      const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
       requests.push({ model: body.model, marker, command, toolResult: toolResult?.tool_call_id })
       if (command && !toolResult && body.tools?.length) {
         writeCompletion(
