@@ -198,10 +198,10 @@ async fn connect_failure_after_following_redirect_leaves_rotation_uncertain() {
 }
 
 #[tokio::test]
-async fn oversized_chunked_oauth_errors_keep_the_grant() {
+async fn oversized_chunked_oauth_errors_might_hide_a_rotation() {
     let body = format!(
-        "{{\"error\":\"invalid_grant\"}}{}",
-        " ".repeat(MAX_TOKEN_RESPONSE_BYTES)
+        "{{\"error\":\"invalid_grant\",\"padding\":\"{}\",\"refresh_token\":\"private-replacement\"}}",
+        "x".repeat(MAX_TOKEN_RESPONSE_BYTES)
     );
     let endpoint = serve_owned_response(format!(
         "HTTP/1.1 400 Bad Request\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
@@ -212,13 +212,20 @@ async fn oversized_chunked_oauth_errors_keep_the_grant() {
     let result = capture
         .capture(request_tokens("documents", &endpoint, &[]))
         .await;
-    assert!(matches!(result, Err(RefreshError::Provider(_))));
+    assert!(
+        matches!(result, Err(RefreshError::ProviderUncertain(stage)) if stage == "response_too_large")
+    );
     let events = capture.0.lock().unwrap();
     assert!(events.iter().any(|event| {
         event.contains("failure_stage=\"response_too_large\"")
             && event.contains("upstream_http_status=400")
     }));
     assert!(events.iter().all(|event| !event.contains("invalid_grant")));
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.contains("private-replacement"))
+    );
 }
 
 #[tokio::test]

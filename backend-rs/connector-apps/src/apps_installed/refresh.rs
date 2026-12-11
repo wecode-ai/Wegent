@@ -540,7 +540,8 @@ async fn parse_token_response(
                     "token endpoint answered {status}"
                 )));
             }
-            return Err(if status.is_success() {
+            // An incomplete body can hide a replacement refresh token even on a 4xx.
+            return Err(if status.is_success() || stage != "decode_response" {
                 RefreshError::ProviderUncertain(stage.into())
             } else {
                 status_error()
