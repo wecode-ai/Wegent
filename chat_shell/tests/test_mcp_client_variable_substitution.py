@@ -15,17 +15,26 @@ so we use dict-style access (conn["key"]) not attribute access.
 
 import asyncio
 import threading
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from httpx import ConnectError, ReadTimeout
 from langchain_core.tools import StructuredTool
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+from mcp.types import CallToolResult, TextContent
 
+from chat_shell.tools.mcp.call_errors import MCPCallError, handle_tool_call
 from chat_shell.tools.mcp.client import (
     MCPClient,
     build_connections,
     wrap_tool_with_protection,
 )
 from shared.models.execution import ExecutionRequest
+
+try:
+    from builtins import ExceptionGroup
+except ImportError:  # Python 3.10
+    from exceptiongroup import ExceptionGroup
 
 
 class TestBuildConnectionsVariableSubstitution:
@@ -209,6 +218,65 @@ class TestBuildConnectionsVariableSubstitution:
 
 class TestMCPClientToolNamePrefix:
     """Tests that MCPClient uses the adapter's official server-name prefix."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("uncertain", [False, True])
+    async def test_grouped_transport_error_classifies_connection_and_unknown_result(
+        self, uncertain: bool
+    ) -> None:
+        async def call() -> str:
+            errors = [ConnectError("private server address")]
+            if uncertain:
+                errors.append(ReadTimeout("private request data"))
+            raise ExceptionGroup("streamable HTTP transport", errors)
+
+        tool = wrap_tool_with_protection(
+            StructuredTool.from_function(
+                coroutine=call, name="probe", description="Transport probe"
+            )
+        )
+        result = await tool.ainvoke(
+            {"name": "probe", "id": "probe-call", "args": {}, "type": "tool_call"}
+        )
+        assert result.status == "error"
+        assert "private" not in result.content
+        assert ("result is unknown" in result.content) == uncertain
+        assert tool._wegent_mcp_unavailable.is_set() == (not uncertain)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "reason", "attempts"),
+        [
+            (
+                '{"code":429,"message":"请求额度已用完，需要明天再试"}',
+                "daily request quota",
+                1,
+            ),
+            (
+                '{"code":400,"param":"size","message":"private-provider-value"}',
+                "'size'",
+                1,
+            ),
+            ('{"code":503,"message":"image request timed out"}', "original request", 1),
+            ('{"code":503,"message":"service busy"}', "already attempted", 2),
+        ],
+    )
+    async def test_image_retry_reports_safe_provider_reason(
+        self, body: str, reason: str, attempts: int, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        invoke = AsyncMock(
+            return_value=CallToolResult(
+                isError=True, content=[TextContent(type="text", text=body)]
+            )
+        )
+        request = MCPToolCallRequest(
+            name="nanoBanana2-generate", args={"size": "1080x1920"}, server_name="image"
+        )
+        with pytest.raises(MCPCallError, match=reason) as error:
+            await handle_tool_call(request, invoke)
+        assert invoke.await_count == attempts
+        assert "private-provider-value" not in str(error.value)
+        assert "private-provider-value" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_tool_cancellation_isolated_from_user_cancellation(self) -> None:

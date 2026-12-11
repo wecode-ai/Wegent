@@ -15,6 +15,8 @@ import time
 from collections.abc import Coroutine
 from typing import Any, Callable
 
+from langchain_core.messages import ToolMessage
+
 from chat_shell.services.streaming.core import should_display_tool_details
 from chat_shell.tools.deferred_input import (
     DeferredUserInputExit,
@@ -47,14 +49,19 @@ def _normalize_protocol_type(tool_protocol: str | None) -> str:
 
 
 def _infer_tool_completion(
-    tool_protocol: str, serializable_output: Any
+    tool_protocol: str, tool_output: Any, serializable_output: Any
 ) -> tuple[str, str | None]:
-    """Infer tool completion status from tool output.
+    """Use typed tool results and recognize legacy MCP string errors."""
+    if isinstance(tool_output, ToolMessage):
+        if tool_output.status == "error":
+            error = (
+                serializable_output
+                if isinstance(serializable_output, str)
+                else "MCP tool execution failed."
+            )
+            return ("failed", error)
+        return ("completed", None)
 
-    MCP wrappers currently swallow exceptions and return formatted error strings.
-    Convert those back into a failed terminal state so `v1/responses` can emit
-    `response.mcp_call.failed` instead of always reporting completed.
-    """
     if tool_protocol != "mcp_call":
         return ("completed", None)
 
@@ -220,18 +227,7 @@ def _handle_tool_start(
     display_name = (
         getattr(tool_instance, "display_name", None) if tool_instance else None
     )
-    tool_protocol = (
-        _normalize_protocol_type(
-            getattr(tool_instance, "_wegent_tool_protocol", "function_call")
-        )
-        if tool_instance
-        else "function_call"
-    )
-    server_label = (
-        getattr(tool_instance, "_wegent_mcp_server_label", None)
-        if tool_instance
-        else None
-    )
+    tool_protocol, server_label = _tool_event_protocol(event_data, tool_instance)
 
     # Emit tool_start event via ResponsesAPIEmitter
     # Only include arguments if tool is in whitelist
@@ -397,20 +393,15 @@ def _handle_tool_end(
         if should_display_tool_details(tool_name)
         else None
     )
-    tool_instance = _get_tool_instance(agent_builder, tool_name)
-    tool_protocol = (
-        _normalize_protocol_type(
-            getattr(tool_instance, "_wegent_tool_protocol", "function_call")
-        )
-        if tool_instance
-        else "function_call"
+    tool_instance = (
+        None
+        if event_data.get("mcp_server_label")
+        else _get_tool_instance(agent_builder, tool_name)
     )
-    server_label = (
-        getattr(tool_instance, "_wegent_mcp_server_label", None)
-        if tool_instance
-        else None
+    tool_protocol, server_label = _tool_event_protocol(event_data, tool_instance)
+    status, error = _infer_tool_completion(
+        tool_protocol, tool_output, serializable_output
     )
-    status, error = _infer_tool_completion(tool_protocol, serializable_output)
 
     log_large_attribute(
         "tool.output",
@@ -442,6 +433,18 @@ def _handle_tool_end(
 
     if is_deferred_user_input:
         raise DeferredUserInputExit()
+
+
+def _tool_event_protocol(
+    event_data: dict[str, Any], tool: Any
+) -> tuple[str, str | None]:
+    server_label = event_data.get("mcp_server_label")
+    if server_label:
+        return "mcp_call", server_label
+    return (
+        _normalize_protocol_type(getattr(tool, "_wegent_tool_protocol", None)),
+        getattr(tool, "_wegent_mcp_server_label", None),
+    )
 
 
 def _get_tool_instance(agent_builder: Any, tool_name: str) -> Any:
