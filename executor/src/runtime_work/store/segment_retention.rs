@@ -289,23 +289,41 @@ impl RuntimeWorkStore {
         task: &str,
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> std::io::Result<Option<T>> {
-        self.refresh_index_from_disk_if_changed();
+        if self.persistence_unavailable {
+            return Err(std::io::Error::other(
+                "Runtime work persistence is unavailable",
+            ));
+        }
+        let use_legacy_index = match self.refresh_database_index() {
+            Some(true) => false,
+            Some(false) => {
+                return Err(std::io::Error::other(
+                    "Runtime task database cannot be read",
+                ));
+            }
+            None => {
+                self.refresh_index_from_disk_if_changed();
+                true
+            }
+        };
         let index = self
             .index
             .lock()
             .map_err(|_| std::io::Error::other("Runtime index lock is poisoned"))?;
-        let file = self
-            .index_file
-            .lock()
-            .map_err(|_| std::io::Error::other("Runtime index file lock is poisoned"))?;
-        if file.signature != super::index_file_signature(&self.index_path) {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        if !file.readable && (file.signature.is_some() || index.tasks.contains_key(task)) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Runtime task index cannot be read",
-            ));
+        if use_legacy_index {
+            let file = self
+                .index_file
+                .lock()
+                .map_err(|_| std::io::Error::other("Runtime index file lock is poisoned"))?;
+            if file.signature != super::index_file_signature(&self.index_path) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            if !file.readable && (file.signature.is_some() || index.tasks.contains_key(task)) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Runtime task index cannot be read",
+                ));
+            }
         }
         let Some(link) = index.tasks.get(task) else {
             return Ok(None);

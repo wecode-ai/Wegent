@@ -98,6 +98,67 @@ struct Evaluation<'a> {
     version: i64,
     evidence: SelectedEvidence,
     model: ExecutionRequest,
+    transport: EvaluationTransport,
+}
+
+enum EvaluationTransport {
+    Cloud(Value),
+    Interface {
+        selection: Value,
+        generation: uuid::Uuid,
+        team_ref: String,
+        team: Value,
+    },
+    Codex,
+}
+
+impl EvaluationTransport {
+    async fn generate(
+        &self,
+        evaluation: &Evaluation<'_>,
+        request: ExecutionRequest,
+    ) -> Result<String, AppIpcError> {
+        let timeout = Duration::from_secs(120);
+        match self {
+            Self::Cloud(reference) => {
+                evaluation
+                    .handler
+                    .complete_cloud_text(
+                        reference.clone(),
+                        &request.system_prompt,
+                        &request.prompt,
+                        "wework-ghost-evaluation",
+                        timeout,
+                    )
+                    .await
+            }
+            Self::Interface {
+                selection,
+                generation,
+                ..
+            } => {
+                let verify = || {
+                    evaluation
+                        .handler
+                        .require_ghost_interface_current(selection, *generation)
+                };
+                let upstream = verify()?;
+                let result = local_model_proxy::generate_text(
+                    &upstream,
+                    &request.prompt,
+                    &request.system_prompt,
+                    request.extra.get("output_schema"),
+                    timeout,
+                    |_| {},
+                )
+                .await
+                .map_err(|error| AppIpcError::new(error.code(), error.to_string()))?;
+                verify()?;
+                Ok(result)
+            }
+            Self::Codex => evaluation.generate_native_text(request).await,
+        }
+    }
 }
 
 enum ComparisonOutcome {
@@ -109,7 +170,7 @@ enum ComparisonOutcome {
 impl Evaluation<'_> {
     fn current(&self) -> Result<(), AppIpcError> {
         if let Some(run) = self.scheduled_run {
-            self.handler.current_arrangement(run)?;
+            self.handler.arrangement_definition(run)?;
         }
         self.handler.verify_local_stand_in_owner(self.user)?;
         if !self.handler.stand_in_device_runs_here(self.device)
@@ -129,7 +190,40 @@ impl Evaluation<'_> {
                 "The training evidence changed",
             ));
         }
+        if let EvaluationTransport::Interface {
+            selection,
+            generation,
+            team_ref,
+            team,
+        } = &self.transport
+        {
+            let current = self
+                .store
+                .personal_execution_team(self.user, team_ref)
+                .map_err(settings_error)?;
+            if &current != team {
+                return Err(AppIpcError::new(
+                    "configuration_changed",
+                    "The selected assistant Team changed",
+                ));
+            }
+            self.handler
+                .require_ghost_interface_current(selection, *generation)?;
+        }
         Ok(())
+    }
+
+    fn check_model_registration(&self) -> Result<(), AppIpcError> {
+        match &self.transport {
+            EvaluationTransport::Interface {
+                selection,
+                generation,
+                ..
+            } => self
+                .handler
+                .check_local_runner_model_generation(selection, *generation),
+            _ => Ok(()),
+        }
     }
 
     async fn generate(
@@ -153,6 +247,38 @@ impl Evaluation<'_> {
             "{instruction}\n{scoring}\nReturn exactly one JSON object matching this schema. Do not include markdown fences or surrounding prose. Schema: {schema}\n\n{input}"
         ));
         request.extra.insert("output_schema".into(), schema);
+        let content = self.transport.generate(self, request).await?;
+        self.current()?;
+        let value: Value = serde_json::from_str(&content).map_err(|error| {
+            log_executor_event(
+                "Stand-in evaluation result is not JSON",
+                &[
+                    ("role", self.role.to_owned()),
+                    ("category", format!("{:?}", error.classify())),
+                ],
+            );
+            invalid_response()
+        })?;
+        if !fields
+            .iter()
+            .all(|field| value[*field].as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            // The original prompt may legitimately be empty when there is no change.
+            if !(instruction == PROPOSE && value["prompt"] == "" && value["reason"].is_string()) {
+                log_executor_event(
+                    "Stand-in evaluation result missing required fields",
+                    &[
+                        ("role", self.role.to_owned()),
+                        ("expected", fields.join(",")),
+                    ],
+                );
+                return Err(invalid_response());
+            }
+        }
+        Ok(value)
+    }
+
+    async fn generate_native_text(&self, request: ExecutionRequest) -> Result<String, AppIpcError> {
         let (stop, cancellation) = oneshot::channel();
         let options = CodexAppServerTurnOptions {
             cancellation: Some(cancellation),
@@ -187,33 +313,7 @@ impl Evaluation<'_> {
                 "Ghost evaluation did not complete",
             ));
         };
-        let value: Value = serde_json::from_str(&content).map_err(|error| {
-            log_executor_event(
-                "Stand-in evaluation result is not JSON",
-                &[
-                    ("role", self.role.to_owned()),
-                    ("category", format!("{:?}", error.classify())),
-                ],
-            );
-            invalid_response()
-        })?;
-        if !fields
-            .iter()
-            .all(|field| value[*field].as_str().is_some_and(|s| !s.trim().is_empty()))
-        {
-            // The original prompt may legitimately be empty when there is no change.
-            if !(instruction == PROPOSE && value["prompt"] == "" && value["reason"].is_string()) {
-                log_executor_event(
-                    "Stand-in evaluation result missing required fields",
-                    &[
-                        ("role", self.role.to_owned()),
-                        ("expected", fields.join(",")),
-                    ],
-                );
-                return Err(invalid_response());
-            }
-        }
-        Ok(value)
+        Ok(content)
     }
 
     async fn judge(
@@ -360,6 +460,7 @@ impl Evaluation<'_> {
         let role = (self.role != "@primary").then_some(self.role);
         let (tied_samples, comparisons) = match outcome {
             ComparisonOutcome::Improvement(evaluations) => {
+                self.check_model_registration()?;
                 return self
                     .store
                     .propose_trained_ghost(
@@ -392,6 +493,7 @@ impl Evaluation<'_> {
                 }));
             }
         }
+        self.check_model_registration()?;
         self.store
             .record_ghost_evaluation_no_change(
                 self.user,
@@ -505,10 +607,10 @@ impl RuntimeWorkRpcHandler {
             TrainingSelection::Ready { samples, evidence } => (samples, evidence),
             TrainingSelection::Insufficient => return Ok(json!({"status":"insufficient"})),
             TrainingSelection::AlreadyEvaluated => {
-                return Ok(json!({"status":"already_evaluated"}))
+                return Ok(json!({"status":"already_evaluated"}));
             }
         };
-        let model = self.prepare_learning_model(user, &role).await?;
+        let model = self.prepare_learning_transport(user, &role).await?;
         let handler = self.clone();
         tokio::spawn(async move {
             let _guard = guard;
@@ -522,25 +624,62 @@ impl RuntimeWorkRpcHandler {
         Ok(json!({"status":"started"}))
     }
 
-    pub(super) fn start_stand_in_ghost_evaluation(&self, run: &AutomationRun) {
+    pub(super) fn resume_pending_stand_in_evaluations(&self, user: i64) -> Result<(), String> {
+        for run_id in self.automation_store.pending_memory_evaluation_ids(user)? {
+            self.start_stand_in_ghost_evaluation(user, &run_id);
+        }
+        Ok(())
+    }
+
+    pub(super) fn start_stand_in_ghost_evaluation(&self, user: i64, run_id: &str) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            log_executor_event("stand-in Ghost evaluation has no running executor", &[]);
+            return;
+        };
+        let gate = self.task_send_gate_for_canonical_id(&format!("ghost-evaluation:{run_id}"));
+        let Ok(guard) = gate.try_lock_owned() else {
             return;
         };
         let handler = self.clone();
-        let run = run.clone();
+        let run_id = run_id.to_owned();
         runtime.spawn(async move {
+            let _guard = guard;
+            let run = match handler
+                .automation_store
+                .pending_memory_evaluation(user, &run_id)
+            {
+                Ok(Some(run)) => run,
+                Ok(None) => return,
+                Err(error) => {
+                    log_executor_event("stand-in evaluation recovery failed", &[("error", error)]);
+                    return;
+                }
+            };
             if let Err(error) = handler.train_stand_in_ghosts(run).await {
                 log_executor_event(
                     "stand-in Ghost training unavailable",
-                    &[("code", error.code)],
+                    &[("code", error.code.clone())],
+                );
+                if error.code != "arrangement_changed" {
+                    // Keep the persisted work for the next owner-authorized pass.
+                    // The run gate prevents duplicate requests during the backoff.
+                    tokio::time::sleep(Duration::from_secs(300)).await;
+                    return;
+                }
+            }
+            if let Err(error) = handler
+                .automation_store
+                .finish_memory_evaluation(user, &run_id)
+            {
+                log_executor_event(
+                    "stand-in evaluation acknowledgement failed",
+                    &[("error", error)],
                 );
             }
         });
     }
 
     async fn train_stand_in_ghosts(&self, run: AutomationRun) -> Result<(), AppIpcError> {
-        let arrangement = self.current_arrangement(&run)?;
+        let arrangement = self.arrangement_definition(&run)?;
         if arrangement.task_request["standInCalendar"]["template"] != MEMORY_REVIEW_TEMPLATE {
             return Ok(());
         }
@@ -551,6 +690,8 @@ impl RuntimeWorkRpcHandler {
         self.verify_local_stand_in_owner(user)?;
         let gate = self.task_send_gate(&format!("ghost-training:{user}"));
         let _guard = gate.lock().await;
+        self.arrangement_definition(&run)?;
+        self.verify_local_stand_in_owner(user)?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store
             .configured_personal_stand_in(user, &self.device_id)
@@ -562,14 +703,16 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .filter(|role| learns(role) && self.stand_in_role_runs_here(role))
             .collect();
+        let mut failure = None;
         // Assess every active role even when there are too few cases to start model evaluation.
         for role in &roles {
             if let Some(id) = role["id"].as_str() {
-                if let Err(error) = self.role_rework_report(user, id, Some(&run.id)).await {
+                if let Err(error) = self.role_rework_report(user, id, Some(&run)).await {
                     log_executor_event(
                         "stand-in rework verification deferred",
-                        &[("code", error.code)],
+                        &[("code", error.code.clone())],
                     );
+                    failure.get_or_insert(error);
                 }
             }
         }
@@ -580,11 +723,12 @@ impl RuntimeWorkRpcHandler {
             {
                 log_executor_event(
                     "stand-in Ghost evaluation deferred",
-                    &[("code", error.code)],
+                    &[("code", error.code.clone())],
                 );
+                failure.get_or_insert(error);
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
     }
 
     async fn train_stand_in_role(
@@ -598,7 +742,7 @@ impl RuntimeWorkRpcHandler {
             Self::select_stand_in_training(store, settings, role)?
         {
             let (user, _, _, _) = Self::training_identity(settings, role)?;
-            let model = self.prepare_learning_model(user, role).await?;
+            let model = self.prepare_learning_transport(user, role).await?;
             self.evaluate_stand_in_role(
                 Some(run),
                 store,
@@ -673,32 +817,31 @@ impl RuntimeWorkRpcHandler {
         Ok((user, version, role_id, device))
     }
 
+    #[cfg(test)]
     pub(super) async fn prepare_learning_model(
         &self,
         user: i64,
         role: &Value,
     ) -> Result<ExecutionRequest, AppIpcError> {
+        self.prepare_learning_transport(user, role)
+            .await
+            .map(|(model, _)| model)
+    }
+
+    async fn prepare_learning_transport(
+        &self,
+        user: i64,
+        role: &Value,
+    ) -> Result<(ExecutionRequest, EvaluationTransport), AppIpcError> {
         let mut config = json!({"model":role["model"],"modelOptions":role["modelOptions"],"userId":user,"teamRef":role["teamRef"]});
-        let selection = if role["selfLearningModel"].is_object() {
-            &role["selfLearningModel"]
+        config["reviewModel"] = if role["selfLearningModel"].is_object() {
+            role["selfLearningModel"].clone()
         } else if role["id"] == "@primary" {
-            &role["reviewModel"]
+            role["reviewModel"].clone()
         } else {
-            &Value::Null
+            Value::Null
         };
-        super::stand_in_agent::apply_background_model(&mut config, selection);
-        let payload = self
-            .prepare_background_stand_in_execution(
-                json!({"message":"Evaluate role behavior"}),
-                &config,
-            )
-            .await?;
-        let mut model = execution_request(&payload)
-            .ok_or_else(|| AppIpcError::new("model_unavailable", "Missing evaluation model"))?;
-        self.apply_backend_connection(&mut model);
-        model.use_ephemeral_codex_thread();
-        model.extra.insert("enable_tools".into(), json!(false));
-        Ok(model)
+        self.ghost_evaluation_model(&mut config).await
     }
 
     async fn evaluate_stand_in_role(
@@ -708,7 +851,7 @@ impl RuntimeWorkRpcHandler {
         settings: &Value,
         role: &Value,
         (samples, evidence): (Samples, SelectedEvidence),
-        model: ExecutionRequest,
+        (model, transport): (ExecutionRequest, EvaluationTransport),
     ) -> Result<(), AppIpcError> {
         let (user, version, role_id, device) = Self::training_identity(settings, role)?;
         let evaluation = Evaluation {
@@ -721,16 +864,286 @@ impl RuntimeWorkRpcHandler {
             version,
             evidence,
             model,
+            transport,
         };
         evaluation
             .evaluate(samples, role["prompt"].as_str().unwrap_or_default())
             .await
+    }
+
+    async fn ghost_evaluation_model(
+        &self,
+        config: &mut Value,
+    ) -> Result<(ExecutionRequest, EvaluationTransport), AppIpcError> {
+        let selected = config["reviewModel"]
+            .get("model")
+            .filter(|model| model.is_object())
+            .unwrap_or(&config["model"]);
+        if let Some(reference) = (selected["source"] == "cloud")
+            .then(|| selected["cloud_model"].clone())
+            .filter(Value::is_object)
+        {
+            self.load_stand_in_team(config)?;
+            return Ok((
+                ExecutionRequest::default(),
+                EvaluationTransport::Cloud(reference),
+            ));
+        }
+        if selected["model_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("local-model:"))
+        {
+            let agent = self.load_stand_in_team(config)?;
+            let policy =
+                if agent["execution_policy"].is_object() || agent["model_policy"].is_object() {
+                    self.normalize_stand_in_agent(agent.clone()).await?["model_policy"].clone()
+                } else {
+                    Value::Null
+                };
+            if policy["mode"] == "fixed"
+                && !super::stand_in_agent::matches_fixed_model(selected, &policy["model"])
+            {
+                return Err(AppIpcError::new(
+                    "agent_model_conflict",
+                    "The selected agent requires its fixed model",
+                ));
+            }
+            return Ok((
+                ExecutionRequest::default(),
+                self.ghost_interface_transport(
+                    selected,
+                    config["teamRef"].as_str().unwrap_or_default(),
+                    agent,
+                )?,
+            ));
+        }
+
+        let payload = self
+            .prepare_stand_in_review_execution(json!({"message":"Evaluate role behavior"}), config)
+            .await?;
+        let mut model = execution_request(&payload)
+            .ok_or_else(|| AppIpcError::new("model_unavailable", "Missing evaluation model"))?;
+        if let Some(reference) =
+            super::text_generation::cloud_text_model_reference(&model.model_config)
+        {
+            return Ok((model, EvaluationTransport::Cloud(reference)));
+        }
+        if payload["runtime"] != "codex"
+            || model.model_config["wework_model_kind"] == "model-interface"
+        {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "Choose a text API model for read-only assistant evaluation",
+            ));
+        }
+        self.apply_backend_connection(&mut model);
+        model.use_ephemeral_codex_thread();
+        model.extra.insert("enable_tools".into(), json!(false));
+        Ok((model, EvaluationTransport::Codex))
+    }
+
+    fn ghost_interface_transport(
+        &self,
+        selected: &Value,
+        team_ref: &str,
+        team: Value,
+    ) -> Result<EvaluationTransport, AppIpcError> {
+        // Only the owner-selected stable identity comes from the profile. The
+        // endpoint and credentials resolve through the local settings registry.
+        let selection = json!({
+            "runtime": selected["runtime"],
+            "source": selected["source"],
+            "provider": selected["provider"],
+            "model_id": selected["model_id"],
+        });
+        let (config, generation) = self.local_runner_model_registration(&selection)?;
+        if config["wework_model_kind"] != "model-interface" {
+            return Err(AppIpcError::new(
+                "model_unavailable",
+                "The selected local model has no text API",
+            ));
+        }
+        Ok(EvaluationTransport::Interface {
+            selection,
+            generation,
+            team_ref: team_ref.to_owned(),
+            team,
+        })
+    }
+
+    fn require_ghost_interface_current(
+        &self,
+        selection: &Value,
+        generation: uuid::Uuid,
+    ) -> Result<local_model_proxy::LocalModelProxyUpstream, AppIpcError> {
+        let (current, current_generation) = self.local_runner_model_registration(selection)?;
+        if current_generation != generation {
+            return Err(AppIpcError::new(
+                "configuration_changed",
+                "The selected local evaluation model changed",
+            ));
+        }
+        self.text_generation_upstream(&current, None)?
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "model_unavailable",
+                    "The selected local model has no text API",
+                )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn explicit_ghost_review_interface_uses_registered_endpoint_and_schema_without_codex() {
+        use axum::{http::HeaderMap, routing::post, Json, Router};
+
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("no-codex");
+        let mut handler = RuntimeWorkRpcHandler::new("local", missing.to_str().unwrap());
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "local").unwrap();
+        let settings = store.personal_stand_in(7, "local").unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route(
+                "/v1/chat/completions",
+                post(|headers: HeaderMap, Json(request): Json<Value>| async move {
+                    assert_eq!(headers["authorization"], "Bearer fixture-key");
+                    assert_eq!(request["model"], "fixture-model");
+                    assert_eq!(request["response_format"]["type"], "json_schema");
+                    assert_eq!(request["response_format"]["json_schema"]["schema"]["required"],
+                        json!(["prompt", "reason"]));
+                    assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
+                    (
+                        [("content-type", "text/event-stream")],
+                        concat!(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"prompt\\\":\\\"Keep it\\\",\\\"reason\\\":\\\"Grounded\\\"}\"},\"finish_reason\":null}]}\n\n",
+                            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                        ),
+                    )
+                }),
+            )).await.unwrap();
+        });
+        let registered = json!({"models":[{
+            "runtime":"codex","provider":"local-review","model_id":"local-model:review",
+            "local_model_id":"local-model:review",
+            "modelConfig":{
+                "wework_model_kind":"model-interface","model_provider":"local-review",
+                "model_id":"fixture-model","base_url":url,
+                "request_url":format!("{url}/v1/chat/completions"),
+                "upstream_api_format":"openai-chat-completions","api_key":"fixture-key"
+            }
+        }]});
+        handler
+            .replace_local_runner_models(registered.clone())
+            .unwrap();
+        let mut config = json!({"userId":7,"teamRef":settings["primary"]["teamRef"],
+            "reviewModel":{"model":{"runtime":"codex","source":"native","provider":"local-review",
+                "model_id":"local-model:review","modelConfig":{"base_url":"http://untrusted.invalid"}
+            }}
+        });
+        let (mut request, transport) = handler.ghost_evaluation_model(&mut config).await.unwrap();
+        request.prompt = json!("Review the fixture");
+        request
+            .extra
+            .insert("output_schema".into(), output_schema(&["prompt", "reason"]));
+        let (_, sampling) = store
+            .ghost_training_pool(7, "local", None, 0)
+            .unwrap()
+            .unwrap();
+        let evaluation = Evaluation {
+            handler: &handler,
+            store: &store,
+            scheduled_run: None,
+            role: "@primary",
+            device: "local",
+            user: 7,
+            version: 0,
+            evidence: SelectedEvidence {
+                cases: Value::Null,
+                sampling,
+            },
+            model: request.clone(),
+            transport,
+        };
+        handler
+            .replace_local_runner_models(registered.clone())
+            .unwrap();
+        let result = evaluation
+            .transport
+            .generate(&evaluation, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"prompt":"Keep it","reason":"Grounded"})
+        );
+
+        config["reviewModel"]["model"]["model_id"] = json!("local-model:deleted");
+        let error = handler
+            .ghost_evaluation_model(&mut config)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "RUNNER_MODEL_UNAVAILABLE");
+        handler
+            .replace_local_runner_models(json!({"models":[]}))
+            .unwrap();
+        let error = evaluation
+            .transport
+            .generate(&evaluation, request.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "RUNNER_MODEL_UNAVAILABLE");
+        handler.replace_local_runner_models(registered).unwrap();
+        let error = evaluation
+            .transport
+            .generate(&evaluation, request)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "configuration_changed");
+        assert_eq!(
+            evaluation.check_model_registration().unwrap_err().code,
+            "configuration_changed"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn saved_claude_learning_model_uses_cloud_text_without_codex() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("no-codex");
+        let mut handler = RuntimeWorkRpcHandler::new("local", missing.to_str().unwrap());
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        store.materialize_implicit_primary(7, "local").unwrap();
+        let mut settings = store.personal_stand_in(7, "local").unwrap();
+        let reference =
+            json!({"name":"learning","type":"public","namespace":"default","resource_user_id":0});
+        let model = json!({"runtime":"claude_code","source":"cloud","provider":"anthropic",
+            "model_id":"claude", "cloud_model":reference});
+        settings["primary"]["selfLearningModel"] = json!({"model":model});
+        store.save_personal_stand_in(7, "local", settings).unwrap();
+
+        let saved = store.personal_stand_in(7, "local").unwrap();
+        let (_, transport) = handler
+            .prepare_learning_transport(7, &saved["primary"])
+            .await
+            .unwrap();
+        assert!(matches!(transport, EvaluationTransport::Cloud(selected) if selected == reference));
+        assert!(saved["primary"]["reviewModel"].is_null());
+
+        let mut invalid = saved;
+        invalid["primary"]["selfLearningModel"]["model"]["source"] = json!("native");
+        assert!(store.save_personal_stand_in(7, "local", invalid).is_err());
+    }
 
     #[tokio::test]
     async fn manual_learning_checks_selected_assistant_and_its_executor() {

@@ -8,7 +8,7 @@ import {
   readLocalInstalledInventoryFromDisk,
 } from '@/api/local/codexPlugins'
 import { notifyComposerAppsListeners } from '@/components/chat/composer/composerAppsSnapshot'
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { getLocalExecutorStatus, requestLocalExecutor } from '@/desktop/localExecutor'
 import { isSystemApplicationConnectorSlug } from '@/features/plugins/builtinPlugins'
 import {
   hydratePluginInventoryLogos,
@@ -69,10 +69,11 @@ export function useListLocalApps({
       const generation = localAppsLoadGenerationRef.current
       const isCurrent = () => generation === localAppsLoadGenerationRef.current
       const loadPromise = (async () => {
+        const status = await getLocalExecutorStatus()
         const deviceId =
           peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
           peekLocalCodexPluginsReadState()?.deviceId?.trim() ||
-          (await ensureLocalExecutorStarted()).deviceId?.trim()
+          status.deviceId?.trim()
         if (!deviceId) throw new Error('Composer plugin inventory requires a device ID')
         if (!isCurrent()) return []
         const cached = getPluginMarketplaceCache(cacheKey)
@@ -115,6 +116,7 @@ export function useListLocalApps({
         })
         if (!snapshot || !isCurrent()) return []
         const apps = projectSnapshot(snapshot)
+        if (status.runtimeFeatures?.codexAvailable === false) return apps
 
         // Enrich the same domain cache asynchronously. Remote catalogs must not
         // block locally installed plugins or overwrite a newer installation.

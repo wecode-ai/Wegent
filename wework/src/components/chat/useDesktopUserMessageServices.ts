@@ -22,6 +22,7 @@ import { useComposerCatalogBinding } from './composer/ComposerCatalogContext'
 import type { LocalDeviceSkill } from '@/types/api'
 import { LOCAL_WORKBENCH_DEVICE_ALIAS, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
+import { CloudIssueLinkContext } from './CloudIssueLinkContext'
 import { useReferenceNavigation } from './useReferenceNavigation'
 
 const EMPTY_SKILLS: LocalDeviceSkill[] = []
@@ -32,6 +33,7 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
   const openAttachment = useAttachmentPreview()
   const electron = isElectronRuntime()
   const pane = useContext(WorkbenchPaneContext)
+  const onOpenCloudIssue = useContext(CloudIssueLinkContext)
   const { openConversation, openIssue } = useReferenceNavigation()
   const catalog = useComposerCatalogBinding()
   const listSkills = catalog.listSkills ?? pane?.projectChat.listLocalSkills
@@ -96,6 +98,7 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
       onOpenPlugin: reference => navigateTo(buildPluginDetailRoute(reference)),
       onOpenConversation: openConversation,
       onOpenIssue: openIssue,
+      onOpenCloudIssue,
       openAttachment: openAttachment ?? undefined,
       getCommentPreviewRightBoundary: getCodeCommentPreviewRightBoundary,
     }),
@@ -107,6 +110,7 @@ export function useDesktopUserMessageServices(hasSkillReferences = false): UserM
       openAttachment,
       openConversation,
       openIssue,
+      onOpenCloudIssue,
     ]
   )
 }

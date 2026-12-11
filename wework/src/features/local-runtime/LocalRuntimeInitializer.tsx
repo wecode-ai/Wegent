@@ -18,7 +18,7 @@ import { isLocalFirstAppRuntime } from '@/lib/runtime-mode'
 import {
   copyLocalExecutorDebugInfo,
   ensureLocalExecutorAvailable,
-  ensureLocalExecutorStarted,
+  ensureLocalExecutorConfigured,
   readLocalExecutorLog,
   type LocalExecutorLog,
   type LocalExecutorStatus,
@@ -92,6 +92,10 @@ async function resolveLocalRuntimeState(
       summary = statusError
       throw new Error(status.error || statusError)
     }
+    // The Executor waits for proxy configuration before restoring persisted work.
+    void ensureLocalExecutorConfigured().catch((cause: unknown) => {
+      console.warn('[Wework] Local Executor configuration failed', cause)
+    })
     console.info('[startup][renderer]', {
       step: 'local-executor-initialize',
       status: 'completed',
@@ -240,18 +244,9 @@ export function LocalRuntimeInitializer({
     () => resolveLocalRuntimeState(fallbackError, runtimeErrorText),
     [fallbackError, runtimeErrorText]
   )
-  const prepareExecutor = useCallback(async (): Promise<LocalRuntimeState | null> => {
-    try {
-      await ensureLocalExecutorStarted()
-      return null
-    } catch (cause) {
-      return { phase: 'failed', error: formatOperationError(cause, fallbackError), cause }
-    }
-  }, [fallbackError])
   const subscribeStartup = useCallback(
-    (listener: () => void) =>
-      startup.subscribe(listener, resolveStartup, cloudConnection, prepareExecutor),
-    [startup, resolveStartup, cloudConnection, prepareExecutor]
+    (listener: () => void) => startup.subscribe(listener, resolveStartup, cloudConnection),
+    [startup, resolveStartup, cloudConnection]
   )
   const { state, startupAttempt, slowStartupTimedOut } = useSyncExternalStore(
     subscribeStartup,

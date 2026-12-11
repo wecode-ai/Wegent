@@ -1,0 +1,10 @@
+{
+  "revision": "a7c90d4e13bf",
+  "parents": [
+    "e2f6c951a40b",
+    "f21c8d307a62"
+  ],
+  "source": "20261211_a7c90d4e13bf_merge_folder_index_and_provider_revisions.py",
+  "upgrade": [],
+  "downgrade": []
+}

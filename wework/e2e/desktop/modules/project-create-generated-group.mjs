@@ -214,6 +214,8 @@ export async function verifyGeneratedGroupDraft(
     await control.command('scrollIntoView', cloudModel)
     await control.command('clickWhenEnabled', cloudModel)
     await control.command('waitFor', `${cloudModel}[aria-checked="true"]`, {})
+    // Chromium does not match :focus in an inactive window, even with a retained activeElement.
+    await control.command('focusMainWindow', 'body')
     // The portaled menu owns focus while its parent form is inert.
     assert.equal(
       Number(await control.command('getElementCount', '[data-model-selector-layer="true"] :focus')),
@@ -370,7 +372,7 @@ export async function verifyGeneratedGroupDraft(
     await control.command('click', add)
     await control.command('waitFor', MENU, { visible: true })
     await assertCollaboratorMenuBounds(control)
-    await assertCollaboratorSearchLayout()
+    await assertCollaboratorSearchLayout(control)
     await control.command('nativePress', SEARCH, { key: 'Escape' })
     await control.command('waitFor', MENU, { visible: false })
     await control.command('waitFor', summary, { text: editedName })

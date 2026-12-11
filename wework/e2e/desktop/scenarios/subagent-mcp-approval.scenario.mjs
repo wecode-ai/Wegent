@@ -105,10 +105,9 @@ export function createDesktopScenario({ uiTimeoutMs, openCloudConversation, read
       )
       await control.command('waitFor', APPROVAL, { text: 'node_repl', timeoutMs: uiTimeoutMs })
       const source = await readCloudTask?.()
-      // The first option is preselected. Clicking it also submits the form.
       await control.command(
         'clickWhenEnabled',
-        `${CARD} [data-testid="request-user-input-submit-button"]`
+        `${CARD} [data-testid="request-user-input-option-__mcp_approval-0"]`
       )
       // Only a completed first native tool call can make the model issue the second one.
       await control.command(

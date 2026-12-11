@@ -2,12 +2,91 @@
 
 from datetime import datetime
 
-from sqlalchemy import Integer, String, and_, case, cast, func, literal, or_, select
+from sqlalchemy import (
+    JSON,
+    Integer,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    type_coerce,
+)
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.models.delivery import LoopItem, LoopItemTaskBinding, loop_datetime_is_unset
 from app.models.loop_item_execution import LoopItemExecution
+
+
+def _approval_attention(user_id: int) -> ColumnElement[bool]:
+    latest_id = (
+        select(func.max(LoopItemExecution.id))
+        .where(
+            LoopItemExecution.loop_item_id == LoopItem.id,
+        )
+        .correlate(LoopItem)
+        .scalar_subquery()
+    )
+    agent = LoopItem.__table__.alias("attention_agent")
+    payload = LoopItemExecution.execution_payload
+    intent = type_coerce(case((func.json_valid(payload), payload), else_="{}"), JSON)
+    origin = intent["origin_context"]
+    group = cast(
+        LoopItem.metadata_json["collaboration_group"]["id"].as_string(), String
+    )
+    key = LoopItem.metadata_json["collaboration_group_assignment_key"].as_string()
+    leader = origin["collaboration_group"]["leader"]
+    leader_id = cast(leader["id"].as_string(), String)
+    group_approval = and_(
+        LoopItem.assignee_agent_id == "",
+        agent.c.cloud_project_id == LoopItem.cloud_project_id,
+        agent.c.status == "active",
+        loop_datetime_is_unset(agent.c.deleted_at),
+        LoopItemExecution.cloud_project_id == LoopItem.cloud_project_id,
+        intent["runtime_selection"]["executor_kind"].as_string()
+        == "collaboration_group_dispatch",
+        origin["dispatch_kind"].as_string() == "collaboration_group",
+        origin["dispatch_protocol_version"].as_integer() == 2,
+        origin["dispatch_role"].as_string() == "manager",
+        origin["dispatch_task_id"].as_string() == LoopItem.id,
+        origin["manager_agent_id"].as_string() == agent.c.id,
+        group != "",
+        key != "",
+        cast(origin["collaboration_group_id"].as_string(), String) == group,
+        cast(origin["collaboration_group"]["id"].as_string(), String) == group,
+        origin["assignment_key"].as_string() == key,
+        origin["dispatch_id"].as_string()
+        == literal("collaboration-group:") + group + ":" + key,
+        leader["kind"].as_string() == "agent",
+        or_(
+            leader_id == agent.c.id,
+            leader_id == cast(agent.c.metadata["wegent_team_id"].as_string(), String),
+        ),
+    )
+    return (
+        select(LoopItemExecution.id)
+        .select_from(LoopItemExecution)
+        .join(
+            agent,
+            agent.c.id
+            == func.coalesce(
+                func.nullif(LoopItem.assignee_agent_id, ""), LoopItemExecution.agent_id
+            ),
+        )
+        .where(
+            LoopItemExecution.id == latest_id,
+            LoopItemExecution.status == "pending_approval",
+            agent.c.resource_type == "chat_agent",
+            agent.c.created_by_user_id == user_id,
+            or_(agent.c.id == LoopItem.assignee_agent_id, group_approval),
+        )
+        .correlate(LoopItem)
+        .exists()
+    )
 
 
 def attention_order(
@@ -47,36 +126,9 @@ def attention_order(
         request,
         and_(mine, LoopItem.status == "in_review"),
     )
-    latest_id = (
-        select(func.max(LoopItemExecution.id))
-        .where(
-            LoopItemExecution.loop_item_id == LoopItem.id,
-        )
-        .correlate(LoopItem)
-        .scalar_subquery()
-    )
-    agent = LoopItem.__table__.alias("attention_agent")
-    owns_agent = (
-        select(agent.c.id)
-        .where(
-            agent.c.id == LoopItem.assignee_agent_id,
-            agent.c.resource_type == "chat_agent",
-            agent.c.created_by_user_id == user_id,
-        )
-        .exists()
-    )
-    approval = (
-        select(LoopItemExecution.id)
-        .where(
-            LoopItemExecution.loop_item_id == LoopItem.id,
-            LoopItemExecution.id == latest_id,
-            LoopItemExecution.status == "pending_approval",
-        )
-        .exists()
-    )
     rank = case(
         (LoopItem.status.in_(["completed", "cancelled", "archived"]), 4),
-        (or_(needs_me, and_(approval, owns_agent)), 0),
+        (or_(needs_me, _approval_attention(user_id)), 0),
         *(
             [
                 (

@@ -1,3 +1,4 @@
+import { usesReadOnlyModelBinding } from '../../../dsh/ui-core-settings/src/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {
@@ -816,11 +817,10 @@ function StandInSettingsEditor({
                   key={role.id}
                   draft={role}
                   onChange={update =>
-                    updateRole(role.id, current =>
-                      typeof update === 'function'
-                        ? (update(current) as StandInRole)
-                        : (update as StandInRole)
-                    )
+                    updateRole(role.id, current => ({
+                      ...current,
+                      ...(typeof update === 'function' ? update(current) : update),
+                    }))
                   }
                   onSave={async () => {
                     await save()
@@ -828,6 +828,18 @@ function StandInSettingsEditor({
                   disabled={saving}
                   submitDisabled={saving}
                   showPrompt={false}
+                  protectedOpenCode={
+                    !changingDevice && usesReadOnlyModelBinding(role)
+                      ? {
+                          value: role.protectedOpenCodeModel,
+                          onChange: protectedOpenCodeModel =>
+                            updateRole(role.id, current => ({
+                              ...current,
+                              protectedOpenCodeModel,
+                            })),
+                        }
+                      : undefined
+                  }
                   deviceControl={deviceControl}
                   runtimeWork={runtimeWork}
                   devices={devices}

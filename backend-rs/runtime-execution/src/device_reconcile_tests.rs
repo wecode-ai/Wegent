@@ -53,88 +53,15 @@ fn row(status: &str, observed: &str, reason: Option<&str>) -> ExecutionRow {
 }
 
 #[test]
-fn reconciliation_excludes_dispatch_envelopes_but_keeps_real_conversations() {
-    let conversation = row("claimed", "accepted", None);
-    let mut executions = vec![conversation];
-    for payload in [
-        r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#,
-        r#"{"executor_kind":"collaboration_group_dispatch"}"#,
-    ] {
-        let mut dispatch = row("claimed", "accepted", None);
-        dispatch.id = 99;
-        dispatch.runtime_task_id = Some("codex-queue-99".into());
-        dispatch.execution_payload = Some(payload.into());
-        executions.push(dispatch);
-    }
-    assert!(reconcile_execution_refs(&executions[1..]).is_empty());
-    assert_eq!(
-        reconcile_execution_refs(&executions),
-        vec![(7, "codex-queue-7".into())]
-    );
-}
-
-#[tokio::test]
-async fn reconciliation_reads_past_a_full_page_of_dispatch_envelopes() {
-    let envelopes = (1..=RECONCILE_LIMIT)
-        .map(|id| {
-            let mut dispatch = row("claimed", "accepted", None);
-            dispatch.id = id as i64;
-            dispatch.execution_payload = Some(
-                r#"{"runtime_selection":{"executor_kind":"collaboration_group_dispatch"}}"#.into(),
-            );
-            dispatch
-        })
-        .collect();
-    let mut conversation = row("claimed", "accepted", None);
-    conversation.id = RECONCILE_LIMIT as i64 + 1;
-    let mut pages = [(0, envelopes), (RECONCILE_LIMIT as i64, vec![conversation])].into_iter();
-
-    let references = load_reconciliation_refs(|after_id| {
-        let (expected_cursor, page) = pages.next().expect("no extra page may be fetched");
-        assert_eq!(after_id, expected_cursor);
-        std::future::ready(Ok(page))
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(
-        references,
-        vec![(RECONCILE_LIMIT as i64 + 1, "codex-queue-7".into())]
-    );
-    assert!(pages.next().is_none());
-}
-
-#[tokio::test]
-async fn reconciliation_limits_native_conversations_after_filtering_envelopes() {
-    let mut first_page: Vec<_> = (1..=RECONCILE_LIMIT)
-        .map(|id| {
-            let mut execution = row("claimed", "accepted", None);
-            execution.id = id as i64;
-            execution
-        })
-        .collect();
-    first_page[0].execution_payload =
-        Some(r#"{"executor_kind":"collaboration_group_dispatch"}"#.into());
-    let next_page = (RECONCILE_LIMIT + 1..=RECONCILE_LIMIT * 2)
-        .map(|id| {
-            let mut execution = row("claimed", "accepted", None);
-            execution.id = id as i64;
-            execution
-        })
-        .collect();
-    let mut pages = [(0, first_page), (RECONCILE_LIMIT as i64, next_page)].into_iter();
-
-    let references = load_reconciliation_refs(|after_id| {
-        let (expected_cursor, page) = pages.next().expect("native work must stay bounded");
-        assert_eq!(after_id, expected_cursor);
-        std::future::ready(Ok(page))
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(references.len(), RECONCILE_LIMIT);
-    assert_eq!(references.first().unwrap().0, 2);
-    assert_eq!(references.last().unwrap().0, RECONCILE_LIMIT as i64 + 1);
+fn member_outcome_requires_the_exact_completed_turn_and_accepts_empty_content() {
+    let outcome =
+        json!({"turnId":"task-execution-7","executionId":7,"status":"completed","content":""});
+    assert_eq!(member_outcome(&outcome, 7, "task-execution-7"), Some(""));
+    assert_eq!(member_outcome(&outcome, 8, "task-execution-7"), None);
+    assert_eq!(member_outcome(&outcome, 7, "task-execution-8"), None);
+    let mut unconfirmed = outcome;
+    unconfirmed["content"] = Value::Null;
+    assert_eq!(member_outcome(&unconfirmed, 7, "task-execution-7"), None);
 }
 
 #[test]
@@ -186,71 +113,58 @@ fn unconfirmed_start_requires_the_whole_source_predicate() {
 }
 
 #[test]
-fn snapshots_keep_the_task_id_aliases_and_success_guard() {
-    let response = json!({
-        "success": true,
-        "workspaces": [
-            {"tasks": [{"taskId": "codex-queue-7", "status": "running", "running": true}]},
-            {"tasks": [{"task_id": "codex-queue-8", "status": "completed"}]},
-            {"tasks": [{}]},
-            "ignored",
-        ],
-    });
-    let snapshots = reported_snapshots(&response).expect("a successful response");
-    assert_eq!(snapshots.len(), 2);
-    assert_eq!(snapshots["codex-queue-7"]["status"], json!("running"));
-    assert_eq!(snapshots["codex-queue-8"]["status"], json!("completed"));
+fn snapshots_are_scoped_to_the_requested_execution_and_task() {
+    let first = row("running", "running", None);
+    let mut second = first.clone();
+    second.id = 8;
+    let references = reconcile_execution_refs(&[first, second]);
+    let payload = json!({"success":true,"tasks":[
+        {"executionId":7,"taskId":"codex-queue-7","status":"running","running":true},
+        {"executionId":8,"taskId":"codex-queue-7","status":"completed","running":false,"turnStatus":"completed"}
+    ]});
+    let snapshots = reported_snapshots(payload.clone(), &references).unwrap();
+    assert!(snapshots[&7].running);
+    assert_eq!(snapshots[&8].turn_status.as_deref(), Some("completed"));
+
+    for (key, value) in [
+        ("executionId", json!(9)),
+        ("taskId", json!("other")),
+        ("executionId", json!(7)),
+    ] {
+        let mut wrong_scope = payload.clone();
+        wrong_scope["tasks"][1][key] = value;
+        assert!(reported_snapshots(wrong_scope, &references).is_none());
+    }
 }
 
 #[test]
-fn protocol_failures_never_become_an_empty_task_list() {
-    // `success: false`, a missing `success`, and a non-object response are
-    // the source's `return 0`: no snapshot may be produced, so the caller
-    // cannot write a `missing` observation for every execution.
+fn invalid_batches_do_not_turn_into_missing_observations() {
     for response in [
-        json!({"success": false, "workspaces": [{"tasks": [{"taskId": "codex-queue-7"}]}]}),
-        json!({"workspaces": [{"tasks": [{"taskId": "codex-queue-7"}]}]}),
-        json!({"success": 0}),
-        json!(["not-a-dict"]),
-        json!("not-a-dict"),
+        json!({"success":false,"tasks":[]}),
+        json!({"tasks":[]}),
+        json!({"success":true}),
+        json!({"success":true,"tasks":null}),
+        json!({"success":true,"tasks":[{}]}),
+        json!({"success":true,"workspaces":[]}),
         Value::Null,
     ] {
-        assert_eq!(reported_snapshots(&response), None, "{response}");
+        assert!(reported_snapshots(response, &[]).is_none());
     }
-    // A successful response with no tasks is a valid empty observation.
-    assert_eq!(
-        reported_snapshots(&json!({"success": true})),
-        Some(HashMap::new())
+    assert!(
+        reported_snapshots(json!({"success":true,"tasks":[]}), &[])
+            .unwrap()
+            .is_empty()
     );
 }
 
 #[test]
-fn non_iterable_task_containers_abort_before_any_write() {
-    // Python's `for` raises `TypeError` on these present values, so the
-    // background job ends before any execution is reconciled.
-    for response in [
-        json!({"success": true, "workspaces": null}),
-        json!({"success": true, "workspaces": 3}),
-        json!({"success": true, "workspaces": true}),
-        json!({"success": true, "workspaces": [{"tasks": null}]}),
-        json!({"success": true, "workspaces": [{"tasks": 7}]}),
-        json!({"success": true, "workspaces": [{"tasks": false}]}),
-    ] {
-        assert_eq!(reported_snapshots(&response), None, "{response}");
-    }
-    // Strings and objects are iterable in Python; every member is a
-    // non-dict and is skipped, so these are valid empty observations.
-    for response in [
-        json!({"success": true, "workspaces": "text"}),
-        json!({"success": true, "workspaces": {"0": {"tasks": []}}}),
-        json!({"success": true, "workspaces": [{"tasks": "text"}]}),
-    ] {
-        assert_eq!(
-            reported_snapshots(&response),
-            Some(HashMap::new()),
-            "{response}"
-        );
-    }
+fn a_snapshot_cannot_reconcile_a_new_attempt_reusing_the_runtime_task() {
+    let mut active = row("running", "running", None);
+    let references = reconcile_execution_refs(std::slice::from_ref(&active));
+    active.status = Some("cancel_requested".into());
+    assert!(references[0].matches(&active));
+    active.attempt_no = Some(2);
+    assert!(!references[0].matches(&active));
 }
 
 #[test]
@@ -260,13 +174,6 @@ fn the_accepted_lease_uses_the_source_five_minutes() {
     let expected =
         NaiveDateTime::parse_from_str("2026-10-29 00:05:00", "%Y-%m-%d %H:%M:%S").unwrap();
     assert_eq!(accepted_lease_expires_at(now), expected);
-}
-
-#[test]
-fn a_missing_snapshot_is_the_source_missing_status() {
-    let response = json!({"success": true, "workspaces": [{"tasks": []}]});
-    let snapshots = reported_snapshots(&response).expect("a successful response");
-    assert!(!snapshots.contains_key("codex-queue-7"));
 }
 
 #[test]
@@ -286,21 +193,6 @@ fn the_reported_start_rewrites_the_epoch_sentinels() {
     }
     execution.started_at = None;
     assert_eq!(observed_started_at(&execution, now), now);
-}
-
-#[test]
-fn turn_status_prefers_the_camel_case_field() {
-    assert_eq!(
-        turn_status_text(&json!({"turnStatus": "failed", "turn_status": "completed"})),
-        "failed"
-    );
-    assert_eq!(
-        turn_status_text(&json!({"turn_status": "completed"})),
-        "completed"
-    );
-    assert_eq!(turn_status_text(&json!({"turnStatus": ""})), "");
-    assert_eq!(truthy_text(Some(&json!(0))), "");
-    assert_eq!(truthy_text(Some(&json!("running"))), "running");
 }
 
 #[test]

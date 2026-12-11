@@ -11,12 +11,15 @@ import {
   type ModelProvider,
   type ResolvedProviderModel,
 } from './model-configuration-schema.js'
+import { HostCapabilityError } from './capability-router.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import { findConfiguredLocalModelProviderProfile } from '../shared/model-provider-profiles.js'
 
 const EMPTY_FILE =
   '# WeWork local model connections. Cloud models are managed separately.\nversion: 1\nproviders: []\n'
 const LAST_GOOD_KEY = 'wework-models.last-good'
+const CREDENTIAL_STORAGE_ERROR =
+  'OS credential storage is unavailable. Restore access in your operating system, then reload the model settings.'
 
 interface LoadedConfiguration {
   path: string
@@ -279,6 +282,9 @@ export class ModelConfigurationStore {
   }
 
   private configurationError(error: unknown): string {
+    if (error instanceof HostCapabilityError && error.code === 'secure_storage_unavailable') {
+      return CREDENTIAL_STORAGE_ERROR
+    }
     return error instanceof Error && error.message.startsWith('model.yml')
       ? error.message
       : 'model.yml could not be read; choose or repair the file, then reload'
@@ -288,9 +294,12 @@ export class ModelConfigurationStore {
   async read(): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
       let path = join(this.directory, 'model.yml')
+      let phase = 'binding'
       try {
         path = await this.boundPath()
+        phase = 'restore'
         if (!this.readOnly) await this.restoreLastGood(path)
+        phase = 'load'
         const loaded = await this.load(
           path,
           (!this.lastGood || this.lastGood.config.providers.length === 0) &&
@@ -301,8 +310,10 @@ export class ModelConfigurationStore {
           this.lastError = undefined
           return this.publicSnapshot(loaded)
         }
+        phase = 'accept'
         return this.publicSnapshot(await this.accept(loaded))
       } catch (error) {
+        console.warn('[model-configuration] Read failed', { phase })
         this.lastError = this.configurationError(error)
         return this.publicSnapshot(
           this.lastGood ?? {
@@ -354,7 +365,13 @@ export class ModelConfigurationStore {
   async save(expectedRevision: string, providers: unknown): Promise<ModelConfigurationSnapshot> {
     return this.serial(async () => {
       this.requireWritable()
-      if (this.lastError) throw new Error('Fix and reload model.yml before saving')
+      if (this.lastError) {
+        throw new Error(
+          this.lastError === CREDENTIAL_STORAGE_ERROR
+            ? this.lastError
+            : 'Fix and reload model.yml before saving'
+        )
+      }
       const path = await this.boundPath()
       const current = await this.load(
         path,

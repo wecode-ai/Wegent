@@ -35,17 +35,42 @@ async fn assignment_history_includes_archived_work_and_preserves_ownership() {
             handler.mark_archived_link_deleted(&link).unwrap();
         }
     }
-    let payload = json!({"userId":7,"assignments":[{
+    let assignment = json!({
         "projectId":"project","itemId":"issue","humanAssignmentId":"human"
-    }]});
+    });
+    let payload = json!({"userId":7,"assignments":[assignment.clone(), assignment]});
     let result = handler
-        .dispatch("runtime.stand_in.assignment_tasks", payload)
+        .dispatch("runtime.stand_in.assignment_tasks", payload.clone())
         .await
         .unwrap();
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     assert_eq!(result["items"][0]["taskId"], "archived");
     assert_eq!(result["items"][0]["status"], "archived");
     assert_eq!(result["items"][0]["runtimeHandle"]["origin"], origin);
+    handler
+        .store
+        .update_task("archived", |task| {
+            task.runtime_handle["origin"]["humanAssignmentId"] = json!("new-human");
+        })
+        .unwrap();
+    assert_eq!(
+        handler.stand_in_assignment_tasks(payload).unwrap()["items"],
+        json!([])
+    );
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
+    let current = handler
+        .stand_in_assignment_tasks(json!({"userId":7,"assignments":[{
+            "projectId":"project","itemId":"issue","humanAssignmentId":"new-human"
+        }]}))
+        .unwrap();
+    let mut current_ids: Vec<_> = current["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["taskId"].as_str().unwrap())
+        .collect();
+    current_ids.sort_unstable();
+    assert_eq!(current_ids, ["archived", "reassigned"]);
     assert!(handler
         .stand_in_assignment_tasks(json!({"assignments":[]}))
         .is_err());

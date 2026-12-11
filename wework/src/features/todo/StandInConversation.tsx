@@ -140,7 +140,8 @@ export function StandInConversation({
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
-  const showModelSelector = scope === 'collaboration' || isSharedConversation
+  const showModelSelector =
+    scope === 'collaboration' || isSharedConversation || (!scope && !roleId && !settings?.model)
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -444,6 +445,7 @@ export function StandInConversation({
         }
         onDraftRequestConsumed={onDraftRequestConsumed}
         initialAddress={address}
+        catalogWorkspaceDeviceId={deviceId}
         controlledAddress={address}
         onAddressChange={setAddress}
         sendEphemeral={false}
@@ -470,6 +472,7 @@ export function StandInConversation({
         isAssistantView
         markReadWhenActive
         nativeConversation
+        allowExecutionToolSwitch={scope === 'collaboration' || (!scope && !roleId)}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }
@@ -500,27 +503,42 @@ export function StandInConversation({
         onOpenRuntimeTask={onOpenTask}
         createTask={async (message, options) => {
           remindOnUse?.(deviceId)
-          const target = { deviceId, taskId }
-          applyRuntimeConversationAction(target, {
-            type: 'user_added',
-            message: options.optimisticUserMessage,
-          })
-          lifecycleStore.sendRequested(target)
-          options.onRuntimeTaskOptimisticOpen(target)
+          const previous = options.replaceConversation
+          const target = previous ?? { deviceId, taskId }
+          if (!previous) {
+            applyRuntimeConversationAction(target, {
+              type: 'user_added',
+              message: options.optimisticUserMessage,
+            })
+            lifecycleStore.sendRequested(target)
+            options.onRuntimeTaskOptimisticOpen(target)
+          }
           try {
             const result = await api.conversation(userId, deviceId, message, roleId, {
               ...(showModelSelector ? options.executionModel : {}),
+              ...(showModelSelector && modelControls.selectedIdentity
+                ? { runnerModel: modelControls.selectedIdentity }
+                : {}),
               ...(scope ? { conversationScope: scope } : {}),
               ...(definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : {}),
               attachments: localRuntimeAttachments(options.attachments),
               ...(options.additionalContext && { additionalContext: options.additionalContext }),
               clientUserMessageId: options.optimisticUserMessage.id,
+              ...(previous
+                ? {
+                    startNewSession: true,
+                    expectedConversationTaskId: previous.taskId,
+                    expectedThreadId: previous.threadId,
+                  }
+                : {}),
             })
             if (result.taskId !== target.taskId) {
-              removeRuntimeConversationTurn(target, {
-                clientUserMessageId: options.optimisticUserMessage.id,
-              })
-              lifecycleStore.sendRejected(target)
+              if (!previous) {
+                removeRuntimeConversationTurn(target, {
+                  clientUserMessageId: options.optimisticUserMessage.id,
+                })
+                lifecycleStore.sendRejected(target)
+              }
               applyRuntimeConversationAction(result, {
                 type: 'user_added',
                 message: options.optimisticUserMessage,
@@ -528,10 +546,11 @@ export function StandInConversation({
               lifecycleStore.sendRequested(result)
             }
             lifecycleStore.sendAccepted(result)
+            if (previous) options.onRuntimeTaskOptimisticOpen(result)
             setAddress(result)
             return result
           } catch (cause) {
-            lifecycleStore.sendRejected(target)
+            if (!previous) lifecycleStore.sendRejected(target)
             options.onError(getStandInErrorMessage(cause))
             return false
           }
