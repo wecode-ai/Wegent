@@ -14,6 +14,10 @@ import { isVersionConflict } from './taskActivityHelpers'
 import { isExecutionTerminal } from './executionStatus'
 import { mergeProjectChatMessages } from './taskAiExecution'
 import { issueActivityTimestamp } from '@wegent/collaboration'
+import {
+  mergeVerifiedProjectChatSource,
+  type ProjectChatVerifiedMessageKind,
+} from '@wegent/chat-core'
 
 type DeliveryApi = ReturnType<typeof createDeliveryApi> | undefined
 type AgentApi = ReturnType<typeof createProjectChatAgentApi> | undefined
@@ -275,11 +279,24 @@ export function createTaskActivityState(
   }
   function receiveMessages(
     incoming: ProjectChatMessage[],
-    previousChunkMessage?: ProjectChatMessage
+    previousChunkMessage?: ProjectChatMessage,
+    verifiedKind?: ProjectChatVerifiedMessageKind
   ) {
     if (!active()) return
-    observeMessageBatch(incoming)
-    const messages = mergeProjectChatMessages(snapshot.messages, incoming)
+    const previous =
+      verifiedKind === 'source'
+        ? snapshot.messages.find(message => message.messageId === incoming[0].messageId)
+        : undefined
+    const verified = previous && mergeVerifiedProjectChatSource(previous, incoming[0])
+    if (previous && verified === previous) return
+    observeMessageBatch(verified ? [verified] : incoming)
+    const messages = verified
+      ? snapshot.messages.map(message => (message === previous ? verified : message))
+      : mergeProjectChatMessages(
+          snapshot.messages,
+          incoming,
+          verifiedKind === 'page' ? new Set(incoming.map(message => message.messageId)) : undefined
+        )
     // An existing streaming message retains its thread, mentions, and sequence.
     // Only its display timestamp can change the timeline order.
     if (previousChunkMessage?.status === 'streaming') {
@@ -338,6 +355,13 @@ export function createTaskActivityState(
             ],
             existing
           )
+        },
+        {
+          onVerifiedMessage: (message, kind) => {
+            if (epoch !== feedGeneration || !active()) return
+            if (!unsubscribeFeed) liveMessageIds.add(message.messageId)
+            receiveMessages([message], undefined, kind)
+          },
         }
       )
       .then(subscription => {
@@ -346,7 +370,10 @@ export function createTaskActivityState(
           return
         }
         unsubscribeFeed = subscription.unsubscribe
-        const incoming = subscription.snapshot.messages
+        const supersededIds = new Set(subscription.snapshot.supersededMessageIds)
+        const incoming = subscription.snapshot.messages.filter(
+          message => !supersededIds.has(message.messageId) || !liveMessageIds.has(message.messageId)
+        )
         const verifiedSourceIds = new Set(
           incoming.map(message => message.messageId).filter(id => !liveMessageIds.has(id))
         )

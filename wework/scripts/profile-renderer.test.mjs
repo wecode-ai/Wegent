@@ -920,6 +920,8 @@ test('separates executor CPU from multiple renderers regardless of ps row order'
     userSeconds: 2.5,
     systemSeconds: 1,
     executorSeconds: 60.25,
+    executorUserSeconds: 50,
+    executorSystemSeconds: 10.25,
   })
   expect(() => parseCpuCounters(rows.slice(1).join('\n'), [10, 20], 30)).toThrow(
     'Missing CPU sample for PID(s): 30'

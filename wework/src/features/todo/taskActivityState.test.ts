@@ -473,11 +473,19 @@ test('stream chunks retain discussion membership and invalidate only a changed a
   type Client = NonNullable<Parameters<typeof createTaskActivityState>[0]>
   let receiveChunk: NonNullable<Parameters<Client['subscribe']>[4]> | undefined
   let receiveMessage: Parameters<Client['subscribe']>[3] | undefined
+  let receiveVerified:
+    | NonNullable<NonNullable<Parameters<Client['subscribe']>[5]>['onVerifiedMessage']>
+    | undefined
+  const refresh = Promise.withResolvers<Awaited<ReturnType<Client['subscribe']>>>()
+  let subscriptions = 0
   const initial = {
     ...terminalMessage('issue', 1),
     status: 'streaming' as const,
     metadata: { activity_at: '2026-12-01T00:00:00Z' },
     content: 'first',
+    traceRef: 'source',
+    traceState: 'restricted' as const,
+    runtimeAddress: null,
   }
   const client = {
     async subscribe(
@@ -485,10 +493,13 @@ test('stream chunks retain discussion membership and invalidate only a changed a
       _issueId: string,
       _afterSequence: number,
       onMessage: Parameters<Client['subscribe']>[3],
-      onChunk: Parameters<Client['subscribe']>[4]
+      onChunk: Parameters<Client['subscribe']>[4],
+      options: Parameters<Client['subscribe']>[5]
     ) {
       receiveMessage = onMessage
       receiveChunk = onChunk
+      receiveVerified = options?.onVerifiedMessage
+      if (++subscriptions > 1) return refresh.promise
       return {
         snapshot: { messages: [initial], latestSequence: 1, currentUserId: 'me' },
         unsubscribe: () => {},
@@ -496,14 +507,16 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     },
   } as Client
   const source = createTaskActivityState(client, undefined, undefined, 'project', 'issue')
-  const stop = source.subscribe(() => {}, {
+  const input: TaskActivityInput = {
     task: { id: 'issue', version: 1 } as TaskActivityInput['task'],
     bindings: [],
     devices: [],
     notification: null,
     store: 'local',
     t: key => key,
-  })
+  }
+  const stop = source.subscribe(() => {}, input)
+  let stopRefresh: (() => void) | undefined
   try {
     await Promise.resolve()
     const before = source.getSnapshot()
@@ -523,7 +536,43 @@ test('stream chunks retain discussion membership and invalidate only a changed a
     expect(moved.discussionStructureMessages).toBe(newStructure.discussionStructureMessages)
     expect(moved.discussionOrderMessages).toBe(moved.messages)
     expect(moved.discussionOrderMessages).not.toBe(newStructure.discussionOrderMessages)
+    receiveVerified?.(
+      {
+        ...legacy,
+        content: ' third',
+        updatedAt: moved.messages[0].updatedAt,
+        traceState: 'available',
+        runtimeAddress: { deviceId: 'device', taskId: 'runtime' },
+        metadata: { workflow_task_title: 'Current task' },
+      },
+      'source'
+    )
+    expect(source.getSnapshot().messages[0].content).toBe('first third')
+    expect(source.getSnapshot().messages[0].metadata.workflow_task_title).toBe('Current task')
+
+    const loaded = Promise.withResolvers<void>()
+    stopRefresh = source.subscribe(
+      () => {
+        if (source.getSnapshot().loadedVersion === 2) loaded.resolve()
+      },
+      { ...input, task: { ...input.task, version: 2 } }
+    )
+    const suffix = { ...legacy, content: ' fourth', updatedAt: '2026-12-01T00:00:04Z' }
+    receiveChunk?.(suffix)
+    refresh.resolve({
+      snapshot: {
+        messages: [suffix],
+        latestSequence: 1,
+        currentUserId: 'me',
+        supersededMessageIds: [suffix.messageId],
+      },
+      unsubscribe: () => {},
+    })
+    await loaded.promise
+    expect(source.getSnapshot().loadedVersion).toBe(2)
+    expect(source.getSnapshot().messages[0].content).toBe('first third fourth')
   } finally {
+    stopRefresh?.()
     stop()
   }
 })

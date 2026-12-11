@@ -9,6 +9,8 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
   assert.equal(remaining.size, rendererPids.length + 1, 'Measured PIDs must be distinct')
   const renderer = { seconds: 0, userSeconds: 0, systemSeconds: 0 }
   let executorSeconds
+  let executorUserSeconds
+  let executorSystemSeconds
   for (const row of stdout.trim().split('\n')) {
     const [pidText, ...counters] = row.trim().split(/\s+/)
     const pid = Number(pidText)
@@ -22,6 +24,8 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     )
     if (pid === executorPid) {
       executorSeconds = seconds
+      executorUserSeconds = userSeconds
+      executorSystemSeconds = systemSeconds
     } else {
       renderer.seconds += seconds
       renderer.userSeconds += userSeconds
@@ -29,7 +33,7 @@ export function parseCpuCounters(stdout, rendererPids, executorPid) {
     }
   }
   assert.equal(remaining.size, 0, `Missing CPU sample for PID(s): ${[...remaining].join(', ')}`)
-  return { ...renderer, executorSeconds }
+  return { ...renderer, executorSeconds, executorUserSeconds, executorSystemSeconds }
 }
 
 export async function cpuSnapshot(rendererPids, executorPid) {
