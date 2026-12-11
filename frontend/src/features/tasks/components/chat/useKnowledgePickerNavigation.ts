@@ -97,7 +97,7 @@ function getInternalKnowledgeBaseParent(state: NavigationState): KnowledgeBasePa
   const isNativeSource =
     source === 'all' ||
     source === 'organization' ||
-    getKnowledgeLevelSources()?.some(level => level.key === source)
+    getKnowledgeLevelSources()?.some(level => `level:${level.key}` === source)
   return { source: 'native', key: isNativeSource ? source : 'personal' }
 }
 

@@ -37,8 +37,20 @@ from app.services.readers import KindType, kindReader
 router = APIRouter()
 
 
+def _with_validated_bindings(db: Session, ghost_json: dict) -> dict:
+    refs = validate_public_knowledge_bindings(
+        db, get_public_ghost_knowledge_refs(ghost_json)
+    )
+    if refs is None:
+        return ghost_json
+    return {
+        **ghost_json,
+        "spec": {**ghost_json["spec"], "defaultKnowledgeBaseRefs": refs},
+    }
+
+
 def _validate_base_ghost(
-    db: Session, ghost_json: dict, ghost_id: int | None = None
+    db: Session, ghost_json: dict, ghost: Kind | None = None
 ) -> None:
     spec = ghost_json.get("spec", {})
     base_ref = spec.get("baseGhostRef")
@@ -50,13 +62,16 @@ def _validate_base_ghost(
         raise HTTPException(
             status_code=400, detail="Invalid base Ghost reference."
         ) from exc
+    if reference.user_id != 0:
+        raise HTTPException(status_code=400, detail="A system base Ghost is required.")
     resolved = kindReader.get_by_name_and_namespace(
         db, reference.user_id, KindType.GHOST, reference.namespace, reference.name
     )
     current = (
-        db.query(Kind.id)
+        db.query(Kind.id, Kind.json)
         .filter(
             Kind.id == resolved.id,
+            Kind.user_id == 0,
             Kind.is_active.is_(True),
             Kind.name == reference.name,
             Kind.namespace == reference.namespace,
@@ -66,10 +81,24 @@ def _validate_base_ghost(
         if resolved
         else None
     )
-    if current is None or current.id == ghost_id:
+    if current is None or (ghost is not None and current.id == ghost.id):
         raise HTTPException(
             status_code=400, detail="The referenced base Ghost is unavailable."
         )
+    if (current.json.get("spec") or {}).get("baseGhostRef") is not None:
+        raise HTTPException(
+            status_code=400, detail="Nested base Ghost inheritance is not supported."
+        )
+    if ghost is not None:
+        _, descendants = ghost_references(db, ghost)
+        if (
+            descendants.with_entities(Kind.id).with_for_update(read=True).first()
+            is not None
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A base Ghost cannot inherit while it is referenced.",
+            )
 
 
 def _get_ghost_display_name(ghost: Kind) -> Optional[str]:
@@ -164,16 +193,14 @@ async def create_public_ghost(
             detail=f"Public ghost '{ghost_data.name}' already exists in namespace '{ghost_data.namespace}'",
         )
 
-    validate_public_knowledge_bindings(
-        db, get_public_ghost_knowledge_refs(ghost_data.ghost_json)
-    )
-    _validate_base_ghost(db, ghost_data.ghost_json)
+    ghost_json = _with_validated_bindings(db, ghost_data.ghost_json)
+    _validate_base_ghost(db, ghost_json)
     new_ghost = Kind(
         user_id=0,
         kind="Ghost",
         name=ghost_data.name,
         namespace=ghost_data.namespace,
-        json=ghost_json_with_owner(ghost_data.ghost_json, None),
+        json=ghost_json_with_owner(ghost_json, None),
         is_active=True,
     )
     db.add(new_ghost)
@@ -221,23 +248,22 @@ async def update_public_ghost(
                 status_code=409, detail="The public Ghost is still referenced."
             )
 
-    if ghost_data.ghost_json is not None or ghost_data.is_active is True:
-        effective_json = (
-            ghost_data.ghost_json if ghost_data.ghost_json is not None else ghost.json
-        )
+    ghost_json = ghost_data.ghost_json
+    if ghost_json is not None:
+        ghost_json = _with_validated_bindings(db, ghost_json)
+        _validate_base_ghost(db, ghost_json, ghost)
+    elif ghost_data.is_active is True:
         validate_public_knowledge_bindings(
-            db, get_public_ghost_knowledge_refs(effective_json)
+            db, get_public_ghost_knowledge_refs(ghost.json)
         )
-        if ghost_data.ghost_json is not None:
-            _validate_base_ghost(db, effective_json, ghost.id)
 
     # Update fields
     if ghost_data.name is not None:
         ghost.name = ghost_data.name
     if ghost_data.namespace is not None:
         ghost.namespace = ghost_data.namespace
-    if ghost_data.ghost_json is not None:
-        ghost.json = ghost_json_with_owner(ghost_data.ghost_json, ghost_owner_id(ghost))
+    if ghost_json is not None:
+        ghost.json = ghost_json_with_owner(ghost_json, ghost_owner_id(ghost))
     if ghost_data.is_active is not None:
         ghost.is_active = ghost_data.is_active
 

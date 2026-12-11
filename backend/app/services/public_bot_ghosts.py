@@ -6,11 +6,9 @@
 
 from uuid import uuid4
 
-from sqlalchemy import Integer, cast, exists, func, or_
-from sqlalchemy.orm import Query, Session, aliased
+from sqlalchemy.orm import Query, Session
 
 from app.models.kind import Kind
-from app.services.knowledge.knowledge_visibility_query import knowledge_base_json_text
 
 _OWNER_KEY = "_public_bot_owner_id"
 
@@ -77,32 +75,8 @@ def _ghost_references(db: Session, ghost: Kind, kind: str) -> Query[Kind]:
 
 
 def ghost_references(db: Session, ghost: Kind) -> tuple[Query[Kind], Query[Kind]]:
-    bots = _ghost_references(db, ghost, "Bot")
-    descendants = _ghost_references(db, ghost, "Ghost")
-    if ghost.namespace.lower() != "default":
-        return bots, descendants
-
-    personal = aliased(Kind)
-    shadow = (
-        exists()
-        .where(
-            personal.kind == "Ghost",
-            personal.namespace == ghost.namespace,
-            personal.name == ghost.name,
-            personal.is_active.is_(True),
-        )
-        .correlate(Kind)
-    )
-    base_owner = knowledge_base_json_text(db, "$.spec.baseGhostRef.user_id")
-    base_owner = cast(func.coalesce(func.nullif(base_owner, ""), "0"), Integer)
-    return (
-        bots.filter(
-            or_(Kind.user_id == 0, ~shadow.where(personal.user_id == Kind.user_id))
-        ),
-        descendants.filter(
-            or_(base_owner == 0, ~shadow.where(personal.user_id == base_owner))
-        ),
-    )
+    # A personal Ghost can hide the public fallback until it is removed.
+    return _ghost_references(db, ghost, "Bot"), _ghost_references(db, ghost, "Ghost")
 
 
 def has_ghost_references(
@@ -129,6 +103,7 @@ def save_bot_ghost(db: Session, source: Kind, data: dict, owner_id: int | None) 
 
     suffix = f"-{uuid4().hex}"
     name = f"{source.name[:100 - len(suffix)]}{suffix}"
+    metadata = data.get("metadata")
     ghost = Kind(
         user_id=0,
         kind="Ghost",
@@ -138,7 +113,7 @@ def save_bot_ghost(db: Session, source: Kind, data: dict, owner_id: int | None) 
             {
                 **data,
                 "metadata": {
-                    **(data.get("metadata") or {}),
+                    **(metadata if isinstance(metadata, dict) else {}),
                     "name": name,
                     "namespace": source.namespace,
                 },

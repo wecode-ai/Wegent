@@ -134,6 +134,18 @@ def _apply_space_filter(query, filters, namespace_level):
     return query
 
 
+def _apply_ownership(
+    query, filters: KnowledgeCatalogFilters, user_id: int, namespace_level
+):
+    if not filters.ownership:
+        return query
+    owner = Kind.user_id == user_id
+    return query.filter(
+        namespace_level != "organization",
+        owner if filters.ownership == "mine" else ~owner,
+    )
+
+
 def _namespace_display_name():
     return (
         select(func.coalesce(func.nullif(Namespace.display_name, ""), Namespace.name))
@@ -208,12 +220,7 @@ def list_knowledge_catalog(
     level_counts: dict[str, int] = {}
     namespace_level = catalog_namespace_level()
     namespace = _catalog_namespace().label("catalog_namespace")
-    if filters.ownership:
-        owner = Kind.user_id == user_id
-        query = query.filter(
-            namespace_level != "organization",
-            owner if filters.ownership == "mine" else ~owner,
-        )
+    query = _apply_ownership(query, filters, user_id, namespace_level)
     level = catalog_level_expression(db).label("catalog_level")
     if include_level_counts:
         level_counts = dict(
@@ -372,7 +379,9 @@ def get_knowledge_catalog_response(
         ids = []
         if query is not None and filters.candidate_ids:
             query = _apply_catalog_filters(db, query, filters)
-            query = _apply_space_filter(query, filters, catalog_namespace_level())
+            namespace_level = catalog_namespace_level()
+            query = _apply_space_filter(query, filters, namespace_level)
+            query = _apply_ownership(query, filters, user_id, namespace_level)
             if filters.level:
                 query = query.filter(catalog_level_expression(db) == filters.level)
             ids = [

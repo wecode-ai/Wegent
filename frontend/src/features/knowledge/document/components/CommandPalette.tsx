@@ -214,12 +214,20 @@ export function CommandPalette({
           {catalog.failed && (
             <div className="flex items-center gap-2 px-4 py-2" role="alert">
               {t('fetch_error')}
-              <Button data-testid="knowledge-global-search-retry" onClick={catalog.retry}>
+              <Button
+                className="min-h-11 min-w-11"
+                data-testid="knowledge-global-search-retry"
+                onClick={catalog.retry}
+              >
                 {t('common:actions.retry')}
               </Button>
             </div>
           )}
-          {query && results.length === 0 && !catalog.failed && !catalog.pending ? (
+          {catalog.pending && results.length === 0 ? (
+            <div className="py-8 text-center text-sm text-text-muted" role="status">
+              {t('common:loading')}
+            </div>
+          ) : query.trim() && results.length === 0 && !catalog.failed ? (
             <div className="py-8 text-center text-sm text-text-muted">
               {t('document.sidebar.noSearchResults', '未找到相关知识库')}
             </div>
@@ -297,11 +305,11 @@ export function CommandPalette({
                 </div>
               )}
             </div>
-          ) : (
+          ) : !query.trim() ? (
             <div className="py-8 text-center text-sm text-text-muted">
               {t('document.sidebar.typeToSearch', '输入关键词搜索知识库')}
             </div>
-          )}
+          ) : null}
         </div>
       </DialogContent>
     </Dialog>

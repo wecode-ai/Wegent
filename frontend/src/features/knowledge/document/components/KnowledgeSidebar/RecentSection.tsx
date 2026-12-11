@@ -15,11 +15,13 @@ import { Clock, Trash2 } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CollapsibleSection } from './CollapsibleSection'
 import { KbItem } from './KbItem'
+import { Button } from '@/components/ui/button'
 import type { KnowledgeBase } from '@/types/knowledge'
 
 export interface RecentSectionProps {
   /** Recent access items */
   items: KnowledgeBase[]
+  request?: { pending: boolean; failed: boolean; retry: () => void }
   /** Currently selected KB ID */
   selectedKbId: number | null
   /** Whether section is expanded */
@@ -62,6 +64,7 @@ function formatRelativeTime(timestamp: number): string {
 
 export function RecentSection({
   items,
+  request,
   selectedKbId,
   isExpanded,
   onToggle,
@@ -103,7 +106,25 @@ export function RecentSection({
       action={clearButton}
       testId="recent-section"
     >
-      {items.length === 0 ? (
+      {request?.failed && (
+        <div className="flex flex-wrap items-center gap-2 px-3 text-xs" role="alert">
+          {t('fetch_error')}
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 min-w-11"
+            data-testid="knowledge-recent-retry"
+            onClick={request.retry}
+          >
+            {t('common:actions.retry')}
+          </Button>
+        </div>
+      )}
+      {items.length === 0 && request?.pending ? (
+        <div className="px-3 py-3 text-xs text-text-muted text-center" role="status">
+          {t('common:loading')}
+        </div>
+      ) : items.length === 0 && !request?.failed ? (
         <div className="px-3 py-3 text-xs text-text-muted text-center">
           {t('document.sidebar.noRecent', '暂无最近访问')}
         </div>

@@ -37,7 +37,10 @@ import {
   KnowledgeBaseMultiSelector,
   KnowledgeBindingValidationError,
 } from './knowledge/KnowledgeBaseMultiSelector'
-import { useKnowledgeBindingValidation } from '../hooks/useKnowledgeBaseOptions'
+import {
+  knowledgeBindingIdsToValidate,
+  useKnowledgeBindingValidation,
+} from '../hooks/useKnowledgeBaseOptions'
 import { useUser } from '@/features/common/UserContext'
 
 import { Bot } from '@/types/api'
@@ -271,7 +274,7 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
       ? knowledgeBindingNamespace
       : undefined
   const knowledgeBinding = useKnowledgeBindingValidation(
-    defaultKnowledgeBaseRefs.map(item => item.id),
+    knowledgeBindingIdsToValidate(defaultKnowledgeBaseRefs, user?.id, editingBot),
     user?.id,
     bindingGroup,
     scope === 'public' || (scope === 'group' && !editingBot && !bindingGroup),

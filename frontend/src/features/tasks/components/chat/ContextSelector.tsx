@@ -189,6 +189,7 @@ export default function ContextSelector({
         name: group.group_name,
         displayName: group.group_display_name || group.group_name,
         items,
+        metadataOnly: allGroupedKnowledge.summary.shared_count != null,
       })
     }
 

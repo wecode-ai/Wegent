@@ -207,7 +207,9 @@ it.each([false, true])('keeps selection across level filters (mobile: %s)', asyn
   expect(within(sharedRow).getByText('组织', { exact: true })).toBeTruthy()
   expect(within(sharedRow).queryByText('个人', { exact: true })).toBeNull()
   const teamRow = await screen.findByTestId('default-knowledge-base-option-72')
-  expect(within(teamRow).getByText('组织 · Platform team', { exact: true })).toBeTruthy()
+  expect(
+    within(teamRow).getByText('组织 · Platform team · Platform workspace', { exact: true })
+  ).toBeTruthy()
   expect(within(teamRow).queryByText('群组', { exact: true })).toBeNull()
   expect(within(teamRow).queryByText('Platform workspace', { exact: true })).toBeNull()
   expect(screen.queryByTestId('default-knowledge-base-option-74')).toBeNull()

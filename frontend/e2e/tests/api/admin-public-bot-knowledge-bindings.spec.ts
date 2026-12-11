@@ -24,6 +24,7 @@ test('persists public Bot knowledge bindings without changing another Bot using 
   const botIds: number[] = []
   let libraryId: number | undefined
   let ghostId: number | undefined
+  let testFailed = false
 
   const group = await api.createGroup({ name: namespace, level: 'organization' })
   expect(group.status, JSON.stringify(group.data)).toBe(201)
@@ -79,49 +80,90 @@ test('persists public Bot knowledge bindings without changing another Bot using 
       }
     }
 
-    const cleared = await api.put<PublicBot>('/api/admin/public-bots/' + edited.id, {
-      json: edited.json,
-      default_knowledge_base_refs: [],
-    })
+    const cleared = await test.step('Clear the edited Bot binding (expect HTTP 200)', () =>
+      api.put<PublicBot>(
+        '/api/admin/public-bots/' + edited.id,
+        {
+          json: edited.json,
+          default_knowledge_base_refs: [],
+        },
+        8000
+      ))
     expect(cleared.status, JSON.stringify(cleared.data)).toBe(200)
     expect(await readBindings()).toEqual({ edited: [], untouched: refs })
     const ownedGhostName = cleared.data!.ghost_name
     expect(ownedGhostName).not.toBe(ghostName)
 
-    const added = await api.put<PublicBot>('/api/admin/public-bots/' + edited.id, {
-      json: cleared.data!.json,
-      default_knowledge_base_refs: refs,
-    })
+    const added = await test.step('Restore the edited Bot binding (expect HTTP 200)', () =>
+      api.put<PublicBot>(
+        '/api/admin/public-bots/' + edited.id,
+        {
+          json: cleared.data!.json,
+          default_knowledge_base_refs: refs,
+        },
+        8000
+      ))
     expect(added.status, JSON.stringify(added.data)).toBe(200)
     expect(await readBindings()).toEqual({ edited: refs, untouched: refs })
     expect(added.data!.ghost_name).toBe(ownedGhostName)
 
     expect((await api.delete('/api/admin/public-bots/' + edited.id)).status).toBe(204)
     botIds.splice(botIds.indexOf(edited.id), 1)
-    const ghosts = await api.get<{ items: { name: string }[] }>(
+    const ghosts = await api.get<{ items: { name: string; namespace: string }[] }>(
       '/api/admin/public-ghosts?limit=1000'
     )
     expect(ghosts.status).toBe(200)
-    expect(ghosts.data!.items.map(ghost => ghost.name)).toContain(ghostName)
-    expect(ghosts.data!.items.map(ghost => ghost.name)).not.toContain(ownedGhostName)
+    const names = ghosts
+      .data!.items.filter(ghost => ghost.namespace === 'default')
+      .map(ghost => ghost.name)
+    expect(names).toContain(ghostName)
+    expect(names).not.toContain(ownedGhostName)
+  } catch (error) {
+    testFailed = true
+    throw error
   } finally {
-    for (const id of botIds) {
-      expect((await api.delete('/api/admin/public-bots/' + id)).status).toBe(204)
-    }
-    if (ghostId !== undefined) {
-      const ghosts = await api.get<{ items: { id: number; name: string }[] }>(
-        '/api/admin/public-ghosts?limit=1000'
-      )
-      expect(ghosts.status).toBe(200)
-      for (const ghost of ghosts.data!.items.filter(
-        item => item.name === ghostName || item.name.startsWith(ghostName + '-')
-      )) {
-        expect((await api.delete('/api/admin/public-ghosts/' + ghost.id)).status).toBe(204)
+    const errors: string[] = []
+    const cleanup = async (label: string, action: () => Promise<void>) => {
+      try {
+        await action()
+      } catch (error) {
+        errors.push(`${label}: ${String(error)}`)
       }
     }
-    if (libraryId !== undefined) {
-      expect([200, 204]).toContain((await api.delete('/api/knowledge-bases/' + libraryId)).status)
+    for (const id of botIds) {
+      await cleanup(`Bot ${id}`, async () => {
+        expect((await api.delete('/api/admin/public-bots/' + id)).status).toBe(204)
+      })
     }
-    expect((await api.deleteGroup(namespace)).status).toBe(204)
+    if (ghostId !== undefined) {
+      await cleanup('List public Ghosts', async () => {
+        const ghosts = await api.get<{ items: { id: number; name: string; namespace: string }[] }>(
+          '/api/admin/public-ghosts?limit=1000'
+        )
+        expect(ghosts.status).toBe(200)
+        for (const ghost of ghosts.data!.items.filter(
+          item =>
+            item.namespace === 'default' &&
+            (item.name === ghostName || item.name.startsWith(ghostName + '-'))
+        )) {
+          await cleanup(`Ghost ${ghost.id}`, async () => {
+            expect((await api.delete('/api/admin/public-ghosts/' + ghost.id)).status).toBe(204)
+          })
+        }
+      })
+    }
+    if (libraryId !== undefined) {
+      await cleanup(`Knowledge base ${libraryId}`, async () => {
+        expect([200, 204]).toContain((await api.delete('/api/knowledge-bases/' + libraryId)).status)
+      })
+    }
+    await cleanup(`Namespace ${namespace}`, async () => {
+      expect((await api.deleteGroup(namespace)).status).toBe(204)
+    })
+    if (errors.length > 0) {
+      const report = errors.join('\n')
+      if (!testFailed) throw new Error(report)
+      await test.info().attach('cleanup-errors', { body: report, contentType: 'text/plain' })
+    }
   }
 })

@@ -211,6 +211,8 @@ def _apply_public_bot_knowledge_bindings(
     if not isinstance(spec, dict):
         raise HTTPException(status_code=400, detail="Invalid public Bot spec")
     ghost_ref = spec.get("ghostRef", {})
+    if ghost_ref is None and not refs:
+        return bot_json, None
     if not isinstance(ghost_ref, dict):
         raise HTTPException(status_code=400, detail="Invalid Bot Ghost reference")
     name = ghost_ref.get("name")
@@ -230,7 +232,11 @@ def _apply_public_bot_knowledge_bindings(
         )
 
     existing_refs = get_public_ghost_knowledge_refs(ghost.json)
-    validate_public_knowledge_bindings(db, existing_refs if refs is None else refs)
+    validated = validate_public_knowledge_bindings(
+        db, existing_refs if refs is None else refs
+    )
+    if refs is not None:
+        refs = validated
     changed = refs is not None and refs != (existing_refs or [])
     source_owner = ghost_owner_id(ghost)
     if not changed and (source_owner is None or source_owner == owner_id):
@@ -445,15 +451,7 @@ def _create_public_ghost(
     default_knowledge_base_refs: Optional[list[dict]] = None,
 ) -> Kind:
     """Create a public Ghost for the bot."""
-    ghost_name = f"{bot_name[:94]}-ghost"
-
-    # An existing Ghost may have been created independently of this Bot.
-    if (
-        db.query(Kind.id)
-        .filter_by(user_id=0, kind="Ghost", name=ghost_name, namespace=namespace)
-        .first()
-    ):
-        ghost_name = f"{bot_name[:61]}-ghost-{uuid4().hex}"
+    ghost_name = f"{bot_name[:61]}-ghost-{uuid4().hex}"
 
     # Create new ghost
     ghost_spec = {
@@ -638,7 +636,9 @@ async def create_public_bot(
         )
     elif bot_data.shell_name:
         # Form data mode - auto-create Ghost and optionally Model
-        validate_public_knowledge_bindings(db, bot_data.default_knowledge_base_refs)
+        refs = validate_public_knowledge_bindings(
+            db, bot_data.default_knowledge_base_refs
+        )
         logger.info(f"Creating public bot '{bot_data.name}' in form data mode")
 
         # Validate shell exists as public resource
@@ -670,7 +670,7 @@ async def create_public_bot(
             bot_data.skill_refs or {},
             bot_data.preload_skills or [],
             bot_data.preload_skill_refs or {},
-            bot_data.default_knowledge_base_refs or [],
+            refs or [],
         )
         ghost_name = ghost.name
         owned_ghost = ghost
@@ -921,9 +921,11 @@ async def update_public_bot(
                         _normalize_skill_refs(bot_data.preload_skill_refs) or None
                     )
                 existing_refs = get_public_ghost_knowledge_refs(existing_ghost.json)
-                validate_public_knowledge_bindings(
+                validated = validate_public_knowledge_bindings(
                     db, existing_refs if refs is None else refs
                 )
+                if refs is not None:
+                    refs = validated
                 ghost_json = ghost_crd.model_dump()
                 changed_bindings = refs is not None and refs != (existing_refs or [])
                 if changed_bindings:
@@ -932,7 +934,7 @@ async def update_public_bot(
                 ghost_name = saved_ghost.name
                 ghost_namespace = saved_ghost.namespace
             else:
-                validate_public_knowledge_bindings(db, refs)
+                refs = validate_public_knowledge_bindings(db, refs)
                 ghost = _create_public_ghost(
                     db,
                     new_name,

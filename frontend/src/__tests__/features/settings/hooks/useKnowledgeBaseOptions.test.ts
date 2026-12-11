@@ -7,6 +7,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { getKnowledgeCatalogPage, type KnowledgeCatalogPage } from '@/apis/knowledge'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import {
+  knowledgeBindingIdsToValidate,
   useKnowledgeBaseOptions,
   useKnowledgeBindingValidation,
 } from '@/features/settings/hooks/useKnowledgeBaseOptions'
@@ -19,6 +20,17 @@ jest.mock('@/apis/knowledge-base', () => ({
 }))
 
 const mockedGetAllGrouped = knowledgeBaseApi.getAllGrouped as jest.Mock
+
+test('retains another owner’s unchanged references and validates renamed or new ones', () => {
+  const saved = [
+    { id: 1, name: 'Retained' },
+    { id: 2, name: 'Old name' },
+  ]
+  const refs = [saved[0], { id: 2, name: 'New name' }, { id: 3, name: 'New library' }]
+  const bot = { user_id: 10, default_knowledge_base_refs: saved }
+  expect(knowledgeBindingIdsToValidate(refs, 99, bot)).toEqual([2, 3])
+  expect(knowledgeBindingIdsToValidate(refs, 10, bot)).toEqual([1, 2, 3])
+})
 
 describe('useKnowledgeBaseOptions', () => {
   beforeEach(() => {

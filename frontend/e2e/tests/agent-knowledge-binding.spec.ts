@@ -8,7 +8,6 @@ import { DataBuilders } from '../fixtures/data-builders'
 import { createApiClient } from '../utils/api-client'
 import {
   findCreatedTeam,
-  openQuickCreateDialog,
   openUserPage,
   readGroupBindings,
   readTeamDetail,
@@ -33,6 +32,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
   const groups: string[] = []
   const libraryIds: number[] = []
   let submitted = false
+  let sourceGroup: string | undefined
 
   const addLibrary = async (group: string, name: string) => {
     const library = await api.post<{ id: number; name: string }>('/api/knowledge-bases', {
@@ -66,7 +66,12 @@ test('revalidates default knowledge bindings when the Agent source team changes'
         )
       )
     }
-    const dialog = await openQuickCreateDialog(page)
+    await page.goto('/resource-library?tab=mine&type=agent&source=all', {
+      waitUntil: 'domcontentloaded',
+    })
+    await page.getByTestId('new-capability-button').click()
+    await page.getByTestId('new-capability-type-agent').click()
+    const dialog = page.getByTestId('team-edit-dialog')
     await dialog.getByTestId('team-display-name-input').fill(agentName)
     await dialog.getByTestId('capability-scope-team').press('Enter')
     const target = (group: string) => dialog.getByTestId(`capability-scope-group-${group}`)
@@ -106,14 +111,17 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     await expect(picker).toBeHidden()
     await target(libraryB.group).check()
     await expect(target(libraryB.group)).toBeChecked()
-    const switched = page.waitForResponse(response => {
-      const url = new URL(response.url())
-      return (
-        url.pathname === '/api/knowledge-bases' &&
-        url.searchParams.get('binding_group') === libraryB.group &&
-        url.searchParams.getAll('candidate_ids').includes(String(libraryA.id))
-      )
-    })
+    const switched = page.waitForResponse(
+      response => {
+        const url = new URL(response.url())
+        return (
+          url.pathname === '/api/knowledge-bases' &&
+          url.searchParams.get('binding_group') === libraryB.group &&
+          url.searchParams.getAll('candidate_ids').includes(String(libraryA.id))
+        )
+      },
+      { timeout: 8000 }
+    )
     await groupA.uncheck()
     expect((await switched).status()).toBe(200)
     await expect(save).toBeDisabled()
@@ -160,13 +168,15 @@ test('revalidates default knowledge bindings when the Agent source team changes'
     await dialog.getByTestId(`default-knowledge-base-remove-${libraryA.id}`).press('Enter')
     await expect(chipA).toHaveCount(0)
     await expect(save).toBeEnabled()
+    sourceGroup = libraryB.group
     submitted = true
     await save.press('Enter')
     await expect(dialog).toBeHidden({ timeout: 30000 })
 
-    const team = await findCreatedTeam(api, agentName)
+    const team = await findCreatedTeam(api, agentName, sourceGroup)
     expect(team).toBeDefined()
     const detail = await readTeamDetail(api, team!.id)
+    expect(detail.bots[0].bot.namespace).toBe(sourceGroup)
     expect(detail.bots[0].bot.default_knowledge_base_refs).toEqual([
       { id: libraryB.id, name: libraryB.name },
     ])
@@ -174,7 +184,7 @@ test('revalidates default knowledge bindings when the Agent source team changes'
   } finally {
     await page.context().close()
     if (submitted) {
-      const team = await findCreatedTeam(api, agentName)
+      const team = await findCreatedTeam(api, agentName, sourceGroup)
       if (team) {
         const detail = await readTeamDetail(api, team.id)
         const query = new URLSearchParams({ force: 'true', confirm_name: team.name })

@@ -195,10 +195,13 @@ export async function openQuickCreateDialog(page: Page): Promise<Locator> {
 
 // Agents created from the chat entry are personal resources; the selected team
 // target only adds a group binding.
-export async function findCreatedTeam(api: ApiClient, displayName: string) {
+export async function findCreatedTeam(api: ApiClient, displayName: string, group?: string) {
+  const params = new URLSearchParams(
+    group ? { scope: 'group', group_name: group } : { scope: 'personal' }
+  )
   const response = await api.get<{
     items: Array<{ id: number; name: string; displayName?: string; namespace: string }>
-  }>(`/api/teams?${new URLSearchParams({ scope: 'personal' })}`)
+  }>(`/api/teams?${params}`)
   expect(response.status, JSON.stringify(response.data)).toBe(200)
   return (response.data?.items ?? []).find(
     team => team.displayName === displayName || team.name === displayName

@@ -23,6 +23,7 @@ from app.models.subtask_context import ContextType, SubtaskContext
 from app.models.user import User
 from app.schemas.knowledge import ResourceScope
 from app.services.knowledge import external_nodes
+from app.services.knowledge.catalog import KnowledgeCatalogPage
 from app.services.knowledge.external_creator import (
     default_external_knowledge_creator_resolver,
     set_external_knowledge_creator_resolver,
@@ -44,6 +45,16 @@ async def _call_tool(name: str, **arguments) -> dict:
 def _set_external_user(user):
     token = mcp_server_module._external_knowledge_request_user.set(user)
     return token
+
+
+def _catalog_page(items, total, *, has_more=False, spaces=None):
+    return KnowledgeCatalogPage(
+        items=items,
+        total=total,
+        space_counts={},
+        has_more=has_more,
+        spaces=spaces or {kb.id: ("personal", None) for kb in items},
+    )
 
 
 def _reset_external_user(token) -> None:
@@ -275,17 +286,14 @@ async def test_list_knowledge_bases_sorts_by_created_at_and_normalizes_group_nam
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([newer, older], 2),
+                return_value=_catalog_page(
+                    [newer, older], 2, spaces={1: ("group", None), 2: ("group", None)}
+                ),
             ) as list_kbs,
             patch.object(
                 knowledge_external,
                 "get_document_counts",
                 return_value={1: 2, 2: 1},
-            ),
-            patch.object(
-                knowledge_external,
-                "load_active_namespace_map",
-                return_value={},
             ),
         ):
             mock_db = MagicMock()
@@ -329,7 +337,7 @@ async def test_list_knowledge_bases_paginates_before_counting_documents(test_use
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([middle], 3),
+                return_value=_catalog_page([middle], 3, has_more=True),
             ),
             patch.object(
                 knowledge_external,
@@ -633,7 +641,7 @@ async def test_list_knowledge_bases_empty_owner_user_ids_is_unfiltered(
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([second, first], 2),
+                return_value=_catalog_page([second, first], 2),
             ),
         ):
             result = await _call_tool(
@@ -676,7 +684,7 @@ async def test_list_knowledge_bases_falls_back_when_creator_resolver_fails(
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([kb], 1),
+                return_value=_catalog_page([kb], 1),
             ),
         ):
             result = await _call_tool(
@@ -741,7 +749,7 @@ async def test_list_knowledge_bases_returns_namespace_fields(test_db, test_user)
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=(
+                return_value=_catalog_page(
                     [
                         personal_kb,
                         shared_kb,
@@ -750,6 +758,13 @@ async def test_list_knowledge_bases_returns_namespace_fields(test_db, test_user)
                         missing_namespace_kb,
                     ],
                     5,
+                    spaces={
+                        1: ("personal", None),
+                        2: ("personal", None),
+                        3: ("group", "Team Alpha"),
+                        4: ("organization", "Acme Corp"),
+                        5: ("group", None),
+                    },
                 ),
             ),
         ):
@@ -814,7 +829,7 @@ async def test_list_knowledge_bases_counts_all_documents(test_db, test_user):
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([kb], 1),
+                return_value=_catalog_page([kb], 1),
             ),
         ):
             result = await _call_tool(

@@ -7,7 +7,7 @@
   "upgrade": [
     {
       "sql": [
-        "ALTER TABLE kinds ADD COLUMN referenced_ghost_name VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)), ADD COLUMN referenced_ghost_namespace VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(COALESCE(NULLIF(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' END, ''), 'default'), 1, 101)), ADD INDEX ix_kinds_ghost_reference (kind, referenced_ghost_name, referenced_ghost_namespace)"
+        "ALTER TABLE kinds ADD COLUMN referenced_ghost_name VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)), ADD COLUMN referenced_ghost_namespace VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(COALESCE(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' END, 'default'), 1, 101)), ADD INDEX ix_kinds_ghost_reference (kind, referenced_ghost_name, referenced_ghost_namespace)"
       ]
     }
   ],

@@ -27,7 +27,6 @@ from app.mcp_server.server import (
     external_knowledge_mcp_server,
 )
 from app.models.knowledge import KnowledgeFolder
-from app.models.namespace import Namespace
 from app.schemas.knowledge import ResourceScope
 from app.schemas.knowledge_external import (
     ExternalDocumentContentResponse,
@@ -67,11 +66,7 @@ from app.services.knowledge.external_nodes import (
 from app.services.knowledge.knowledge_service import (
     KnowledgeService,
 )
-from app.services.knowledge.namespace_utils import (
-    NamespaceLevel,
-    classify_namespace_level,
-    load_active_namespace_map,
-)
+from app.services.knowledge.namespace_utils import NamespaceLevel
 from app.services.knowledge.orchestrator import MAX_DOCUMENT_READ_LIMIT
 from app.services.rag.document_id_utils import extract_document_id
 from app.services.rag.gateway_factory import get_rag_gateway
@@ -289,23 +284,6 @@ def _search_rate_limit_status(user_id: int) -> ExternalMcpRateLimitStatus:
     )
 
 
-def _resolve_external_namespace_fields(
-    *,
-    kb,
-    namespace_map: dict[str, Namespace],
-) -> tuple[NamespaceLevel, str]:
-    namespace = namespace_map.get(kb.namespace)
-    namespace_level = classify_namespace_level(kb.namespace, namespace)
-
-    if namespace_level == "personal":
-        return namespace_level, "personal"
-
-    display_name = (
-        (namespace.display_name or namespace.name) if namespace else kb.namespace
-    )
-    return namespace_level, display_name
-
-
 def _list_knowledge_bases_sync(
     *,
     user_id: int,
@@ -313,29 +291,23 @@ def _list_knowledge_bases_sync(
 ) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        page_kbs, total = KnowledgeService.list_external_knowledge_bases(
+        page = KnowledgeService.list_external_knowledge_bases(
             db,
             user_id=user_id,
             filters=filters,
         )
+        page_kbs = page.items
         counts = get_document_counts(db, [kb.id for kb in page_kbs])
         creator_map = resolve_external_knowledge_creators(
             db,
             [kb.user_id for kb in page_kbs],
         )
-        namespace_map = load_active_namespace_map(
-            db,
-            [kb.namespace for kb in page_kbs],
-        )
         items = []
         for kb in page_kbs:
             spec = kb.json.get("spec", {}) or {}
-            namespace_level, namespace_display_name = (
-                _resolve_external_namespace_fields(
-                    kb=kb,
-                    namespace_map=namespace_map,
-                )
-            )
+            namespace_level, namespace_display_name = page.spaces[kb.id]
+            if namespace_level == "personal":
+                namespace_display_name = "personal"
             items.append(
                 ExternalKnowledgeSpace(
                     knowledge_base_id=kb.id,
@@ -343,7 +315,7 @@ def _list_knowledge_bases_sync(
                     description=spec.get("description") or None,
                     namespace=kb.namespace,
                     namespace_level=namespace_level,
-                    namespace_display_name=namespace_display_name,
+                    namespace_display_name=namespace_display_name or kb.namespace,
                     owner_user_id=kb.user_id,
                     creator=creator_map.get(kb.user_id),
                     document_count=counts.get(kb.id, 0),
@@ -353,9 +325,9 @@ def _list_knowledge_bases_sync(
             )
 
         return ExternalKnowledgeSpaceListResponse(
-            total=total,
+            total=page.total or 0,
             total_returned=len(items),
-            has_more=filters.offset + len(items) < total,
+            has_more=page.has_more,
             limit=filters.limit,
             offset=filters.offset,
             items=items,

@@ -114,6 +114,7 @@ export interface GroupedKnowledgeBaseGroup {
   name: string
   displayName: string
   items: KnowledgeBase[]
+  metadataOnly?: boolean
 }
 
 const INTERNAL_DOCUMENT_PAGE_SIZE = 200
@@ -639,7 +640,7 @@ export function KnowledgeSourcePicker({
   } = useKnowledgePickerNavigation()
   const { showAdvancedKnowledge } = useAdvancedKnowledgeMode()
   const levelSources = getKnowledgeLevelSources()
-  const levelSource = levelSources?.find(source => source.key === activeSource)
+  const levelSource = levelSources?.find(source => `level:${source.key}` === activeSource)
   const spaceLevel = (['personal', 'group', 'organization'] as const).find(
     key => key === activeSource
   )
@@ -829,7 +830,7 @@ export function KnowledgeSourcePicker({
       },
       ...(levelSources
         ? levelSources.map(source => ({
-            key: source.key as KnowledgeSourceKey,
+            key: `level:${source.key}` as KnowledgeSourceKey,
             label: t(source.labelKey),
             count: null,
             icon: source.icon ?? Database,
@@ -1397,7 +1398,7 @@ export function KnowledgeSourcePicker({
             key={name}
             icon={Users}
             label={group.displayName}
-            count={group.items.length}
+            count={group.metadataOnly ? undefined : group.items.length}
             onClick={() => selectGroup(name)}
             testId={`knowledge-picker-responsive-group-${name}`}
           />
@@ -1770,7 +1771,7 @@ export function KnowledgeSourcePicker({
                   variant="ghost"
                   className="min-h-11 w-full justify-start whitespace-normal text-left"
                   aria-current={currentSourceRow?.key === row.key ? 'true' : undefined}
-                  data-testid={`knowledge-picker-mobile-source-${row.key}`}
+                  data-testid={`knowledge-picker-mobile-source-${row.key.replace(/^level:/, '')}`}
                   onClick={() => {
                     openSource(row.key)
                     setSourceMenuOpen(false)
@@ -1817,7 +1818,7 @@ export function KnowledgeSourcePicker({
               data-testid={
                 row.key === 'dingtalk'
                   ? 'knowledge-picker-dingtalk-parent'
-                  : `knowledge-picker-source-${row.key}`
+                  : `knowledge-picker-source-${row.key.replace(/^level:/, '')}`
               }
             >
               <span className="flex min-w-0 items-center gap-2">
@@ -1856,9 +1857,11 @@ export function KnowledgeSourcePicker({
                           className="text-sm font-medium"
                         />
                       </span>
-                      <Badge variant="secondary" size="sm">
-                        {group.items.length}
-                      </Badge>
+                      {!group.metadataOnly && (
+                        <Badge variant="secondary" size="sm">
+                          {group.items.length}
+                        </Badge>
+                      )}
                     </button>
                   )
                 })

@@ -75,6 +75,7 @@ const PublicBotList: React.FC = () => {
   const [shells, setShells] = useState<AdminPublicShell[]>([])
   const [models, setModels] = useState<AdminPublicModel[]>([])
   const [loadingResources, setLoadingResources] = useState(true)
+  const [loadingShells, setLoadingShells] = useState(true)
 
   // Dialog states
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
@@ -120,21 +121,22 @@ const PublicBotList: React.FC = () => {
   // Fetch available resources (ghosts, shells, models)
   const fetchResources = useCallback(async () => {
     setLoadingResources(true)
-    try {
-      const [ghostsRes, shellsRes, modelsRes] = await Promise.all([
-        adminApis.getPublicGhosts(1, 100),
-        adminApis.getPublicShells(1, 100),
-        adminApis.getPublicModels(1, 100),
-      ])
-      // Only show active resources
-      setGhosts(ghostsRes.items.filter(g => g.is_active))
-      setShells(shellsRes.items.filter(s => s.is_active))
-      setModels(modelsRes.items.filter(m => m.is_active))
-    } catch (_error) {
-      // Silently fail - resources are optional
-      console.error('Failed to load resources:', _error)
-    } finally {
-      setLoadingResources(false)
+    setLoadingShells(true)
+    const results = await Promise.allSettled([
+      adminApis
+        .getPublicGhosts(1, 100)
+        .then(response => setGhosts(response.items.filter(g => g.is_active))),
+      adminApis
+        .getPublicShells(1, 100)
+        .then(response => setShells(response.items.filter(s => s.is_active)))
+        .finally(() => setLoadingShells(false)),
+      adminApis
+        .getPublicModels(1, 100)
+        .then(response => setModels(response.items.filter(m => m.is_active))),
+    ])
+    setLoadingResources(false)
+    for (const result of results) {
+      if (result.status === 'rejected') console.error('Failed to load resources:', result.reason)
     }
   }, [])
 
@@ -403,11 +405,11 @@ const PublicBotList: React.FC = () => {
     user?.id,
     undefined,
     true,
-    !loadingResources && showKnowledgeBaseSelector && (isCreateDialogOpen || isEditDialogOpen)
+    !loadingShells && showKnowledgeBaseSelector && (isCreateDialogOpen || isEditDialogOpen)
   )
   const bindingBlocksSave =
     knowledgeBinding.blocksSave ||
-    (loadingResources && showKnowledgeBaseSelector && defaultKnowledgeBaseRefs.length > 0)
+    (loadingShells && showKnowledgeBaseSelector && defaultKnowledgeBaseRefs.length > 0)
 
   // Render the resource selector
   const renderResourceSelector = (

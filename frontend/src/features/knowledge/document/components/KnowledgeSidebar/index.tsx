@@ -45,6 +45,7 @@ export interface KnowledgeSidebarProps {
   onReorderFavorites: (kbIds: number[]) => Promise<void>
   /** Recent access items */
   recentItems: KnowledgeBase[]
+  recentRequest?: { pending: boolean; failed: boolean; retry: () => void }
   /** Clear recent access */
   onClearRecent: () => void
   /** Knowledge groups */
@@ -91,6 +92,7 @@ export function KnowledgeSidebar({
   onRemoveFavorite: _onRemoveFavorite,
   onReorderFavorites: _onReorderFavorites,
   recentItems,
+  recentRequest,
   onClearRecent,
   groups,
   isGroupsLoading,
@@ -199,6 +201,7 @@ export function KnowledgeSidebar({
         {/* Recent section */}
         <RecentSection
           items={recentItems}
+          request={recentRequest}
           selectedKbId={selectedKbId}
           isExpanded={sectionStates.recent}
           onToggle={() => toggleSection('recent')}

@@ -17,10 +17,10 @@ _EXPRESSIONS = {
         "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
     ),
     _NAMESPACE: (
-        "SUBSTR(COALESCE(NULLIF(CASE kind "
+        "SUBSTR(COALESCE(CASE kind "
         "WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' "
         "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' "
-        "END, ''), 'default'), 1, 101)"
+        "END, 'default'), 1, 101)"
     ),
 }
 

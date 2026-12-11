@@ -76,6 +76,7 @@ export interface UseKnowledgeSidebarReturn {
 
   // Recent access
   recentItems: KnowledgeBase[]
+  recentRequest: { pending: boolean; failed: boolean; retry: () => void }
   addRecentAccess: (kb: Pick<KnowledgeBase, 'id'>) => void
   clearRecentAccess: () => void
 
@@ -884,6 +885,7 @@ export function useKnowledgeSidebar({
 
     // Recent access
     recentItems,
+    recentRequest: recentCatalog,
     addRecentAccess,
     clearRecentAccess,
 

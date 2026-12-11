@@ -64,7 +64,10 @@ import { isRetainedPrivateModel, toModelSelectValue } from './team-edit/model-se
 import { useShellModels } from '../hooks/useShellModels'
 import { useTeamLeaderBot } from '../hooks/useTeamLeaderBot'
 import { useUser } from '@/features/common/UserContext'
-import { useKnowledgeBindingValidation } from '../hooks/useKnowledgeBaseOptions'
+import {
+  knowledgeBindingIdsToValidate,
+  useKnowledgeBindingValidation,
+} from '../hooks/useKnowledgeBaseOptions'
 import { KnowledgeBindingValidationError } from './knowledge/KnowledgeBaseMultiSelector'
 import {
   bindModeRequiresCodingAgent,
@@ -545,20 +548,21 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
     reload: reloadLeaderBot,
   } = useTeamLeaderBot(formTeam, bots, open && isEditing && useSimpleEditor)
   const { user } = useUser()
-  const sourceBotNamespace = isEditing ? scopedLeaderBot?.namespace : undefined
-  const createsInTeam = !isEditing && creatingPublishTarget === 'team'
+  const creationNamespace = scope === 'group' && groupName ? groupName : undefined
+  const sourceBotNamespace = isEditing ? scopedLeaderBot?.namespace : creationNamespace
   const knowledgeScope = sourceBotNamespace
     ? sourceBotNamespace === 'default'
       ? 'personal'
       : 'group'
-    : createsInTeam
-      ? 'group'
-      : scope
-  const knowledgeGroupName =
-    sourceBotNamespace ?? (createsInTeam ? publishGroupNames[0] : groupName)
+    : scope
+  const knowledgeGroupName = sourceBotNamespace ?? groupName
   const bindingGroup = knowledgeScope === 'group' ? knowledgeGroupName : undefined
   const knowledgeBinding = useKnowledgeBindingValidation(
-    simpleDefaultKnowledgeBaseRefs.map(item => item.id),
+    knowledgeBindingIdsToValidate(
+      simpleDefaultKnowledgeBaseRefs,
+      user?.id,
+      isEditing ? scopedLeaderBot : undefined
+    ),
     open && useSimpleEditor ? user?.id : undefined,
     bindingGroup,
     knowledgeScope === 'group' && !bindingGroup
@@ -1037,7 +1041,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
       return
     }
 
-    const namespace = scope === 'group' && groupName ? groupName : undefined
+    const namespace = creationNamespace
     const teamNamespace = isEditing && editingPublishTarget === 'personal' ? 'default' : namespace
     const existingLeaderBotId =
       formTeam?.bots.find(bot => bot.role === 'leader')?.bot_id ?? formTeam?.bots[0]?.bot_id
@@ -1666,7 +1670,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
                     onChange={handlePublishTargetChange}
                     existingResource={isEditing}
                     multipleGroups
-                    sourceGroupName={!isEditing ? publishGroupNames[0] : undefined}
+                    sourceGroupName={!isEditing ? creationNamespace : undefined}
                     compact={useSimpleEditor}
                     groupsError={availableWritableGroupsError}
                     groupsLoading={availableWritableGroupsLoading}

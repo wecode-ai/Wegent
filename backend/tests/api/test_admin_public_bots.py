@@ -14,10 +14,19 @@ from app.api.endpoints.admin.public_bots import (
     delete_public_bot,
     update_public_bot,
 )
-from app.api.endpoints.admin.public_ghosts import update_public_ghost
+from app.api.endpoints.admin.public_ghosts import (
+    create_public_ghost,
+    delete_public_ghost,
+    update_public_ghost,
+)
 from app.models.kind import Kind
 from app.models.namespace import Namespace
-from app.schemas.admin import PublicBotCreate, PublicBotUpdate, PublicGhostUpdate
+from app.schemas.admin import (
+    PublicBotCreate,
+    PublicBotUpdate,
+    PublicGhostCreate,
+    PublicGhostUpdate,
+)
 from app.services.knowledge.public_bindings import validate_public_knowledge_bindings
 
 
@@ -55,6 +64,68 @@ def test_public_bot_default_bindings_require_company_knowledge(test_db, binding_
     with pytest.raises(HTTPException, match="can only bind organization") as error:
         validate_public_knowledge_bindings(test_db, personal)
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("namespace", "reference"), [("default", {}), ("", {"namespace": ""})]
+)
+async def test_public_ghost_delete_preserves_references_in_their_actual_namespace(
+    test_db, test_user, namespace, reference
+):
+    ghost = Kind(
+        user_id=0, kind="Ghost", name="referenced", namespace=namespace, json={}
+    )
+    bot = Kind(
+        user_id=0,
+        kind="Bot",
+        name="public-bot",
+        namespace="default",
+        json={"spec": {"ghostRef": {"name": ghost.name, **reference}}},
+    )
+    test_db.add_all([ghost, bot])
+    test_db.flush()
+    with pytest.raises(HTTPException, match="referenced by public bots: public-bot"):
+        await delete_public_ghost(ghost.id, test_db, test_user)
+
+
+@pytest.mark.asyncio
+async def test_public_ghost_inheritance_is_system_owned_and_one_level(
+    test_db, test_user
+):
+    def payload(name, base=None, owner=0):
+        spec = {"systemPrompt": ""}
+        if base:
+            spec["baseGhostRef"] = {"name": base, "user_id": owner}
+        return PublicGhostCreate(
+            name=name, namespace="default", ghost_json={"spec": spec}
+        )
+
+    private = Kind(
+        user_id=test_user.id, kind="Ghost", name="private", namespace="default", json={}
+    )
+    test_db.add(private)
+    test_db.flush()
+    with pytest.raises(HTTPException, match="A system base Ghost"):
+        await create_public_ghost(
+            payload("rejected", private.name, test_user.id), test_db, test_user
+        )
+
+    base = await create_public_ghost(payload("system-base"), test_db, test_user)
+    await create_public_ghost(payload("child", "system-base"), test_db, test_user)
+    with pytest.raises(HTTPException, match="Nested base Ghost inheritance"):
+        await create_public_ghost(payload("grandchild", "child"), test_db, test_user)
+
+    await create_public_ghost(payload("other-base"), test_db, test_user)
+    with pytest.raises(HTTPException, match="cannot inherit while it is referenced"):
+        await update_public_ghost(
+            PublicGhostUpdate(
+                ghost_json=payload("system-base", "other-base").ghost_json
+            ),
+            base.id,
+            test_db,
+            test_user,
+        )
 
 
 @pytest.mark.asyncio

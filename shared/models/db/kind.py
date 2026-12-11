@@ -49,10 +49,10 @@ class Kind(Base):
     referenced_ghost_namespace = Column(
         String(101),
         Computed(
-            "SUBSTR(COALESCE(NULLIF(CASE kind "
+            "SUBSTR(COALESCE(CASE kind "
             "WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' "
             "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' "
-            "END, ''), 'default'), 1, 101)"
+            "END, 'default'), 1, 101)"
         ),
     )
     is_active = Column(Boolean, default=True)

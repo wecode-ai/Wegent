@@ -929,6 +929,7 @@ export function KnowledgeGroupListPage({
             {catalog.failed && <p role="alert">{t('fetch_error')}</p>}
             <Button
               variant="outline"
+              className="min-h-11 min-w-11"
               disabled={catalog.pending}
               data-testid={catalog.failed ? 'knowledge-catalog-retry' : 'knowledge-catalog-more'}
               onClick={catalog.failed ? catalog.retry : catalog.loadMore}

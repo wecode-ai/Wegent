@@ -747,6 +747,7 @@ function KnowledgeDocumentSession({
             onRemoveFavorite={sidebar.removeFavorite}
             onReorderFavorites={sidebar.reorderFavorites}
             recentItems={sidebar.recentItems}
+            recentRequest={sidebar.recentRequest}
             onClearRecent={sidebar.clearRecentAccess}
             groups={sidebar.groups}
             isGroupsLoading={sidebar.isGroupsLoading}

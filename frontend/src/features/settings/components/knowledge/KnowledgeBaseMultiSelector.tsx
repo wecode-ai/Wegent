@@ -203,10 +203,11 @@ function KnowledgeBaseOptionRow({
   const { t: tKnowledge } = useTranslation('knowledge')
   const level = getKnowledgeLevelSources()?.find(source => source.key === item.knowledgeLevel)
   const levelLabel = level ? tKnowledge(level.labelKey) : getSourceLabel(item.source, t)
-  const groupLabel = level
-    ? level.key === 'organization' && item.organizationName
-    : item.source === 'group' && item.groupName
-  const label = groupLabel ? `${levelLabel} · ${groupLabel}` : levelLabel
+  const label = [
+    ...new Set([levelLabel, item.organizationName, item.source === 'group' && item.groupName]),
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <button
@@ -293,7 +294,13 @@ export function KnowledgeBindingValidationError({
   return (
     <div className="flex items-center gap-2 text-sm text-error" role="alert">
       {t('fetch_error')}
-      <Button type="button" variant="outline" onClick={validation.retry}>
+      <Button
+        type="button"
+        variant="outline"
+        className="min-h-11 min-w-11"
+        data-testid="knowledge-binding-validation-retry"
+        onClick={validation.retry}
+      >
         {t('common:actions.retry')}
       </Button>
     </div>

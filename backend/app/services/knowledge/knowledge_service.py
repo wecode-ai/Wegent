@@ -68,6 +68,7 @@ from app.services.group_permission import (
 )
 from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
+    KnowledgeCatalogPage,
     get_document_counts,
     list_knowledge_catalog,
 )
@@ -843,11 +844,9 @@ class KnowledgeService:
         *,
         user_id: int,
         filters: KnowledgeCatalogFilters,
-    ) -> tuple[list[Kind], int]:
+    ) -> KnowledgeCatalogPage:
         """List external MCP results from the native catalog."""
-        page = list_knowledge_catalog(db, user_id, filters)
-        assert page.total is not None
-        return page.items, page.total
+        return list_knowledge_catalog(db, user_id, filters, include_spaces=True)
 
     @staticmethod
     def update_knowledge_base(

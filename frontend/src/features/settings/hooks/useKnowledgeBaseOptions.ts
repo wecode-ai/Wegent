@@ -153,6 +153,20 @@ export interface KnowledgeBindingValidation {
   retry: () => void
 }
 
+export function knowledgeBindingIdsToValidate(
+  refs: { id: number; name: string }[],
+  userId: number | undefined,
+  bot?: { user_id?: number; default_knowledge_base_refs?: { id: number; name: string }[] } | null
+): number[] {
+  const retained =
+    userId !== undefined && bot?.user_id !== undefined && bot.user_id !== userId
+      ? (bot.default_knowledge_base_refs ?? [])
+      : []
+  return refs
+    .filter(ref => !retained.some(saved => saved.id === ref.id && saved.name === ref.name))
+    .map(ref => ref.id)
+}
+
 export function useKnowledgeBindingValidation(
   ids: number[],
   userId: number | undefined,
