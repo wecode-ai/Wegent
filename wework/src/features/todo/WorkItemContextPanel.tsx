@@ -1,4 +1,8 @@
-import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
+import {
+  createAsyncResource,
+  getIdleResourceSnapshot,
+  subscribeIdleResource,
+} from '@wegent/chat-core/async-resource'
 import { mergeIssueReadConfirmation } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowUpRight } from 'lucide-react'
@@ -17,7 +21,7 @@ interface WorkItemContextPanelProps {
     WorkbenchServices,
     'projectSpaceDetailServices' | 'runtimeWorkApi' | 'localParticipationIdentity'
   >
-  project: CloudProject
+  project?: CloudProject
   item: CloudLoopItem
   currentTask?: RuntimeTaskAddress
   currentUserId?: string | number
@@ -52,17 +56,20 @@ export function WorkItemContextPanel({
   headerActions,
 }: WorkItemContextPanelProps) {
   const { t } = useTranslation('common')
-  const detailServices =
-    services.projectSpaceDetailServices?.[projectStoreLocation(project.project_store)]
+  const store = project?.project_store
+  const detailServices = store && services.projectSpaceDetailServices?.[projectStoreLocation(store)]
   const [currentItem, setCurrentItem] = useState(item)
-  const projectId = project.id
+  const projectId = project?.id
   const resource = useMemo(
-    () => createAsyncResource(projectId, async () => (await api.listLoopItems(projectId)).items),
+    () =>
+      projectId
+        ? createAsyncResource(projectId, async () => (await api.listLoopItems(projectId)).items)
+        : null,
     [api, projectId]
   )
   const snapshot = useSyncExternalStore(
-    resource.subscribe,
-    resource.getSnapshot,
+    resource?.subscribe ?? subscribeIdleResource,
+    resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
   const listError = snapshot.status === 'error'
@@ -91,7 +98,7 @@ export function WorkItemContextPanel({
             type="button"
             data-testid="work-item-related-retry"
             className="min-h-11 underline md:min-h-8"
-            onClick={() => void resource.reload()}
+            onClick={() => void resource?.reload()}
           >
             {t('standIn.reload')}
           </ControlButton>
@@ -130,13 +137,13 @@ export function WorkItemContextPanel({
           projectChatClient={detailServices?.projectChatClient}
           projectChatAgentApi={detailServices?.projectChatAgentApi}
           teamApi={detailServices?.teamApi}
-          selfManagedExecution={project.project_store === 'local'}
+          selfManagedExecution={store === 'local'}
           currentUserId={
-            project.project_store === 'local'
+            store === 'local'
               ? (services.localParticipationIdentity?.currentUser.id ??
-                project.current_user_id ??
+                project?.current_user_id ??
                 currentUserId)
-              : (project.current_user_id ?? currentUserId)
+              : (project?.current_user_id ?? currentUserId)
           }
           localProjects={localProjects}
           item={currentItem}
@@ -148,10 +155,10 @@ export function WorkItemContextPanel({
           }}
           onUpdated={updated => {
             setCurrentItem(updated)
-            resource.update(items =>
+            resource?.update(items =>
               (items ?? []).map(candidate => (candidate.id === updated.id ? updated : candidate))
             )
-            void resource.reload()
+            void resource?.reload()
           }}
           onOpenTaskConversation={task =>
             onOpenTask({ deviceId: task.device_id, taskId: task.task_id })
