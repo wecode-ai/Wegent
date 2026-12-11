@@ -654,8 +654,13 @@ describe('delegated task completion model routing', () => {
         messages: [{ role: 'assistant', content: 'THE_ACTUAL_CHILD_RESULT' }],
       })
     )
-    expect(JSON.stringify(delegatedTaskResultEvents(body))).toContain('THE_ACTUAL_CHILD_RESULT')
-    expect(JSON.stringify(delegatedTaskResultEvents(body))).toContain('child-1')
+    const reads = []
+    const events = delegatedTaskResultEvents(body, { onReadResult: result => reads.push(result) })
+    expect(JSON.stringify(events)).toContain('THE_ACTUAL_CHILD_RESULT')
+    expect(JSON.stringify(events)).toContain('child-1')
+    expect(reads).toEqual([
+      { taskId: 'child-1', status: 'done', answer: 'THE_ACTUAL_CHILD_RESULT' },
+    ])
   })
 
   test('a later completion command cannot reuse an earlier result read', () => {

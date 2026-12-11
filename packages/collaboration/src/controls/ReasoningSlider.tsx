@@ -61,6 +61,7 @@ export function ReasoningSlider({
   const index = selected >= 0 ? selected : Math.max(0, fallback)
   if (!steps.length) return null
   const singleStep = steps.length === 1
+  const showStepLabels = !providedSteps && !singleStep && steps.length <= 4
   const current = steps[index]
   const choose = (value: string) => {
     if (onSelectStep) onSelectStep(value)
@@ -71,7 +72,13 @@ export function ReasoningSlider({
     <div
       onMouseEnter={clear}
       onPointerEnter={clear}
-      className={compact ? 'relative h-12 md:h-9' : 'relative h-12 md:h-10'}
+      className={
+        showStepLabels
+          ? 'relative h-[4.5rem] md:h-16'
+          : compact
+            ? 'relative h-12 md:h-9'
+            : 'relative h-12 md:h-10'
+      }
     >
       <RangeSlider
         testId="model-control-reasoning-slider"
@@ -134,6 +141,14 @@ export function ReasoningSlider({
                     : 'h-1.5 w-1.5 rounded-full bg-text-muted/70'
               }
             />
+            {showStepLabels && (
+              <span
+                aria-hidden="true"
+                className={`${styles.stepLabel} ${position === index ? 'font-medium text-text-primary' : 'text-text-secondary'}`}
+              >
+                {step.label}
+              </span>
+            )}
           </Button>
         ))}
       </RangeSlider>

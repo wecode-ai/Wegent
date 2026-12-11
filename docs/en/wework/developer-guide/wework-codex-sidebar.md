@@ -2,9 +2,9 @@
 sidebar_position: 24
 ---
 
-# Codex sidebar state parity
+# Workbench sidebar state
 
-The Wework desktop app follows the Codex App sidebar state model. Project and live task content comes from the Codex app-server, while sidebar metadata comes from `.codex-global-state.json` in the target device's `CODEX_HOME`. While a remote device is online, Wework also stores a local task-list summary for startup recovery after that device goes offline.
+Wework reads projects and tasks from the owning device's Executor. The Executor stores project and sidebar metadata in `runtime-work/project-state.json` under its home directory. The execution tool bound to a task supplies its conversation. While a remote device is online, Wework stores a local task-list summary for startup recovery after that device goes offline.
 
 ## List scrollbar
 
@@ -24,10 +24,10 @@ The shared `focus` control command establishes the focus prerequisite. In a back
 
 | Data                                       | Source of truth                                | Notes                                                                              |
 | ------------------------------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Project names, roots, and kinds            | Codex global state                             | Covers legacy roots, multi-root `local-projects`, and `remote-projects`            |
-| Project order, pins, and appearance        | Codex global state                             | Uses `project-order`, `pinned-project-ids`, and `project-appearances`              |
-| Task title, timestamps, and runtime status | Codex app-server + Wework remote summary cache | Task bodies are not cached; cached runtime status is always stopped                |
-| Task grouping, order, and pins             | Codex global state                             | Uses assignments, workspace hints, per-project thread order, and pinned thread IDs |
+| Project names, roots, and kinds            | Executor project state                             | Covers legacy roots, multi-root `local-projects`, and `remote-projects`            |
+| Project order, pins, and appearance        | Executor project state                             | Uses `project-order`, `pinned-project-ids`, and `project-appearances`              |
+| Task title, timestamps, and runtime status | Executor task state and remote summary cache | Task bodies are not cached; cached runtime status is always stopped                |
+| Task grouping, order, and pins             | Executor project state                             | Uses assignments, workspace hints, per-project thread order, and pinned thread IDs |
 | Expansion and scroll preferences           | Wework localStorage                            | UI-only preferences that do not affect Codex                                       |
 
 Project UI ids normally derive from the state-owning device and project key. Resolved remote references use the target device and project key to preserve UI identity across synchronization; existing references retain their UI id during reconciliation. Data merging follows the project identity rules below rather than comparing numeric UI ids.
@@ -87,7 +87,7 @@ Saves omit unsupported fields and compare the owner's response with its live pro
 The device maintainer initiates upgrades; Codex homes are never automatically migrated, merged, or overwritten.
 
 1. While the old container still exists, identify its actual Codex home, Executor home, workspaces, volumes, and mounts. A legacy image may omit `CODEX_HOME`; identify the default Codex home instead of backing up only the new version's expected path.
-2. Stop new task writes and back up the actual `.codex-global-state.json`, pending oplog, Codex configuration/sessions/plugins, persisted Executor identity, and workspaces to independent storage before destroying the old container. Verify projects, roots, and AI settings in the backup. Record the original `device_id`, `runtime_instance_id`, mounts, user/home identity, permissions, and image version. Treat backups as private data because they may contain credentials.
+2. Stop new task writes and back up the actual project state, legacy `.codex-global-state.json` and pending log, Codex configuration/sessions/plugins, persisted Executor identity, and workspaces to independent storage before destroying the old container. Verify projects, roots, and AI settings in the backup. Record the original `device_id`, `runtime_instance_id`, mounts, user/home identity, permissions, and image version. Treat backups as private data because they may contain credentials.
 3. Retain the original device ID, persisted runtime identity, volumes, and home mounts when preparing the replacement. Identify the new canonical persisted `CODEX_HOME`, restore the backup there, then start the replacement container. If the destination already contains data, back it up separately and explicitly choose which home to keep; never silently merge or overwrite two homes.
 4. Verify unchanged identity and compare the owning runtime's project names, root order, default spaces, AI settings, and plugin selections against the backup, then verify capability advertisement. Keep the old backup for rollback; a successful runtime upgrade alone does not confirm data preservation.
 
@@ -162,9 +162,9 @@ then submit an answer and verify that the reminder disappears.
 
 Wework sends semantic mutations such as “move project A before B” or “pin thread T”; the frontend never overwrites the complete JSON document. Executor reads the latest state and computes the affected arrays for each mutation.
 
-When Codex App is not running, Executor writes a same-directory temporary file, flushes it, and atomically replaces global state. While Codex App is running, mutations are appended to a JSONL oplog. Reads overlay pending mutations on disk state for immediate UI feedback. After Codex exits, Executor merges the oplog into the latest disk state. Unknown fields are preserved by every write.
+The Executor serializes updates with a device-local file lock, then flushes and atomically replaces the project state. On first access, if the project state file is absent, the Executor imports project fields from `.codex-global-state.json` in the legacy `CODEX_HOME` and replays pending project operations from the Executor home. The published file takes ownership and the legacy files stay intact. An import failure prevents project mutations while the workbench stays open.
 
-Local projects are mutated by the local Executor in the local `CODEX_HOME`. While a device is online, remote projects are mutated by the Executor on the owning device. Backend does not persist sidebar state.
+The owning device writes its own project state for both local and remote projects. The Backend routes remote requests.
 
 When Wework synchronizes remote-project descriptors into the local Executor, each non-empty batch is authoritative for the remote hosts represented in that batch. Executor updates the listed projects and removes stale projects for those hosts, including their order, pin, appearance, and task-assignment metadata. Hosts absent from the batch remain unchanged, and an empty batch does not clear remote projects, preventing a temporarily incomplete local view from deleting offline-device state.
 
@@ -172,11 +172,11 @@ When Wework synchronizes remote-project descriptors into the local Executor, eac
 
 After a cloud or remote task-list sync succeeds, Wework stores a per-user, allowlisted summary in local `localStorage`. It includes task IDs, titles, update times, workspace paths, repository and branch hints, and sidebar ordering metadata. Project projections also retain execution ownership, all source folders, the default project space, and AI settings for offline viewing. Default models retain only their name, type, and conversation options. The cache excludes device or model credentials, complete model endpoint configuration, conversation bodies, tool calls, runtime handles, and parent or child task trees. Full conversation details remain only on the remote device.
 
-At startup, the cached summary is merged as stale data with the local Codex remote-project descriptors. When the remote device is unavailable, the project, last known IP, and task summaries remain visible with a gray status dot. Task rows cannot be opened, pinned, renamed, subscribed, or archived. After the device reconnects, the live list becomes authoritative and updates or removes cached entries. A failed device discovery or task-list sync keeps the previous summary so a temporary network error does not empty the sidebar.
+At startup, the cached summary is merged as stale data with the local Executor remote-project descriptors. When the remote device is unavailable, the project, last known IP, and task summaries remain visible with a gray status dot. Task rows cannot be opened, pinned, renamed, subscribed, or archived. After the device reconnects, the live list becomes authoritative and updates or removes cached entries. A failed device discovery or task-list sync keeps the previous summary so a temporary network error does not empty the sidebar.
 
-An unavailable remote device and an explicitly disconnected cloud session are different states. As long as Wework remains connected to the cloud, projects for offline devices stay visible under the rules above. When the user explicitly disconnects the cloud session, Wework temporarily hides remote projects, remote tasks, and remote chats without deleting the local summary cache or `remote-projects` in Codex global state. Reconnecting first restores the saved remote projects from the cache, then refreshes them from the live device and task lists. Local projects are unaffected.
+An unavailable remote device and an explicitly disconnected cloud session are different states. As long as Wework remains connected to the cloud, projects for offline devices stay visible under the rules above. When the user explicitly disconnects the cloud session, Wework temporarily hides remote projects, remote tasks, and remote chats without deleting the local summary cache or `remote-projects` in Executor project state. Reconnecting first restores the saved remote projects from the cache, then refreshes them from the live device and task lists. Local projects are unaffected.
 
-Removing a cloud or remote project while its device is offline is local to the current Wework instance. Wework deletes the corresponding `remote-projects` descriptor from the local Codex global state and clears its local summary cache without contacting the offline device or deleting project state or workspace files there. The project therefore stays absent across refreshes and Wework restarts while the device remains offline. It may reappear after the device reconnects and reports the same workspace again.
+Removing a cloud or remote project while its device is offline is local to the current Wework instance. Wework deletes the corresponding `remote-projects` descriptor from the local Executor project state and clears its local summary cache without contacting the offline device or deleting project state or workspace files there. The project therefore stays absent across refreshes and Wework restarts while the device remains offline. It may reappear after the device reconnects and reports the same workspace again.
 
 ## Interaction boundary
 

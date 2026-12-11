@@ -9,7 +9,10 @@
 mod contracts;
 pub mod emitter;
 pub mod ipc;
-pub use contracts::{AgentEngine, EventSink, ExecutionOutcome, RunnerResult, TaskRunner};
+pub use contracts::{
+    AgentEngine, ClaudeJournalInput, ClaudeJournalObservation, EventSink, ExecutionOutcome,
+    RunnerResult, TaskRunner,
+};
 
 pub mod command;
 

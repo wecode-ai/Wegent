@@ -124,7 +124,7 @@ describe('stand-in message notification source', () => {
     const hook = renderHook(
       (items: RuntimeTaskReminderItem[]) =>
         useStandInMessageReminders(
-          useUnlistedStandInTasks(items, store.getSnapshot()),
+          useUnlistedStandInTasks(items, store.getSnapshot(), store),
           store,
           defaultNotificationPreferences
         ),

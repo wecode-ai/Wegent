@@ -521,7 +521,7 @@ export function FirstWorkStarter({
         <ProjectCreationAction
           className="collaboration-primary-button collaboration-first-project-create"
           messages={messages}
-          onSelect={onCreate}
+          onSelect={mode => onCreate(mode)}
           supportsLocalImport={supportsLocalImport}
           testId="collaboration-first-project-create"
         />

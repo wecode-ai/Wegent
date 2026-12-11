@@ -345,7 +345,7 @@ export function CodexOfficialModelsSection({
     const restart = await requestLocalExecutor<{
       restarted: boolean
       requiresConfirmation: boolean
-    }>('runtime.codex.app_server.restart', { ifIdle: true })
+    }>('runtime.codex.app_server.restart', { ifIdle: true, catalogModelId: slug })
     if (!resource.hasSubscribers()) return false
     if (restart.restarted) {
       patchOperations({ pendingCatalogRestart: null, catalogRestartConfirmation: null })
@@ -402,11 +402,14 @@ export function CodexOfficialModelsSection({
   }
 
   const confirmCatalogRestart = async () => {
-    if (resource.pending.has('restart')) return
+    if (!catalogRestartConfirmation || resource.pending.has('restart')) return
     resource.pending.add('restart')
     patchOperations({ restartingCatalog: true, catalogError: null })
     try {
-      await requestLocalExecutor('runtime.codex.app_server.restart', { force: true })
+      await requestLocalExecutor('runtime.codex.app_server.restart', {
+        force: true,
+        catalogModelId: catalogRestartConfirmation,
+      })
       if (!resource.hasSubscribers()) return
       patchOperations({ pendingCatalogRestart: null })
       patchOperations({ catalogRestartConfirmation: null })

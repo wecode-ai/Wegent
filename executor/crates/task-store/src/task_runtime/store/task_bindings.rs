@@ -238,18 +238,43 @@ impl LocalTaskStore {
         self.get_binding(&binding_id)
     }
 
-    pub fn bound_runtime_task_ids(
+    pub fn rename_derived_work_item(
         &self,
         device_id: &str,
-    ) -> Result<HashSet<String>, TaskRuntimeError> {
-        let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT DISTINCT task_id FROM loop_items
-             WHERE resource_type = 'execution' AND device_id = ?1 AND task_id IS NOT NULL
-               AND unlinked_at IS NULL AND loop_item_id IS NOT NULL",
+        task_id: &str,
+        source_title: &str,
+        title: &str,
+    ) -> Result<(), TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(binding) = get_binding_by_kind(&transaction, device_id, task_id, true)? else {
+            return Ok(());
+        };
+        let Some(item_id) = binding.loop_item_id else {
+            return Ok(());
+        };
+        let changed = transaction.execute(
+            "UPDATE loop_items SET title = ?1, updated_at = ?2, version = version + 1,
+                 metadata = json_set(metadata, '$.runtime_projection.source_title', ?1)
+             WHERE id = ?3 AND resource_type = 'task' AND cloud_project_id = ?4
+               AND deleted_at IS NULL AND title = ?5
+               AND json_extract(metadata, '$.runtime_projection.source_title') = ?5",
+            params![
+                title,
+                now(),
+                item_id,
+                DEFAULT_WORK_ITEM_PROJECT_ID,
+                source_title
+            ],
         )?;
-        let rows = statement.query_map([device_id], |row| row.get::<_, String>(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        if changed > 0 {
+            transaction.execute(
+                "UPDATE loop_items SET task_title = ?1, updated_at = ?2 WHERE id = ?3",
+                params![title, now(), binding.id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn project_bound_task_status(
@@ -294,6 +319,39 @@ impl LocalTaskStore {
                 &timestamp,
             )?;
         }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    pub fn project_bound_task_status_if_current(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        execution_status: &str,
+        observed_at_ms: i64,
+        revision: Option<&[u8]>,
+    ) -> Result<usize, TaskRuntimeError> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(revision) = revision {
+            let current = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM local_binding_reconciliation
+                 WHERE device_id = ?1 AND task_id = ?2 AND revision = ?3)",
+                params![device_id, task_id, revision],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !current {
+                return Ok(0);
+            }
+        }
+        let changed = Self::project_bound_task_status_in(
+            &transaction,
+            device_id,
+            task_id,
+            execution_status,
+            observed_at_ms,
+            &now(),
+        )?;
         transaction.commit()?;
         Ok(changed)
     }

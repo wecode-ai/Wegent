@@ -395,7 +395,7 @@ test('keeps the replacement flow when the persisted cloud model no longer resolv
     })
   )
 
-  await waitFor(() => expect(hook.result.current.selectedModelByScope).toHaveProperty(scopeA, null))
+  await waitFor(() => expect(hook.result.current.hasSelectionForScope(scopeA)).toBe(true))
   expect(hook.result.current.isConfiguredModelUnavailable).toBe(true)
   expect(hook.result.current.selectedModel).toBeNull()
   expect(hook.result.current.isSelectionReady).toBe(false)
@@ -687,7 +687,7 @@ test('rejects a same-named model from another group identity', async () => {
     })
   )
 
-  await waitFor(() => expect(hook.result.current.selectedModelByScope).toHaveProperty(scopeA, null))
+  await waitFor(() => expect(hook.result.current.hasSelectionForScope(scopeA)).toBe(true))
   expect(hook.result.current.isConfiguredModelUnavailable).toBe(true)
   expect(hook.result.current.selectedModel).toBeNull()
 })

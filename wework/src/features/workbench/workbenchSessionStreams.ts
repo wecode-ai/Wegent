@@ -98,6 +98,18 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
         undefined,
         errorType
       )
+      if (
+        outcome === 'succeeded' &&
+        address.runtime === 'claude_code' &&
+        turnId.startsWith('edit:')
+      ) {
+        void owner.operations
+          .stableLoadRuntimeTranscriptForPane(address, {
+            refresh: true,
+            refreshAfterTurnId: turnId,
+          })
+          .catch(error => console.warn('[Wework] Could not refresh edited conversation', error))
+      }
       void owner.operations.syncRuntimeTaskUntilExecutorSettles(address)
       owner.operations.syncRuntimeGoalSnapshot(address)
     },

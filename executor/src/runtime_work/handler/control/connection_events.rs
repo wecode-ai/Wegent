@@ -165,7 +165,7 @@ impl RuntimeWorkRpcHandler {
         task: &str,
         thread: &str,
         request: &mut ExecutionRequest,
-    ) {
+    ) -> bool {
         let change_requests = self
             .store
             .read_task(task, |link| {
@@ -200,25 +200,34 @@ impl RuntimeWorkRpcHandler {
                         })
                     })
                     .collect::<Vec<_>>();
-                Ok(json!(subscriptions).to_string())
+                Ok(subscriptions)
             })
         })
         .await;
         let unavailable = "Waiting subscription state is unavailable. Query list_connection_event_subscriptions if needed.";
-        let value = match snapshot {
-            Ok(Ok(value)) => value.replace('<', "\\u003c").replace('>', "\\u003e"),
+        let (value, has_waiting_context) = match snapshot {
+            Ok(Ok(subscriptions)) => (
+                json!(subscriptions)
+                    .to_string()
+                    .replace('<', "\\u003c")
+                    .replace('>', "\\u003e"),
+                !subscriptions.is_empty(),
+            ),
             Ok(Err(error)) => {
                 log_executor_event(
                     "runtime waiting subscription snapshot unavailable",
                     &[("code", error.code)],
                 );
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
             Err(_) => {
                 log_executor_event("runtime waiting subscription worker failed", &[]);
-                unavailable.to_owned()
+                (unavailable.to_owned(), true)
             }
         };
+        let has_change_requests = change_requests
+            .as_ref()
+            .is_some_and(|urls| !urls.is_empty());
         let key = if request.extra.contains_key("additionalContext")
             || !request.extra.contains_key("additional_context")
         {
@@ -251,6 +260,7 @@ impl RuntimeWorkRpcHandler {
                 );
             }
         }
+        has_waiting_context || has_change_requests
     }
 
     pub(in crate::runtime_work::handler) fn validate_resource_event_keys(
@@ -282,6 +292,23 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(known)
+    }
+
+    pub(in crate::runtime_work::handler) fn prepare_connection_event_store(&self) {
+        let previous = self
+            .connection_event_store_preparation_pending
+            .load(Ordering::Acquire);
+        let result = event_store::prepare_existing(&self.event_subscription_path());
+        self.connection_event_store_preparation_pending
+            .store(result.is_err(), Ordering::Release);
+        if let Err(error) = result {
+            log_executor_event(
+                "runtime connection event store preparation failed",
+                &[("code", error.code)],
+            );
+        } else if previous {
+            self.reconcile_command_recovery();
+        }
     }
 
     fn event_subscription_path(&self) -> PathBuf {
@@ -561,6 +588,18 @@ impl RuntimeWorkRpcHandler {
         // dispatch so a slow DingTalk status check never delays regular events.
         let inquiries = self.poll_dingtalk_inquiries(maintenance);
         let subscriptions = async {
+            if maintenance
+                && self
+                    .connection_event_store_preparation_pending
+                    .load(Ordering::Acquire)
+            {
+                let handler = self.clone();
+                tokio::task::spawn_blocking(move || handler.prepare_connection_event_store())
+                    .await
+                    .map_err(|error| {
+                        AppIpcError::new("control_storage_failed", error.to_string())
+                    })?;
+            }
             let records = event_store::read(
                 &self.event_subscription_path(),
                 event_store::Scope::ActiveOperations,

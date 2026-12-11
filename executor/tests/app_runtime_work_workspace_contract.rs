@@ -26,8 +26,6 @@ async fn env_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let guard = LOCK.get_or_init(|| Mutex::new(())).lock().await;
     std::env::set_var("WEGENT_DISABLE_CODEX_APP_NOTIFY", "1");
-    std::env::set_var("WEGENT_FORCE_CODEX_GLOBAL_STATE_OPLOG_FLUSH", "1");
-    std::env::remove_var("WEGENT_DISABLE_CODEX_GLOBAL_STATE_OPLOG_FLUSH");
     guard
 }
 
@@ -101,12 +99,13 @@ async fn runtime_workspace_open_persists_empty_workspace_without_starting_thread
     let calls = read_json_lines(&log_path);
     assert!(calls.iter().all(|call| call["method"] != "thread/start"));
 
-    let codex_state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let project_state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(
-        codex_state["electron-saved-workspace-roots"],
+        project_state["electron-saved-workspace-roots"],
         json!(["/tmp/project"])
     );
-    assert_eq!(codex_state["project-order"], json!(["/tmp/project"]));
+    assert_eq!(project_state["project-order"], json!(["/tmp/project"]));
+    assert!(!codex_home.join(".codex-global-state.json").exists());
     assert!(!executor_home
         .join("runtime-work")
         .join("index.json")
@@ -116,12 +115,8 @@ async fn runtime_workspace_open_persists_empty_workspace_without_starting_thread
 #[tokio::test]
 async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-workspace-open-order-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("runtime-workspace-open-order-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
     let codex_home = temp_path("runtime-workspace-open-order-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
     write_codex_global_state(
@@ -152,26 +147,22 @@ async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
         .expect("workspace open should succeed");
 
     assert_eq!(opened["accepted"], true);
-    let codex_state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let project_state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(
-        codex_state["electron-saved-workspace-roots"],
+        project_state["electron-saved-workspace-roots"],
         json!(["/repo/New", "/repo/Unordered", "/repo/Ordered"])
     );
     assert_eq!(
-        codex_state["project-order"],
+        project_state["project-order"],
         json!(["/repo/New", "/repo/Ordered", "/repo/Unordered"])
     );
 }
 
 #[tokio::test]
-async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
+async fn runtime_sidebar_semantic_rpcs_update_project_state() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-sidebar-state-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("runtime-sidebar-state-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
     let codex_home = temp_path("runtime-sidebar-state-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
     write_codex_global_state(
@@ -194,6 +185,8 @@ async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
             }
         }),
     );
+    let legacy_path = codex_home.join(".codex-global-state.json");
+    let legacy_state = fs::read(&legacy_path).unwrap();
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-sidebar-state-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -246,7 +239,7 @@ async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
         assert_eq!(response["deviceId"], "device-1");
     }
 
-    let state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(state["project-order"], json!(["remote-1", "p2", "p1"]));
     assert_eq!(state["pinned-project-ids"], json!(["p2", "p1"]));
     assert_eq!(state["project-appearances"]["p2"], json!({"color": "blue"}));
@@ -270,18 +263,14 @@ async fn runtime_sidebar_semantic_rpcs_update_codex_global_state() {
         json!(["t2", "t1"])
     );
     assert_eq!(state["pinned-thread-ids"], json!(["t2", "t1"]));
-    assert_eq!(state["unknown-codex-setting"], json!({"keep": true}));
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 }
 
 #[tokio::test]
 async fn runtime_local_project_rpc_persists_multiple_roots() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-local-project-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("runtime-local-project-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
     let codex_home = temp_path("runtime-local-project-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
     write_codex_global_state(&codex_home, json!({"unknown": true}));
@@ -289,6 +278,8 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
     let second_root = temp_path("runtime-local-project-second", "dir");
     fs::create_dir_all(&first_root).unwrap();
     fs::create_dir_all(&second_root).unwrap();
+    let legacy_path = codex_home.join(".codex-global-state.json");
+    let legacy_state = fs::read(&legacy_path).unwrap();
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-local-project-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -347,7 +338,7 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
             }]
         })
     );
-    let state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(state["local-projects"]["product"]["name"], "Product");
     assert_eq!(
         state["local-projects"]["product"]["defaultProjectSpace"],
@@ -364,7 +355,7 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
             .len(),
         2
     );
-    assert_eq!(state["unknown"], true);
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 
     handler
         .handle_runtime_rpc(json!({
@@ -378,7 +369,7 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
         }))
         .await
         .expect("updating a project without AI settings should succeed");
-    let state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(
         state["local-projects"]["product"]["aiSettings"],
         response["aiSettings"]
@@ -398,7 +389,7 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
         }))
         .await
         .expect("clearing the default project space and AI settings should succeed");
-    let state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert!(state["local-projects"]["product"]
         .get("defaultProjectSpace")
         .is_none());
@@ -1612,16 +1603,18 @@ async fn runtime_archives_project_and_all_conversations() {
 }
 
 #[tokio::test]
-async fn runtime_workspace_rename_and_remove_update_codex_global_state() {
+async fn runtime_workspace_rename_and_remove_update_project_state() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("runtime-workspace-manage-home", "dir")
-            .display()
-            .to_string(),
-    );
+    let executor_home = temp_path("runtime-workspace-manage-home", "dir");
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
     let codex_home = temp_path("runtime-workspace-manage-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
+    let legacy_path = codex_home.join(".codex-global-state.json");
+    write_codex_global_state(
+        &codex_home,
+        json!({"unknown-codex-setting": {"keep": true}}),
+    );
+    let legacy_state = fs::read(&legacy_path).unwrap();
     let threads = json!([
         {
             "id": "thread-in-project",
@@ -1671,13 +1664,18 @@ async fn runtime_workspace_rename_and_remove_update_codex_global_state() {
         }))
         .await
         .expect("task list should succeed");
-    let mut codex_state = read_json_file(&codex_home.join(".codex-global-state.json"));
-    codex_state["active-workspace-roots"] = json!(["/tmp/project"]);
-    codex_state["pinned-project-ids"] = json!(["/tmp/project", "remote-project"]);
-    codex_state["thread-workspace-root-hints"] = json!({
+    let project_state_path = executor_home.join("runtime-work/project-state.json");
+    let mut project_state = read_json_file(&project_state_path);
+    project_state["active-workspace-roots"] = json!(["/tmp/project"]);
+    project_state["pinned-project-ids"] = json!(["/tmp/project", "remote-project"]);
+    project_state["thread-workspace-root-hints"] = json!({
         "thread-in-project": "/tmp/project"
     });
-    write_codex_global_state(&codex_home, codex_state);
+    fs::write(
+        &project_state_path,
+        serde_json::to_vec(&project_state).unwrap(),
+    )
+    .unwrap();
     let removed = handler
         .handle_runtime_rpc(json!({
             "method": "runtime.workspaces.remove",
@@ -1704,21 +1702,24 @@ async fn runtime_workspace_rename_and_remove_update_codex_global_state() {
     );
     assert_eq!(removed["success"], true);
     assert_eq!(listed_after_remove["workspaces"], json!([]));
-    let codex_state = read_json_file(&codex_home.join(".codex-global-state.json"));
-    assert_eq!(codex_state["electron-saved-workspace-roots"], json!([]));
-    assert_eq!(codex_state["project-order"], json!([]));
-    assert_eq!(codex_state["active-workspace-roots"], json!([]));
-    assert_eq!(codex_state["pinned-project-ids"], json!(["remote-project"]));
-    assert_eq!(codex_state["thread-workspace-root-hints"], json!({}));
-    assert_eq!(codex_state["electron-workspace-root-labels"], json!({}));
+    let project_state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
+    assert_eq!(project_state["electron-saved-workspace-roots"], json!([]));
+    assert_eq!(project_state["project-order"], json!([]));
+    assert_eq!(project_state["active-workspace-roots"], json!([]));
+    assert_eq!(
+        project_state["pinned-project-ids"],
+        json!(["remote-project"])
+    );
+    assert_eq!(project_state["thread-workspace-root-hints"], json!({}));
+    assert_eq!(project_state["electron-workspace-root-labels"], json!({}));
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
 }
 
 #[tokio::test]
-async fn runtime_workspace_oplog_overlays_project_changes_while_codex_is_running() {
+async fn runtime_workspace_imports_legacy_oplog_once_and_writes_only_project_state() {
     let _lock = env_lock().await;
     let executor_home = temp_path("runtime-workspace-oplog-home", "dir");
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home.display().to_string());
-    let _disable_flush = EnvGuard::set("WEGENT_DISABLE_CODEX_GLOBAL_STATE_OPLOG_FLUSH", "1");
     let codex_home = temp_path("runtime-workspace-oplog-codex-home", "dir");
     let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home.display().to_string());
     write_codex_global_state(
@@ -1731,9 +1732,27 @@ async fn runtime_workspace_oplog_overlays_project_changes_while_codex_is_running
             }
         }),
     );
+    let legacy_path = codex_home.join(".codex-global-state.json");
+    let legacy_state = fs::read(&legacy_path).unwrap();
+    let oplog_path = executor_home.join("runtime-work/.codex-global-state.oplog.jsonl");
+    fs::create_dir_all(oplog_path.parent().unwrap()).unwrap();
+    let legacy_oplog = json!({
+        "version": 1,
+        "kind": "rename",
+        "workspacePath": "/repo/Old",
+        "label": "Pending old name"
+    })
+    .to_string();
+    fs::write(&oplog_path, &legacy_oplog).unwrap();
     let fake_codex =
         write_fake_codex_with_threads(&temp_path("runtime-workspace-oplog-log", "jsonl"), "[]");
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
+
+    let imported = handler
+        .handle_runtime_rpc(json!({"method": "runtime.tasks.list", "payload": {}}))
+        .await
+        .unwrap();
+    assert_eq!(imported["workspaces"][1]["label"], "Pending old name");
 
     handler
         .handle_runtime_rpc(json!({
@@ -1781,29 +1800,21 @@ async fn runtime_workspace_oplog_overlays_project_changes_while_codex_is_running
     assert_eq!(listed["workspaces"][1]["label"], "Renamed old");
     assert_eq!(listed["workspaces"].as_array().unwrap().len(), 2);
 
-    let codex_state = read_json_file(&codex_home.join(".codex-global-state.json"));
+    let project_state = read_json_file(&executor_home.join("runtime-work/project-state.json"));
     assert_eq!(
-        codex_state["electron-saved-workspace-roots"],
-        json!(["/repo/Other", "/repo/Old"])
+        project_state["electron-saved-workspace-roots"],
+        json!(["/repo/New", "/repo/Old"])
     );
     assert_eq!(
-        codex_state["project-order"],
-        json!(["/repo/Other", "/repo/Old"])
+        project_state["project-order"],
+        json!(["/repo/New", "/repo/Old"])
     );
     assert_eq!(
-        codex_state["electron-workspace-root-labels"]["/repo/Old"],
-        "Old name"
+        project_state["electron-workspace-root-labels"]["/repo/Old"],
+        "Renamed old"
     );
-
-    let oplog_path = executor_home
-        .join("runtime-work")
-        .join(".codex-global-state.oplog.jsonl");
-    let oplog = fs::read_to_string(oplog_path).expect("oplog should remain pending");
-    let ops = oplog.lines().collect::<Vec<_>>();
-    assert_eq!(ops.len(), 3);
-    assert!(ops[0].contains("\"kind\":\"upsert\""));
-    assert!(ops[1].contains("\"kind\":\"rename\""));
-    assert!(ops[2].contains("\"kind\":\"remove\""));
+    assert_eq!(fs::read(&legacy_path).unwrap(), legacy_state);
+    assert_eq!(fs::read_to_string(&oplog_path).unwrap(), legacy_oplog);
 }
 
 #[tokio::test]

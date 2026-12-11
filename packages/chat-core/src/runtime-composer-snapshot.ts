@@ -1,5 +1,9 @@
-import type { RuntimeTaskAddress } from './runtime'
-import type { LocalDeviceApp, LocalDeviceSkill } from './runtime-composer-catalog'
+import type { RuntimeName, RuntimeTaskAddress } from './runtime'
+import {
+  decodeRuntimeSkills,
+  type LocalDeviceApp,
+  type LocalDeviceSkill,
+} from './runtime-composer-catalog'
 import type {
   CodexPluginMarketplaceEntry,
   CodexPluginSummary,
@@ -20,11 +24,15 @@ export type RuntimeComposerCatalogTarget =
       deviceId: string
       scope: 'workspace'
       workspacePath: string | null
+      runtime?: RuntimeName
       taskId?: never
     }
 
 export interface RuntimeComposerCatalogSnapshot {
   taskId: string | null
+  runtime?: RuntimeName | null
+  nativeCommands?: RuntimeComposerCommand[]
+  runtimePluginIds?: string[]
   workspacePath: string
   projectPluginIds: string[]
   apps: LocalDeviceApp[]
@@ -34,6 +42,10 @@ export interface RuntimeComposerCatalogSnapshot {
   cloudInstalledPlugins: InstalledPlugin[]
   partial?: boolean
   unavailableSources?: string[]
+}
+export interface RuntimeComposerCommand {
+  name: string
+  description: string
 }
 function text(value: unknown): string | null {
   if (value == null) return null
@@ -108,6 +120,7 @@ export function decodeRuntimeComposerSnapshot(
     if (
       snapshot.scope !== 'workspace' ||
       snapshot.taskId !== null ||
+      (address.runtime && snapshot.runtime !== address.runtime) ||
       snapshot.workspacePath !== (address.workspacePath ?? '')
     )
       throw new Error('Composer catalog belongs to another workspace')
@@ -117,13 +130,31 @@ export function decodeRuntimeComposerSnapshot(
   const store = catalogRecord(snapshot.store)
   return {
     taskId: address.taskId ?? null,
+    ...(snapshot.runtime !== undefined ? { runtime: text(snapshot.runtime) } : {}),
+    ...(snapshot.runtimePluginIds !== undefined
+      ? { runtimePluginIds: catalogArray(snapshot.runtimePluginIds).map(catalogString) }
+      : {}),
+    ...(snapshot.nativeCommands !== undefined
+      ? {
+          nativeCommands: catalogArray(snapshot.nativeCommands).map(item => {
+            const command = catalogRecord(item)
+            return {
+              name: catalogString(command.name),
+              description: text(command.description) ?? '',
+            }
+          }),
+        }
+      : {}),
     workspacePath:
       'scope' in address && address.workspacePath === null
         ? ''
         : catalogString(snapshot.workspacePath),
     projectPluginIds: catalogArray(snapshot.projectPluginIds).map(catalogString),
     apps: decodeCodexComposerApps(snapshot.apps),
-    skills: decodeCodexComposerSkills(snapshot.skills),
+    skills:
+      snapshot.localSkills === undefined
+        ? decodeCodexComposerSkills(snapshot.skills)
+        : decodeRuntimeSkills(snapshot.localSkills),
     marketplaces: catalogArray(snapshot.marketplaces).map(item => {
       const marketplace = catalogRecord(item)
       return {

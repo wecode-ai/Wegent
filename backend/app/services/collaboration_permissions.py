@@ -167,29 +167,41 @@ class CollaborationPermissionService:
         *,
         scope: Literal["workspace", "project"] = "project",
     ) -> PermissionDecision:
+        if scope != "workspace":
+            decision, _ = self.check_project(db, user_id, action, resource_id)
+            return decision
         required = ACTION_ROLES[action]
-        if scope == "workspace":
-            role = self.workspace_role(db, int(resource_id), user_id)
-            sources = (
-                ({"type": "ownership" if role == BaseRole.Owner else "direct"},)
-                if role
-                else ()
-            )
-        else:
-            if not str(resource_id).isdecimal():
-                return PermissionDecision(False, None, reason="not_accessible")
-            result = project_access_query(db, user_id, resource_id).first()
-            if result is None:
-                return PermissionDecision(False, None, reason="not_accessible")
-            project, priority = result
-            role = ROLES_BY_PRIORITY[priority]
-            sources = self.project_sources(db, project, user_id)
-            if not sources:
-                sources = ({"type": "public", "role": BaseRole.Viewer.value},)
+        role = self.workspace_role(db, int(resource_id), user_id)
+        sources = (
+            ({"type": "ownership" if role == BaseRole.Owner else "direct"},)
+            if role
+            else ()
+        )
         allowed = role is not None and has_permission(role, required)
         return PermissionDecision(
             allowed, role, sources, None if allowed else "insufficient_permission"
         )
+
+    def check_project(
+        self, db: Session, user_id: int, action: Action, project_id: int | str
+    ) -> tuple[PermissionDecision, CloudProject | None]:
+        """Return the project row from the same query that determines access."""
+        required = ACTION_ROLES[action]
+        if not str(project_id).isdecimal():
+            return PermissionDecision(False, None, reason="not_accessible"), None
+        result = project_access_query(db, user_id, project_id).first()
+        if result is None:
+            return PermissionDecision(False, None, reason="not_accessible"), None
+        project, priority = result
+        role = ROLES_BY_PRIORITY[priority]
+        sources = self.project_sources(db, project, user_id)
+        if not sources:
+            sources = ({"type": "public", "role": BaseRole.Viewer.value},)
+        allowed = has_permission(role, required)
+        decision = PermissionDecision(
+            allowed, role, sources, None if allowed else "insufficient_permission"
+        )
+        return decision, project
 
     def filter(self, db: Session, user_id: int):
         return project_access_query(db, user_id)

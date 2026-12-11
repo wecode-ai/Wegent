@@ -44,6 +44,36 @@
   max-height: 64px;
 }
 
+/* The native quick window uses desktop controls even at its fixed narrow width. */
+.popout-window-compact [data-testid='composer-toolbar'] {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  min-height: 28px;
+}
+
+.popout-window-compact [data-composer-toolbar-group] {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.popout-window-compact [data-testid='composer-toolbar-context'] {
+  flex-wrap: nowrap;
+}
+
+.popout-window-compact [data-testid='workbench-harness-selector'] {
+  max-width: 8rem;
+}
+
+.popout-window-compact [data-composer-toolbar-group] :is(button, [role='combobox']) {
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.popout-window-compact [data-composer-primary-action='true'] {
+  width: 28px;
+}
+
 .popout-window-compact .composer-prosemirror-editor,
 .popout-window-compact .composer-prosemirror-placeholder {
   padding-top: 12px;

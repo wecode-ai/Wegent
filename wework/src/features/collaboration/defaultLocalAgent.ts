@@ -11,7 +11,7 @@ export const DEFAULT_LOCAL_AGENT_NAMES = [
 
 const pendingDefaultAgents = new WeakMap<
   ReturnType<typeof createLocalProjectChatAgentApi>,
-  Map<string, Promise<LocalProjectChatAgent>>
+  Map<string, Promise<LocalProjectChatAgent | null>>
 >()
 
 export function isDefaultLocalAgentName(name: string | undefined): boolean {
@@ -22,12 +22,15 @@ export function isDefaultLocalAgent(agent: Pick<LocalProjectChatAgent, 'name'>):
   return isDefaultLocalAgentName(agent.name)
 }
 
-function defaultLocalAgentInput(locale: 'zh-CN' | 'en'): LocalProjectChatAgentCreateInput {
+function defaultLocalAgentInput(
+  locale: 'zh-CN' | 'en',
+  runtime: LocalProjectChatAgent['runtime']
+): LocalProjectChatAgentCreateInput {
   return {
     name: 'current-device-agent',
     displayName: locale === 'zh-CN' ? '当前设备智能体' : 'Current device Agent',
     namespace: 'default',
-    runtime: 'codex',
+    runtime,
     model: null,
     modelType: null,
     modelNamespace: 'default',
@@ -50,7 +53,7 @@ export async function ensureDefaultLocalAgent(
   projectId: string,
   locale: 'zh-CN' | 'en',
   listedAgents?: LocalProjectChatAgent[]
-): Promise<LocalProjectChatAgent> {
+): Promise<LocalProjectChatAgent | null> {
   const agents = listedAgents ?? (await api.list(projectId))
   const existing = agents.find(agent => agent.status === 'active' && isDefaultLocalAgent(agent))
   if (existing) return existing
@@ -63,8 +66,11 @@ export async function ensureDefaultLocalAgent(
   const pending = pendingByProject.get(projectId)
   if (pending) return pending
 
-  const input = defaultLocalAgentInput(locale)
   const promise = (async () => {
+    const [runtime] = await api.listAvailableRuntimes()
+    if (!runtime) return null
+
+    const input = defaultLocalAgentInput(locale, runtime)
     const created = await api.ensureDefault(projectId, input)
     if (created) return created
 

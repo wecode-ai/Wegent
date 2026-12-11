@@ -95,7 +95,13 @@ export function resolveRuntimeTaskWorkspaceBinding({
 
 export function runtimeTaskProjectUiId(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
-  request: RuntimeTaskCreateRequest | null | undefined
+  request:
+    | Pick<
+        RuntimeTaskCreateRequest,
+        'deviceId' | 'deviceWorkspaceId' | 'projectId' | 'workspacePath' | 'runtimeProjectKey'
+      >
+    | null
+    | undefined
 ): number | null {
   if (!request) return null
 
@@ -134,9 +140,9 @@ export function runtimeTaskProjectUiId(
   return projectWork ? runtimeProjectUiId(projectWork.project) : null
 }
 
-export function withoutRuntimeTaskWorkspaceBinding(
-  request: RuntimeTaskCreateRequest
-): RuntimeTaskCreateRequest {
+export function withoutRuntimeTaskWorkspaceBinding<
+  Request extends Partial<RuntimeTaskCreateRequest>,
+>(request: Request): Request {
   const taskIntent = { ...request }
   delete taskIntent.projectId
   delete taskIntent.deviceWorkspaceId
