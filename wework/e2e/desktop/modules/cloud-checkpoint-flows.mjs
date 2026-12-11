@@ -322,6 +322,8 @@ async function verifyCloudProjectCreationSources(
   })
 
   const homePath = join(resultDir, 'cloud-executor-home')
+  // Create the same-path local workspace before seeding the ambiguous historical local alias.
+  await createSingleRootLocalProject(control, homePath, 'Same Path Local Workspace')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
   const createProjectAndSnapshotRows = async sourceTestId => {

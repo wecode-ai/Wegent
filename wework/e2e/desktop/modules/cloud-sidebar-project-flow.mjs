@@ -2,7 +2,6 @@ import { basename } from 'node:path'
 import {
   assert,
   CLOUD_DEVICE_ID,
-  createSingleRootLocalProject,
   DEFAULT_STEP_TIMEOUT_MS,
   REMOTE_DOCKER_DEVICE_ID,
   commandOutput,
@@ -269,7 +268,6 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   assert.equal(rows.length, 1, 'Expected one active cloud device before deletion verification')
 
   await control.command('navigate', 'body', { value: '/' })
-  await createSingleRootLocalProject(control, homePath, samePathLocalName)
 
   await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
   await control.command('click', '[data-testid="project-create-remote-option"]')

@@ -12308,6 +12308,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
         projects: [
           {
             id: 'remote-project-id',
@@ -12388,6 +12389,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
         projects: [
           {
             id: 'remote-project-id',
@@ -12557,6 +12559,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
       {
         deviceId: 'local-device',
+        accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
         projects: [
           {
             id: 'remote-project-id',
