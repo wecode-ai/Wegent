@@ -55,6 +55,15 @@ fn temporary_index_path(index_path: &Path) -> PathBuf {
 }
 
 pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result<()> {
+    atomic_write_file_with(index_path, payload, |_| {}, sync_parent_directory)
+}
+
+pub(super) fn atomic_write_file_with(
+    index_path: &Path,
+    payload: &[u8],
+    prepare_replace: impl FnOnce(&Path),
+    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = index_parent(index_path);
     fs::create_dir_all(parent)
         .map_err(|error| io_error_with_context("create index parent directory", parent, error))?;
@@ -77,6 +86,7 @@ pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result
         ));
     }
 
+    prepare_replace(&temp_path);
     if let Err(error) = replace_file(&temp_path, index_path) {
         crate::logging::log_executor_event(
             "runtime work index replacement failed",
@@ -99,7 +109,7 @@ pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result
         ));
     }
 
-    sync_parent_directory(parent).map_err(|error| {
+    sync_parent(parent).map_err(|error| {
         uncertain_index_commit(io_error_with_context(
             "sync index parent directory",
             parent,
@@ -116,12 +126,12 @@ fn index_parent(index_path: &Path) -> &Path {
 }
 
 #[cfg(unix)]
-fn sync_parent_directory(parent: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent_directory(parent: &Path) -> io::Result<()> {
     fs::File::open(parent)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
     Ok(())
 }
 

@@ -1227,13 +1227,21 @@ impl CodexAppServerClient {
         thread_path: Option<&str>,
         last_turn_id: &str,
         request: &ExecutionRequest,
+        dispatched: &AtomicBool,
     ) -> Result<CodexForkedThread, String> {
         let request = request.clone();
         let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
-            .request_for_launch_config("thread/fork", params, &launch_config)
+            .request_for_launch_config_with_observed_recovery(
+                "thread/fork",
+                params,
+                &launch_config,
+                None,
+                None,
+                Some(dispatched),
+            )
             .await?;
         let forked_thread_id = thread_id_from_response(
             "thread/fork",
@@ -1250,6 +1258,47 @@ impl CodexAppServerClient {
             id: forked_thread_id,
             launch_config,
         })
+    }
+
+    pub(crate) async fn recover_fork_thread(
+        &self,
+        source_thread_id: &str,
+        child_thread_id: &str,
+        request: &ExecutionRequest,
+        associated: bool,
+    ) -> Result<(), String> {
+        // An adopted child owns its current model route. Only an unassociated
+        // child needs the source fork configuration restored.
+        let launch_config = if associated {
+            None
+        } else {
+            Some(prepare_codex_fork_launch_config(request, source_thread_id).await?)
+        };
+        let params = json!({"threadId": child_thread_id, "includeTurns": false});
+        let response = match launch_config.as_ref() {
+            Some(config) => {
+                self.request_for_launch_config("thread/read", params, config)
+                    .await?
+            }
+            None => self.request("thread/read", params).await?,
+        };
+        let actual_id = thread_id_from_response(
+            "thread/read",
+            &response,
+            launch_config
+                .as_ref()
+                .and_then(|config| config.model_provider.as_deref()),
+        )?;
+        if actual_id != child_thread_id {
+            return Err("thread/read returned a different forked child".to_owned());
+        }
+        if let Some(registration) = launch_config
+            .as_ref()
+            .and_then(|config| config.local_proxy_registration.as_deref())
+        {
+            local_model_proxy::bind_fork_thread(&registration.0, child_thread_id)?;
+        }
+        Ok(())
     }
 
     async fn send_response(&self, request_id: Value, result: Value) -> Result<(), String> {

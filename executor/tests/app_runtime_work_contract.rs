@@ -1319,6 +1319,145 @@ async fn app_runtime_fork_discards_new_thread_when_its_link_cannot_be_saved() {
     );
 }
 
+#[tokio::test]
+async fn app_runtime_fork_retries_preserved_child_after_restart() {
+    let _lock = env_lock().await;
+    for associated_conflict in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let executor_home = root.path().join("executor");
+        let codex_home = root.path().join("codex");
+        let workspace = root.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+        let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+        let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+        let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+        let _no_managed_auth = EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false");
+        let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+        let index_path = executor_home.join("runtime-work/index.json");
+        if associated_conflict {
+            fs::create_dir_all(index_path.parent().unwrap()).unwrap();
+            // A discovered native child was already indexed; a conflicting
+            // parent makes the initial fork commit refuse to overwrite it.
+            fs::write(
+                &index_path,
+                serde_json::to_vec(&json!({
+                    "version": 1,
+                    "tasks": {
+                        "thread-1": {
+                            "local_task_id": "thread-1",
+                            "thread_id": "thread-1",
+                            "workspace_path": workspace,
+                            "title": "Adopted child",
+                            "runtime": "codex",
+                            "continuable": true,
+                            "parent": {"taskId": "other", "threadId": "other", "lastTurnId": "other"}
+                        }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        } else {
+            fs::create_dir_all(&index_path).unwrap();
+        }
+        let log_path = root.path().join("codex.jsonl");
+        let binary = root.path().join("fake-codex.sh");
+        fs::rename(write_fake_codex(&log_path), &binary).unwrap();
+        set_fake_codex_delete_error(&binary, "native deletion failed");
+        set_fake_codex_incrementing_forks(&binary);
+        let request = json!({
+            "method": "runtime.tasks.fork_at_turn",
+            "payload": {
+                "taskId": "source-thread",
+                "workspacePath": workspace,
+                "runtimeHandle": {"threadId": "source-thread"},
+                "lastTurnId": "01a0b60e-ba6d-7582-bc98-2025c7e40015"
+            }
+        });
+
+        {
+            let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+            let error = handler
+                .handle_runtime_rpc(request.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "storage_error");
+            let expected = if associated_conflict {
+                "preserved the child"
+            } else {
+                "native fork cleanup failed"
+            };
+            assert!(error.message.contains(expected), "{error:?}");
+        }
+        if associated_conflict {
+            let mut index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+            index["tasks"]["thread-1"]["parent"] = Value::Null;
+            fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+        } else {
+            fs::remove_dir(&index_path).unwrap();
+        }
+
+        // A fresh handler has no in-memory state from the failed request.
+        let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+        let result = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+        assert_eq!(result["accepted"], true);
+        assert_eq!(result["target"]["taskId"], "thread-1");
+        let calls = read_json_lines(&log_path);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call["method"] == "thread/fork")
+                .count(),
+            1,
+            "retry must reuse the native child"
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call["method"] == "thread/delete")
+                .count(),
+            usize::from(!associated_conflict),
+            "only a definitely unassociated child may be deleted"
+        );
+        let persisted: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["tasks"]["thread-1"]["parent"]["threadId"],
+            "source-thread"
+        );
+        if associated_conflict {
+            assert_eq!(persisted["tasks"]["thread-1"]["title"], "Adopted child");
+        }
+
+        // The successful retry retired the receipt, so another intentional
+        // fork at the same turn must create a distinct native child.
+        let next = handler.handle_runtime_rpc(request).await.unwrap();
+        assert_eq!(next["accepted"], true);
+        assert_eq!(next["target"]["taskId"], "thread-2");
+        assert_eq!(
+            read_json_lines(&log_path)
+                .iter()
+                .filter(|call| call["method"] == "thread/fork")
+                .count(),
+            2
+        );
+    }
+}
+
+fn set_fake_codex_incrementing_forks(path: &Path) {
+    let mut script = fs::read_to_string(path).unwrap();
+    let branch = script.find("    *'\"method\":\"thread/fork\"'*)").unwrap();
+    let start = branch + script[branch..].find('\n').unwrap() + 1;
+    let end = branch + script[branch..].find("      ;;").unwrap();
+    script.replace_range(
+        start..end,
+        r#"      fork_count=$(grep -c '"method":"thread/fork"' "$LOG_PATH")
+      printf '%s\n' '{"id":'"$request_id"',"result":{"thread":{"id":"thread-'"$fork_count"'","historyMode":"paginated","turns":[]}}}'
+"#,
+    );
+    fs::write(path, script).unwrap();
+}
+
 fn write_fake_codex(log_path: &Path) -> PathBuf {
     let path = temp_path("fake-codex-app-runtime", "sh");
     let _ = fs::remove_file(log_path);

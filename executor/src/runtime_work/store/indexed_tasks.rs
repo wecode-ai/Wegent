@@ -144,12 +144,19 @@ impl IndexedTasks {
     pub(super) fn write_encoded(
         &mut self,
         output: &mut Vec<u8>,
-        new_task: Option<&RuntimeTaskLink>,
+        mut staged_task: Option<&RuntimeTaskLink>,
     ) -> serde_json::Result<()> {
         output.push(b'{');
         for (position, (id, task)) in self.links.iter().enumerate() {
             if position != 0 {
                 output.push(b',');
+            }
+            if let Some(staged) = staged_task.filter(|staged| staged.local_task_id == *id) {
+                serde_json::to_writer(&mut *output, id)?;
+                output.push(b':');
+                serde_json::to_writer(&mut *output, &PersistedRuntimeTask::from_runtime(staged))?;
+                staged_task = None;
+                continue;
             }
             if let Some(entry) = self.encoded.get(id) {
                 output.extend_from_slice(entry);
@@ -161,8 +168,7 @@ impl IndexedTasks {
             output.extend_from_slice(&entry);
             self.encoded.insert(id.clone(), entry);
         }
-        if let Some(task) = new_task {
-            debug_assert!(!self.links.contains_key(&task.local_task_id));
+        if let Some(task) = staged_task {
             if !self.links.is_empty() {
                 output.push(b',');
             }

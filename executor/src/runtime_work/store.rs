@@ -11,7 +11,7 @@ use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -155,6 +155,11 @@ struct MigratedDatabase {
 struct RuntimeWorkIndex {
     version: u64,
     tasks: IndexedTasks,
+    #[serde(skip)]
+    staged_fork_task: Option<String>,
+    #[cfg(test)]
+    #[serde(skip)]
+    staged_fork_waiter: Option<std::sync::mpsc::Sender<()>>,
     #[serde(skip)]
     segment_retention: SegmentRetentionIndex,
     #[serde(skip)]
@@ -1303,6 +1308,7 @@ struct IndexFileSignature {
 struct IndexFileState {
     signature: Option<IndexFileSignature>,
     readable: bool,
+    staged_signature: Option<IndexFileSignature>,
 }
 
 pub(super) struct VisibleTranscriptPage {
@@ -1383,6 +1389,7 @@ impl RuntimeWorkStore {
             index_file: Arc::new(Mutex::new(IndexFileState {
                 signature: index_signature,
                 readable,
+                staged_signature: None,
             })),
             write_lock: Arc::new(Mutex::new(())),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
@@ -1602,6 +1609,11 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| "Runtime task index lock is unavailable".to_owned())?;
+        // A staged fork can be about to add a workspace reference. Defer
+        // destructive reclamation until the committed reference index is current.
+        if index.staged_fork_task.is_some() {
+            return Ok(None);
+        }
         let mut database = self
             .sqlite
             .as_ref()
@@ -2149,25 +2161,9 @@ impl RuntimeWorkStore {
         if self.persistence_unavailable {
             return;
         }
-        self.refresh_index_from_disk_if_changed();
-        let Some(mut index) = self.index.lock().ok() else {
+        let Some((mut index, write_guard)) = self.lock_task_mutation(&link.local_task_id, true)
+        else {
             return;
-        };
-        // A durable new-task insert releases the index lock during persistence.
-        // Serialize competing creation, without delaying updates to existing tasks.
-        let write_guard = if !index.tasks.contains_key(&link.local_task_id) {
-            drop(index);
-            let Ok(guard) = self.write_lock.lock() else {
-                return;
-            };
-            self.refresh_index_with_write_lock(false);
-            let Ok(current) = self.index.lock() else {
-                return;
-            };
-            index = current;
-            Some(guard)
-        } else {
-            None
         };
         index.advance_task_revision(&mut link);
         self.enqueue_stand_in(super::stand_in_telemetry::snapshot(&link));
@@ -3332,15 +3328,14 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
-        let legacy_write_guard = if self.sqlite.is_none() && local_task_id != new_local_task_id {
-            let guard = self.write_lock.lock().ok()?;
-            self.refresh_index_with_write_lock(false);
-            Some(guard)
-        } else {
-            self.refresh_index_from_disk_if_changed();
-            None
-        };
-        let mut index = self.index.lock().ok()?;
+        let (mut index, legacy_write_guard) =
+            if self.sqlite.is_none() && local_task_id != new_local_task_id {
+                let guard = self.write_lock.lock().ok()?;
+                self.refresh_index_with_write_lock(false);
+                (self.index.lock().ok()?, Some(guard))
+            } else {
+                self.lock_task_mutation(local_task_id, false)?
+            };
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
             return None;
         }
@@ -3405,11 +3400,10 @@ impl RuntimeWorkStore {
         command: &str,
         update: impl FnMut(&mut serde_json::Map<String, Value>),
     ) {
-        self.refresh_index_from_disk_if_changed();
         if self.persistence_unavailable {
             return;
         }
-        let Ok(mut index) = self.index.lock() else {
+        let Some((mut index, write_guard)) = self.lock_task_mutation(task, false) else {
             return;
         };
         let RuntimeWorkIndex {
@@ -3419,6 +3413,35 @@ impl RuntimeWorkStore {
         } = &mut *index;
         if let Some(link) = tasks.get_mut(task) {
             background_commands.update(link, command, update);
+        }
+        drop(index);
+        drop(write_guard);
+    }
+
+    // The durable fork writer stages precisely one task without publishing it.
+    // Mutations of that task must follow the staged write, but other tasks may
+    // keep changing and subsequently persist the latest index.
+    fn lock_task_mutation(
+        &self,
+        task_id: &str,
+        serialize_creation: bool,
+    ) -> Option<(MutexGuard<'_, RuntimeWorkIndex>, Option<MutexGuard<'_, ()>>)> {
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().ok()?;
+        let staged = index.staged_fork_task.as_deref() == Some(task_id);
+        if staged || (serialize_creation && !index.tasks.contains_key(task_id)) {
+            #[cfg(test)]
+            if staged {
+                if let Some(waiter) = &index.staged_fork_waiter {
+                    let _ = waiter.send(());
+                }
+            }
+            drop(index);
+            let writer = self.write_lock.lock().ok()?;
+            self.refresh_index_with_write_lock(false);
+            Some((self.index.lock().ok()?, Some(writer)))
+        } else {
+            Some((index, None))
         }
     }
 
@@ -3446,8 +3469,7 @@ impl RuntimeWorkStore {
         may_bind_thread: bool,
         snapshot: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> Option<T> {
-        self.refresh_index_from_disk_if_changed();
-        let mut index = self.index.lock().ok()?;
+        let (mut index, write_guard) = self.lock_task_mutation(local_task_id, false)?;
         let index_presentations = index.legacy_presentation_ids.is_some();
         let RuntimeWorkIndex {
             tasks,
@@ -3547,6 +3569,7 @@ impl RuntimeWorkStore {
         index.update_assignment_task(local_task_id, previous_assignment, assignment);
         let should_persist = persist && metadata_changed;
         drop(index);
+        drop(write_guard);
         if should_persist {
             self.persist_current_index();
         }
@@ -3573,8 +3596,7 @@ impl RuntimeWorkStore {
         local_task_id: &str,
         should_delete: impl FnOnce(&RuntimeTaskLink) -> bool,
     ) -> Option<RuntimeTaskLink> {
-        self.refresh_index_from_disk_if_changed();
-        let mut index = self.index.lock().ok()?;
+        let (mut index, write_guard) = self.lock_task_mutation(local_task_id, false)?;
         let previous = index.tasks.get(local_task_id)?;
         if !should_delete(previous) {
             return None;
@@ -3587,6 +3609,7 @@ impl RuntimeWorkStore {
                 .insert(task_unlink_key(local_task_id), current_time_ms());
         }
         drop(index);
+        drop(write_guard);
         self.persist_current_index();
         Some(removed)
     }
@@ -3646,13 +3669,14 @@ impl RuntimeWorkStore {
             return;
         }
         // An unchanged index needs no persistence lock on a startup read.
+        // The fork writer can also expose its exact replacement signature
+        // before directory sync. Readers may keep using the committed index
+        // through that local write, but external changes still require refresh.
         let signature = index_file_signature(&self.index_path);
-        if self
-            .index_file
-            .lock()
-            .ok()
-            .is_some_and(|file| file.signature == signature && (!retry_unreadable || file.readable))
-        {
+        if self.index_file.lock().ok().is_some_and(|file| {
+            (file.signature == signature && (!retry_unreadable || file.readable))
+                || (!retry_unreadable && signature.is_some() && file.staged_signature == signature)
+        }) {
             return;
         }
         let Ok(_write_guard) = self.write_lock.lock() else {
@@ -3664,6 +3688,15 @@ impl RuntimeWorkStore {
     // The caller holds write_lock. Recheck the signature at replacement so a
     // write cannot bless an index we failed to load or overwrite a newer file.
     fn write_index_payload(&self, payload: &[u8]) -> io::Result<()> {
+        self.write_index_payload_with(payload, |_| {}, persistence::sync_parent_directory)
+    }
+
+    fn write_index_payload_with(
+        &self,
+        payload: &[u8],
+        prepare_replace: impl FnOnce(&Path),
+        sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let signature = index_file_signature(&self.index_path);
         let file = self
             .index_file
@@ -3688,7 +3721,7 @@ impl RuntimeWorkStore {
             }
         }
         drop(file);
-        atomic_write_file(&self.index_path, payload)
+        persistence::atomic_write_file_with(&self.index_path, payload, prepare_replace, sync_parent)
     }
 
     fn refresh_index_with_write_lock(&self, retry_unreadable: bool) {
@@ -3714,6 +3747,7 @@ impl RuntimeWorkStore {
                 *file = IndexFileState {
                     signature: current_signature,
                     readable,
+                    staged_signature: None,
                 };
             }
         }
@@ -3742,6 +3776,7 @@ impl RuntimeWorkStore {
             *file = IndexFileState {
                 signature,
                 readable: signature.is_some(),
+                staged_signature: None,
             };
         }
     }
@@ -3793,12 +3828,12 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, mut persisted: Persiste
 }
 
 fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
-    serialize_index_with_new_task(index, None)
+    serialize_index_with_staged_task(index, None)
 }
 
-fn serialize_index_with_new_task(
+fn serialize_index_with_staged_task(
     index: &mut RuntimeWorkIndex,
-    new_task: Option<&RuntimeTaskLink>,
+    staged_task: Option<&RuntimeTaskLink>,
 ) -> Result<Vec<u8>, serde_json::Error> {
     let cutoff = current_time_ms() - DELETED_ARCHIVED_TASK_ID_TTL_MS;
     index
@@ -3806,7 +3841,32 @@ fn serialize_index_with_new_task(
         .retain(|_, time| *time >= cutoff);
     let mut deleted_archived_task_ids = index.deleted_archived_task_ids.clone();
     prune_deleted_archived_task_ids(&mut deleted_archived_task_ids, current_time_ms());
-    let mut payload = serde_json::to_vec(&PersistedIndexMetadata {
+    // An overlay can remove a workspace reference from the persisted row.
+    // Preview the corresponding unlink times without publishing them to readers.
+    let mut staged_unlinks = Vec::new();
+    if let Some((previous, staged)) = staged_task.and_then(|staged| {
+        index
+            .tasks
+            .get(&staged.local_task_id)
+            .map(|previous| (previous, staged))
+    }) {
+        let next = task_workspace(staged);
+        let next_keys: HashSet<&str> = next.0.iter().map(String::as_str).collect();
+        for key in task_workspace(previous).0 {
+            if !next_keys.contains(key.as_str())
+                && index
+                    .workspace_tasks
+                    .get(&key)
+                    .is_some_and(|ids| ids.len() == 1)
+            {
+                let prior = index
+                    .workspace_last_unlinked
+                    .insert(key.clone(), current_time_ms());
+                staged_unlinks.push((key, prior));
+            }
+        }
+    }
+    let metadata = serde_json::to_vec(&PersistedIndexMetadata {
         version: INDEX_VERSION,
         workspace_last_unlinked: &index.workspace_last_unlinked,
         workspaces: &index.workspaces,
@@ -3816,12 +3876,20 @@ fn serialize_index_with_new_task(
         deleted_issue_wakeups: &index.deleted_issue_wakeups,
         deleted_role_attempts: &index.deleted_role_attempts,
         deleted_archived_task_ids: &deleted_archived_task_ids,
-    })?;
+    });
+    for (key, prior) in staged_unlinks {
+        if let Some(time) = prior {
+            index.workspace_last_unlinked.insert(key, time);
+        } else {
+            index.workspace_last_unlinked.remove(&key);
+        }
+    }
+    let mut payload = metadata?;
     // Append the tasks member to the serialized metadata object. Task entries
     // already include their escaped JSON keys and serialized values.
     payload.pop();
     payload.extend_from_slice(b",\"tasks\":");
-    index.tasks.write_encoded(&mut payload, new_task)?;
+    index.tasks.write_encoded(&mut payload, staged_task)?;
     payload.push(b'}');
     Ok(payload)
 }
@@ -4036,7 +4104,7 @@ use role_children::{DeletedRoleAttempt, RoleChildKey};
 mod telemetry;
 
 mod persistence;
-pub(crate) use persistence::atomic_write_file;
+pub(crate) use persistence::{atomic_write_file, sync_parent_directory};
 
 mod archive_references;
 pub(crate) use archive_references::exclude_archive_references;

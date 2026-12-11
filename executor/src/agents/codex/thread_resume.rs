@@ -12,6 +12,17 @@ impl CodexAppServerClient {
         launch_config: Option<&'a CodexLaunchConfig>,
         admission: Option<&'a CodexScopedInputAdmission>,
     ) -> BoxFuture<'a, Result<Value, String>> {
+        self.request_with_thread_admission_observed(method, params, launch_config, admission, None)
+    }
+
+    pub(super) fn request_with_thread_admission_observed<'a>(
+        &'a self,
+        method: &'a str,
+        params: Value,
+        launch_config: Option<&'a CodexLaunchConfig>,
+        admission: Option<&'a CodexScopedInputAdmission>,
+        dispatched: Option<&'a AtomicBool>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
             let shutdown_requested = self.state.shutdown_flag();
@@ -24,6 +35,11 @@ impl CodexAppServerClient {
                     let (request_id, handle, response_rx) = self
                         .prepare_request_with_process(true, launch_config, method, &params)
                         .await?;
+                    if let Some(dispatched) = dispatched {
+                        // A process/setup error above cannot have issued the
+                        // native request. A transport error below may have.
+                        dispatched.store(true, Ordering::Release);
+                    }
                     Self::send_request_and_wait(
                         method,
                         params.clone(),

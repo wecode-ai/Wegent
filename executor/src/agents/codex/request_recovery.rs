@@ -122,8 +122,34 @@ impl CodexAppServerClient {
         recovery: Option<&mut CodexTurnRequestContext>,
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
+        self.request_for_launch_config_with_observed_recovery(
+            method,
+            params,
+            launch_config,
+            recovery,
+            admission,
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn request_for_launch_config_with_observed_recovery(
+        &self,
+        method: &str,
+        params: Value,
+        launch_config: &CodexLaunchConfig,
+        recovery: Option<&mut CodexTurnRequestContext>,
+        admission: Option<&CodexScopedInputAdmission>,
+        dispatched: Option<&AtomicBool>,
+    ) -> Result<Value, String> {
         let result = self
-            .request_with_thread_admission(method, params.clone(), Some(launch_config), admission)
+            .request_with_thread_admission_observed(
+                method,
+                params.clone(),
+                Some(launch_config),
+                admission,
+                dispatched,
+            )
             .await;
         let Err(error) = &result else {
             return result;
@@ -146,8 +172,14 @@ impl CodexAppServerClient {
                 .restore(self, method, launch_config, admission)
                 .await?;
         }
-        self.request_with_thread_admission(method, params, Some(launch_config), admission)
-            .await
+        self.request_with_thread_admission_observed(
+            method,
+            params,
+            Some(launch_config),
+            admission,
+            dispatched,
+        )
+        .await
     }
 }
 
