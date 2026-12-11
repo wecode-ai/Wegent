@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { currentExecutorPid, waitForRestartedExecutor } from './executor-restart-readiness.mjs'
 import { waitForLogPattern } from './shared.mjs'
@@ -97,7 +97,7 @@ export async function verifyStandInStartupRecovery({
       assert.ok(failure.message.length > 0)
       assert.ok(failure.failedAt > 0)
 
-      const logOffset = (await readFile(executorLogPath, 'utf8')).length
+      const restartRequestedAt = new Date().toISOString()
       const originalPid = await currentExecutorPid(control)
       assert.ok(originalPid)
       process.kill(originalPid, 'SIGTERM')
@@ -105,7 +105,7 @@ export async function verifyStandInStartupRecovery({
         control,
         originalPid,
         executorLogPath,
-        logOffset,
+        restartRequestedAt,
         timeoutMs,
       })
       await waitForBackend()

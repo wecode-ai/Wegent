@@ -16,6 +16,7 @@ mod startup_recovery;
 
 pub(super) enum OwnerMessage {
     Direct,
+    IssueWakeup,
     Interrupt,
     AuthenticatedControl(ControlAccountScope),
 }
@@ -2052,7 +2053,10 @@ impl RuntimeWorkRpcHandler {
             || existing_link.as_ref().is_some_and(|link| {
                 link.interaction_status.as_deref() == Some(INTERACTION_AWAITING_USER_REPLY)
             });
-        let owner_input = matches!(owner_message, Some(OwnerMessage::Direct)) && !reply_input;
+        let owner_input = matches!(
+            owner_message,
+            Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup)
+        ) && !reply_input;
         let ordinary_input = question_response.is_none();
         if let Some(response) = question_response {
             if async_answer {
@@ -2618,12 +2622,19 @@ impl RuntimeWorkRpcHandler {
             owner_input && !super::automatic_turns::is_automatic_input(&request);
         payload[super::control::connection_events::OWNER_INPUT] =
             json!(direct_owner_input && !start_new_session);
+        let issue_owner_input = owner_input
+            && request.extra.get("origin").is_some_and(
+                crate::task_runtime::personal_stand_in::supports_issue_role_delegation,
+            );
         self.stamp_stand_in_owner_request(
             &local_task_id,
             &mut request,
             activity,
-            direct_owner_input,
+            direct_owner_input || issue_owner_input,
         )?;
+        if !activity && direct_owner_input && matches!(owner_message, Some(OwnerMessage::Direct)) {
+            self.stamp_direct_issue_coordination(&mut request);
+        }
         let control_target_scope = match &owner_message {
             Some(OwnerMessage::AuthenticatedControl(scope))
                 if link_for_send.is_some_and(|link| {

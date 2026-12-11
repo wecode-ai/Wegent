@@ -342,6 +342,25 @@ async fn a_record_route_without_its_row_returns_none_before_the_stream() {
         "{:?}",
         queries
     );
+    let recorder = RecordingTransaction::default();
+    let mut transaction = recorder.clone();
+    let mut identity = runtime_identity(json!({"taskId":"runtime-958444342"}));
+    identity.event_name = "runtime.turn.updated";
+    let (projected, effects) = project_in_transaction(
+        &mut transaction,
+        &crate::TestActivities,
+        3246,
+        "app-record-268663",
+        &identity,
+    )
+    .await
+    .unwrap();
+    assert!(projected.is_none() && effects.matched.is_none());
+    let queries = recorder.queries();
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(queries[0].0.contains("FROM kinds"));
+    assert!(queries[0].0.contains("AND kinds.id = ?"));
+    assert_eq!(queries[0].1, 2);
 }
 
 #[test]
@@ -357,9 +376,15 @@ fn the_record_route_aliases_keep_the_source_order_and_dedup() {
             }
         }),
     };
+    let canonical = device_identity_ids(&device);
     assert_eq!(
-        record_route_aliases(&device, "app-record-268663"),
+        record_route_aliases(&canonical, "app-record-268663"),
         vec!["app-record-268663".to_owned(), "electron-x".to_owned()]
+    );
+    assert_eq!(canonical, ["app-record-268663", "electron-x"]);
+    assert_eq!(
+        record_route_aliases(&canonical, "app-record-0268663"),
+        ["app-record-0268663", "app-record-268663", "electron-x"]
     );
 }
 
@@ -581,11 +606,10 @@ fn the_open_activity_fallback_binds_the_owner_and_every_alias() {
     assert!(matches!(args[4], StatementArg::Int(273)));
 }
 
-/// Non-binding Runtime events skip the second device and execution read: the
-/// first execution read stays, but `handle_runtime_event`'s re-resolution and
-/// re-read never run (`service.py:3243-3248`).
+/// Non-binding events still attempt chat recovery without reading an
+/// execution that cannot consume the event.
 #[tokio::test]
-async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
+async fn goal_thread_and_turn_events_only_read_the_chat_recovery_execution() {
     for event in [
         "runtime.goal.updated",
         "thread/metadata",
@@ -595,7 +619,7 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
         let mut transaction = recorder.clone();
         let mut identity = runtime_identity(json!({"taskId": "runtime-958444342"}));
         identity.event_name = event;
-        let (projected, _) = project_in_transaction(
+        let (projected, effects) = project_in_transaction(
             &mut transaction,
             &crate::TestActivities,
             3246,
@@ -605,31 +629,27 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
         .await
         .expect("the projection runs");
         assert!(projected.is_none(), "{event}");
+        assert!(effects.matched.is_none(), "{event}");
+        assert!(effects.settled_reply.is_none(), "{event}");
         let queries = recorder.queries();
         let statements = queries
             .iter()
             .map(|(sql, _)| sql.as_str())
             .collect::<Vec<_>>();
-        // identity + first execution, then the chat projection's candidate and
-        // its fallback. The second identity/execution pair is skipped.
-        assert_eq!(queries.len(), 5, "{event}: {statements:#?}");
-        assert!(statements[0].contains("FROM kinds"), "{event}");
+        assert_eq!(queries.len(), 3, "{event}: {statements:#?}");
         assert!(
-            statements[1].contains("FROM loop_item_executions"),
+            statements[0].contains("FROM project_chat_messages"),
             "{event}"
         );
+        assert!(statements[1].contains("FROM kinds"), "{event}");
         assert!(
-            statements[2].contains("FROM project_chat_messages"),
+            statements[2].contains("FROM loop_item_executions"),
             "{event}"
         );
-        assert!(statements[3].contains("FROM kinds"), "{event}");
-        assert!(
-            statements[4].contains("FROM loop_item_executions"),
-            "{event}"
-        );
+        assert!(statements[2].contains("executor_owner_user_id = ?"));
         assert_eq!(
             queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-            vec![1, 3, 2, 1, 3],
+            vec![2, 1, 3],
             "{event}"
         );
     }
@@ -844,11 +864,11 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
 
     let queries = recorder.queries();
     let statements: Vec<&str> = queries.iter().map(|(sql, _)| sql.as_str()).collect();
-    assert_eq!(queries.len(), 7, "{statements:#?}");
+    assert_eq!(queries.len(), 6, "{statements:#?}");
     // 1. the bound runtime_turn_id discovery, 2. its trigger fallback,
     // 3. the reconciled identity read, 4. the reconciled completed-execution
-    // scan, 5. the streaming candidate, 6. the owner alias read, 7. the
-    // fallback execution read.
+    // scan, 5. the streaming candidate, 6. its fallback execution read.
+    // The latter shares the same owner alias read.
     // The discovery reads the Source's exact 22-column projection, not `*`.
     assert!(
         statements[0].starts_with(&format!("SELECT {} ", super::activity::ACTIVITY_COLUMNS)),
@@ -935,6 +955,10 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
         "{}",
         statements[4]
     );
+    assert!(statements[5].contains("FROM loop_item_executions"));
+    assert!(statements[5].contains("executor_owner_user_id = ?"));
+    assert!(!statements[5].to_uppercase().contains("LIMIT"));
+    assert_eq!(queries[5].1, 3);
 }
 
 /// One activity whose content is the reconciled placeholder, so the

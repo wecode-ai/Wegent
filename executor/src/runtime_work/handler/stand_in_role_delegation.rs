@@ -18,8 +18,13 @@ use sha2::{Digest, Sha256};
 
 mod branches;
 mod continuation;
+mod coordination;
 use continuation::role_dependencies;
 pub(super) use continuation::RoleContinuationAdmission;
+use coordination::validate_coordination_assignment;
+pub(super) use coordination::{
+    formal_coordination_assignment, issue_coordination_scope, prepared_coordination_is_current,
+};
 mod remote;
 
 pub(super) const MAX_ROLE_TASKS: usize = 16;
@@ -879,6 +884,13 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
+        if current["preparedCoordination"].is_object() {
+            let parent = required(&proof.intent, "sourceTaskId")?;
+            let parent = self.local_task_link(parent).ok_or_else(denied)?;
+            if !prepared_coordination_is_current(&parent, &current) {
+                return Err(denied());
+            }
+        }
         let target = required(&proof.intent, "targetDevice")?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
@@ -952,6 +964,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let original = self.local_task_link(source).ok_or_else(denied)?;
+        if !prepared_coordination_is_current(&original, row) {
+            return Err(denied());
+        }
         if supports_issue_role_delegation(&original.runtime_handle["origin"]) {
             if grant["rootTaskId"] != original.local_task_id
                 || (user == 0 && original.runtime_handle["origin"]["projectStore"] == "cloud")
@@ -961,9 +976,12 @@ impl RuntimeWorkRpcHandler {
             let settings = store
                 .read_personal_stand_in(user, &self.device_id)
                 .map_err(super::stand_in::settings_error)?;
-            let (_, allowed) = self
+            let (issue, allowed) = self
                 .validate_issue_task_source(store, &original, &settings, user, None)
                 .await?;
+            if row["preparedCoordination"].is_object() {
+                validate_coordination_assignment(&original, &issue)?;
+            }
             if require_cross_device && !allowed {
                 return Err(issue_channel_denied());
             }
@@ -1139,6 +1157,10 @@ impl RuntimeWorkRpcHandler {
                     self.direct_role_task_history(&actor, identity, caller_command, cursor)
                         .await
                 }
+                (Some(scope), None) if scope == "prepared" && issue_delegation => {
+                    self.list_prepared_role_coordination(&actor, identity, caller_command)
+                        .await
+                }
                 _ => Err(AppIpcError::new(
                     "bad_request",
                     "Invalid role task list scope",
@@ -1149,14 +1171,23 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", identity.user));
-        let creates_branch = name == "delegate_role_task";
-        let mut guard = if creates_branch {
+        let creates_branch = matches!(name, "delegate_role_task" | "activate_prepared_role_task");
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let prepared = if name == "delegate_role_task"
+            && args
+                .get("prepareAfterTaskId")
+                .is_some_and(|value| !value.is_null())
+        {
+            Some(self.prepare_role_coordination(&store, &actor, args, caller_command)?)
+        } else {
+            None
+        };
+        let mut guard = if name == "delegate_role_task" {
             Some(gate.lock().await)
         } else {
             None
         };
-        let store = LocalTaskStore::open(self.task_store_path.as_ref())
-            .map_err(super::stand_in::settings_error)?;
         if creates_branch
             && store
                 .stand_in_role_cancellation(&identity.task_id, identity.user)
@@ -1179,12 +1210,35 @@ impl RuntimeWorkRpcHandler {
             .filter(|(key, _)| *key == ISSUE_GRANT)
             .map(|(_, row)| &row["intent"][ISSUE_GRANT]);
         let cross_device = if issue_delegation {
-            self.validate_issue_task_source(&store, &actor, &settings, identity.user, None)
-                .await?
-                .1
+            let (issue, allowed) = self
+                .validate_issue_task_source(&store, &actor, &settings, identity.user, None)
+                .await?;
+            if name == "activate_prepared_role_task"
+                || args
+                    .get("prepareAfterTaskId")
+                    .is_some_and(|value| !value.is_null())
+            {
+                validate_coordination_assignment(&actor, &issue)?;
+            }
+            allowed
         } else {
             true
         };
+        if name == "activate_prepared_role_task" {
+            if !issue_delegation {
+                return Err(denied());
+            }
+            return self
+                .activate_role_coordination(
+                    &store,
+                    &actor,
+                    args,
+                    caller_command,
+                    &roles,
+                    cross_device,
+                )
+                .await;
+        }
         if name == "list_delegate_roles" {
             let cross_device = if let Some(grant) = inherited_issue {
                 super::dispatch::boxed_rpc(|| {
@@ -1272,6 +1326,9 @@ impl RuntimeWorkRpcHandler {
         let dependencies = role_dependencies(args)?;
         if !dependencies.is_null() {
             intent["dependsOn"] = dependencies;
+        }
+        if let Some(prepared) = prepared {
+            intent["preparedCoordination"] = prepared;
         }
         let repositories = normalized_role_repositories(args)?;
         if args.get("taskId").is_some() && repositories.is_some() {
@@ -1610,6 +1667,31 @@ impl RuntimeWorkRpcHandler {
                     })
             })
             .transpose()?;
+        if supports_issue_role_delegation(&actor.runtime_handle["origin"]) {
+            let (store, mut page, details) = self
+                .with_current_delegation_command(actor, caller_command, true, || {
+                    let store = LocalTaskStore::open(self.task_store_path.as_ref())?;
+                    let (page, details) = store.direct_role_request_details_page(
+                        identity.user,
+                        &identity.device,
+                        &identity.task_id,
+                        before
+                            .as_ref()
+                            .map(|(date, id)| (date.as_str(), id.as_str())),
+                    )?;
+                    Ok((store, page, details))
+                })
+                .await?;
+            let details: Vec<Value> = details
+                .into_iter()
+                .map(|raw| serde_json::from_str(&raw))
+                .collect::<Result<_, _>>()
+                .map_err(|error| {
+                    super::stand_in::settings_error(TaskRuntimeError::Invalid(error.to_string()))
+                })?;
+            self.project_issue_role_history(&store, identity.user, &mut page, &details);
+            return Ok(page);
+        }
         self.with_current_delegation_command(actor, caller_command, true, || {
             LocalTaskStore::open(self.task_store_path.as_ref())?.direct_role_request_page(
                 identity.user,
@@ -1730,6 +1812,14 @@ fn remote_role_status(metadata: &Value) -> &str {
         status
     } else if metadata["terminalError"].is_string() {
         "failed"
+    } else if metadata["preparedCoordination"].is_object()
+        && metadata["preparedCoordination"]["activatedReceipt"].is_null()
+    {
+        if metadata["dependencyStatus"] == "blocked_by_dependency" {
+            "blocked_by_dependency"
+        } else {
+            "waiting_for_dependencies"
+        }
     } else if metadata["taskAddress"].is_object() {
         "dispatched"
     } else if metadata["intent"]["dependsOn"].is_array()

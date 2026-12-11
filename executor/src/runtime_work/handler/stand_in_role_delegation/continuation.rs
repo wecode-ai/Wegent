@@ -280,7 +280,9 @@ impl RuntimeWorkRpcHandler {
         // group still owns its ancestry, dependencies, cancellation and routing.
         let task_root = saved["root"].as_str().ok_or_else(denied)?;
         let later_message = task_root != request_root;
-        if !matches_delegation_command(actor, caller_command, later_message) {
+        let prepared = input["preparedCoordination"].is_object();
+        let requires_owner_message = later_message || prepared;
+        if !matches_delegation_command(actor, caller_command, requires_owner_message) {
             return Err(denied());
         }
         branch["root"] = json!(task_root);
@@ -300,6 +302,9 @@ impl RuntimeWorkRpcHandler {
         intent["followupRequestId"] = input["requestId"].clone();
         intent["requestBrief"] = input["requestBrief"].clone();
         intent["message"] = input["message"].clone();
+        if prepared {
+            intent["preparedCoordination"] = input["preparedCoordination"].clone();
+        }
         if source_policy {
             intent["followupSourcePolicy"] = json!(true);
         } else {
@@ -340,14 +345,19 @@ impl RuntimeWorkRpcHandler {
         }
         let lookup = || store.replayed_stand_in_role_followup(id, user, &request_root, &intent);
         // A cross-request replay can bind the old receipt to this new request.
-        let replay = if later_message {
-            self.with_current_delegation_command(actor, caller_command, later_message, lookup)
-                .await?
+        let replay = if requires_owner_message {
+            self.with_current_delegation_command(
+                actor,
+                caller_command,
+                requires_owner_message,
+                lookup,
+            )
+            .await?
         } else {
             lookup().map_err(reservation_error)?
         };
         if let Some(previous) = replay {
-            return Ok(self.role_submission_response(user, id, &previous, true));
+            return Ok(self.role_followup_submission_response(user, id, &previous, &intent, true));
         }
         let attempt = saved["attempt"].as_u64().unwrap_or(0);
         let next = attempt.checked_add(1).ok_or_else(denied)?;
@@ -381,7 +391,7 @@ impl RuntimeWorkRpcHandler {
         // Commit the same continuation receipt before either device prepares
         // execution. Preparation errors belong to the newly admitted attempt.
         let (row, replayed) = self
-            .with_current_delegation_command(actor, caller_command, later_message, || {
+            .with_current_delegation_command(actor, caller_command, requires_owner_message, || {
                 store.continue_stand_in_role_request(
                     id,
                     user,
@@ -392,7 +402,8 @@ impl RuntimeWorkRpcHandler {
             })
             .await?;
         let admitted_intent = &row["intent"];
-        if !replayed
+        if !prepared
+            && !replayed
             && admitted_intent["sourceRoute"].is_null()
             && admitted_intent["dependsOn"].is_null()
         {
@@ -416,7 +427,26 @@ impl RuntimeWorkRpcHandler {
             })
             .await?;
         }
-        Ok(self.role_submission_response(user, id, &row, replayed))
+        Ok(self.role_followup_submission_response(user, id, &row, &intent, replayed))
+    }
+
+    fn role_followup_submission_response(
+        &self,
+        user: i64,
+        id: &str,
+        row: &Value,
+        intent: &Value,
+        replayed: bool,
+    ) -> Value {
+        let pending = &row["pendingPreparedCoordination"];
+        if intent["preparedCoordination"].is_object()
+            && pending["intent"]["followupRequestId"] == intent["followupRequestId"]
+        {
+            return json!({"accepted":true,"alreadyAccepted":replayed,"taskId":id,"deviceId":row["intent"]["targetDevice"],
+                "status":"waiting_for_dependencies","attempt":pending["baseAttempt"].as_u64().unwrap_or(0)+1,
+                "preparedForTaskId":pending["intent"]["preparedCoordination"]["triggerTaskId"]});
+        }
+        self.role_submission_response(user, id, row, replayed)
     }
 
     pub(in crate::runtime_work::handler) fn role_submission_response(
@@ -437,6 +467,9 @@ impl RuntimeWorkRpcHandler {
         let mut response = json!({"accepted":true,"alreadyAccepted":replayed,"taskId":id,
             "deviceId":row["intent"]["targetDevice"], "status":status,
             "attempt":row["attempt"].as_u64().unwrap_or(0)});
+        if row["preparedCoordination"].is_object() {
+            response["preparedForTaskId"] = row["preparedCoordination"]["triggerTaskId"].clone();
+        }
         if let Some(error) = row["terminalError"].as_str() {
             response["accepted"] = json!(false);
             response["errorCode"] = json!(error);

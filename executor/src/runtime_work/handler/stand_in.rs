@@ -685,7 +685,8 @@ impl RuntimeWorkRpcHandler {
             }
             result
         } else {
-            self.start_cloud_assignment_attempt(configs, issue).await
+            self.start_cloud_assignment_attempt(configs, issue, !intents.is_empty())
+                .await
         };
         self.settle_stand_in_dispatches(&intents, result.as_ref().err());
         result
@@ -695,6 +696,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         configs: &[Value],
         issue: &Value,
+        has_dispatch_intent: bool,
     ) -> Result<(), AppIpcError> {
         let config = &configs[0];
         let gate = self.task_send_gate(&format!(
@@ -738,11 +740,25 @@ impl RuntimeWorkRpcHandler {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if matching.iter().all(|role| {
-            self.stand_in_assignment_is_handled(role, &self.stand_in_task_id(role, issue), binding)
-        }) {
+        if let Some(role) = super::personal_stand_in::automatic_assignment_roles(configs, issue)
+            .into_iter()
+            .find(|role| {
+                self.stand_in_assignment_is_handled(
+                    role,
+                    &self.stand_in_task_id(role, issue),
+                    binding,
+                )
+            })
+        {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
-            return Ok(());
+            // A caller that queued intent before waiting must settle its binding.
+            // An already handled notification has no new intent to reconcile.
+            return if has_dispatch_intent {
+                self.reconcile_accepted_stand_in_binding(role, issue, binding)
+                    .await
+            } else {
+                Ok(())
+            };
         }
         let assignments = self
             .runtime_http(

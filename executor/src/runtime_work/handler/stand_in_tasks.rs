@@ -278,6 +278,7 @@ impl RuntimeWorkRpcHandler {
                         name,
                         "list_delegate_roles"
                             | "delegate_role_task"
+                            | "activate_prepared_role_task"
                             | "list_role_tasks"
                             | "read_task"
                             | "follow_issue"
@@ -307,7 +308,10 @@ impl RuntimeWorkRpcHandler {
         }
         if matches!(
             name,
-            "list_delegate_roles" | "delegate_role_task" | "list_role_tasks"
+            "list_delegate_roles"
+                | "delegate_role_task"
+                | "list_role_tasks"
+                | "activate_prepared_role_task"
         ) {
             return super::dispatch::boxed_rpc(|| {
                 self.role_delegation_operation(&identity, name, &args, caller_command)

@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn issue_comment_wake_does_not_grant_preparation_but_direct_owner_input_does() {
+    let (_root, handler, _identity) = fixture();
+    let mut request: ExecutionRequest=serde_json::from_value(json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"issue-chat","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"mention","triggerCommentId":"comment","humanAssignmentId":"mention:comment","coordinationAssignmentId":"issue-1"},"runtime_command_id":"owner-message"})).unwrap();
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut request, false, true)
+        .unwrap();
+    assert!(!request.extra.contains_key(ISSUE_COORDINATION_COMMAND));
+    handler.stamp_direct_issue_coordination(&mut request);
+    assert_eq!(request.extra[ISSUE_COORDINATION_COMMAND], "owner-message");
+    handler
+        .stamp_stand_in_owner_request("issue-chat", &mut request, true, false)
+        .unwrap();
+    assert!(!request.extra.contains_key(ISSUE_COORDINATION_COMMAND));
+}
+
 fn fixture() -> (tempfile::TempDir, RuntimeWorkRpcHandler, StandInMcpIdentity) {
     let root = tempfile::tempdir().unwrap();
     let mut handler = {

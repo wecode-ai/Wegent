@@ -271,7 +271,8 @@ impl RuntimeWorkRpcHandler {
         // The durable intent was admitted here before the role moved. Current
         // ownership and execution permissions are still revalidated above/below.
         config["executionDeviceId"] = json!(self.device_id);
-        self.start_cloud_assignment_attempt(&[config], &issue).await
+        self.start_cloud_assignment_attempt(&[config], &issue, true)
+            .await
     }
 }
 

@@ -250,6 +250,7 @@ pub(super) fn stand_in_tool_modes(
                 ("list_role_tasks", "approve"),
                 ("read_task", "approve"),
                 ("delegate_role_task", "approve"),
+                ("activate_prepared_role_task", "approve"),
             ]
         }
         Some("stand_in_coordinator") => &[
@@ -351,6 +352,21 @@ mod tests {
                 assert_eq!(native_reviewer(&request), Some(reviewer));
             }
         }
+    }
+
+    #[test]
+    fn prepared_issue_actions_use_the_existing_delegation_approval_scope() {
+        let issue: ExecutionRequest = serde_json::from_value(json!({
+            "origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,
+                "runtimeTaskId":"parent","loopItemId":"issue","projectStore":"local","cloudProjectId":"project"}
+        })).unwrap();
+        assert!(stand_in_tool_modes(&issue)
+            .any(|mode| mode == ("activate_prepared_role_task", "approve")));
+        let private: ExecutionRequest =
+            serde_json::from_value(json!({"origin":{"type":"stand_in_identity"}})).unwrap();
+        assert!(
+            !stand_in_tool_modes(&private).any(|(tool, _)| tool == "activate_prepared_role_task")
+        );
     }
 
     #[test]

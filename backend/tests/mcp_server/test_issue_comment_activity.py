@@ -289,7 +289,7 @@ def test_native_publication_derives_ai_generation_from_the_owned_runtime_binding
 def test_viewer_can_read_activity_but_cannot_comment(
     test_client: TestClient,
     test_db: Session,
-    test_user: User,
+    test_token: str,
     issue_context: tuple[CloudProject, LoopItem],
 ) -> None:
     project, item = issue_context
@@ -316,6 +316,12 @@ def test_viewer_can_read_activity_but_cannot_comment(
         test_client.post(path, headers=headers, json={"body": "Denied"}).status_code
         == 403
     )
+    removed = test_client.delete(
+        f"/api/v1/cloud-projects/{project.id}/members/{viewer.id}",
+        headers={"Authorization": f"Bearer {test_token}"},
+    )
+    assert removed.status_code == 204, removed.text
+    assert test_client.get(path, headers=headers).status_code == 404
 
 
 def _post_mention_comment(

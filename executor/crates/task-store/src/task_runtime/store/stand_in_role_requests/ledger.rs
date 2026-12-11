@@ -49,6 +49,14 @@ fn fingerprint_with_backend(intent: &Value, followup: bool, legacy: bool) -> Str
             items.push(repositories.clone());
         }
     }
+    if let (Some(plan), Some(items)) = (
+        intent
+            .get("preparedCoordination")
+            .filter(|value| !value.is_null()),
+        values.as_array_mut(),
+    ) {
+        items.push(plan.clone());
+    }
     format!("{:x}", Sha256::digest(values.to_string()))
 }
 
