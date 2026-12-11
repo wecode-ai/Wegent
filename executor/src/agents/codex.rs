@@ -2957,19 +2957,6 @@ impl CodexTurnConnection<'_> {
     }
 }
 
-// Temporary E2E diagnostics; never include prompts, configuration values or credentials.
-fn trace_temporary_initialization(request: &ExecutionRequest, stage: &str, started_at: Instant) {
-    if std::env::var_os("VITE_WEWORK_E2E").is_none()
-        && std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_none()
-    {
-        return;
-    }
-    let mut fields = task_fields(&request.task_id, &request.subtask_id);
-    fields.push(("stage", stage.to_owned()));
-    fields.push(("elapsed_ms", started_at.elapsed().as_millis().to_string()));
-    log_executor_event("codex temporary initialization stage", &fields);
-}
-
 async fn drive_codex_turn(
     client: &CodexAppServerClient,
     request: ExecutionRequest,
@@ -3037,24 +3024,16 @@ async fn drive_codex_turn(
         &fields,
     );
 
-    let initialization_started_at = Instant::now();
-    let initialization_stage = |stage| {
-        trace_temporary_initialization(&prepared.request, stage, initialization_started_at);
-    };
     let mut subscribed_thread_id = None;
     let mut early_request_context = None;
     let result: Result<CodexAppServerTurn, String> = async {
         let request = &prepared.request;
         let awaits_initial_goal_turn = initial_thread_goal.is_some() && !request.ephemeral;
-        initialization_stage("ensure_process_enter");
         client
             .ensure_process_for_launch_config(&launch_config)
             .await?;
-        initialization_stage("ensure_process_ready");
         if let Some(admission) = event_goal.as_ref() {
-            initialization_stage("goal_admission_enter");
             admission.before_resume(client, &launch_config).await?;
-            initialization_stage("goal_admission_ready");
         }
         if let Some(admit) = input_admission.as_ref() { admit()?; }
         let mut state = CodexRunState::default();
@@ -3070,10 +3049,7 @@ async fn drive_codex_turn(
         // A new private process has no retained thread or subscription to unload.
         // Its writer gate is already held in the owner's registry.
         let thread_admission = if private_owner.is_none() {
-            initialization_stage("thread_admission_enter");
-            let admission = client.prepare_thread_admission(&thread_plan, request, &launch_config).await?;
-            initialization_stage("thread_admission_ready");
-            admission
+            client.prepare_thread_admission(&thread_plan, request, &launch_config).await?
         } else {
             None
         };
@@ -3082,7 +3058,6 @@ async fn drive_codex_turn(
             // response. Both its route and notification listener must exist first.
             bind_local_proxy_thread(&launch_config, thread_id)?;
             subscribed_thread_id = Some(thread_id.to_owned());
-            initialization_stage("thread_subscription_enter");
             early_request_context = Some(CodexTurnRequestContext::new(
                 client
                     .subscribe_thread_notifications_for_launch_config(
@@ -3092,13 +3067,10 @@ async fn drive_codex_turn(
                     .await?,
                 thread_resume_params(thread_id, request, &launch_config),
             ));
-            initialization_stage("thread_subscription_ready");
             // Background reads and prediction also resume threads. Reconcile
             // only admitted work, after applying configuration changes and
             // establishing its notification route and activity cleanup.
-            initialization_stage("mcp_reconcile_enter");
             client.reconcile_mcp_connections(thread_id, Some(&launch_config)).await?;
-            initialization_stage("mcp_reconcile_ready");
         }
         let requested_thread_configuration = match &thread_plan.start {
             CodexThreadStart::Request { params, .. } => {

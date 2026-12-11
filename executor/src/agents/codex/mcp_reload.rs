@@ -154,14 +154,9 @@ impl CodexAppServerClient {
         request: &ExecutionRequest,
         launch_config: &CodexLaunchConfig,
     ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, String> {
-        let started_at = Instant::now();
-        let trace = |stage| trace_temporary_initialization(request, stage, started_at);
         if let CodexThreadStart::Direct(thread_id) = &plan.start {
-            trace("direct_gate_lookup_enter");
             let gate = self.thread_lifecycle_gate(thread_id).await;
-            trace("direct_gate_lock_enter");
             let _guard = gate.lock().await;
-            trace("direct_gate_acquired");
             let desired = thread_context_configuration(&json!({"developerInstructions":
                 effective_instructions::native_instructions(request, launch_config)}));
             let state = self.state.lock().await;
@@ -178,9 +173,7 @@ impl CodexAppServerClient {
         let Some(thread_id) = thread_id_to_activate_before_start(plan) else {
             return Ok(None);
         };
-        trace("resume_gate_lookup_enter");
         let gate = self.thread_lifecycle_gate(thread_id).await;
-        trace("resume_gate_lookup_ready");
         let changed = Arc::clone(&self.state.lock().await.thread_activity_changed);
         let shutdown_requested = self.state.shutdown_flag();
         with_rpc_timeout_or_shutdown(
@@ -192,35 +185,13 @@ impl CodexAppServerClient {
                     let notified = changed.notified();
                     tokio::pin!(notified);
                     notified.as_mut().enable();
-                    trace("resume_gate_lock_enter");
                     let guard = Arc::clone(&gate).lock_owned().await;
-                    trace("resume_gate_acquired");
                     // Goal continuation eligibility protects idle restarts, but its
                     // next turn may require this resume before it can start.
                     let active = {
-                        trace("resume_state_lock_enter");
                         let state = self.state.lock().await;
-                        trace("resume_state_lock_acquired");
                         state.ensure_process_start_allowed()?;
-                        let active = state.thread_has_active_turn(thread_id);
-                        if std::env::var_os("VITE_WEWORK_E2E").is_some()
-                            || std::env::var_os("WEWORK_E2E_MODEL_API_KEY").is_some()
-                        {
-                            let mut fields = task_fields(&request.task_id, &request.subtask_id);
-                            fields.push(("thread_id", thread_id.to_owned()));
-                            fields.push(("active_turn", active.to_string()));
-                            fields.push((
-                                "process_generation",
-                                state
-                                    .process
-                                    .as_ref()
-                                    .map(|p| p.notifications.process_generation)
-                                    .unwrap_or_default()
-                                    .to_string(),
-                            ));
-                            log_executor_event("codex temporary thread admission state", &fields);
-                        }
-                        active
+                        state.thread_has_active_turn(thread_id)
                     };
                     if active
                         && matches!(
@@ -232,9 +203,7 @@ impl CodexAppServerClient {
                         )
                     {
                         drop(guard);
-                        trace("resume_active_turn_wait");
                         notified.await;
-                        trace("resume_active_turn_notified");
                         continue;
                     }
                     let loaded = self
@@ -287,7 +256,6 @@ impl CodexAppServerClient {
                                 ],
                             );
                         }
-                        trace("resume_unsubscribe_enter");
                         if let Err(error) = self
                             .release_thread_subscription_under_admission(thread_id, true)
                             .await
@@ -301,11 +269,8 @@ impl CodexAppServerClient {
                                 &[("thread_id", thread_id.to_owned()), ("error", error)],
                             );
                         }
-                        trace("resume_unsubscribe_ready");
                     }
-                    trace("resume_mark_active_enter");
                     self.mark_thread_active_under_admission(thread_id).await;
-                    trace("resume_mark_active_ready");
                     return Ok(Some(guard));
                 }
             },
