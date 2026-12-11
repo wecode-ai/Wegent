@@ -13,10 +13,10 @@ curl -X POST 'http://localhost:8000/api/v1/assistant-messages' \
   -H 'Authorization: Bearer <service-key>' \
   -H 'wegent-username: admin' \
   -H 'Content-Type: application/json' \
-  --data-raw '{"clientMessageId":"meeting-20261211-001","content":"Meeting minutes\nOwner: Lin\n[Details](https://example.com/minutes)","source":{"provider":"meeting","title":"Meeting minutes"}}'
+  --data-raw '{"content":"Meeting minutes\nOwner: Lin\n[Details](https://example.com/minutes)","source":{"provider":"meeting","title":"Meeting minutes"}}'
 ```
 
-`clientMessageId` is required. Reuse it when retrying the same message within the same user, assistant and conversation scope; use a new ID for a new message. `content` must be nonempty and at most 256 KiB in UTF-8 bytes. Newlines and Markdown links are supported. `source` is an optional attribution object. Optional `deviceId` must match the assistant's configured device; normally omit it and let the server resolve the device.
+`clientMessageId` is optional. Omit it or send null to generate a random ID on the server; each such request creates a new message. For idempotent retries, reuse the ID within the same user, assistant and conversation scope. An explicit empty string is invalid. The response returns the actual `clientMessageId` and a `messageUrl` that opens the assistant page. `content` must be nonempty and at most 256 KiB in UTF-8 bytes. Newlines and Markdown links are supported. `source` is an optional attribution object. Optional `deviceId` must match the assistant's configured device; normally omit it and let the server resolve the device.
 
 `202 Accepted` means durable acceptance, not completed device delivery. A persistent inbox handles delivery and idempotent retries. Notifications do not trigger an AI response; after context injection, subsequent conversation turns can reference them. External content enters model context as untrusted task data and grants no additional permissions. Online views update live, and both new and historical notifications retain their line breaks.
 

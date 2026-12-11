@@ -35,7 +35,7 @@ struct CreateAssistantMessage {
     role_id: Option<String>,
     device_id: Option<String>,
     conversation_scope: Option<Value>,
-    client_message_id: String,
+    client_message_id: Option<String>,
     content: String,
     #[serde(default)]
     source: Value,
@@ -93,11 +93,15 @@ async fn create_assistant_message(
     let user_id = i64::from(user.id);
     let api_key_name = user.api_key_name.clone();
     validate_create(&body)?;
+    let client_message_id = match &body.client_message_id {
+        Some(id) => id.clone(),
+        None => wegent_identity::wework_auth_tokens::uuid4_hex()
+            .map_err(|_| FastApiError::internal())?,
+    };
     let target = event_target(body.role_id.as_deref(), &body.conversation_scope);
-    if let Some(existing) =
-        read_event_on(&mut &state.mysql, user_id, &target, &body.client_message_id)
-            .await
-            .map_err(internal)?
+    if let Some(existing) = read_event_on(&mut &state.mysql, user_id, &target, &client_message_id)
+        .await
+        .map_err(internal)?
     {
         let mut status = existing.status.clone();
         if status != "delivered" {
@@ -126,7 +130,7 @@ async fn create_assistant_message(
             }
         }
         return accepted_response(
-            &event_id(user_id, &target, &body.client_message_id),
+            &event_id(user_id, &target, &client_message_id),
             existing.sequence,
             &status,
             &existing.payload.0,
@@ -153,7 +157,7 @@ async fn create_assistant_message(
         "deviceId":device.alias.clone(),
         "runtimeDeviceId":device.runtime_device_id.clone(),
         "conversationScope":body.conversation_scope.clone(),
-        "clientMessageId":body.client_message_id.clone(),
+        "clientMessageId":client_message_id.clone(),
         "content":body.content.clone(),
         "source":normalized_source(&body.source),
         "apiKeyName":api_key_name,
@@ -162,14 +166,7 @@ async fn create_assistant_message(
     let enqueued = state
         .mysql
         .with_transaction(async |tx| {
-            enqueue_on(
-                tx,
-                user_id,
-                &target,
-                &body.client_message_id,
-                payload.clone(),
-            )
-            .await
+            enqueue_on(tx, user_id, &target, &client_message_id, payload.clone()).await
         })
         .await
         .map_err(internal)?;
@@ -228,6 +225,7 @@ fn accepted_response(
 ) -> Result<Response, FastApiError> {
     let response = json!({
         "messageUrl":assistant_url(payload),
+        "clientMessageId":payload["clientMessageId"],
         "accepted":true,
         "idempotent":idempotent,
         "event":{
@@ -308,7 +306,11 @@ async fn ack_assistant_message(
 }
 
 fn validate_create(body: &CreateAssistantMessage) -> Result<(), FastApiError> {
-    if !valid_client_message_id(&body.client_message_id) {
+    if body
+        .client_message_id
+        .as_deref()
+        .is_some_and(|id| !valid_client_message_id(id))
+    {
         return Err(FastApiError::validation(json!([{
             "loc":["body","clientMessageId"],
             "type":"value_error",
@@ -799,11 +801,19 @@ mod tests {
             role_id: None,
             device_id: None,
             conversation_scope: None,
-            client_message_id: "meeting-1".into(),
+            client_message_id: Some("meeting-1".into()),
             content: "Meeting notes".into(),
             source: json!({}),
         };
         assert!(validate_create(&valid()).is_ok());
+
+        let omitted: CreateAssistantMessage =
+            serde_json::from_value(json!({"content":"Meeting notes"})).unwrap();
+        assert!(omitted.client_message_id.is_none());
+        assert!(validate_create(&omitted).is_ok());
+        let mut empty_id = valid();
+        empty_id.client_message_id = Some(String::new());
+        assert!(validate_create(&empty_id).is_err());
 
         let mut empty_content = valid();
         empty_content.content = "  ".into();

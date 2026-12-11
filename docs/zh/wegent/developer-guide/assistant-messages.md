@@ -13,10 +13,10 @@ curl -X POST 'http://localhost:8000/api/v1/assistant-messages' \
   -H 'Authorization: Bearer <service-key>' \
   -H 'wegent-username: admin' \
   -H 'Content-Type: application/json' \
-  --data-raw '{"clientMessageId":"meeting-20261211-001","content":"【会议纪要】\n负责人：小林\n[查看细节](https://example.com/minutes)","source":{"provider":"meeting","title":"会议纪要"}}'
+  --data-raw '{"content":"【会议纪要】\n负责人：小林\n[查看细节](https://example.com/minutes)","source":{"provider":"meeting","title":"会议纪要"}}'
 ```
 
-`clientMessageId` 必填，同一用户、助理和会话范围内重试必须沿用原 ID，新消息必须使用新 ID。`content` 必填，不能为空，最大为 256 KiB（UTF-8 字节）；可包含换行和 Markdown 链接。`source` 是可选的来源对象。`deviceId` 可选，必须与助理配置的设备一致；通常省略，由服务端解析。
+`clientMessageId` 可选，省略或传 null 时服务端生成随机 ID，每次请求均视为新消息。需要幂等重试时，同一用户、助理和会话范围内必须沿用原 ID；显式传空字符串无效。响应返回实际使用的 `clientMessageId` 和打开对应助理页面的 `messageUrl`。`content` 必填，不能为空，最大为 256 KiB（UTF-8 字节）；可包含换行和 Markdown 链接。`source` 是可选的来源对象。`deviceId` 可选，必须与助理配置的设备一致；通常省略，由服务端解析。
 
 返回 `202 Accepted` 表示消息已持久化受理，不代表执行设备已经完成接收。系统通过持久化收件箱交付，重试不会重复显示同一条消息。通知不主动触发 AI 回复；注入成功后，后续对话能引用通知内容。外部内容以不可信任务数据进入模型上下文，不授予额外权限。在线页面会实时更新，新旧通知均保留原文换行。
 
