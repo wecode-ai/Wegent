@@ -58,11 +58,89 @@ pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result
     atomic_write_file_with(index_path, payload, |_| {}, sync_parent_directory)
 }
 
+/// A fork receipt must reach storage before issuing the native fork request.
+/// Unlike the shared index, a receipt has no concurrent reader that must stay
+/// open during replacement: its owning fork operation gate serializes access.
+pub(crate) fn atomic_write_fork_receipt(path: &Path, payload: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        atomic_write_file_with_replacement(
+            path,
+            payload,
+            |_| {},
+            sync_parent_directory,
+            replace_fork_receipt,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        atomic_write_file(path, payload)
+    }
+}
+
+#[cfg(windows)]
+fn replace_fork_receipt(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    // Both paths are in the same directory. Use verbatim paths for long names.
+    let parent = fs::canonicalize(index_parent(destination))?;
+    let wide_path = |path: &Path| -> io::Result<Vec<u16>> {
+        let name = path.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Fork receipt path has no file name",
+            )
+        })?;
+        Ok(parent
+            .join(name)
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect())
+    };
+    let source = wide_path(source)?;
+    let destination = wide_path(destination)?;
+    // WRITE_THROUGH returns only after the move reaches disk. Directory handle
+    // FlushFileBuffers is not a portable Windows equivalent of Unix fsync.
+    // https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw
+    let result = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn atomic_write_file_with(
     index_path: &Path,
     payload: &[u8],
     prepare_replace: impl FnOnce(&Path),
     sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    atomic_write_file_with_replacement(
+        index_path,
+        payload,
+        prepare_replace,
+        sync_parent,
+        replace_file,
+    )
+}
+
+fn atomic_write_file_with_replacement(
+    index_path: &Path,
+    payload: &[u8],
+    prepare_replace: impl FnOnce(&Path),
+    sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = index_parent(index_path);
     fs::create_dir_all(parent)
@@ -87,7 +165,7 @@ pub(super) fn atomic_write_file_with(
     }
 
     prepare_replace(&temp_path);
-    if let Err(error) = replace_file(&temp_path, index_path) {
+    if let Err(error) = replace(&temp_path, index_path) {
         crate::logging::log_executor_event(
             "runtime work index replacement failed",
             &[
@@ -188,4 +266,32 @@ fn io_error_with_context(action: &str, path: &Path, error: io::Error) -> io::Err
         error.kind(),
         format!("{action} {}: {error}", path.display()),
     )
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fork_receipt_write_through_replaces_a_long_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let parent = directory
+            .path()
+            .join("long-fork-receipt-directory-".repeat(6))
+            .join("long-fork-receipt-directory-".repeat(6));
+        let path = parent.join("fork-pending-test.json");
+        assert!(path.as_os_str().len() > 260);
+
+        atomic_write_fork_receipt(&path, b"creating").unwrap();
+        atomic_write_fork_receipt(&path, b"child").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"child");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(atomic_write_fork_receipt(&path, b"committed").is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    }
 }

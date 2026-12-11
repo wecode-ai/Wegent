@@ -34,10 +34,10 @@ import {
   type ElectronE2EHost,
 } from './electron-capabilities.js'
 import { cpuLoadRatioBetween } from './system-cpu.js'
-import { HOST_CAPABILITIES } from './capability-router.js'
+import { HOST_CAPABILITIES, HostCapabilityRouter as CapabilityRouter } from './capability-router.js'
 import type { AppUpdateService } from './app-update-service.js'
 import type { FeedbackBundleManager } from './feedback-bundle-manager.js'
-import type { RendererStorageStore } from './renderer-storage-store.js'
+import { RendererStorageStore } from './renderer-storage-store.js'
 import { OpenAiCatalogStore } from './openai-catalog-store.js'
 
 const electronMocks = vi.hoisted(() => ({
@@ -1224,9 +1224,6 @@ describe('registerRendererStorageCapabilities', () => {
     const rendererStorage = {
       initialize: vi.fn(async entries => entries),
       update: vi.fn(async () => undefined),
-      readPendingForkOperation: vi.fn(async () => null),
-      createPendingForkOperation: vi.fn(async () => undefined),
-      retirePendingForkOperation: vi.fn(async () => undefined),
     } as unknown as RendererStorageStore
 
     registerRendererStorageCapabilities(router, rendererStorage)
@@ -1256,23 +1253,33 @@ describe('registerRendererStorageCapabilities', () => {
         { principal: 'test' }
       )
     ).rejects.toThrow('clear is invalid')
+  })
 
-    const key = 'a'.repeat(64)
-    const operationId = '00000000-0000-4000-8000-000000000001'
-    await expect(
-      handlers.get('rendererStorage.readPendingForkOperation')?.({ key }, { principal: 'test' })
-    ).resolves.toBeNull()
-    await handlers.get('rendererStorage.createPendingForkOperation')?.(
-      { key, operationId },
-      { principal: 'test' }
-    )
-    await handlers.get('rendererStorage.retirePendingForkOperation')?.(
-      { key, operationId },
-      { principal: 'test' }
-    )
-    expect(rendererStorage.readPendingForkOperation).toHaveBeenCalledWith(key)
-    expect(rendererStorage.createPendingForkOperation).toHaveBeenCalledWith(key, operationId)
-    expect(rendererStorage.retirePendingForkOperation).toHaveBeenCalledWith(key, operationId)
+  test('grants the actual core renderer access to pending fork records', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-fork-router-'))
+    const rendererStorage = new RendererStorageStore(root)
+    try {
+      const router = new CapabilityRouter()
+      router.grant(WEWORK_APP_PRINCIPAL, coreGrantedCapabilities())
+      registerRendererStorageCapabilities(router, rendererStorage)
+      const key = 'a'.repeat(64)
+      const invoke = router.invoke.bind(router, WEWORK_APP_PRINCIPAL)
+      expect(await invoke('rendererStorage.readPendingForkOperation', { key })).toBeNull()
+      await invoke('rendererStorage.writePendingForkOperation', {
+        key,
+        expected: null,
+        raw: 'pending',
+        preserveDamaged: false,
+      })
+      const record = await invoke('rendererStorage.readPendingForkOperation', { key })
+      expect(record).toMatchObject({ raw: 'pending', revision: expect.any(String) })
+      await expect(
+        router.invoke('third-party', 'rendererStorage.readPendingForkOperation', { key })
+      ).rejects.toMatchObject({ code: 'capability_denied' })
+    } finally {
+      await rendererStorage.close()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

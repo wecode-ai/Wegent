@@ -121,10 +121,12 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let renamed = "renamed-\"task";
     assert!(reopened
         .rekey_task_when("task", renamed, |_| false, |_| panic!("stale generation"))
+        .unwrap()
         .is_none());
     assert_eq!(task_ids(&reopened, &new), ["task"]);
     reopened
         .rekey_task_when("task", renamed, |_| true, |_| {})
+        .unwrap()
         .unwrap();
     assert_eq!(task_ids(&store, &new), [renamed]);
     reopened.delete_task(renamed).unwrap();
@@ -1164,6 +1166,7 @@ fn native_task_lookup_tracks_alias_changes_and_rekeys() {
                     serde_json::json!("new-session");
             },
         )
+        .unwrap()
         .unwrap();
     assert_eq!(store.canonical_local_task_id("new-session"), "rekeyed-task");
     assert_eq!(
@@ -1174,6 +1177,46 @@ fn native_task_lookup_tracks_alias_changes_and_rekeys() {
 
     restarted.delete_task("rekeyed-task").unwrap();
     assert!(store.find_summary_by_thread_id("new-session").is_none());
+}
+
+#[test]
+fn legacy_rekey_does_not_publish_before_the_writer_lock_opens() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    let mut task = RuntimeTaskLink::new_pending("task".into(), "/workspace".into(), "Task".into());
+    task.thread_id = Some("native-thread".into());
+    store.try_upsert_task(task).unwrap();
+    let original = fs::read(&path).unwrap();
+    let lock = persistence::index_writer_path(&path).unwrap();
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    assert!(store
+        .rekey_task_when("task", "renamed", |_| true, |_| {})
+        .is_err());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(store.canonical_local_task_id("native-thread"), "task");
+    assert!(store.get_task("renamed").is_none());
+    fs::remove_dir(&lock).unwrap();
+    // The writer guard can open now, but an unreadable index must still
+    // reject the rekey without replacing or publishing its task row.
+    let backup = root.path().join("saved-index.json");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(store
+        .rekey_task_when("task", "renamed", |_| true, |_| {})
+        .is_err());
+    assert_eq!(store.canonical_local_task_id("native-thread"), "task");
+    assert!(store.get_task("renamed").is_none());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    store
+        .rekey_task_when("task", "renamed", |_| true, |_| {})
+        .unwrap()
+        .unwrap();
+    let reopened = RuntimeWorkStore::new(path);
+    assert_eq!(reopened.canonical_local_task_id("native-thread"), "renamed");
+    assert!(reopened.get_task("task").is_none());
 }
 
 #[test]

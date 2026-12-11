@@ -17,39 +17,56 @@ async function createStore(): Promise<{ root: string; store: RendererStorageStor
 }
 
 describe('RendererStorageStore', () => {
-  it('persists each fork operation independently and ignores stale retirement after restart', async () => {
+  it('persists each fork record independently and rejects stale transitions after restart', async () => {
     const { root, store } = await createStore()
     const key = 'a'.repeat(64)
     const otherKey = 'b'.repeat(64)
-    const firstId = '00000000-0000-4000-8000-000000000001'
-    const nextId = '00000000-0000-4000-8000-000000000002'
     expect(await store.readPendingForkOperation(key)).toBeNull()
-    await store.createPendingForkOperation(key, firstId)
-    await store.createPendingForkOperation(otherKey, nextId)
+    await store.writePendingForkOperation(key, null, 'first')
+    await store.writePendingForkOperation(otherKey, null, 'other')
+    const first = await store.readPendingForkOperation(key)
+    expect(first?.raw).toBe('first')
     await store.close()
     expect(await readdir(root)).toEqual(['runtime-fork-operations'])
 
     const reopened = new RendererStorageStore(root)
-    expect(await reopened.readPendingForkOperation(key)).toBe(firstId)
-    await reopened.createPendingForkOperation(key, firstId)
-    await expect(reopened.createPendingForkOperation(key, nextId)).rejects.toThrow(
-      'A different fork operation is pending'
+    expect(await reopened.readPendingForkOperation(key)).toEqual(first)
+    await reopened.writePendingForkOperation(key, first!.revision, 'second')
+    const second = await reopened.readPendingForkOperation(key)
+    expect(second?.raw).toBe('second')
+    await expect(reopened.writePendingForkOperation(key, first!.revision, null)).rejects.toThrow(
+      'The pending fork record has changed'
     )
-    await reopened.retirePendingForkOperation(key, firstId)
+    expect(await reopened.readPendingForkOperation(key)).toEqual(second)
+    expect((await reopened.readPendingForkOperation(otherKey))?.raw).toBe('other')
+    await reopened.writePendingForkOperation(key, second!.revision, null)
     expect(await reopened.readPendingForkOperation(key)).toBeNull()
-    await reopened.createPendingForkOperation(key, nextId)
-    await reopened.retirePendingForkOperation(key, firstId)
-    expect(await reopened.readPendingForkOperation(key)).toBe(nextId)
-    expect(await reopened.readPendingForkOperation(otherKey)).toBe(nextId)
-
     await expect(reopened.readPendingForkOperation('../other-file')).rejects.toThrow(
       'Invalid pending fork key'
     )
-    await expect(reopened.createPendingForkOperation(key, 'invalid')).rejects.toThrow(
-      'Invalid fork operation ID'
-    )
-    expect(await reopened.readPendingForkOperation(key)).toBe(nextId)
     await reopened.close()
+  })
+
+  it('preserves exact damaged fork bytes when replacing the confirmed revision', async () => {
+    const { root, store } = await createStore()
+    const key = 'a'.repeat(64)
+    const directory = join(root, 'runtime-fork-operations')
+    await mkdir(directory)
+    const damaged = Buffer.from([0xff, 0x00, 0xfe])
+    const path = join(directory, `${key}.uuid`)
+    await writeFile(path, damaged)
+    const record = await store.readPendingForkOperation(key)
+    await expect(store.writePendingForkOperation(key, 'stale', 'new', true)).rejects.toThrow(
+      'The pending fork record has changed'
+    )
+    expect(await readFile(path)).toEqual(damaged)
+    await store.writePendingForkOperation(key, record!.revision, 'new', true)
+    const [backup] = (await readdir(directory)).filter(name =>
+      name.startsWith(`${key}.uuid.corrupt-`)
+    )
+    expect(await readFile(join(directory, backup!))).toEqual(damaged)
+    expect((await store.readPendingForkOperation(key))?.raw).toBe('new')
+    await store.close()
   })
 
   it('indexes existing retirement records and preserves a newer window’s intent on late acknowledgement', async () => {

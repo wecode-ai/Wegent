@@ -4,6 +4,7 @@ use crate::agents::CodexForkDispatch;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -15,8 +16,15 @@ pub(super) enum ForkReceiptState {
     },
     Child {
         thread_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     Committed {
+        thread_id: String,
+    },
+    Deleted {
         thread_id: String,
     },
 }
@@ -160,18 +168,63 @@ impl ForkReceipt {
         .map_err(|error| storage_error("encode fork receipt", error))?;
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
-            crate::runtime_work::store::atomic_write_file(&path, &bytes)
+            crate::runtime_work::store::atomic_write_fork_receipt(&path, &bytes)
                 .map_err(|error| storage_error("persist fork receipt", error))
         })
         .await
         .map_err(|error| storage_error("persist fork receipt", error))?
     }
 
-    pub(super) async fn acknowledge(&self, child_id: &str) -> Result<(), AppIpcError> {
+    pub(super) async fn acknowledge(
+        &self,
+        store: RuntimeWorkStore,
+        child_id: &str,
+    ) -> Result<(), AppIpcError> {
+        self.acknowledge_with(store, child_id, |path| fs::remove_file(path))
+            .await
+    }
+
+    async fn acknowledge_with(
+        &self,
+        store: RuntimeWorkStore,
+        child_id: &str,
+        remove: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    ) -> Result<(), AppIpcError> {
         match self.read().await? {
             None => Ok(()),
-            Some(ForkReceiptState::Committed { thread_id }) if thread_id == child_id => {
-                self.retire().await
+            Some(
+                ForkReceiptState::Committed { thread_id } | ForkReceiptState::Deleted { thread_id },
+            ) if thread_id == child_id => self.retire_with(remove).await,
+            Some(ForkReceiptState::Child {
+                thread_id,
+                source_thread_id,
+                turn_id,
+            }) if thread_id == child_id => {
+                // The task link can commit before the receipt advances to
+                // Committed. Verify the association through durable storage.
+                let terminal = tokio::task::spawn_blocking(move || {
+                    if store.is_deleted_archived_task_id(&thread_id) {
+                        store.confirm_deleted_fork_child(&thread_id)
+                    } else if let (Some(source_thread_id), Some(turn_id)) =
+                        (source_thread_id, turn_id)
+                    {
+                        store.confirm_durable_fork_child(&thread_id, &source_thread_id, &turn_id)
+                    } else {
+                        // A historical Child receipt lacks the parent proof.
+                        // Replay it to recover the association before acknowledging.
+                        Ok(false)
+                    }
+                })
+                .await
+                .map_err(|error| storage_error("verify fork acknowledgement", error))?
+                .map_err(|error| storage_error("verify fork acknowledgement", error))?;
+                if !terminal {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Fork acknowledgement does not match a committed child",
+                    ));
+                }
+                self.retire_with(remove).await
             }
             _ => Err(AppIpcError::new(
                 "bad_request",
@@ -181,9 +234,16 @@ impl ForkReceipt {
     }
 
     pub(super) async fn retire(&self) -> Result<(), AppIpcError> {
+        self.retire_with(|path| fs::remove_file(path)).await
+    }
+
+    async fn retire_with(
+        &self,
+        remove: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    ) -> Result<(), AppIpcError> {
         let path = self.path.clone();
         let key = self.key.clone();
-        tokio::task::spawn_blocking(move || match fs::remove_file(&path) {
+        tokio::task::spawn_blocking(move || match remove(&path) {
             Ok(()) => {
                 if let Err(error) = crate::runtime_work::store::sync_parent_directory(
                     path.parent().expect("fork receipt has a parent"),
@@ -264,4 +324,44 @@ pub(super) fn fork_thread_not_found(error: &str, thread_id: &str) -> bool {
     // Only the provider's exact missing-thread response proves absence.
     // A missing rollout can still have a native index entry.
     error == format!("thread not found: {thread_id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fork_acknowledgement_retries_failed_retirement() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RuntimeWorkStore::new(root.path().join("index.json"));
+        let receipt = ForkReceipt::keyed(
+            &store,
+            &json!({"forkOperationId": "550e8400-e29b-41d4-a716-446655440000"}),
+        )
+        .unwrap()
+        .unwrap();
+        receipt
+            .write(&ForkReceiptState::Committed {
+                thread_id: "child".into(),
+            })
+            .await
+            .unwrap();
+
+        let error = receipt
+            .acknowledge_with(store.clone(), "child", |path| {
+                // The receipt must remain readable until unlink. Simulate a
+                // removal failure independently of permissions on the CI user.
+                let contents: Value = serde_json::from_slice(&fs::read(path)?).unwrap();
+                assert_eq!(contents["receipt"]["thread_id"], "child");
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "storage_error");
+        assert!(error.message.contains("retire fork receipt"));
+        assert!(receipt.path.is_file());
+        receipt.acknowledge(store.clone(), "child").await.unwrap();
+        assert!(!receipt.path.exists());
+        receipt.acknowledge(store, "child").await.unwrap();
+    }
 }

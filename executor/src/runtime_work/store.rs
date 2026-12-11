@@ -3338,42 +3338,112 @@ impl RuntimeWorkStore {
         new_local_task_id: &str,
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
-    ) -> Option<RuntimeTaskLink> {
-        let (mut index, legacy_write_guard) =
-            if self.sqlite.is_none() && local_task_id != new_local_task_id {
-                let guard = self.write_lock.lock().ok()?;
-                self.refresh_index_with_write_lock(false);
-                (self.index.lock().ok()?, Some(guard))
-            } else {
-                self.lock_task_mutation(local_task_id, false)?
-            };
-        if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
-            return None;
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        if local_task_id == new_local_task_id {
+            return self.try_update_task_when(local_task_id, matches, updater);
         }
-        let previous = index.tasks.get(local_task_id)?;
-        let mut task = previous.clone();
+        let poisoned = || io::Error::other("Runtime index lock is poisoned");
+        let _writer = self.write_lock.lock().map_err(|_| poisoned())?;
+        let _file_guard = self.lock_legacy_index_file()?;
+        self.refresh_index_with_write_lock(true);
+        let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if self.persistence_unavailable {
+            return Err(io::Error::other("Runtime work persistence is unavailable"));
+        }
+        if index.tasks.contains_key(new_local_task_id) {
+            return Ok(None);
+        }
+        let Some(previous) = index.tasks.get(local_task_id) else {
+            return Ok(None);
+        };
         if !matches(previous) {
-            return None;
+            return Ok(None);
         }
+        let mut task = previous.clone();
         let before = MetadataSnapshot::capture(&task);
         updater(&mut task);
         task.local_task_id = new_local_task_id.to_owned();
         before.advance(&mut task);
-        self.write_task_rows(Some(previous), Some(&task)).ok()?;
-        if local_task_id != new_local_task_id {
-            index.remove_task(local_task_id)?;
-            if self.sqlite.is_none() {
+        if self.sqlite.is_none() {
+            self.write_legacy_rekey(&mut index, local_task_id, &task)?;
+        } else {
+            self.write_task_rows(Some(previous), Some(&task))?;
+        }
+        index.remove_task(local_task_id);
+        if self.sqlite.is_none() {
+            index
+                .workspace_last_unlinked
+                .insert(task_unlink_key(local_task_id), current_time_ms());
+        }
+        index.insert_task(task.clone());
+        Ok(Some(task))
+    }
+
+    // Stage only the persisted rekey row and affected collection metadata.
+    // Existing readers and derived indexes see the original task until the
+    // snapshot reaches disk; a failed write leaves that task in place.
+    fn write_legacy_rekey(
+        &self,
+        index: &mut RuntimeWorkIndex,
+        local_task_id: &str,
+        task: &RuntimeTaskLink,
+    ) -> io::Result<()> {
+        let previous = index
+            .tasks
+            .remove(local_task_id)
+            .expect("task still indexed");
+        let mut unlinks = vec![task_unlink_key(local_task_id)];
+        if index.legacy_presentation_ids.is_some() {
+            unlinks.extend(task_workspace(&previous).0.into_iter().filter(|workspace| {
                 index
-                    .workspace_last_unlinked
-                    .insert(task_unlink_key(local_task_id), current_time_ms());
+                    .workspace_tasks
+                    .get(workspace)
+                    .is_some_and(|ids| ids.len() == 1)
+            }));
+        }
+        let stamp = current_time_ms();
+        let previous_unlinks: Vec<_> = unlinks
+            .into_iter()
+            .map(|key| {
+                let prior = index.workspace_last_unlinked.insert(key.clone(), stamp);
+                (key, prior)
+            })
+            .collect();
+        let deleted_role = if task.status != "archived" && index.matches_deleted_role_attempt(task)
+        {
+            index.deleted_role_attempts.remove(&task.local_task_id)
+        } else {
+            None
+        };
+        index.tasks.insert(task.local_task_id.clone(), task.clone());
+        let written = serialize_index(index)
+            .map_err(io::Error::from)
+            .and_then(|payload| {
+                self.write_index_payload(&payload)?;
+                Ok(payload)
+            });
+        index.tasks.remove(&task.local_task_id);
+        index.tasks.insert(local_task_id.to_owned(), previous);
+        for (key, prior) in previous_unlinks {
+            if let Some(time) = prior {
+                index.workspace_last_unlinked.insert(key, time);
+            } else {
+                index.workspace_last_unlinked.remove(&key);
             }
         }
-        let updated = task.clone();
-        index.insert_task(task);
-        drop(index);
-        drop(legacy_write_guard);
-        self.persist_current_index();
-        Some(updated)
+        if let Some(deleted_role) = deleted_role {
+            index
+                .deleted_role_attempts
+                .insert(task.local_task_id.clone(), deleted_role);
+        }
+        let payload = written?;
+        *self.last_written_payload.lock().map_err(|_| {
+            persistence::uncertain_index_commit(io::Error::other(
+                "Runtime payload lock is poisoned",
+            ))
+        })? = Some(payload);
+        self.update_index_signature();
+        Ok(())
     }
 
     pub(super) fn background_terminal_count(&self) -> usize {
@@ -4127,7 +4197,7 @@ use role_children::{DeletedRoleAttempt, RoleChildKey};
 mod telemetry;
 
 mod persistence;
-pub(crate) use persistence::{atomic_write_file, sync_parent_directory};
+pub(crate) use persistence::{atomic_write_file, atomic_write_fork_receipt, sync_parent_directory};
 
 mod archive_references;
 pub(crate) use archive_references::exclude_archive_references;

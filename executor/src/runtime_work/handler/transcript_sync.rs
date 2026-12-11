@@ -835,6 +835,7 @@ impl RuntimeWorkRpcHandler {
         let updated = if should_rekey {
             self.store
                 .rekey_task_when(&task_id, &transcript_id, can_rekey, update)
+                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
         } else {
             self.store.update_task(&task_id, update)
         };

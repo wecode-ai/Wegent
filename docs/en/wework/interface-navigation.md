@@ -130,7 +130,7 @@ For red errors above the task composer, see [Dismiss notice in Individual compos
 
 Select **Continue in a new conversation** on a task's conversation history error card to open a draft with a reference to the original conversation. See [Recover a conversation](./tasks.md#recover-conversation-history).
 
-Select **Continue in new task** under a completed AI response to create a separate task. If creation is unconfirmed, cancel and check the Codex instance used by the original task before confirming a retry. See [Manage conversations](./tasks.md#manage-conversations).
+In a writable Codex task with a workspace, hover over the actions under a finished, non-cancelled reply with a mapped turn and select **Continue in new task** to create a separate task. If creation is unconfirmed, cancel and check the conversation list and **Settings → Archived → Archived tasks** before following the retry instructions in [Manage conversations](./tasks.md#manage-conversations).
 
 Prepare a voice input model: **bottom-left account menu → Settings → Personal → General → Voice input**. This section appears when the official voice plugin has loaded; prepare a model, then record from the task composer. See [Voice input model](./settings.md#voice-input-model).
 

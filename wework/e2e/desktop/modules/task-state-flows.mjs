@@ -1043,15 +1043,56 @@ async function verifyCompletedTurnFork({
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await captureVerificationScreenshot(control, 'completed-turn-fork-01-source-ready.png')
-  await control.command(
-    'clickDescendantInElementWithText',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    {
-      target: '[data-testid="fork-message-button"]',
-      text: completionText,
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    }
-  )
+  const transportGates = runtimeTransportGates(control)
+  const dropGateId = 'completed-turn-fork-response-drop'
+  const replayGateId = 'completed-turn-fork-response-replay'
+  const clickFork = () =>
+    control.command(
+      'clickDescendantInElementWithText',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        target: '[data-testid="fork-message-button"]',
+        text: completionText,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
+  let nativeFork
+  try {
+    // Drop delivery of an actual accepted fork, without changing native state.
+    await transportGates.arm({
+      id: dropGateId,
+      kind: 'response',
+      name: 'runtime.tasks.fork_at_turn',
+      where: [{ path: 'params.forkReceiptAckChildId', equals: undefined }],
+      drop: true,
+    })
+    await clickFork()
+    const dropped = await transportGates.wait(dropGateId)
+    assert.equal(dropped.dropped, true)
+    nativeFork = dropped.value.result
+    assert.equal(nativeFork.accepted, true, JSON.stringify(nativeFork))
+    assert.ok(nativeFork.forkOperationId, 'The real desktop fork did not use a keyed operation')
+    assert.ok(nativeFork.target?.threadId, 'The real desktop fork returned no native child')
+    await transportGates.reset()
+    await transportGates.arm({
+      id: replayGateId,
+      kind: 'response',
+      name: 'runtime.tasks.fork_at_turn',
+      where: [
+        { path: 'params.forkReceiptAckChildId', equals: undefined },
+        { path: 'params.forkOperationId', equals: nativeFork.forkOperationId },
+      ],
+      hold: false,
+    })
+    // The action waits until the first click settles and becomes enabled again.
+    await clickFork()
+    const replayed = (await transportGates.wait(replayGateId)).value.result
+    assert.equal(replayed.accepted, true, JSON.stringify(replayed))
+    assert.equal(replayed.forkOperationId, nativeFork.forkOperationId)
+    assert.equal(replayed.target?.threadId, nativeFork.target.threadId)
+  } finally {
+    await transportGates.reset()
+  }
   const forkTaskRowTestId = await waitForForkTaskRow(control, sourceTaskId, DEFAULT_STEP_TIMEOUT_MS)
   assert.notEqual(
     forkTaskRowTestId,
@@ -1060,6 +1101,7 @@ async function verifyCompletedTurnFork({
   )
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
   const [sourceTask, forkTask] = await Promise.all([readTask(sourceTaskId), readTask(forkTaskId)])
+  assert.equal(forkTask?.threadId ?? forkTask?.thread_id, nativeFork.target.threadId)
   assert.equal(
     sourceTask?.workspacePath ?? sourceTask?.workspace_path,
     workspacePath,

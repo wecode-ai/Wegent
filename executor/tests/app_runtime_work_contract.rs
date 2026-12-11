@@ -1608,12 +1608,21 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         .unwrap()
         .remove("runtimeHandle");
 
-    let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+    let restart_binary = root.path().join("restarted-codex.sh");
+    fs::copy(&binary, &restart_binary).unwrap();
+    let native_calls = read_json_lines(&log_path);
+    let handler = RuntimeWorkRpcHandler::new("device-1", restart_binary.display().to_string());
     let replay = handler.handle_runtime_rpc(request.clone()).await.unwrap();
     assert_eq!(replay["accepted"], true);
     assert_eq!(replay["target"]["taskId"], "rekeyed-child");
     assert_eq!(replay["target"]["threadId"], "thread-1");
     assert_eq!(replay["forkOperationId"], operation_id);
+    assert!(replay["transcript"].is_null());
+    assert_eq!(
+        read_json_lines(&log_path),
+        native_calls,
+        "a committed receipt must recover without starting a fresh native server or reading a transcript"
+    );
     assert_eq!(fork_count(), 1);
     let mut stale_source = request.clone();
     stale_source["payload"]["forkOperationId"] = json!("550e8400-e29b-41d4-a716-446655440002");
@@ -1640,15 +1649,16 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert_eq!(fork_count(), 1);
 
     acknowledgement["payload"]["forkReceiptAckChildId"] = json!("thread-1");
-    // A cleanup failure remains independent from both the committed result
-    // and any new intentional fork.
+    // An unreadable receipt must remain independent from any new intentional
+    // fork. The removal-failure boundary is tested separately.
     let retained = receipt.with_extension("retained");
     fs::rename(&receipt, &retained).unwrap();
     fs::create_dir(&receipt).unwrap();
-    assert!(handler
+    let error = handler
         .handle_runtime_rpc(acknowledgement.clone())
         .await
-        .is_err());
+        .unwrap_err();
+    assert!(error.message.contains("read fork receipt"), "{error:?}");
 
     let next_id = "550e8400-e29b-41d4-a716-446655440001";
     let mut next = request;
@@ -1662,6 +1672,39 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
 
     fs::remove_dir(&receipt).unwrap();
     fs::rename(&retained, &receipt).unwrap();
+    // A post-index-write failure can leave a Child receipt. Its matching
+    // parent must be durable before the acknowledgement may retire it.
+    let mut child_receipt: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    child_receipt["receipt"] = json!({
+        "state": "child",
+        "thread_id": "never-linked",
+        "source_thread_id": "source-thread",
+        "turn_id": "01a0b60e-ba6d-7582-bc98-2025c7e40015",
+    });
+    fs::write(&receipt, serde_json::to_vec(&child_receipt).unwrap()).unwrap();
+    let mut unlinked_ack = acknowledgement.clone();
+    unlinked_ack["payload"]["forkReceiptAckChildId"] = json!("never-linked");
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(unlinked_ack)
+            .await
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    child_receipt["receipt"]["thread_id"] = json!("thread-1");
+    child_receipt["receipt"]["source_thread_id"] = json!("different-source");
+    fs::write(&receipt, serde_json::to_vec(&child_receipt).unwrap()).unwrap();
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(acknowledgement.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
+    child_receipt["receipt"]["source_thread_id"] = json!("source-thread");
+    fs::write(&receipt, serde_json::to_vec(&child_receipt).unwrap()).unwrap();
     for _ in 0..2 {
         let ack = handler
             .handle_runtime_rpc(acknowledgement.clone())
@@ -1671,6 +1714,57 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     }
     assert!(!receipt.exists());
     assert!(next_receipt.is_file());
+    // Delete the second child through the normal archived-conversation flow,
+    // wait for native cleanup, and replay the still-unacknowledged operation.
+    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
+    let handler = RuntimeWorkRpcHandler::with_event_sender(
+        "device-1",
+        restart_binary.display().to_string(),
+        event_tx,
+    );
+    for method in [
+        "runtime.tasks.archive",
+        "runtime.archived_conversations.delete",
+    ] {
+        let result = handler
+            .handle_runtime_rpc(json!({
+                "method": method,
+                "payload": {"taskId": "thread-2", "workspacePath": workspace},
+            }))
+            .await
+            .unwrap();
+        assert_eq!(result["accepted"], true, "{result:?}");
+    }
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let event = event_rx.recv().await.unwrap();
+            if event["payload"]["taskId"] == "thread-2"
+                && event["payload"]["data"]["archiveCleanup"].is_object()
+            {
+                break event;
+            }
+        }
+    })
+    .await
+    .expect("background cleanup must report completion");
+    assert_eq!(
+        event["payload"]["data"]["archiveCleanup"]["errors"],
+        json!([])
+    );
+    for _ in 0..2 {
+        let deleted = handler.handle_runtime_rpc(next.clone()).await.unwrap();
+        assert_eq!(deleted["accepted"], false);
+        assert_eq!(deleted["code"], "fork_child_deleted");
+        assert_eq!(deleted["forkOperationId"], next_id);
+        assert_eq!(deleted["target"]["threadId"], "thread-2");
+        assert!(
+            next_receipt.is_file(),
+            "a lost terminal response remains recoverable"
+        );
+        let retained: Value = serde_json::from_slice(&fs::read(&next_receipt).unwrap()).unwrap();
+        assert_eq!(retained["receipt"]["state"], "deleted");
+        assert_eq!(fork_count(), 2);
+    }
     next["payload"]["forkReceiptAckChildId"] = json!("thread-2");
     assert_eq!(
         handler.handle_runtime_rpc(next).await.unwrap()["accepted"],

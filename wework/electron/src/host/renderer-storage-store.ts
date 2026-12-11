@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   isJsonObject,
@@ -7,7 +7,7 @@ import {
   parseLocalJson,
   readLocalJson,
 } from '../runtime/local-json.js'
-import { atomicReleaseWrite, optionalText } from '../runtime/release-store.js'
+import { atomicReleaseWrite } from '../runtime/release-store.js'
 
 interface RendererStorageState {
   version: 1
@@ -32,27 +32,39 @@ export interface RendererStorageCleanup {
 export class RendererStorageStore {
   private retirements?: Map<string, Map<string, string>>
 
-  readPendingForkOperation(key: string): Promise<string | null> {
-    return this.serial(() => readForkOperationId(this.forkOperationPath(key)))
-  }
-
-  createPendingForkOperation(key: string, operationId: string): Promise<void> {
-    return this.write(async () => {
-      const path = this.forkOperationPath(key)
-      validateForkOperationId(operationId)
-      const previous = await readForkOperationId(path)
-      if (previous === operationId) return
-      if (previous !== null) throw new Error('A different fork operation is pending')
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      await atomicReleaseWrite(path, operationId)
+  readPendingForkOperation(key: string): Promise<{ raw: string; revision: string } | null> {
+    return this.serial(async () => {
+      const bytes = await readForkOperation(this.forkOperationPath(key))
+      return bytes && { raw: bytes.toString('utf8'), revision: forkOperationRevision(bytes) }
     })
   }
 
-  retirePendingForkOperation(key: string, operationId: string): Promise<void> {
+  writePendingForkOperation(
+    key: string,
+    expected: string | null,
+    raw: string | null,
+    preserveDamaged = false
+  ): Promise<void> {
     return this.write(async () => {
       const path = this.forkOperationPath(key)
-      validateForkOperationId(operationId)
-      if ((await readForkOperationId(path)) === operationId) await rm(path, { force: true })
+      const previous = await readForkOperation(path)
+      if ((previous && forkOperationRevision(previous)) !== expected)
+        throw new Error('The pending fork record has changed')
+      if (raw === null && !previous) return
+      const directory = dirname(path)
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      // Make the newly created operation directory reachable before dispatch.
+      await syncForkDirectory(dirname(directory))
+      if (preserveDamaged) {
+        if (!previous || raw === null) throw new Error('Invalid fork record repair')
+        const backup = `${path}.corrupt-${randomUUID()}`
+        await writeFile(backup, previous, { flag: 'wx', flush: true, mode: 0o600 })
+        await syncForkDirectory(directory)
+      }
+      if (raw === null) await rm(path, { force: true })
+      else if (!previous?.equals(Buffer.from(raw))) await atomicReleaseWrite(path, raw)
+      // Also sync unchanged entries: a previous write may have failed here.
+      await syncForkDirectory(directory)
     })
   }
 
@@ -348,19 +360,29 @@ export class RendererStorageStore {
   }
 }
 
-function validateForkOperationId(operationId: string): void {
-  if (
-    operationId.length !== 36 ||
-    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId)
-  ) {
-    throw new Error('Invalid fork operation ID')
+function forkOperationRevision(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+async function readForkOperation(path: string): Promise<Buffer | null> {
+  try {
+    return await readFile(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
   }
 }
 
-async function readForkOperationId(path: string): Promise<string | null> {
-  const operationId = await optionalText(path)
-  if (operationId !== null) validateForkOperationId(operationId)
-  return operationId
+async function syncForkDirectory(path: string): Promise<void> {
+  // Node's Windows filesystem API does not expose a directory handle with
+  // backup semantics. File flush + rename still protects process restarts.
+  if (process.platform === 'win32') return
+  const directory = await open(path, 'r')
+  try {
+    await directory.sync()
+  } finally {
+    await directory.close()
+  }
 }
 
 function validRendererStorage(value: unknown, path: string): value is RendererStorageState {

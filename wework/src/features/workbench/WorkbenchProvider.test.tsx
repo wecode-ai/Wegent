@@ -1102,10 +1102,12 @@ function RuntimeTaskForkProbe({
   onForkSettled,
   turnFork = false,
   sourceTaskId = 'runtime-a',
+  forkModelName = 'fork-model',
 }: {
   onForkSettled: (created: boolean) => void
   turnFork?: boolean
   sourceTaskId?: string
+  forkModelName?: string
 }) {
   const workbench = useWorkbench()
   const { forkTurn, forkRecoveryDialog } = useRuntimeTaskTurnFork({
@@ -1114,6 +1116,21 @@ function RuntimeTaskForkProbe({
     forkCurrentRuntimeTask: workbench.forkCurrentRuntimeTask,
     onError: () => onForkSettled(false),
   })
+  const requestTurnFork = (lastTurnId: string, replyPreview: string) => {
+    if (!workbench.state.currentRuntimeTask) return
+    void forkTurn(
+      {
+        source: workbench.state.currentRuntimeTask,
+        target: {
+          deviceId: 'device-1',
+          workspacePath: '/workspace/project-alpha',
+        },
+        lastTurnId,
+        modelSelection: { modelName: forkModelName, modelType: 'runtime' },
+      },
+      replyPreview
+    )
+  }
 
   return (
     <div>
@@ -1157,15 +1174,7 @@ function RuntimeTaskForkProbe({
         data-testid="fork-current-runtime-task-action"
         onClick={() => {
           if (turnFork && workbench.state.currentRuntimeTask) {
-            void forkTurn({
-              source: workbench.state.currentRuntimeTask,
-              target: {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/project-alpha',
-              },
-              lastTurnId: 'completed-turn',
-              modelSelection: { modelName: 'fork-model', modelType: 'runtime' },
-            })
+            requestTurnFork('completed-turn', 'First completed reply')
             return
           }
           void workbench
@@ -1181,6 +1190,15 @@ function RuntimeTaskForkProbe({
       >
         fork current runtime task
       </button>
+      {turnFork && (
+        <button
+          type="button"
+          data-testid="fork-second-turn-action"
+          onClick={() => requestTurnFork('second-turn', 'Second completed reply')}
+        >
+          fork second completed turn
+        </button>
+      )}
       {forkRecoveryDialog}
     </div>
   )
@@ -3560,10 +3578,12 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
     await userEvent.click(await screen.findByTestId('fork-recovery-confirm'))
-    expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
-    expect(forkRuntimeTask).toHaveBeenLastCalledWith({
-      ...forkRuntimeTask.mock.calls[0]![0],
-      forkRecoveryToken: 'pending-attempt',
+    await waitFor(() => {
+      expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
+      expect(forkRuntimeTask).toHaveBeenLastCalledWith({
+        ...forkRuntimeTask.mock.calls[0]![0],
+        forkRecoveryToken: 'pending-attempt',
+      })
     })
     expect(screen.getByTestId('fork-recovery-confirm')).toBeDisabled()
     expect(screen.getByTestId('fork-recovery-cancel')).toBeDisabled()
@@ -3572,15 +3592,90 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(screen.getByTestId('fork-recovery-confirm')).toBeEnabled()
     expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
     await userEvent.click(screen.getByTestId('fork-recovery-confirm'))
-    expect(forkRuntimeTask).toHaveBeenLastCalledWith({
-      ...forkRuntimeTask.mock.calls[0]![0],
-      forkRecoveryToken: 'new-attempt',
+    await waitFor(() => {
+      expect(forkRuntimeTask).toHaveBeenCalledTimes(4)
+      expect(forkRuntimeTask).toHaveBeenLastCalledWith({
+        ...forkRuntimeTask.mock.calls[0]![0],
+        forkRecoveryToken: 'new-attempt',
+      })
     })
     await waitFor(() =>
       expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-fork')
     )
     expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
     expect(onForkSettled).not.toHaveBeenCalled()
+  })
+
+  test('keeps each concurrent fork recovery bound to the displayed reply', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const ambiguous = {
+      accepted: false,
+      code: 'fork_recovery_required',
+      error: 'Native fork outcome is unknown',
+      forkRecoveryToken: 'first-attempt',
+    }
+    const firstResponse = deferred<typeof ambiguous>()
+    const secondResponse = deferred<typeof ambiguous>()
+    const retryResponse = deferred<typeof ambiguous>()
+    const forkRuntimeTask = vi
+      .fn()
+      .mockReturnValueOnce(firstResponse.promise)
+      .mockReturnValueOnce(secondResponse.promise)
+      .mockReturnValueOnce(retryResponse.promise)
+    const runtimeWork = createRuntimeWork()
+    runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.runtime = 'codex'
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      forkRuntimeTask,
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+    })
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={vi.fn()} turnFork />, services)
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    await waitFor(() =>
+      expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    )
+
+    try {
+      await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+      await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(1))
+      await userEvent.click(screen.getByTestId('fork-second-turn-action'))
+      await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(2))
+      await act(async () => firstResponse.resolve(ambiguous))
+      expect(await screen.findByTestId('fork-recovery-dialog')).toHaveTextContent(
+        'First completed reply'
+      )
+      await act(async () =>
+        secondResponse.resolve({ ...ambiguous, forkRecoveryToken: 'second-attempt' })
+      )
+      expect(screen.getByTestId('fork-recovery-dialog')).toHaveTextContent('First completed reply')
+      expect(screen.getByTestId('fork-recovery-dialog')).not.toHaveTextContent(
+        'Second completed reply'
+      )
+
+      await userEvent.click(screen.getByTestId('fork-recovery-confirm'))
+      await waitFor(() => {
+        expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
+        expect(forkRuntimeTask).toHaveBeenLastCalledWith({
+          ...forkRuntimeTask.mock.calls[0]![0],
+          forkRecoveryToken: 'first-attempt',
+        })
+      })
+      await act(async () =>
+        retryResponse.resolve({ ...ambiguous, forkRecoveryToken: 'first-retry' })
+      )
+      expect(screen.getByTestId('fork-recovery-dialog')).toHaveTextContent('First completed reply')
+      await userEvent.click(screen.getByTestId('fork-recovery-cancel'))
+      expect(screen.getByTestId('fork-recovery-dialog')).toHaveTextContent('Second completed reply')
+      await userEvent.click(screen.getByTestId('fork-recovery-cancel'))
+      expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+      expect(forkRuntimeTask).toHaveBeenCalledTimes(3)
+    } finally {
+      firstResponse.resolve(ambiguous)
+      secondResponse.resolve(ambiguous)
+      retryResponse.resolve(ambiguous)
+    }
   })
 
   test('reuses a lost turn-fork response after remounting and retires only an observed child', async () => {
@@ -3590,11 +3685,14 @@ describe('WorkbenchProvider runtime tasks', () => {
     sourceTask.runtime = 'codex'
     sourceTask.threadId = 'source-native-thread'
     let ackOpenedTask: string | null = null
+    let failAck = true
     const forkRuntimeTask = vi
       .fn(async (request: RuntimeTaskForkRequest) => {
         if (request.forkReceiptAckChildId) {
           ackOpenedTask = screen.getByTestId('fork-current-runtime-task').textContent
-          return { accepted: false, error: 'Receipt cleanup failed' }
+          const accepted = !failAck
+          failAck = false
+          return { accepted, error: accepted ? undefined : 'Receipt cleanup failed' }
         }
         return {
           accepted: true,
@@ -3637,6 +3735,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         onForkSettled={onForkSettled}
         turnFork
         sourceTaskId={sourceTask.taskId}
+        forkModelName="changed-model"
       />,
       services
     )
@@ -3659,18 +3758,30 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(onForkSettled).toHaveBeenCalledTimes(1)
 
     await openSource()
-    await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(5))
-    const nextOperation = forkRuntimeTask.mock.calls[3]![0]
+    await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(6))
+    expect(forkRuntimeTask.mock.calls[3]![0]).toMatchObject({
+      ...recoveredOperation,
+      forkReceiptAckChildId: 'runtime-fork',
+    })
+    const nextOperation = forkRuntimeTask.mock.calls[4]![0]
     expect(nextOperation).toMatchObject({
       ...recoveredOperation,
       forkOperationId: expect.any(String),
+      modelSelection: { modelName: 'changed-model', modelType: 'runtime' },
     })
     expect(nextOperation.forkOperationId).not.toBe(originalOperation.forkOperationId)
-    expect(forkRuntimeTask.mock.calls[4]![0]).toMatchObject({
-      ...recoveredOperation,
-      forkOperationId: nextOperation.forkOperationId,
+    const ackSource = { ...nextOperation.source }
+    delete ackSource.runtimeHandle
+    expect(forkRuntimeTask.mock.calls[5]![0]).toMatchObject({
+      ...nextOperation,
+      source: ackSource,
       forkReceiptAckChildId: 'runtime-fork',
     })
+    await waitFor(() =>
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    )
   })
 
   test('rejects a concurrent turn fork instead of queuing a second child', async () => {
@@ -3709,6 +3820,113 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
     expect(consume).toHaveBeenCalledTimes(1)
     expect(send.mock.calls[1]![0].forkReceiptAckChildId).toBe('child')
+    await waitFor(() =>
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    )
+  })
+
+  test('repairs a damaged fork record only after the exact confirmation and keeps its bytes', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const request: RuntimeTaskForkRequest = {
+      source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+    }
+    const send = vi
+      .fn(async (operation: RuntimeTaskForkRequest) => ({
+        accepted: true,
+        source: operation.source,
+        target: { ...operation.target, taskId: 'child' },
+        runtime: 'codex',
+      }))
+      .mockRejectedValueOnce(new Error('Response lost'))
+    const consume = vi.fn<
+      (
+        request: RuntimeTaskForkRequest,
+        response: { accepted: boolean; forkRecoveryToken?: string }
+      ) => Promise<void>
+    >(async () => {})
+    await expect(runRuntimeTaskFork('fork-repair-test', request, send, consume)).rejects.toThrow(
+      'Response lost'
+    )
+    const [key] = Object.keys(localStorage).filter(key =>
+      key.startsWith('wework.runtime-fork.pending.')
+    )
+    localStorage.setItem(key!, '')
+    await runRuntimeTaskFork('fork-repair-test', request, send, consume)
+    const firstToken = consume.mock.calls[0]![1].forkRecoveryToken
+    expect(firstToken).toMatch(/^local-pending-repair:/)
+    expect(send).toHaveBeenCalledTimes(1)
+    localStorage.setItem(key!, '{')
+    await runRuntimeTaskFork(
+      'fork-repair-test',
+      { ...request, forkRecoveryToken: firstToken },
+      send,
+      consume
+    )
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(key!)).toBe('{')
+    const currentToken = consume.mock.calls[1]![1].forkRecoveryToken
+    expect(currentToken).not.toBe(firstToken)
+    await runRuntimeTaskFork(
+      'fork-repair-test',
+      { ...request, forkRecoveryToken: currentToken },
+      send,
+      consume
+    )
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]![0].forkOperationId).not.toBe(send.mock.calls[0]![0].forkOperationId)
+    expect(send.mock.calls[1]![0].forkRecoveryToken).toBeUndefined()
+    expect(localStorage.getItem(key!)).toBeNull()
+    const [backup] = Object.keys(localStorage).filter(name => name.startsWith(`${key}.corrupt-`))
+    expect(localStorage.getItem(backup!)).toBe('{')
+  })
+
+  test('retires a confirmed deleted fork and requires another click to create a new one', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const request: RuntimeTaskForkRequest = {
+      source: { deviceId: 'device-1', taskId: 'source', runtime: 'codex' },
+      target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+    }
+    let firstFork = true
+    const send = vi.fn(async (operation: RuntimeTaskForkRequest) => {
+      const deleted = !operation.forkReceiptAckChildId && firstFork
+      firstFork = false
+      return {
+        accepted: !deleted,
+        ...(deleted ? { code: 'fork_child_deleted' } : {}),
+        source: operation.source,
+        target: { ...operation.target, taskId: 'child' },
+        runtime: 'codex',
+        forkOperationId: operation.forkOperationId,
+      }
+    })
+    const consume = vi.fn(
+      async (_operation: RuntimeTaskForkRequest, response: { accepted: boolean }) => {
+        if (!response.accepted) throw new Error('Child deleted')
+      }
+    )
+    await expect(runRuntimeTaskFork('fork-deletion-test', request, send, consume)).rejects.toThrow(
+      'Child deleted'
+    )
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]![0].forkReceiptAckChildId).toBe('child')
+    await waitFor(() =>
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    )
+    await runRuntimeTaskFork('fork-deletion-test', request, send, consume)
+    expect(send).toHaveBeenCalledTimes(4)
+    expect(send.mock.calls[2]![0].forkOperationId).not.toBe(send.mock.calls[0]![0].forkOperationId)
+    await waitFor(() =>
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    )
   })
 
   test('keeps a project task globally pinned while executor refresh is stale', async () => {

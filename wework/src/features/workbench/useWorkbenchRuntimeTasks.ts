@@ -549,7 +549,7 @@ export function useWorkbenchRuntimeTasks({
               response.target.workspacePath ||
               getRuntimeTaskWorkspacePath(sourceWorkspace, sourceTask)
             const modelSelection =
-              options.modelSelection ??
+              request.modelSelection ??
               sourceTask.modelSelection ??
               modelSelectionFromRuntimeHandle(source.runtimeHandle)
             dispatch({
@@ -564,7 +564,7 @@ export function useWorkbenchRuntimeTasks({
               task: {
                 taskId: response.target.taskId,
                 workspacePath,
-                title: options.title ?? sourceTask.title,
+                title: request.title ?? sourceTask.title,
                 runtime: response.runtime ?? sourceTask.runtime,
                 status: 'active',
                 running: false,

@@ -652,7 +652,7 @@ fn restored_native_account_binding_is_atomic_and_survives_reopen() {
         .is_err());
     assert!(store
         .rekey_task_when("task", "unbound-copy", |_| true, |_| {})
-        .is_none());
+        .is_err());
     assert_eq!(
         store.native_restore_by_task("task").unwrap(),
         Some(binding.clone())

@@ -28,11 +28,25 @@ impl Drop for StagedForkTask<'_> {
 fn same_fork(current: &RuntimeTaskLink, link: &RuntimeTaskLink) -> bool {
     current.thread_id == link.thread_id
         && current.runtime.eq_ignore_ascii_case(&link.runtime)
-        && (current.parent.is_none() || current.parent == link.parent)
+        && (current.parent.is_none()
+            || current.parent == link.parent
+            || current
+                .parent
+                .as_ref()
+                .zip(link.parent.as_ref())
+                .is_some_and(|(current, next)| {
+                    ["threadId", "lastTurnId"].iter().all(|key| {
+                        current[*key]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty() && next[*key].as_str() == Some(id))
+                    })
+                }))
 }
 
 fn fill_fork_metadata(current: &mut RuntimeTaskLink, link: &RuntimeTaskLink) {
-    current.parent = link.parent.clone();
+    if current.parent.is_none() {
+        current.parent = link.parent.clone();
+    }
     if current.runtime_project_key.is_none() {
         current.runtime_project_key = link.runtime_project_key.clone();
     }
@@ -61,7 +75,158 @@ fn fork_identity_conflict() -> io::Error {
     io::Error::new(io::ErrorKind::AlreadyExists, ForkIdentityConflict)
 }
 
+/// Resolve the current child key under the index writer lock. Transcript sync
+/// can change the task ID without changing the native child or fork parent.
+fn resolve_fork_task(index: &RuntimeWorkIndex, link: &mut RuntimeTaskLink) -> io::Result<bool> {
+    let child_id = link
+        .thread_id
+        .as_deref()
+        .ok_or_else(fork_identity_conflict)?;
+    let now = current_time_ms();
+    if index.has_current_tombstone(child_id, now) {
+        return Err(fork_identity_conflict());
+    }
+    if let Some(ids) = index.native_tasks.get(child_id) {
+        if ids.len() != 1 {
+            return Err(fork_identity_conflict());
+        }
+        link.local_task_id
+            .clone_from(ids.first().expect("one native task"));
+    }
+    if index.has_current_tombstone(&link.local_task_id, now) {
+        return Err(fork_identity_conflict());
+    }
+    match index.tasks.get(&link.local_task_id) {
+        Some(current) if same_fork(current, link) => {
+            let mut updated = current.clone();
+            fill_fork_metadata(&mut updated, link);
+            *link = updated;
+            Ok(false)
+        }
+        Some(_) => Err(fork_identity_conflict()),
+        None => Ok(true),
+    }
+}
+
 impl RuntimeWorkStore {
+    /// A Child receipt cannot be retired based on an uncommitted in-memory
+    /// row. Verify the association without creating or resurrecting a task.
+    pub(in crate::runtime_work) fn confirm_durable_fork_child(
+        &self,
+        child_id: &str,
+        source_thread_id: &str,
+        turn_id: &str,
+    ) -> io::Result<bool> {
+        let matches_parent = |parent: Option<&Value>| {
+            parent.is_some_and(|parent| {
+                !source_thread_id.is_empty()
+                    && !turn_id.is_empty()
+                    && parent["threadId"] == source_thread_id
+                    && parent["lastTurnId"] == turn_id
+            })
+        };
+        let poisoned = || io::Error::other("Runtime index lock is poisoned");
+        let _writer = self.write_lock.lock().map_err(|_| poisoned())?;
+        if self.sqlite.is_some() {
+            if self.refresh_database_index() != Some(true) {
+                return Err(io::Error::other("Runtime work SQLite reload failed"));
+            }
+            let index = self.index.lock().map_err(|_| poisoned())?;
+            let now = current_time_ms();
+            return Ok(!index.has_current_tombstone(child_id, now)
+                && index.native_tasks.get(child_id).is_some_and(|ids| {
+                    ids.len() == 1
+                        && ids
+                            .first()
+                            .and_then(|id| index.tasks.get(id))
+                            .is_some_and(|task| {
+                                task.thread_id.as_deref() == Some(child_id)
+                                    && task.runtime.eq_ignore_ascii_case("codex")
+                                    && !index.has_current_tombstone(&task.local_task_id, now)
+                                    && matches_parent(task.parent.as_ref())
+                            })
+                }));
+        }
+        let _file_guard = self.lock_legacy_index_file()?;
+        let persisted = self.read_fork_index()?;
+        let now = current_time_ms();
+        let deleted = |id| {
+            persisted
+                .deleted_archived_task_ids
+                .get(id)
+                .is_some_and(|at| archived_task_tombstone_is_current(id, *at, now))
+        };
+        let mut children = persisted
+            .tasks
+            .values()
+            .filter(|task| task.thread_id.as_deref() == Some(child_id));
+        let present = !deleted(child_id)
+            && children.next().is_some_and(|task| {
+                task.runtime.eq_ignore_ascii_case("codex")
+                    && !deleted(&task.local_task_id)
+                    && matches_parent(task.parent.as_ref())
+            })
+            && children.next().is_none();
+        if present {
+            // A prior staged replacement might have returned an uncertain
+            // directory-sync error. Confirm its durability before retirement.
+            self.sync_fork_index_parent()?;
+        }
+        Ok(present)
+    }
+
+    /// A deletion marker alone can precede native cleanup. Only the durable
+    /// absence of the marked child allows a terminal retry response.
+    pub(in crate::runtime_work) fn confirm_deleted_fork_child(
+        &self,
+        child_id: &str,
+    ) -> io::Result<bool> {
+        let poisoned = || io::Error::other("Runtime index lock is poisoned");
+        let _writer = self.write_lock.lock().map_err(|_| poisoned())?;
+        if self.sqlite.is_some() {
+            if self.refresh_database_index() != Some(true) {
+                return Err(io::Error::other("Runtime work SQLite reload failed"));
+            }
+            let index = self.index.lock().map_err(|_| poisoned())?;
+            return Ok(index.has_current_tombstone(child_id, current_time_ms())
+                && !index.tasks.contains_key(child_id)
+                && !index.native_tasks.contains_key(child_id));
+        }
+        let _file_guard = self.lock_legacy_index_file()?;
+        let persisted = self.read_fork_index()?;
+        let deleted = persisted
+            .deleted_archived_task_ids
+            .get(child_id)
+            .is_some_and(|at| archived_task_tombstone_is_current(child_id, *at, current_time_ms()))
+            && !persisted.tasks.contains_key(child_id)
+            && !persisted
+                .tasks
+                .values()
+                .any(|task| task.thread_id.as_deref() == Some(child_id));
+        if deleted {
+            self.sync_fork_index_parent()?;
+        }
+        Ok(deleted)
+    }
+
+    fn read_fork_index(&self) -> io::Result<PersistedRuntimeWorkIndex> {
+        if self.persistence_unavailable {
+            return Err(io::Error::other("Runtime work persistence is unavailable"));
+        }
+        read_persisted_index_from_path(&self.index_path)
+            .filter(|index| index.version == INDEX_VERSION)
+            .ok_or_else(|| io::Error::other("Runtime task index is unreadable or unsupported"))
+    }
+
+    fn sync_fork_index_parent(&self) -> io::Result<()> {
+        persistence::sync_parent_directory(
+            self.index_path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
+    }
+
     pub(in crate::runtime_work) fn fork_insert_may_have_committed(error: &io::Error) -> bool {
         error
             .get_ref()
@@ -72,30 +237,37 @@ impl RuntimeWorkStore {
     /// Publish a native fork only after its parent link is durable.
     pub(in crate::runtime_work) fn try_insert_fork_task(
         &self,
-        link: RuntimeTaskLink,
+        mut link: RuntimeTaskLink,
     ) -> io::Result<RuntimeTaskLink> {
         if self.sqlite.is_none() {
             return self.try_insert_legacy_fork_task(link, |payload| {
                 self.write_staged_fork_payload(payload, persistence::sync_parent_directory)
             });
         }
-        let id = &link.local_task_id;
-        let inserted =
-            self.try_upsert_task_if_source_matches(link.clone(), Some(id), None, |task| {
-                task.is_none()
-            })?;
-        if let Some(inserted) = inserted {
-            return Ok(inserted);
+        let poisoned = || io::Error::other("Runtime index lock is poisoned");
+        let _writer = self.write_lock.lock().map_err(|_| poisoned())?;
+        if self.refresh_database_index() != Some(true) {
+            return Err(io::Error::other("Runtime work SQLite reload failed"));
         }
-
-        // The native catalog may have been acted on while the fork was in
-        // progress. Preserve that task's state and add its fork metadata.
-        self.try_update_task_when(
-            id,
-            |current| same_fork(current, &link),
-            |current| fill_fork_metadata(current, &link),
-        )?
-        .ok_or_else(fork_identity_conflict)
+        let mut index = self.index.lock().map_err(|_| poisoned())?;
+        let new_task = resolve_fork_task(&index, &mut link)?;
+        index.advance_task_revision(&mut link);
+        if new_task && link.status != "archived" && index.matches_deleted_role_attempt(&link) {
+            self.change_sqlite_collection(&mut index, vec![link.local_task_id.clone()], |next| {
+                next.insert_task(link.clone());
+                Ok(true)
+            })?;
+        } else {
+            self.write_task_rows(index.tasks.get(&link.local_task_id), Some(&link))?;
+            index.replace_task(link.clone());
+        }
+        drop(index);
+        drop(_writer);
+        if new_task {
+            self.enqueue_stand_in(super::super::stand_in_telemetry::snapshot(&link));
+            self.flush_stand_in();
+        }
+        Ok(link)
     }
 
     fn try_insert_legacy_fork_task(
@@ -112,16 +284,7 @@ impl RuntimeWorkStore {
             if self.persistence_unavailable {
                 return Err(io::Error::other("Runtime work persistence is unavailable"));
             }
-            let new_task = match index.tasks.get(&link.local_task_id) {
-                Some(current) if same_fork(current, &link) => {
-                    let mut updated = current.clone();
-                    fill_fork_metadata(&mut updated, &link);
-                    link = updated;
-                    false
-                }
-                Some(_) => return Err(fork_identity_conflict()),
-                None => true,
-            };
+            let new_task = resolve_fork_task(&index, &mut link)?;
             index.advance_task_revision(&mut link);
             // Only the fork row is staged. Other records use cached encoding
             // and readers keep seeing the committed row and its derived indexes.
@@ -583,6 +746,9 @@ mod tests {
             discovered.parent = None;
             discovered.title = "Renamed".into();
             store.materialize_discovered_task(discovered).unwrap();
+            assert!(!store
+                .confirm_durable_fork_child("fork", "source", "turn")
+                .unwrap());
             let result = store.try_insert_fork_task(fork.clone()).unwrap();
             assert_eq!(result.title, "Renamed");
             assert_eq!(result.parent, fork.parent);
@@ -591,10 +757,37 @@ mod tests {
             let conflict = store.try_insert_fork_task(other).unwrap_err();
             assert_eq!(conflict.kind(), io::ErrorKind::AlreadyExists);
             assert!(RuntimeWorkStore::fork_insert_may_have_committed(&conflict));
+            // The caller's link still points to "fork". A second store has
+            // already rekeyed that native child before the write transaction.
+            let peer = RuntimeWorkStore::open_device(path.clone(), &database, false);
+            peer.rekey_task_when("fork", "cloud-child", |_| true, |_| {})
+                .unwrap()
+                .unwrap();
+            let mut replay = fork.clone();
+            replay.parent.as_mut().unwrap()["taskId"] = serde_json::json!("cloud-source");
+            let result = store.try_insert_fork_task(replay).unwrap();
+            assert_eq!(result.local_task_id, "cloud-child");
+            assert_eq!(result.parent, fork.parent);
+            assert!(store.get_task("fork").is_none());
             let reopened = RuntimeWorkStore::open_device(path, &database, false);
-            let result = reopened.get_task("fork").unwrap();
+            let result = reopened.get_task("cloud-child").unwrap();
             assert_eq!(result.title, "Renamed");
             assert_eq!(result.parent, fork.parent);
+            assert!(reopened.get_task("fork").is_none());
+            assert!(reopened
+                .confirm_durable_fork_child("fork", "source", "turn")
+                .unwrap());
+            assert!(!reopened
+                .confirm_durable_fork_child("fork", "source", "other-turn")
+                .unwrap());
+            reopened.mark_deleted_archived_link(&result).unwrap();
+            assert!(!reopened.confirm_deleted_fork_child("fork").unwrap());
+            assert!(!reopened
+                .confirm_durable_fork_child("fork", "source", "turn")
+                .unwrap());
+            reopened.delete_task("cloud-child").unwrap();
+            assert!(reopened.confirm_deleted_fork_child("fork").unwrap());
+            assert!(reopened.try_insert_fork_task(fork).is_err());
         }
     }
 }

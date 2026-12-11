@@ -36,7 +36,7 @@ export function useDesktopConversationMessageActions(
   model: DesktopWorkbenchPaneRenderModel,
   issueShareRef: RefObject<TaskIssueShareHandle | null>,
   selectionSharingMounted: boolean,
-  forkTurn: (request: RuntimeTaskForkRequest) => Promise<void>
+  forkTurn: (request: RuntimeTaskForkRequest, replyPreview?: string) => Promise<void>
 ): MessageActions {
   const {
     currentRuntimeTask,
@@ -121,17 +121,21 @@ export function useDesktopConversationMessageActions(
     const workspacePath = currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
     if (!currentRuntimeTask || !message.turnId || !workspacePath) return
     clearError()
-    await forkTurn({
-      target: { deviceId: currentRuntimeTask.deviceId, workspacePath },
-      source: currentRuntimeConversationSource ?? currentRuntimeTask,
-      lastTurnId: message.turnId,
-      ...runtimeTaskForkModelOptions({
-        getSelectedModel,
-        getSelectedModelOptions,
-        selectedModel,
-        selectedModelOptions,
-      }),
-    })
+    const replyPreview = message.content.slice(0, 120).replace(/\s+/g, ' ').trim()
+    await forkTurn(
+      {
+        target: { deviceId: currentRuntimeTask.deviceId, workspacePath },
+        source: currentRuntimeConversationSource ?? currentRuntimeTask,
+        lastTurnId: message.turnId,
+        ...runtimeTaskForkModelOptions({
+          getSelectedModel,
+          getSelectedModelOptions,
+          selectedModel,
+          selectedModelOptions,
+        }),
+      },
+      replyPreview && message.content.length > 120 ? `${replyPreview}…` : replyPreview
+    )
   }, owner)
   const shareSelection = useStableEvent<
     Parameters<NonNullable<MessageActions['onShareSelectionAsIssue']>>,
