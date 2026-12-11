@@ -57,6 +57,7 @@ export function createCloudEmailLifecycle({
       appEnvironment.NODE_EXTRA_CA_CERTS = mail.certificate
     },
     async verify(control, { cloud, remoteClient, localRpc }) {
+      const startedAt = Date.now()
       assert.ok(mail, 'Cloud mail server must be prepared before verification')
 
       await openCloudMailboxSettings(control)
@@ -142,6 +143,67 @@ export function createCloudEmailLifecycle({
         visible: true,
         timeoutMs: workbenchReadyTimeoutMs,
       })
+
+      // Exercise the restored credentials end-to-end by binding INBOX and saving settings,
+      // which decrypts the persisted password on the restarted cloud Executor and logs into
+      // GreenMail over TLS IMAP to acquire the real UIDVALIDITY/UIDNEXT boundary.
+      const savedScope = testId(`stand-in-email-open-scope-${accountId}`)
+      await control.command('clickWhenEnabled', testId('stand-in-email-add-scope'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId(`stand-in-email-connect-${accountId}`), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('stand-in-primary-save'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', savedScope, {
+        visible: true,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      const settingsAfterImapLogin = await remoteClient.call('runtime.stand_in.personal.get', {
+        userId,
+      })
+      const boundConnection = settingsAfterImapLogin.primary?.connections?.find(
+        row => row.providerId === PROVIDER && row.profile === accountId
+      )
+      assert.ok(
+        boundConnection?.boundary?.partition &&
+          Number.isSafeInteger(boundConnection.boundary.sequence),
+        `Post-restart IMAP login must acquire a real mailbox boundary: ${JSON.stringify(boundConnection)}`
+      )
+      assert.equal(
+        JSON.stringify(settingsAfterImapLogin).includes(mail.config.password),
+        false,
+        'Saved stand-in settings must never contain mailbox passwords'
+      )
+
+      // Disconnect the temporary scope before deleting the cloud mailbox account.
+      await control.command(
+        'clickWhenEnabled',
+        testId(`stand-in-email-open-scope-${accountId}-remove`),
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('waitFor', savedScope, {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('stand-in-primary-save'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('stand-in-primary-save'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      if (Number(await control.command('getElementCount', manageAccounts)) === 0) {
+        await openCloudMailboxSettings(control)
+      }
+      await control.command('waitFor', manageAccounts, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('clickWhenEnabled', manageAccounts, { timeoutMs: uiTimeoutMs })
       await control.command('clickWhenEnabled', testId(`stand-in-email-delete-${accountId}`), {
         timeoutMs: uiTimeoutMs,
@@ -165,9 +227,12 @@ export function createCloudEmailLifecycle({
         accountId,
         saved: true,
         restoredAfterRestart: true,
+        postRestartImapLoginVerified: true,
+        boundaryPartition: boundConnection.boundary.partition,
         deleted: true,
         crossDeviceIsolated: true,
         foreignOwnerDenied: true,
+        elapsedMs: Date.now() - startedAt,
       }
     },
     async cleanup() {

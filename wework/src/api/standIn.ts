@@ -603,7 +603,7 @@ export interface StandInExecutorApi {
   ): Promise<unknown>
   emailAccounts?(
     deviceId: string,
-    options?: { cursor?: string; limit?: number }
+    options?: { cursor?: string; limit?: number; ids?: string[] }
   ): Promise<StandInEmailAccountPage>
   saveEmailAccount?(deviceId: string, account: StandInEmailAccountInput): Promise<{ id: string }>
   removeEmailAccount?(deviceId: string, id: string): Promise<{ removed: boolean }>
@@ -978,6 +978,7 @@ export function createStandInExecutorApi(
         'runtime.connections.email.accounts',
         {
           action: 'list',
+          ...(options?.ids ? { ids: options.ids } : {}),
           ...(options?.cursor ? { cursor: options.cursor } : {}),
           ...(options?.limit ? { limit: options.limit } : {}),
         },

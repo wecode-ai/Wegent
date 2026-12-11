@@ -88,8 +88,21 @@ function StandInEmailConnectionsContent({
     [model, input]
   )
   const state = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
-  const { accounts, accountsReady, form, adding, busy, error, saved, removing, pendingNavigation } =
-    state
+  const {
+    accounts,
+    knownAccountIds,
+    checkedBoundIds,
+    hasMore,
+    loadingMore,
+    accountsReady,
+    form,
+    adding,
+    busy,
+    error,
+    saved,
+    removing,
+    pendingNavigation,
+  } = state
   const setForm = (value: Parameters<typeof model.set<'form'>>[1]) => model.set('form', value)
   const setBaseline = (value: typeof initialForm) => model.set('baseline', value)
   const setAdding = (value: boolean | ((current: boolean) => boolean)) => model.set('adding', value)
@@ -112,8 +125,8 @@ function StandInEmailConnectionsContent({
   const [inboxId, setInboxId] = useState<string | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
   const editedInbox = rows.find(row => row.profile === inboxId)
-  const accountIds = new Set(accounts.map(account => account.id))
-  const missingAccount = (profile: string) => accountsReady && !accountIds.has(profile)
+  const missingAccount = (profile: string) =>
+    accountsReady && !knownAccountIds.has(profile) && (!hasMore || checkedBoundIds.has(profile))
   const editedAccountMissing = editedInbox && missingAccount(editedInbox.profile)
   const manageable = Boolean(local || (api?.emailAccounts && deviceId))
   const availableInboxes = manageable
@@ -141,7 +154,7 @@ function StandInEmailConnectionsContent({
         account={
           <>
             {!manageable && <p role="status">{t('standIn.email.local_device')}</p>}
-            {manageable && !adding && accounts.length === 1 && (
+            {manageable && !adding && accounts.length === 1 && !hasMore && (
               <p className="text-sm">{accounts[0].email}</p>
             )}
             {manageable && !adding && accounts.length > 0 && (
@@ -190,6 +203,18 @@ function StandInEmailConnectionsContent({
                       )}
                     </div>
                   ))}
+                  {hasMore && (
+                    <ControlButton
+                      variant="unstyled"
+                      type="button"
+                      disabled={disabled || busy || loadingMore}
+                      data-testid="stand-in-email-load-more"
+                      className="min-h-9 text-sm text-text-secondary underline"
+                      onClick={() => void model.loadMore()}
+                    >
+                      {t('standIn.load_more')}
+                    </ControlButton>
+                  )}
                 </CollapsiblePanel>
               </CollapsibleRoot>
             )}
@@ -436,10 +461,22 @@ function StandInEmailConnectionsContent({
                       />
                     ))}
                   </ul>
-                ) : (
+                ) : !hasMore ? (
                   <p className="text-sm text-text-secondary">
                     {t('standIn.workspace.connection_no_available_inboxes')}
                   </p>
+                ) : null}
+                {hasMore && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy || loadingMore}
+                    data-testid="stand-in-email-load-more-scopes"
+                    className="min-h-9 text-sm text-text-secondary underline"
+                    onClick={() => void model.loadMore()}
+                  >
+                    {t('standIn.load_more')}
+                  </ControlButton>
                 )}
               </>
             ) : editedInbox ? null : (
@@ -449,7 +486,7 @@ function StandInEmailConnectionsContent({
                     ? undefined
                     : t('standIn.workspace.connection_not_configured')
                 }
-                disabled={disabled || busy || availableInboxes.length === 0}
+                disabled={disabled || busy || (availableInboxes.length === 0 && !hasMore)}
                 testId="stand-in-email-add-scope"
                 onAdd={() => {
                   setSelectingInbox(true)

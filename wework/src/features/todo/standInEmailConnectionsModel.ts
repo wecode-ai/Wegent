@@ -3,6 +3,7 @@ import type { StandInRole } from '@/api/personalStandIn'
 import type {
   StandInEmailAccount,
   StandInEmailAccountInput,
+  StandInEmailAccountPage,
   StandInExecutorApi,
 } from '@/api/standIn'
 import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
@@ -28,11 +29,24 @@ interface EmailInput {
 }
 const dirtyOwners = new WeakMap<NonNullable<EmailInput['onDirtyChange']>, object>()
 
+interface EmailCatalogPage {
+  items: EmailAccount[]
+  hasMore: boolean
+  nextCursor?: string
+  boundAccounts: EmailAccount[]
+  checkedBoundIds: string[]
+}
+
 interface EmailState {
   form: typeof initialEmailForm
   baseline: typeof initialEmailForm
   adding: boolean
   busy: boolean
+  loadingMore: boolean
+  extraForCatalog: EmailCatalogPage | null
+  extraItems: EmailAccount[]
+  extraHasMore: boolean
+  extraNextCursor?: string
   error: string | null
   saved: 'connected' | 'updated' | null
   removing: EmailAccount | null
@@ -45,25 +59,63 @@ async function requestLocal<T>(method: string, params: Record<string, unknown> =
 }
 
 const ACCOUNT_PAGE_LIMIT = 50
-const MAX_ACCOUNT_PAGES = 20
+const LOOKUP_BATCH_LIMIT = 100
 
-async function listDeviceAccounts(input: EmailInput): Promise<EmailAccount[]> {
+async function fetchAccountPage(
+  input: EmailInput,
+  cursor?: string
+): Promise<StandInEmailAccountPage> {
   if (input.api?.emailAccounts && input.deviceId) {
-    const items: EmailAccount[] = []
-    let cursor: string | undefined
-    for (let pageIndex = 0; pageIndex < MAX_ACCOUNT_PAGES; pageIndex++) {
-      const page = await input.api.emailAccounts(input.deviceId, {
-        ...(cursor ? { cursor } : {}),
-        limit: ACCOUNT_PAGE_LIMIT,
-      })
-      items.push(...(page.items ?? []))
-      if (!page.hasMore || !page.nextCursor) break
-      cursor = page.nextCursor
-    }
-    return items
+    return input.api.emailAccounts(input.deviceId, {
+      ...(cursor ? { cursor } : {}),
+      limit: ACCOUNT_PAGE_LIMIT,
+    })
   }
   if (!input.local) throw new Error('email_unavailable')
-  return requestLocal<EmailAccount[]>('emailAccounts')
+  return { items: await requestLocal<EmailAccount[]>('emailAccounts'), hasMore: false }
+}
+
+async function lookupBoundAccounts(input: EmailInput, ids: string[]): Promise<EmailAccount[]> {
+  if (!ids.length || !input.api?.emailAccounts || !input.deviceId) return []
+  const found: EmailAccount[] = []
+  for (let offset = 0; offset < ids.length; offset += LOOKUP_BATCH_LIMIT) {
+    const batch = ids.slice(offset, offset + LOOKUP_BATCH_LIMIT)
+    const page = await input.api.emailAccounts(input.deviceId, { ids: batch })
+    found.push(...(page.items ?? []))
+  }
+  return found
+}
+
+async function loadInitialCatalog(input: EmailInput): Promise<EmailCatalogPage> {
+  const page = await fetchAccountPage(input)
+  const items = page.items ?? []
+  const hasMore = Boolean(page.hasMore && page.nextCursor)
+  const boundProfileIds = [
+    ...new Set(
+      (input.role.connections ?? [])
+        .filter(row => row.providerId === EMAIL_PROVIDER)
+        .map(row => row.profile)
+    ),
+  ]
+  if (!hasMore || !boundProfileIds.length) {
+    return {
+      items,
+      hasMore,
+      nextCursor: hasMore ? page.nextCursor : undefined,
+      boundAccounts: [],
+      checkedBoundIds: boundProfileIds,
+    }
+  }
+  const loadedIds = new Set(items.map(account => account.id))
+  const unverifiedBoundIds = boundProfileIds.filter(id => !loadedIds.has(id))
+  const boundAccounts = await lookupBoundAccounts(input, unverifiedBoundIds)
+  return {
+    items,
+    hasMore,
+    nextCursor: page.nextCursor,
+    boundAccounts,
+    checkedBoundIds: boundProfileIds,
+  }
 }
 
 async function saveDeviceAccount(
@@ -88,6 +140,19 @@ async function removeDeviceAccount(input: EmailInput, id: string): Promise<void>
 
 function canManageDevice(input: EmailInput): boolean {
   return Boolean(input.local || (input.api?.emailAccounts && input.deviceId))
+}
+
+function mergeAccounts(primary: EmailAccount[], extra: EmailAccount[]): EmailAccount[] {
+  if (!extra.length) return primary
+  const seen = new Set(primary.map(account => account.id))
+  const merged = primary.slice()
+  for (const account of extra) {
+    if (!seen.has(account.id)) {
+      seen.add(account.id)
+      merged.push(account)
+    }
+  }
+  return merged
 }
 
 function extractEmailError(cause: unknown): string {
@@ -117,6 +182,11 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     baseline: initialEmailForm,
     adding: false,
     busy: false,
+    loadingMore: false,
+    extraForCatalog: null,
+    extraItems: [],
+    extraHasMore: false,
+    extraNextCursor: undefined,
     error: null,
     saved: null,
     removing: null,
@@ -124,7 +194,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   }
   const accounts = createAsyncResource(
     `email-accounts:${initial.deviceId ?? 'local'}`,
-    () => listDeviceAccounts(input),
+    () => loadInitialCatalog(input),
     { refreshOnSubscribe: true }
   )
   const listeners = new Set<() => void>()
@@ -135,9 +205,25 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   const read = () => {
     const manageable = canManageDevice(input)
     const catalog = accounts.getSnapshot()
+    const base = catalog.data ?? null
+    const hasExtra = Boolean(base && state.extraForCatalog === base)
+    const listedAccounts =
+      manageable && base ? mergeAccounts(base.items, hasExtra ? state.extraItems : []) : []
+    const hasMore = Boolean(manageable && base && (hasExtra ? state.extraHasMore : base.hasMore))
+    const nextCursor =
+      manageable && base ? (hasExtra ? state.extraNextCursor : base.nextCursor) : undefined
+    const knownAccountIds = new Set(listedAccounts.map(account => account.id))
+    if (manageable && base) {
+      for (const account of base.boundAccounts) knownAccountIds.add(account.id)
+    }
+    const checkedBoundIds = new Set(manageable && base ? base.checkedBoundIds : [])
     return {
       ...state,
-      accounts: manageable ? (catalog.data ?? []) : [],
+      accounts: listedAccounts,
+      knownAccountIds,
+      checkedBoundIds,
+      hasMore,
+      nextCursor,
       accountsReady: manageable && catalog.status === 'ready',
       dirty: dirty(),
       error: state.error ?? (manageable && catalog.status === 'error' ? 'email_unavailable' : null),
@@ -200,8 +286,15 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       ],
     })
   }
+  const resetExtraPages = () => ({
+    loadingMore: false,
+    extraForCatalog: null,
+    extraItems: [],
+    extraHasMore: false,
+    extraNextCursor: undefined,
+  })
   const reload = () => {
-    state = { ...state, error: null }
+    state = { ...state, ...resetExtraPages(), error: null }
     if (canManageDevice(input)) void accounts.reload()
     else publish()
   }
@@ -226,6 +319,40 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     set,
     connect,
     reload,
+    async loadMore() {
+      const base = accounts.getSnapshot().data ?? null
+      if (!listeners.size || !base || state.loadingMore || state.busy || !canManageDevice(input))
+        return
+      const hasExtra = state.extraForCatalog === base
+      const hasMore = hasExtra ? state.extraHasMore : base.hasMore
+      const cursor = hasExtra ? state.extraNextCursor : base.nextCursor
+      if (!hasMore || !cursor) return
+      state = { ...state, loadingMore: true, error: null }
+      publish()
+      try {
+        const page = await fetchAccountPage(input, cursor)
+        if (!listeners.size || accounts.getSnapshot().data !== base) return
+        const currentExtra = state.extraForCatalog === base ? state.extraItems : []
+        const nextHasMore = Boolean(page.hasMore && page.nextCursor)
+        state = {
+          ...state,
+          loadingMore: false,
+          extraForCatalog: base,
+          extraItems: mergeAccounts(currentExtra, page.items ?? []),
+          extraHasMore: nextHasMore,
+          extraNextCursor: nextHasMore ? page.nextCursor : undefined,
+        }
+      } catch (cause) {
+        if (!listeners.size) return
+        state = {
+          ...state,
+          loadingMore: false,
+          error: extractEmailError(cause),
+        }
+      } finally {
+        publish()
+      }
+    },
     requestLeave(action: () => void) {
       if (!state.busy) {
         if (dirty()) set('pendingNavigation', () => action)
@@ -246,6 +373,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         const updated = Boolean(form.id || rows().some(row => row.profile === account.id))
         state = {
           ...state,
+          ...resetExtraPages(),
           baseline: initialEmailForm,
           form: initialEmailForm,
           adding: false,
@@ -280,6 +408,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         })
         state = {
           ...state,
+          ...resetExtraPages(),
           removing: null,
           saved: null,
           ...(state.form.id === removing.id

@@ -15,6 +15,7 @@ import {
   type StandInConnectionNavigationHandle,
 } from './StandInConnectionSettings'
 import { createGitConnectionsModel } from './standInGitConnectionsModel'
+import { createEmailConnectionsModel, EMAIL_PROVIDER } from './standInEmailConnectionsModel'
 import {
   createConnectionSettingsModel,
   hasConnectionDraft,
@@ -624,4 +625,97 @@ it('keeps old inbox items hidden while the same owner and device load on a new c
   act(() => result.current.refresh())
   await waitFor(() => expect(result.current.scope).toBeDefined())
   expect(result.current.items).toEqual([])
+})
+
+it('paginates email accounts on demand and verifies off-page bound mailboxes by exact ID', async () => {
+  const page1Account = {
+    id: 'acc-1',
+    email: 'first@example.com',
+    username: 'first@example.com',
+    imap: { host: 'imap.example.com', port: 993, secure: true },
+    smtp: { host: 'smtp.example.com', port: 465, secure: true },
+  }
+  const page2Account = {
+    id: 'acc-2',
+    email: 'second@example.com',
+    username: 'second@example.com',
+    imap: { host: 'imap.example.com', port: 993, secure: true },
+    smtp: { host: 'smtp.example.com', port: 465, secure: true },
+  }
+  const emailAccounts = vi.fn(
+    async (_deviceId: string, options?: { cursor?: string; limit?: number; ids?: string[] }) => {
+      if (options?.ids) {
+        return {
+          items: options.ids.includes('acc-2') ? [page2Account] : [],
+          hasMore: false,
+        }
+      }
+      if (!options?.cursor) {
+        return { items: [page1Account], hasMore: true, nextCursor: 'cursor-page-2' }
+      }
+      if (options.cursor === 'cursor-page-2') {
+        return { items: [page2Account], hasMore: false }
+      }
+      return { items: [], hasMore: false }
+    }
+  )
+  const role = {
+    ...newStandInPrimaryRole(),
+    connections: [
+      {
+        providerId: EMAIL_PROVIDER,
+        profile: 'acc-2',
+        id: 'INBOX',
+        kind: 'inbox',
+        name: 'second@example.com',
+        policy: { automatic: true, askBeforeAct: true },
+      },
+      {
+        providerId: EMAIL_PROVIDER,
+        profile: 'acc-deleted',
+        id: 'INBOX',
+        kind: 'inbox',
+        name: 'deleted@example.com',
+        policy: { automatic: true, askBeforeAct: true },
+      },
+    ],
+  }
+  const input = {
+    api: { emailAccounts } as unknown as Pick<
+      StandInExecutorApi,
+      'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'
+    >,
+    deviceId: 'cloud-device',
+    role,
+    local: false,
+    disabled: false,
+    onChange: vi.fn(),
+  }
+  const model = createEmailConnectionsModel(input)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() => expect(model.getSnapshot().accountsReady).toBe(true))
+    const initial = model.getSnapshot()
+    expect(initial.accounts).toEqual([page1Account])
+    expect(initial.hasMore).toBe(true)
+    expect(initial.knownAccountIds.has('acc-2')).toBe(true)
+    expect(initial.knownAccountIds.has('acc-deleted')).toBe(false)
+    expect(initial.checkedBoundIds.has('acc-deleted')).toBe(true)
+    expect(emailAccounts).toHaveBeenCalledTimes(2)
+    expect(emailAccounts).toHaveBeenNthCalledWith(1, 'cloud-device', { limit: 50 })
+    expect(emailAccounts).toHaveBeenNthCalledWith(2, 'cloud-device', {
+      ids: ['acc-2', 'acc-deleted'],
+    })
+
+    await model.loadMore()
+    const afterLoadMore = model.getSnapshot()
+    expect(afterLoadMore.accounts).toEqual([page1Account, page2Account])
+    expect(afterLoadMore.hasMore).toBe(false)
+    expect(emailAccounts).toHaveBeenNthCalledWith(3, 'cloud-device', {
+      cursor: 'cursor-page-2',
+      limit: 50,
+    })
+  } finally {
+    unsubscribe()
+  }
 })

@@ -10,15 +10,24 @@ export const name = 'wework-connection-runtime'
 export const inject = ['weworkConnections']
 
 function createAccountManager(accounts) {
-  return async (input, signal) => {
+  return async (input, signal, options) => {
     signal?.throwIfAborted()
     const action = input?.action
     if (action === 'list') {
-      return accounts.listPage({ cursor: input?.cursor, limit: input?.limit }, signal)
+      if (input?.ids !== undefined) {
+        if (input.cursor !== undefined || input.query !== undefined)
+          throw mailError('email_invalid_configuration')
+        const items = await accounts.lookupByIds(input.ids, signal)
+        return { items, hasMore: false }
+      }
+      return accounts.listPage(
+        { cursor: input?.cursor, limit: input?.limit, query: input?.query },
+        signal
+      )
     }
-    if (action === 'save') return accounts.save(input?.account ?? {}, signal)
+    if (action === 'save') return accounts.save(input?.account ?? {}, signal, options)
     if (action === 'remove') {
-      await accounts.remove({ id: input?.id }, signal)
+      await accounts.remove({ id: input?.id }, signal, options)
       return { removed: true }
     }
     throw mailError('email_invalid_configuration')
@@ -53,7 +62,9 @@ export async function apply(ctx) {
     if (!home) throw mailError('email_storage_unavailable')
     const storageDir = join(home, 'email-storage')
     const accounts = createCloudEmailAccounts(storageDir)
-    const outbox = createFileSecureStorage(storageDir).scope('email-outbox')
+    const outbox = createFileSecureStorage(storageDir, {
+      hasExistingCiphertext: accounts.hasStoredAccounts,
+    }).scope('email-outbox')
     ctx.effect(() => () => accounts.close(), 'wework-connection-runtime: close cloud email store')
     await registerEmailRuntime(ctx, accounts, outbox, null)
     return

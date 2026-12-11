@@ -301,18 +301,24 @@ pub(crate) async fn call_scoped(
     if !host_is_live(&host) {
         return Err(unavailable());
     }
-    let mut payload = json!({"method": method, "providerId": provider, "input": input});
+    let timeout_secs = match method {
+        "stageTemporary" => 920,
+        "collectCloudObservation" => 420,
+        _ => 60,
+    };
+    let mut payload = json!({
+        "method": method,
+        "providerId": provider,
+        "input": input,
+        "timeoutMs": timeout_secs * 1000,
+    });
     if let Some(scope) = scope {
         payload["scope"] = json!(scope);
     }
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(match method {
-            "stageTemporary" => 920,
-            "collectCloudObservation" => 420,
-            _ => 60,
-        }))
+        .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|_| unavailable())?
         .post(host.url.as_str())

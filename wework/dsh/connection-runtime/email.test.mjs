@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { constants as osConstants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -424,18 +424,20 @@ test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROO
   }
 })
 
-test('desktop account storage preserves the rollback-compatible accounts key and honors abort signals', async () => {
+test('desktop account storage preserves the rollback-compatible accounts key, caches reads across pages, and honors abort signals', async () => {
   const secret = storage()
+  let storageReads = 0
   await secret.set(
     'accounts',
     JSON.stringify({
-      existing1: { ...config, id: 'existing1', email: 'existing@example.com' },
+      existing1: { ...config, id: 'existing1', email: 'Üser@München.example' },
     })
   )
   let abortDuringVerify
   let abortDuringStorageRead
   const guardedStorage = {
     async get(key) {
+      storageReads++
       const value = await secret.get(key)
       abortDuringStorageRead?.()
       return value
@@ -469,9 +471,39 @@ test('desktop account storage preserves the rollback-compatible accounts key and
     email: 'second@example.com',
     username: 'second@example.com',
   })
+  const { id: thirdId } = await accounts.save({
+    ...config,
+    email: 'third@example.com',
+    username: 'third@example.com',
+  })
   // Desktop continues writing the single legacy 'accounts' key so older builds can read it after rollback.
   const rawAccounts = JSON.parse(await secret.get('accounts'))
-  assert.deepEqual(Object.keys(rawAccounts).sort(), ['existing1', secondId].sort())
+  assert.deepEqual(Object.keys(rawAccounts).sort(), ['existing1', secondId, thirdId].sort())
+
+  // Paging across all accounts, Unicode prefix/substring search, and ID lookup reuse the cached sorted index.
+  const readsBeforePaging = storageReads
+  const seen = []
+  let cursor
+  for (;;) {
+    const page = await accounts.listPage({ cursor, limit: 1 })
+    seen.push(...page.items.map(item => item.id))
+    if (!page.hasMore) break
+    cursor = page.nextCursor
+  }
+  assert.deepEqual([...seen].sort(), ['existing1', secondId, thirdId].sort())
+  assert.equal((await accounts.listPage({ query: 'üs', limit: 10 })).items[0].id, 'existing1')
+  assert.equal((await accounts.listPage({ query: 'münchen', limit: 10 })).items[0].id, 'existing1')
+  const lookedUp = await accounts.lookupByIds([thirdId, 'missing-id'])
+  assert.deepEqual(
+    lookedUp.map(item => item.id),
+    [thirdId]
+  )
+  assert.equal(lookedUp[0].password, undefined)
+  assert.equal(
+    storageReads,
+    readsBeforePaging,
+    'Desktop pagination must not re-read storage per page'
+  )
 
   const controller = new AbortController()
   abortDuringVerify = () => controller.abort(mailError('connection_timeout'))
@@ -483,13 +515,14 @@ test('desktop account storage preserves the rollback-compatible accounts key and
     { code: 'connection_timeout' }
   )
   abortDuringVerify = undefined
-  assert.equal((await accounts.list()).length, 2)
+  assert.equal((await accounts.list()).length, 3)
 
-  // Aborting after an async storage read must still prevent committing the write or delete.
+  // Aborting after an async storage read on a cold store must still prevent committing the write or delete.
+  const coldAccounts = createEmailAccounts(guardedStorage, network)
   const readAbortController = new AbortController()
   abortDuringStorageRead = () => readAbortController.abort(mailError('connection_timeout'))
   await assert.rejects(
-    accounts.save(
+    coldAccounts.save(
       {
         ...config,
         email: 'after-read-abort@example.com',
@@ -499,9 +532,10 @@ test('desktop account storage preserves the rollback-compatible accounts key and
     ),
     { code: 'connection_timeout' }
   )
+  const coldDeleteAccounts = createEmailAccounts(guardedStorage, network)
   const deleteAbortController = new AbortController()
   abortDuringStorageRead = () => deleteAbortController.abort(mailError('connection_timeout'))
-  await assert.rejects(accounts.remove({ id: secondId }, deleteAbortController.signal), {
+  await assert.rejects(coldDeleteAccounts.remove({ id: secondId }, deleteAbortController.signal), {
     code: 'connection_timeout',
   })
   abortDuringStorageRead = undefined
@@ -564,11 +598,66 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
     assert.equal(pages, 3)
     assert.deepEqual([...seen].sort(), [...createdIds].sort())
 
-    // Query filtering respects pagination and matches email addresses case-insensitively.
+    // Query filtering respects Unicode normalization across non-ASCII emails and uses indexed lookups.
+    const { id: unicodeId } = await store.save({
+      ...config,
+      email: 'Üser@München.example',
+      username: 'unicode-user',
+      password: 'unicode-secret-password',
+    })
     const filtered = await store.listPage({ query: 'USER3@EXAMPLE.COM', limit: 10 })
     assert.equal(filtered.items.length, 1)
     assert.equal(filtered.items[0].email, 'user3@example.com')
     assert.equal(filtered.hasMore, false)
+
+    const unicodeDomain = await store.listPage({ query: 'MÜNCHEN', limit: 10 })
+    assert.deepEqual(
+      unicodeDomain.items.map(item => item.id),
+      [unicodeId]
+    )
+    const unicodeShortPrefix = await store.listPage({ query: 'üs', limit: 10 })
+    assert.deepEqual(
+      unicodeShortPrefix.items.map(item => item.id),
+      [unicodeId]
+    )
+    const exactLookup = await store.lookupByIds([createdIds[2], unicodeId, 'non-existent-id'])
+    assert.deepEqual(
+      exactLookup.map(item => item.id),
+      [createdIds[2], unicodeId]
+    )
+    assert.equal(exactLookup[0].password, undefined)
+    await store.remove({ id: unicodeId })
+
+    // Verify cloud search plans use indexes rather than scanning email_accounts.
+    const planDb = new DatabaseSync(join(root, 'email-accounts.sqlite'))
+    try {
+      const ftsPlan = planDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT a.rowid, a.id FROM email_accounts_fts f
+           JOIN email_accounts a ON a.rowid = f.rowid
+           WHERE email_accounts_fts MATCH ? AND f.rowid > 0
+           ORDER BY f.rowid ASC LIMIT 10`
+        )
+        .all('"no-such-match"')
+      assert.equal(
+        ftsPlan.some(row => String(row.detail).includes('SCAN email_accounts')),
+        false
+      )
+      const prefixPlan = planDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id FROM email_accounts
+           WHERE email_search >= ? AND email_search < ?
+           ORDER BY email_search ASC, id ASC LIMIT 10`
+        )
+        .all('us', 'ut')
+      assert.ok(
+        prefixPlan.some(row => String(row.detail).includes('idx_email_accounts_email_search'))
+      )
+    } finally {
+      planDb.close()
+    }
 
     // Reopening the store restores all encrypted credentials.
     store.close()
@@ -661,9 +750,49 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
     await assert.rejects(store.get(createdIds[0]), { code: 'email_account_missing' })
     assert.equal((await store.list()).length, 4)
 
-    // Verify read-only master key cannot prevent reading existing credentials once loaded,
-    // and ensure cleanup succeeds cleanly.
-    await chmod(join(root, '.master.key'), 0o600)
+    // Async lock contention respects independent monotonic deadlines without blocking the event loop.
+    const locker = new DatabaseSync(join(root, 'email-accounts.sqlite'))
+    let timerFiredDuringLockWait = false
+    const timer = setTimeout(() => {
+      timerFiredDuringLockWait = true
+    }, 10)
+    try {
+      locker.exec('BEGIN IMMEDIATE')
+      await assert.rejects(
+        store.save(
+          {
+            ...config,
+            email: 'locked-timeout@example.com',
+            username: 'locked-timeout@example.com',
+          },
+          undefined,
+          { deadlineAt: performance.now() + 60 }
+        ),
+        { code: 'connection_timeout' }
+      )
+      assert.equal(timerFiredDuringLockWait, true)
+    } finally {
+      clearTimeout(timer)
+      locker.exec('ROLLBACK')
+      locker.close()
+    }
+    assert.equal((await store.list()).length, 4)
+
+    // Deleting .master.key while encrypted rows exist must fail closed instead of regenerating a mismatched key.
+    store.close()
+    const keyPath = join(root, '.master.key')
+    await rm(keyPath)
+    store = createCloudEmailAccounts(root, network)
+    await assert.rejects(store.get(createdIds[1]), { code: 'email_storage_corrupt' })
+    await assert.rejects(
+      store.save({
+        ...config,
+        email: 'must-not-rekey@example.com',
+        username: 'must-not-rekey@example.com',
+      }),
+      { code: 'email_storage_corrupt' }
+    )
+    await assert.rejects(access(keyPath), { code: 'ENOENT' })
   } finally {
     store.close()
     await rm(root, { recursive: true, force: true })
