@@ -222,6 +222,128 @@
     "tooltip_preserved": "执行环境已保留，不会被清理",
     "tooltip_not_preserved": "点击保留执行环境，防止被清理"
   },
+  "timing": {
+    "action": "耗时分析",
+    "title": "耗时分析",
+    "close": "关闭耗时分析",
+    "refresh": "刷新耗时数据",
+    "loading": {
+      "title": "正在加载耗时数据",
+      "description": "正在从执行区间汇总时间数据。"
+    },
+    "empty": {
+      "title": "暂无耗时数据",
+      "description": "当前任务还没有可分析的执行记录。"
+    },
+    "error": {
+      "title": "耗时数据加载失败",
+      "retry": "重试"
+    },
+    "errors": {
+      "load_failed": "耗时数据加载失败。"
+    },
+    "summary": {
+      "title": "时间构成",
+      "wall_time": "会话 {{duration}}",
+      "tool": "工具调用",
+      "subagent": "子 Agent",
+      "agent": "Agent 自身耗时",
+      "model": "模型调用",
+      "waiting_user": "等待用户",
+      "runtime": "排队与环境准备",
+      "gap": "未观测",
+      "no_samples_compact": "{{count}} 类暂无采样点",
+      "coverage": "观测覆盖 {{observed}} · {{percent}}",
+      "hint": "等待用户指系统交还控制权后的时间；模型调用、工具调用与子 Agent 并行时只计一次；未观测表示没有采样记录，不代表空闲。"
+    },
+    "categories": {
+      "tool": {
+        "description": "Agent 发起的工具执行",
+        "example": "Bash、pnpm、git、MCP 工具"
+      },
+      "subagent": {
+        "description": "子 Agent 的独立执行区间",
+        "example": "并行 worker、reviewer、researcher"
+      },
+      "agent": {
+        "description": "主 Agent 执行区间中，未被模型调用、工具调用或子 Agent 覆盖的时间",
+        "example": "主循环、状态读写、上下文组装、事件处理"
+      },
+      "model": {
+        "description": "一次模型 API 调用的完整耗时",
+        "example": "请求发送、TTFT、生成、响应完成"
+      },
+      "waiting_user": {
+        "description": "系统交还控制权后，等待用户回复、确认或批准",
+        "example": "上一轮结束后等待追问、批准、澄清或表单"
+      },
+      "runtime": {
+        "description": "任务出队前后的排队、实例创建、就绪与派发",
+        "example": "队列等待、调度、环境准备"
+      },
+      "gap": {
+        "description": "窗口内暂无观测记录覆盖的区间",
+        "example": "需要结合任务日志判断，不代表空闲"
+      },
+      "other": {
+        "description": "有观测记录但尚未映射到已知类型",
+        "example": "后端新增但前端尚未归类的类型"
+      },
+      "no_samples": "暂无采样点"
+    },
+    "timeline": {
+      "title": "执行时间线",
+      "inclusive_note": "每个条带表示一次执行区间的起止耗时；Agent 条带可能包含工具或子 Agent 的重叠时间，因此与上方分类占比不一定相等。",
+      "empty": "暂无执行区间",
+      "span_meta": "{{kind}} · 子任务 {{subtask}} · {{duration}}",
+      "open_span_meta": "{{kind}} · 子任务 {{subtask}} · 进行中（截至快照时间）",
+      "coverage": "观测覆盖",
+      "gap_meta": "未观测 {{start}} → {{end}} · {{duration}} · 请结合任务日志判断原因",
+      "collapse_title": "折叠：",
+      "compressed_note": "已折叠区间显示为固定宽度标记；其余区间按剩余空间展示，顺序不变，不代表真实时间比例。"
+    },
+    "status": {
+      "completed": "已完成",
+      "running": "运行中",
+      "failed": "失败",
+      "COMPLETED": "已完成",
+      "RUNNING": "运行中",
+      "FAILED": "失败",
+      "CANCELLED": "已取消",
+      "PENDING": "等待中",
+      "PENDING_CONFIRMATION": "等待确认",
+      "DELETE": "已删除"
+    },
+    "spans": {
+      "title": "执行区间明细",
+      "report_order": "#",
+      "subtask_id": "子任务 ID",
+      "subtask": "子任务",
+      "kind": "类型",
+      "label": "名称",
+      "start": "开始",
+      "end": "结束",
+      "duration": "耗时",
+      "first_token": "首 token",
+      "output": "输出阶段",
+      "running": "进行中",
+      "status": "状态",
+      "interval": "相对区间",
+      "sort_by_duration": "按耗时排序",
+      "sort_by_start": "按开始时间排序",
+      "pagination_range": "{{start}}-{{end}} / {{count}} 项",
+      "page_number": "{{page}} / {{totalPages}} 页",
+      "previous_page": "上一页",
+      "next_page": "下一页",
+      "page_size": "每页显示",
+      "page_size_all": "全部"
+    },
+    "report": {
+      "copy": "复制诊断报告",
+      "copied": "已复制",
+      "copy_failed": "复制失败"
+    }
+  },
   "preview": {
     "title": "订阅任务预览",
     "task_name": "任务名称",

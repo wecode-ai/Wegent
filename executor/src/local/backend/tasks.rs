@@ -2,7 +2,13 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicI64, Ordering},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde_json::Value;
 use wegent_execution_contracts::ipc::{BoxFuture, PlatformTurn, RuntimeWorkHandler, TurnObserver};
@@ -174,6 +180,7 @@ impl<E: AgentEngine, S: EventSink> PlatformTaskAdapter<E, S> {
 
 struct PlatformDelivery<S> {
     builder: ResponsesEventBuilder,
+    agent_started_at: AtomicI64,
     cancellation: Arc<CancellationState>,
     sink: S,
     request: ExecutionRequest,
@@ -206,8 +213,15 @@ impl<S: EventSink> PlatformTurn for PlatformDelivery<S> {
         if let Err(error) = self.cancellation.authorize() {
             return Box::pin(async { Err(error) });
         }
+        self.agent_started_at
+            .store(current_epoch_ms(), Ordering::SeqCst);
         let event = self
             .builder
+            .clone()
+            .with_timing_boundary(
+                "agentStartedAt",
+                self.agent_started_at.load(Ordering::SeqCst),
+            )
             .response_created(self.request.resolved_shell_type().as_deref());
         self.cancellation.observe(&event);
         Box::pin(self.sink.send(event))
@@ -219,6 +233,14 @@ impl<S: EventSink> PlatformTurn for PlatformDelivery<S> {
             let builder = self
                 .builder
                 .clone()
+                .with_timing_boundary(
+                    "agentStartedAt",
+                    self.agent_started_at.load(Ordering::SeqCst),
+                )
+                .with_timing_boundary(
+                    "agentFinishedAt",
+                    current_epoch_ms().max(self.agent_started_at.load(Ordering::SeqCst)),
+                )
                 .with_executor_session(crate::agent_session::saved_executor_session(&self.request));
 
             let event = crate::runner::result_event(&builder, outcome)?;
@@ -261,6 +283,7 @@ impl<E: AgentEngine, S: EventSink> TaskRunner for PlatformTaskAdapter<E, S> {
         let subtask = crate::runner::execution_command_id(&request);
         let builder = local_event_builder(&request);
         let cancellation = Arc::new(CancellationState::new(self.connection.clone()));
+        let agent_started_at = AtomicI64::new(0);
         let shell = Arc::new(crate::runner::EngineTurn {
             engine: self.engine.clone(),
             request: request.clone(),
@@ -272,6 +295,7 @@ impl<E: AgentEngine, S: EventSink> TaskRunner for PlatformTaskAdapter<E, S> {
         });
         let job = Arc::new(PlatformDelivery {
             builder,
+            agent_started_at,
             cancellation,
             sink: self.sink.clone(),
             request,
@@ -298,6 +322,7 @@ fn local_event_builder(request: &ExecutionRequest) -> ResponsesEventBuilder {
         .validation_params
         .get("validation_id")
         .and_then(Value::as_str);
+    let timing = request.extra.get("timing").cloned();
     ResponsesEventBuilder::new(&request.task_id, &request.subtask_id, model)
         .with_message_id(request.message_id)
         .with_executor_info(
@@ -311,6 +336,14 @@ fn local_event_builder(request: &ExecutionRequest) -> ResponsesEventBuilder {
                 .get("execution_attempt_id")
                 .and_then(Value::as_str),
         )
+        .with_timing(timing)
+}
+
+fn current_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -401,6 +434,11 @@ mod tests {
         assert_eq!(events[0].event_type, "response.created");
         assert_eq!(events[1].event_type, "response.incomplete");
         assert_eq!(events[1].data["response"]["status"], "cancelled");
+        let timing = events[1].data.get("timing").expect("cancelled timing");
+        assert!(
+            timing["agentFinishedAt"].as_i64().unwrap()
+                >= timing["agentStartedAt"].as_i64().unwrap()
+        );
     }
 
     #[test]

@@ -5,8 +5,8 @@
 'use client'
 
 import { useState } from 'react'
-import { MoreHorizontal } from 'lucide-react'
 import type { ReactNode, RefObject } from 'react'
+import { MoreHorizontal } from 'lucide-react'
 import { ActionButton } from '@/components/ui/action-button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -26,7 +26,7 @@ interface InputMoreActionsMenuProps {
   enableCorrectionMode: boolean
   onCorrectionModeToggle?: (enabled: boolean, modelId?: string, modelName?: string) => void
   correctionModelName?: string | null
-  taskId: number | null
+  correctionTaskId?: number | null
   disabled: boolean
   selectedTeam: Team | null
   hasMessages: boolean
@@ -48,7 +48,7 @@ export function InputMoreActionsMenu({
   enableCorrectionMode,
   onCorrectionModeToggle,
   correctionModelName,
-  taskId,
+  correctionTaskId,
   disabled,
   selectedTeam,
   hasMessages,
@@ -135,7 +135,7 @@ export function InputMoreActionsMenu({
               onToggle={onCorrectionModeToggle}
               disabled={disabled}
               correctionModelName={correctionModelName}
-              taskId={taskId}
+              taskId={correctionTaskId ?? null}
               triggerVariant="menu-item"
             />
           )}
