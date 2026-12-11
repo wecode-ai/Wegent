@@ -186,6 +186,8 @@ pub struct MarketplaceItem {
     pub installed: bool,
     #[serde(rename = "installedPluginId")]
     pub installed_plugin_id: Option<i64>,
+    #[serde(rename = "builtinCloud", skip_serializing_if = "Option::is_none")]
+    pub builtin_cloud: Option<bool>,
     pub enabled: bool,
     #[serde(rename = "sourceType")]
     pub source_type: String,

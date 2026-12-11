@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceCapabilitySyncResult
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services.device import plugin_removal_sync as module
 from app.services.device.plugin_sync_io import await_plugin_sync_device
 
@@ -19,7 +19,9 @@ def sync_context(monkeypatch):
     monkeypatch.setattr(
         module.runtime_route_resolver,
         "resolve",
-        AsyncMock(return_value=SimpleNamespace(online_info={})),
+        AsyncMock(
+            return_value=SimpleNamespace(device_type=DeviceType.LOCAL, online_info={})
+        ),
     )
     monkeypatch.setattr(module, "_pending_removals", lambda *_: {1: 4})
     monkeypatch.setattr(module, "_legacy_receipt_revisions", lambda *_: {})

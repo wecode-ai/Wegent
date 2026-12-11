@@ -214,6 +214,7 @@ async def test_cloud_registration_runtime_features_reach_provider_projection(
         "success": True,
         "device_id": device_id,
         "device_route_id": device_id,
+        "device_type": "cloud",
     }
     assert devices[0]["status"] == "online"
     assert devices[0]["runtime_features"] == runtime_features
@@ -268,6 +269,7 @@ async def test_remote_heartbeat_runtime_features_reach_provider_projection(
         "success": True,
         "device_id": device_id,
         "device_route_id": device_id,
+        "device_type": "remote",
     }
     assert heartbeat == {"success": True}
     assert devices[0]["status"] == "online"
@@ -321,6 +323,7 @@ async def test_app_heartbeat_reconciles_wegent_tasks(
         "success": True,
         "device_id": device_id,
         "device_route_id": device_id,
+        "device_type": "app",
     }
     assert heartbeat == {"success": True}
     assert session["device_type"] == DeviceType.APP.value
@@ -380,6 +383,7 @@ async def test_registration_and_heartbeat_preserve_explicit_project_denials(
         "success": True,
         "device_id": device_id,
         "device_route_id": device_id,
+        "device_type": "remote",
     }
     assert devices[0]["runtime_features"]["projectEditing"] == denials
     assert "worktrees" not in devices[0]["runtime_features"]
@@ -440,6 +444,7 @@ async def test_malformed_runtime_features_do_not_block_registration_or_heartbeat
         "success": True,
         "device_id": device_id,
         "device_route_id": device_id,
+        "device_type": "remote",
     }
     assert heartbeat == {"success": True}
     assert devices[0]["status"] == "online"

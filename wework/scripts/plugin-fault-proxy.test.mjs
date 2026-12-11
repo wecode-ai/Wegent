@@ -12,6 +12,7 @@ import { test } from 'vitest'
 import { TransportFaultProxy } from '../e2e/desktop/modules/transport-fault-proxy.mjs'
 import { until } from '../e2e/desktop/modules/plugin-regression-fixture.mjs'
 import { verifyCatalogDiskGeneration } from '../e2e/desktop/modules/plugin-late-response-resilience.mjs'
+import { retireBuiltinRuntime } from '../e2e/desktop/scenarios/plugin-periodic-reconcile-builtins.mjs'
 
 async function fixture(t, responseHeaders = {}) {
   const received = []
@@ -507,6 +508,13 @@ test('drops a real response after upstream completion', { timeout: 5000 }, async
   assert.equal(proxy.requests[0].dropped, true)
   assert.equal(proxy.requests[0].committedResponseDropped, true)
   assert.equal(received.length, 1)
+  await until(
+    () => proxy.requests[0].cancelled,
+    Boolean,
+    'The ordinary dropped response was not marked terminal after its transport closed'
+  )
+  assert.ok(proxy.requests[0].closedAt)
+  assert.equal(proxy.requests[0].responseCompleted, undefined)
 })
 
 test('loses native acceptance headers only after the upstream write commits', async t => {
@@ -647,6 +655,23 @@ test(
     proxy.pauseDeviceDelivery(false)
     await delivered
     assert.equal(Buffer.concat(chunks).toString(), 'real-capability-sync')
+
+    chunks.length = 0
+    await retireBuiltinRuntime(
+      { proxy, device: { id: 73 } },
+      { refresh: async () => {} },
+      async () => {
+        assert.equal(proxy.paused, true, 'Retirement must close downstream admission first')
+        upstream.write('late-capability-during-stop')
+        const acknowledged = once(upstream, 'data')
+        client.write('last-real-device-ack')
+        assert.equal(String((await acknowledged)[0]), 'last-real-device-ack')
+        client.destroy()
+      }
+    )
+    assert.equal(proxy.websockets.size, 0, 'The retired socket must close before delivery resumes')
+    assert.equal(proxy.paused, false)
+    assert.equal(chunks.length, 0, 'Retirement replayed a capability after its ACK boundary')
   }
 )
 

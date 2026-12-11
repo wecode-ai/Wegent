@@ -6,7 +6,7 @@ export function BetaBadge({ testId }: { testId: string }) {
   return (
     <span
       data-testid={testId}
-      className="inline-flex shrink-0 items-center rounded border border-border px-1 text-xs font-medium leading-4 text-text-secondary"
+      className="inline-flex shrink-0 select-none items-center rounded border border-border px-1 text-xs font-medium leading-4 text-text-secondary"
     >
       {t('beta')}
     </span>
