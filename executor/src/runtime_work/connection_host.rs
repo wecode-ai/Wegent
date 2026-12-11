@@ -310,8 +310,10 @@ pub(crate) async fn call_scoped(
         "method": method,
         "providerId": provider,
         "input": input,
-        "timeoutMs": timeout_secs * 1000,
     });
+    if method == "manageEmailAccounts" {
+        payload["timeoutMs"] = json!(timeout_secs * 1000);
+    }
     if let Some(scope) = scope {
         payload["scope"] = json!(scope);
     }
