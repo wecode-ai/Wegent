@@ -5,7 +5,16 @@ import {
   DISCONNECTED_STATE,
   type CloudConnectionContextValue,
 } from '@/features/cloud-connection/CloudConnectionContext'
-import { NotificationCenter } from './NotificationCenter'
+import { LOCAL_USER } from '@/api/local/localSession'
+import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
+import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
+import { WorkspaceTabsProvider } from '@/features/workspace-tabs/WorkspaceTabsContext'
+import { labels } from '@/features/workspace-tabs/workspaceTabsTestLabels'
+import { NotificationTaskSourceProvider } from './NotificationTaskSource'
+import { NotificationCenterViewProvider } from './NotificationCenterViewProvider'
+import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
+import { defaultAppPreferences } from '@/desktop/appPreferences'
+import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
 import { defaultNotificationPreferences } from './notificationPreferences'
 
 const button = () => screen.getByTestId('wework-notifications-button')
@@ -15,32 +24,55 @@ const collaboration = 'wework-notifications-category-collaboration'
 const inbox = 'wework-notifications-collaboration-list'
 const settings = 'wework-notifications-settings-panel'
 
-function center(userId?: number) {
+function center(userId?: number, connected = userId !== undefined) {
   const connection: CloudConnectionContextValue = {
     ...DISCONNECTED_STATE,
     ...(userId === undefined
       ? {}
       : {
-          status: 'connected',
+          status: connected ? 'connected' : 'restoring',
           apiBaseUrl: 'https://cloud.example/api',
           user: { id: userId, user_name: `user-${userId}`, email: 'test@example.com' },
-          token: `fixture-${userId}`,
+          token: connected ? `fixture-${userId}` : null,
         }),
-    isConnected: userId !== undefined,
+    isConnected: connected,
     serviceKey: userId === undefined ? 'local' : `cloud-${userId}`,
     connectWithAuthorization: vi.fn(),
     refreshUser: vi.fn(),
     disconnect: vi.fn(),
   }
+  const { key } = resolveWorkbenchOwnership(connection, LOCAL_USER)
   return (
     <CloudConnectionContext.Provider value={connection}>
-      <NotificationCenter />
+      <AppPreferencesContext.Provider value={{ preferences: defaultAppPreferences, loaded: true }}>
+        <NotificationCenterViewProvider localUserId={LOCAL_USER.id}>
+          <NotificationTaskSourceProvider key={key}>
+            <WorkspaceTabsProvider
+              pathname="/"
+              search=""
+              storageScope={`main:${key}`}
+              labels={labels}
+              restoreSessionTabs={false}
+            >
+              <RuntimeInteractionsProvider accountKey={key}>
+                <ChromeTitlebar showWorkspacePortals={false} />
+              </RuntimeInteractionsProvider>
+            </WorkspaceTabsProvider>
+          </NotificationTaskSourceProvider>
+        </NotificationCenterViewProvider>
+      </AppPreferencesContext.Provider>
     </CloudConnectionContext.Provider>
   )
 }
 
 beforeEach(() => {
+  const hostFetch = globalThis.fetch
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    if (input === '/wework/electron-host/v1/invoke') {
+      const { capability } = JSON.parse(String(init?.body))
+      if (capability === 'tray.setState') return Response.json({ ok: true, result: null })
+      return hostFetch(input, init)
+    }
     const url = new URL(input)
     if (url.pathname === '/api/v1/wework-notifications/preferences') {
       return Response.json(defaultNotificationPreferences)
@@ -87,8 +119,16 @@ test.each([categories, inbox, settings])(
     if (view === settings) fireEvent.click(screen.getByTestId('wework-notifications-settings'))
     expect(screen.getByTestId(view)).toBeVisible()
 
-    // Startup initially has no trusted profile; the host confirms the account after opening.
+    // The profile can be confirmed before its access token becomes available.
+    rendered.rerender(center(1, false))
+    expect(button()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId(view)).toBeVisible()
+    const restoredProfileButton = button()
+
+    // A connected account changes the workbench ownership key and remounts the title bar.
     rendered.rerender(center(1))
+    expect(restoredProfileButton).not.toBeInTheDocument()
+    expect(button()).not.toBe(restoredProfileButton)
     expect(button()).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId(view)).toBeVisible()
 

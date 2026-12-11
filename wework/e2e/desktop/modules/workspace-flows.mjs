@@ -399,7 +399,7 @@ export async function configureFirstProjectExecutionEnvironment(
   if (deviceId) {
     const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
     const candidate = `${contentSelector} [data-testid="collaboration-project-execution-environment-candidate-${deviceId}"]`
-    await control.command('click', pickerToggle)
+    await control.command('clickWhenEnabled', pickerToggle, { timeoutMs })
     await control.command('waitFor', candidate, { visible: true, timeoutMs })
     await control.command('click', pickerToggle)
     await control.command('clickThenMacrotask', pickerToggle, {

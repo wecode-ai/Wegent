@@ -100,6 +100,21 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| request.extra.get("origin").and_then(project))
     }
 
+    fn assistant_placement_connection_matches(
+        &self,
+        connection: &ConnectionConfig,
+    ) -> Result<bool, AppIpcError> {
+        // Runtime credentials can renew on the same registered connection.
+        // Placement uses the device relay or the account auth token.
+        Ok(self.backend_connection_snapshot()?.is_some_and(|current| {
+            current.backend_url == connection.backend_url
+                && current.socket_url == connection.socket_url
+                && current.auth_token == connection.auth_token
+                && current.authenticated_user_id == connection.authenticated_user_id
+                && current.authenticated_user_name == connection.authenticated_user_name
+        }))
+    }
+
     pub(super) async fn record_assistant_execution_placement(
         &self,
         request: &ExecutionRequest,
@@ -155,7 +170,7 @@ impl RuntimeWorkRpcHandler {
                 "Assistant placement receipt is missing",
             )
         })?;
-        if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
+        if !self.assistant_placement_connection_matches(&connection)?
             || self.cloud_device_id()? != device
         {
             return Err(AppIpcError::new(
@@ -180,7 +195,7 @@ impl RuntimeWorkRpcHandler {
         device: Option<&str>,
     ) -> Result<(), AppIpcError> {
         let account = Self::cloud_assistant_account_on(connection, true).await?;
-        if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
+        if !self.assistant_placement_connection_matches(connection)? {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Assistant execution account changed",
@@ -457,6 +472,162 @@ mod tests {
         handler.turn_scheduler.lock().unwrap().queued_turns.clear();
         let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
         (handler, store)
+    }
+
+    fn placement_request() -> ExecutionRequest {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "origin".into(),
+            json!({"type":"stand_in_identity","userId":7,"standInId":"solo"}),
+        );
+        request
+    }
+
+    #[test]
+    fn assistant_execution_placement_accepts_credential_renewal_during_relay() {
+        crate::test_env::run_with_executor_home(async {
+            let connection = ConnectionConfig {
+                backend_url: "http://backend.test".into(),
+                socket_url: "http://socket.test".into(),
+                auth_token: "account-test".into(),
+                authenticated_user_id: Some(7),
+                runtime_auth_token: "runtime-test".into(),
+                ..Default::default()
+            };
+            for (current, device, allowed) in [
+                (
+                    ConnectionConfig {
+                        runtime_auth_token: "renewed-test".into(),
+                        ..connection.clone()
+                    },
+                    "device-7",
+                    true,
+                ),
+                (
+                    ConnectionConfig {
+                        authenticated_user_id: Some(8),
+                        ..connection.clone()
+                    },
+                    "device-7",
+                    false,
+                ),
+                (
+                    ConnectionConfig {
+                        auth_token: "other-test".into(),
+                        ..connection.clone()
+                    },
+                    "device-7",
+                    false,
+                ),
+                (connection.clone(), "device-8", false),
+            ] {
+                let root = tempfile::tempdir().unwrap();
+                let (mut handler, _) = fixture(root.path());
+                handler.backend_connection = Arc::new(Mutex::new(Some(connection.clone())));
+                let route = Arc::new(Mutex::new(Some("device-7".into())));
+                handler.backend_device_route = Some(route.clone());
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let release = Arc::new(tokio::sync::Notify::new());
+                let relay: Arc<wegent_execution_contracts::ipc::DeviceRoleRelay> = Arc::new({
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    move |request, _| {
+                        let entered = entered.clone();
+                        let release = release.clone();
+                        Box::pin(async move {
+                            assert_eq!(request["method"], "runtime.stand_in.execution_placement");
+                            assert_eq!(request["device_id"], "device-7");
+                            assert_eq!(request["params"], json!({"userId":7,"roleId":"solo"}));
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(json!({"id":request["id"],"ok":true,"result":{"recorded":true}}))
+                        })
+                    }
+                });
+                *handler.device_role_relay.lock().unwrap() =
+                    Some(crate::runtime_work::reader::DeviceRoleConnection {
+                        backend: connection.backend_url.clone(),
+                        relay: Arc::downgrade(&relay),
+                    });
+                let request = placement_request();
+                let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(
+                        handler.record_assistant_execution_placement(&request, "new-task"),
+                        async {
+                            entered.notified().await;
+                            *handler.backend_connection.lock().unwrap() = Some(current);
+                            *route.lock().unwrap() = Some(device.into());
+                            release.notify_one();
+                        }
+                    )
+                })
+                .await
+                .unwrap();
+                if allowed {
+                    result.unwrap();
+                } else {
+                    assert_eq!(result.unwrap_err().code, "permission_denied");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn assistant_execution_placement_accepts_credential_renewal_before_registration() {
+        crate::test_env::run_with_executor_home(async {
+            let root = tempfile::tempdir().unwrap();
+            let (mut handler, _) = fixture(root.path());
+            handler.backend_device_route = Some(Arc::new(Mutex::new(None)));
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let router = axum::Router::new().route(
+                "/api/v1/personal-assistant",
+                axum::routing::get({
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    move |headers: axum::http::HeaderMap| async move {
+                        assert_eq!(headers["authorization"], "Bearer account-test");
+                        entered.notify_one();
+                        release.notified().await;
+                        axum::Json(json!({"assistant":{"definitions":[{
+                            "roleId":"solo",
+                            "bot":{"spec":{"execution_policy":{"environment_id":"mac"}}}
+                        }]}}))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let connection = ConnectionConfig {
+                backend_url: format!("http://{}", listener.local_addr().unwrap()),
+                auth_token: "account-test".into(),
+                authenticated_user_id: Some(7),
+                runtime_auth_token: "runtime-test".into(),
+                ..Default::default()
+            };
+            handler.backend_connection = Arc::new(Mutex::new(Some(connection.clone())));
+            let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let request = placement_request();
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                let (result, ()) = tokio::join!(
+                    handler.record_assistant_execution_placement(&request, "new-task"),
+                    async {
+                        entered.notified().await;
+                        handler
+                            .backend_connection
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .unwrap()
+                            .runtime_auth_token = "renewed-test".into();
+                        release.notify_one();
+                    }
+                );
+                result
+            })
+            .await;
+            server.abort();
+            assert!(result.unwrap().is_ok());
+        });
     }
 
     #[tokio::test]

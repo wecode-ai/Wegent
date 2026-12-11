@@ -53,8 +53,10 @@ import { StandInNotificationProcessing } from './StandInNotificationProcessing'
 import { standInStartFailureCopy, type StandInNotification } from './standInNotifications'
 import { useStandInNotifications } from './useStandInNotifications'
 
-type InboxCategory = 'tasks' | WeworkNotificationCategory
-type NotificationCenterView = 'closed' | 'categories' | 'settings' | InboxCategory
+import {
+  useNotificationCenterView,
+  type NotificationCenterView,
+} from './notificationCenterViewContext'
 
 /**
  * The preview line a category entry shows for its latest cloud notification.
@@ -196,36 +198,14 @@ function NotificationSettings({
 
 export function NotificationCenter() {
   const connection = useContext(CloudConnectionContext)
-  const accountKey = `${connection?.apiBaseUrl ?? ''}:${connection?.user?.id ?? ''}`
-  const [navigation, setNavigation] = useState<{
-    accountKey: string
-    view: NotificationCenterView
-  }>({
-    accountKey,
-    view: 'closed',
-  })
-  if (navigation.accountKey !== accountKey) {
-    // Host confirmation can adopt an account after the user already opened the inbox.
-    // Preserve that view, while resetting it whenever a known account changes.
-    setNavigation({
-      accountKey,
-      view: navigation.accountKey === ':' ? navigation.view : 'closed',
-    })
-  }
-  const changeView = useCallback(
-    (view: NotificationCenterView) =>
-      setNavigation(current =>
-        current.accountKey === accountKey && current.view !== view ? { accountKey, view } : current
-      ),
-    [accountKey]
-  )
+  const { accountKey, view, changeView } = useNotificationCenterView()
   return (
     <ConnectedNotificationCenter
       key={accountKey}
       baseUrl={connection?.apiBaseUrl ?? null}
       token={connection?.token ?? null}
       userId={connection?.user?.id ?? null}
-      view={navigation.view}
+      view={view}
       changeView={changeView}
     />
   )
