@@ -255,6 +255,30 @@ describe('DesktopSidebar running projects', () => {
     expect(projectButton).toHaveAttribute('aria-expanded', 'false')
   })
 
+  test('counts waiting tasks only once while another task is running', async () => {
+    const runtimeWork = projectRuntimeWork(new Set(['first']), [
+      runtimeTask('approval', true, {
+        runtime: 'acp',
+        interactionStatus: 'waitingForUserInput',
+      }),
+    ])
+    const props = createSidebarProps({ projects: [], runtimeWork })
+    const lifecycleStore = new RuntimeTaskLifecycleStore('desktop-sidebar-waiting-project-test')
+    lifecycleStore.syncRuntimeWork(runtimeWork)
+    render(
+      <RuntimeTaskLifecycleProvider store={lifecycleStore}>
+        <DesktopSidebar {...props} />
+      </RuntimeTaskLifecycleProvider>
+    )
+
+    const projectButton = screen.getByTestId('project-item-button')
+    await userEvent.hover(projectButton)
+    const card = await screen.findByTestId('project-hover-card-content-7')
+    expect(card).toHaveTextContent('1 个等待中')
+    expect(card).toHaveTextContent('1 个运行中')
+    expect(card).not.toHaveTextContent('2 个运行中')
+  })
+
   test('ignores hidden stand-in memory review tasks in the collapsed project', () => {
     const memoryReview = runtimeTask('memory-review', true, {
       runtimeHandle: { origin: { type: 'stand_in_schedule', memoryReview: true } },

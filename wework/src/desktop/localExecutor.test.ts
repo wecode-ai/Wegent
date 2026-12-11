@@ -16,6 +16,7 @@ import {
 } from '@/features/model-settings/localProxySettings'
 import {
   awaitLocalExecutorRequestHoldForE2E,
+  BUNDLED_PLUGIN_UPDATED_EVENT,
   connectLocalExecutorToBackend,
   disconnectLocalExecutorFromBackend,
   ensureBundledPluginInstalled,
@@ -23,6 +24,7 @@ import {
   resumeBundledPluginUpdates,
   ensureLocalExecutorAvailable,
   ensureLocalExecutorStarted,
+  getBundledPluginManifestGeneration,
   getBundledPluginUpdateState,
   getInitializedBundledPluginMarketplace,
   getLocalExecutorRequestHoldSnapshotForE2E,
@@ -35,7 +37,7 @@ import {
   resetLocalExecutorStateForTests,
   subscribeLocalExecutorEvents,
 } from './localExecutor'
-import { marketplace, mockStartup } from './localExecutor.test-fixtures'
+import { deferred, marketplace, mockStartup } from './localExecutor.test-fixtures'
 import * as desktopHost from '@/api/dsh/desktopHost'
 
 vi.mock('@/api/dsh/executorTransport', async importOriginal => ({
@@ -537,7 +539,6 @@ describe('localExecutor', () => {
         deviceId: native.deviceWorkspaces[0].deviceId,
         projectKey: native.project.key,
         workspacePath: native.deviceWorkspaces[0].workspacePath,
-        runtime: 'codex',
       })
       expect(request).toHaveBeenCalledWith('runtime.sidebar.projects.activate', activation)
       expect(request).toHaveBeenCalledWith(
@@ -792,7 +793,8 @@ describe('localExecutor', () => {
       expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('updating')
     )
     finish({ status: 'ready', updated: true })
-    await Promise.all([first, second])
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true])
+    expect(getBundledPluginManifestGeneration('smart-app-builder')).toBe(1)
     expect(
       requestDshExecutorMock.mock.calls.filter(
         ([method]) => method === 'runtime.codex.plugin.sync_bundled'
@@ -900,28 +902,69 @@ describe('localExecutor', () => {
     }
   })
 
-  test('a failed plugin does not block other default plugins', async () => {
+  test('synchronizes startup defaults in one batch and refreshes the catalog despite an isolated plugin failure', async () => {
     const original = requestDshExecutorMock.getMockImplementation()!
+    const names = ['smart-app-builder', 'wework-space', 'wework-docs', 'wework-web-search-builtin']
+    const results = [
+      { name: names[0], status: 'ready', updated: true },
+      { name: names[1], status: 'failed', error: 'cache locked' },
+      { name: names[2], status: 'ready', updated: true },
+      { name: names[3], status: 'ready', updated: false },
+    ]
+    const pending = deferred<typeof results>()
+    const syncMethod = 'runtime.codex.plugin.sync_bundled'
     requestDshExecutorMock.mockImplementation((method, params) => {
-      if (method === 'executor.plugins.initialize_bundled_marketplace')
-        return Promise.resolve({
-          ...marketplace,
-          defaultPluginNames: ['wework-space', 'smart-app-builder'],
-        })
-      if (
-        method === 'runtime.codex.plugin.sync_bundled' &&
-        (params as { pluginName: string }).pluginName === 'wework-space'
-      )
-        return Promise.reject(
-          new DshExecutorTransportError('bundled_plugin_update_failed', 'cache locked')
-        )
+      if (method === 'executor.plugins.initialize_bundled_marketplace') {
+        return Promise.resolve({ ...marketplace, defaultPluginNames: names })
+      }
+      if (method === syncMethod) {
+        return pending.promise
+      }
       return original(method, params)
     })
-    await ensureLocalExecutorStarted()
-    await vi.waitFor(() =>
+    const refresh = vi.fn(() => getBundledPluginManifestGeneration())
+    window.addEventListener(BUNDLED_PLUGIN_UPDATED_EVENT, refresh)
+    const pluginUses = [names[0], names[2], names[3]].map(ensureBundledPluginInstalled)
+    try {
+      await vi.waitFor(() =>
+        expect(names.map(name => getBundledPluginUpdateState(name)?.status)).toEqual(
+          names.map(() => 'updating')
+        )
+      )
+      expect(getBundledPluginManifestGeneration()).toBe(0)
+      pending.resolve(results)
+      await expect(Promise.all(pluginUses)).resolves.toEqual([true, true, false])
+      expect(requestDshExecutorMock.mock.calls.filter(([method]) => method === syncMethod)).toEqual(
+        [
+          [
+            syncMethod,
+            {
+              pluginNames: names,
+              marketplacePath: `${marketplace.path}/.agents/plugins/marketplace.json`,
+            },
+          ],
+        ]
+      )
       expect(getBundledPluginUpdateState('smart-app-builder')?.status).toBe('ready')
-    )
-    expect(getBundledPluginUpdateState('wework-space')?.status).toBe('failed')
+      expect(getBundledPluginUpdateState('wework-space')).toEqual({
+        status: 'failed',
+        error: 'cache locked',
+      })
+      expect(getBundledPluginUpdateState('wework-docs')?.status).toBe('ready')
+      expect(getBundledPluginUpdateState('wework-web-search-builtin')?.status).toBe('ready')
+      expect(getBundledPluginManifestGeneration()).toBe(2)
+      expect(getBundledPluginManifestGeneration('smart-app-builder')).toBe(1)
+      expect(getBundledPluginManifestGeneration('wework-space')).toBe(0)
+      expect(getBundledPluginManifestGeneration('wework-docs')).toBe(2)
+      expect(getBundledPluginManifestGeneration('wework-web-search-builtin')).toBe(0)
+      await expect(ensureBundledPluginInstalled('smart-app-builder')).resolves.toBe(false)
+      expect(refresh).toHaveBeenCalledOnce()
+      expect(refresh).toHaveReturnedWith(2)
+    } finally {
+      pending.resolve(results)
+      await Promise.allSettled(pluginUses)
+      window.removeEventListener(BUNDLED_PLUGIN_UPDATED_EVENT, refresh)
+    }
   })
 
   test('a previous runtime update cannot overwrite a new runtime state', async () => {

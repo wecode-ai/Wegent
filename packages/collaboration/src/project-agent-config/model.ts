@@ -14,7 +14,7 @@ export interface ProjectAgentConfigurationRecord {
   canUse: boolean;
   unavailableReason: string | null;
   definitionSource: "project" | "shared_agent";
-  executorType: "codex" | "claude_code" | "external" | null;
+  executorType: "codex" | "claude_code" | "acp" | "external" | null;
   status: "active" | "archived";
   version: number;
   wegentTeamId: number | null;
@@ -72,13 +72,12 @@ export function normalizeProjectAgent(
         : String(value(row, "unavailableReason", "unavailable_reason")),
     definitionSource: rawTeamId == null ? "project" : "shared_agent",
     executorType:
-      runtime === "wegent"
-        ? null
-        : runtime === "external"
-          ? "external"
-          : runtime === "claude_code"
-          ? "claude_code"
-          : "codex",
+      runtime === "codex" ||
+      runtime === "claude_code" ||
+      runtime === "acp" ||
+      runtime === "external"
+        ? runtime
+        : null,
     status: status === "archived" ? "archived" : "active",
     version: Number(value(row, "version", "version") ?? 1),
     wegentTeamId: rawTeamId == null ? null : Number(rawTeamId),

@@ -1,5 +1,10 @@
 import { useTranslation } from '@/hooks/useTranslation'
-import { runnerModelKey, type RunnerEnvironment } from '@wegent/collaboration'
+import {
+  runnerModelDisplayName,
+  runnerModelIdentity,
+  runnerModelKey,
+  type RunnerEnvironment,
+} from '@wegent/collaboration'
 import {
   SelectContent,
   SelectItem,
@@ -13,18 +18,26 @@ import type { useAgentRouting } from './useAgentRouting'
 
 type Routing = ReturnType<typeof useAgentRouting>
 const accountSources = (environment: RunnerEnvironment) =>
-  [...new Set(environment.models.map(model => model.account_label).filter(Boolean))].join(', ')
+  [
+    ...new Set(
+      environment.models
+        .map(model => (model.runtime === 'acp' ? '' : model.account_label))
+        .filter(Boolean)
+    ),
+  ].join(', ')
 
 export function AgentEnvironmentFields({
   routing,
   disabled,
   prefix,
   selectionOnly = false,
+  fixedOnly = false,
 }: {
   routing: Routing
   disabled: boolean
   prefix: string
   selectionOnly?: boolean
+  fixedOnly?: boolean
 }) {
   const { t } = useTranslation('common')
   const policy = routing.executionPolicy
@@ -44,6 +57,7 @@ export function AgentEnvironmentFields({
           loading={routing.environmentLoading}
           environments={routing.environments}
           selectionOnly={selectionOnly}
+          fixedOnly={fixedOnly}
           projectScoped={routing.hasProject}
           value={
             policy?.mode === 'fixed' ? policy.environment_id : policy ? `policy:${policy.mode}` : ''
@@ -73,8 +87,9 @@ export function AgentEnvironmentFields({
       {environment ? (
         <p className="text-xs text-text-muted">
           {t(`workbench.runner_owner_${environment.owner_type}`)} ·{' '}
-          {t(`workbench.runner_status_${environment.status}`)} ·{' '}
-          {accountSources(environment) || t('workbench.runner_account_unknown')}
+          {t(`workbench.runner_status_${environment.status}`)}
+          {routing.runtime !== 'acp' &&
+            ` · ${accountSources(environment) || t('workbench.runner_account_unknown')}`}
         </p>
       ) : policy?.mode === 'fixed' && policy.environment_id && !routing.environmentLoading ? (
         <p role="alert" className="text-xs text-destructive">
@@ -130,7 +145,7 @@ export function AgentModelFields({
 
   const chooseAtRuntime = !selectionOnly && routing.modelMode === 'user_select'
   const sources =
-    !chooseAtRuntime && routing.model
+    !chooseAtRuntime && routing.model && routing.model.runtime !== 'acp'
       ? routing.candidates.flatMap(environment => {
           const model = environment.models.find(
             candidate => runnerModelKey(candidate) === runnerModelKey(routing.model!)
@@ -159,17 +174,11 @@ export function AgentModelFields({
               routing.setModel(null)
               return
             }
-            const selected = routing.models.find(item => runnerModelKey(item) === selectedValue)
+            const selected = routing.modelsByKey.get(selectedValue)
             routing.setModelMode('fixed')
             routing.setModel(
               selected
-                ? {
-                    runtime: selected.runtime,
-                    provider: selected.provider,
-                    model_id: selected.model_id,
-                    source: selected.source ?? 'native',
-                    ...(selected.cloud_model ? { cloud_model: selected.cloud_model } : {}),
-                  }
+                ? runnerModelIdentity({ ...selected, source: selected.source ?? 'native' })
                 : null
             )
           }}
@@ -200,7 +209,11 @@ export function AgentModelFields({
             )}
             {routing.models.map(model => (
               <SelectItem key={runnerModelKey(model)} value={String(runnerModelKey(model))}>
-                {model.label} ·{' '}
+                {model.runtime === 'acp' && `${model.account_label || model.provider} · `}
+                {runnerModelDisplayName(model, (key, fallback) =>
+                  t(key, { defaultValue: fallback })
+                )}
+                {' · '}
                 {t(
                   model.source === 'cloud'
                     ? 'workbench.runner_model_cloud'

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Bounded native reads must not copy an unrelated cached transcript under the task lock.
+use super::super::transcript_page::{cursor_offset, TranscriptPageWindow};
 use super::super::transcript_work::Cancellation;
 use super::transcript_overlays::{is_running_runtime_command, is_runtime_user_interaction};
 use super::*;
@@ -119,6 +120,108 @@ impl RuntimeWorkRpcHandler {
             .flatten()
     }
 
+    pub(super) fn read_bounded_claude_transcript(
+        &self,
+        task: &str,
+        requested_session: Option<&str>,
+        limit: Option<usize>,
+        before: Option<&str>,
+        after: Option<&str>,
+        revision_candidates: Option<&[String]>,
+    ) -> Result<Option<Value>, AppIpcError> {
+        if before
+            .or(after)
+            .is_some_and(|cursor| cursor_offset(cursor).is_none())
+        {
+            return Ok(None);
+        }
+        let eligible = |link: &RuntimeTaskLink| {
+            link.runtime == "claude_code"
+                && !link.has_platform_history()
+                && !link.ephemeral
+                && link.status != "interrupted"
+                && superseded_transcript_turn_ids(&link.runtime_handle).is_empty()
+                && requested_session.is_none_or(|requested| {
+                    runtime_session_id_from_link(link).as_deref() == Some(requested)
+                })
+        };
+        if self.store.read_task(task, eligible) != Some(true)
+            || self.pending_claude_approval_message(task).is_some()
+        {
+            return Ok(None);
+        }
+        let storage_error = |error: std::io::Error| {
+            AppIpcError::new("runtime_storage_unavailable", error.to_string())
+        };
+        let window = |total| TranscriptPageWindow::new(total, limit, before, after);
+        let Some(mut stored) = self
+            .store
+            .visible_transcript_page(task, revision_candidates, |total| window(total).range)
+            .map_err(storage_error)?
+            .filter(|stored| stored.total > 0 && eligible(&stored.task))
+        else {
+            return Ok(None);
+        };
+        let Some(presentations) = stored.projections else {
+            return Ok(None);
+        };
+        let link = &stored.task;
+        let running = self.is_active_local_task(task);
+        attach_user_message_presentations_for_page(
+            &mut stored.messages,
+            presentations,
+            &[],
+            &[],
+            true,
+            true,
+        );
+        normalize_overload_recovery_messages(&mut stored.messages, &link.runtime_handle);
+        let selected = window(stored.total);
+        debug_assert_eq!(selected.range, stored.range);
+        let response = transcript_response(TranscriptResponseInput {
+            canonical_turns: None,
+            local_task_id: task.to_owned(),
+            workspace_path: link.workspace_path.clone(),
+            runtime: link.runtime.clone(),
+            messages: Vec::new(),
+            context_usage: None,
+            running,
+            pagination: TranscriptPagination::Page(selected.into_page(stored.messages)),
+            full_content: false,
+            conversation_context_only: false,
+            turn_item_source: TranscriptTurnItemSource::CachedMessages,
+            turn_navigation: Vec::new(),
+        });
+        Ok(Some(finalize_cached_transcript(
+            response,
+            link,
+            running,
+            false,
+            stored.revision_sources.into_iter().collect(),
+        )))
+    }
+
+    pub(super) fn claude_cached_messages(
+        &self,
+        link: &RuntimeTaskLink,
+        include_pending: bool,
+    ) -> Vec<Value> {
+        let mut messages = cached_runtime_transcript_messages(link);
+        if include_pending {
+            messages.extend(self.pending_claude_approval_message(&link.local_task_id));
+        }
+        let page_messages = messages.clone();
+        attach_user_message_presentations_for_page(
+            &mut messages,
+            user_message_presentations(link),
+            &page_messages,
+            &[],
+            false,
+            false,
+        );
+        messages
+    }
+
     pub(super) fn transcript_read_link(
         &self,
         task_id: &str,
@@ -156,12 +259,34 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn reconciliation_ids(payload: &Value) -> Result<Option<Vec<String>>, AppIpcError> {
-    let Some(value) = payload.get("reconcileClientUserMessageIds") else {
+    parse_reconciliation_ids(
+        payload,
+        "reconcileClientUserMessageIds",
+        "Reconciliation message IDs",
+    )
+}
+
+pub(super) fn revision_reconciliation_ids(
+    payload: &Value,
+) -> Result<Option<Vec<String>>, AppIpcError> {
+    parse_reconciliation_ids(
+        payload,
+        "reconcileSupersededTurnIds",
+        "Reconciliation turn IDs",
+    )
+}
+
+fn parse_reconciliation_ids(
+    payload: &Value,
+    field: &str,
+    label: &str,
+) -> Result<Option<Vec<String>>, AppIpcError> {
+    let Some(value) = payload.get(field) else {
         return Ok(None);
     };
-    let values = value.as_array().ok_or_else(|| {
-        AppIpcError::new("bad_request", "Reconciliation message IDs must be an array")
-    })?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| AppIpcError::new("bad_request", format!("{label} must be an array")))?;
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for value in values {
@@ -169,10 +294,7 @@ pub(super) fn reconciliation_ids(payload: &Value) -> Result<Option<Vec<String>>,
             .as_str()
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "bad_request",
-                    "Reconciliation message IDs must be nonempty strings",
-                )
+                AppIpcError::new("bad_request", format!("{label} must be nonempty strings"))
             })?;
         if seen.insert(id) {
             ids.push(id.to_owned());
@@ -345,5 +467,189 @@ mod receipt_tests {
                 reconciliation_ids(&json!({"reconcileClientUserMessageIds":invalid})).unwrap_err();
             assert_eq!(error.code, "bad_request");
         }
+    }
+}
+
+#[cfg(test)]
+mod bounded_claude_tests {
+    use super::*;
+    use crate::runtime_work::store::PortableTurnStatus;
+    use crate::runtime_work::store::ShellTurnRevision;
+
+    #[tokio::test]
+    async fn bounded_claude_history_paginates_the_visible_revision_without_loading_full_task() {
+        let (mut handler, _) =
+            super::super::tests::isolated_runtime_work_handler("visible-claude-page");
+        let root = tempfile::tempdir().unwrap();
+        handler.store = RuntimeWorkStore::open_device(
+            root.path().join("index.json"),
+            &root.path().join("index.sqlite"),
+            true,
+        );
+        let task = "claude-test";
+        let binding = |session, turn| {
+            json!({
+                "runtimeTaskId": task, "agent": "ClaudeCode", "sessionId": session,
+                "lastUserInput": {"turnId": turn},
+            })
+        };
+        let mut task_link = RuntimeTaskLink::new_pending_with_runtime(
+            task.into(),
+            "/tmp/claude".into(),
+            "Claude".into(),
+            "claude_code",
+        );
+        task_link.runtime_handle["executorSession"] = binding("source-session", "source");
+        handler.upsert_local_task(task_link);
+        let message = |id, role, turn, content| json!({"id":id, "role":role, "turnId":turn, "content":content});
+        for turn in ["previous", "source"] {
+            handler
+                .store
+                .record_shell_message(
+                    task,
+                    turn,
+                    Some(message(format!("{turn}-user"), "user", turn, "prompt")),
+                    None,
+                    |_| {},
+                )
+                .unwrap();
+            handler
+                .store
+                .record_shell_outcome(
+                    task,
+                    turn,
+                    message(format!("{turn}-reply"), "assistant", turn, "reply"),
+                    100,
+                    Some(PortableTurnStatus::Completed),
+                )
+                .unwrap();
+        }
+        let mut revised = message("replacement-user".into(), "user", "replacement", "edited");
+        revised["clientUserMessageId"] = json!("replacement-client");
+        handler
+            .store
+            .record_shell_turn_revision(
+                task,
+                ShellTurnRevision {
+                    source_turn_id: "source",
+                    source_session_id: "source-session",
+                    replacement_turn_id: "replacement",
+                    replacement_session: binding("replacement-session", "replacement"),
+                    user: revised,
+                    reply: message(
+                        "replacement-reply".into(),
+                        "assistant",
+                        "replacement",
+                        "new reply",
+                    ),
+                    presentation: Some(json!({
+                        "clientUserMessageId":"replacement-client","ensureVisible":true,
+                        "restoreContent":true,"content":"edited with presentation",
+                    })),
+                    timestamp: 101,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let before_reads = handler.store.full_task_read_count();
+        let response = handler
+            .read_thread_transcript(
+                json!({"taskId":task,"transcriptProtocolVersion":2,"limit":2}),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(handler.store.full_task_read_count(), before_reads);
+        assert_eq!(response["rangeStart"], 2);
+        assert_eq!(response["rangeEnd"], 4);
+        assert_eq!(response["beforeCursor"], "offset:2");
+        assert_eq!(
+            response["messages"][0]["content"],
+            "edited with presentation"
+        );
+        assert_eq!(response["messages"][0]["messageIndex"], 2);
+        assert_eq!(response["messages"][1]["turnId"], "replacement");
+        assert_eq!(response["supersededTurnIds"], json!(["source"]));
+        let older = handler.read_thread_transcript(
+            json!({"taskId":task,"transcriptProtocolVersion":2,"limit":2,"beforeCursor":"offset:2"}), None
+        ).await.unwrap();
+        assert_eq!(handler.store.full_task_read_count(), before_reads);
+        assert_eq!(older["messages"][1]["turnId"], "previous");
+        assert_eq!(older["rangeEnd"], 2);
+        assert_eq!(older["supersededTurnIds"], json!(["source"]));
+        let receipt = handler
+            .store
+            .portable_turn(task, "source")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt["status"], "completed");
+        assert_eq!(receipt["text"], "reply");
+        assert_eq!(
+            handler
+                .store
+                .shell_turn_replacement(task, "source")
+                .unwrap()
+                .as_deref(),
+            Some("replacement"),
+        );
+        let navigation = handler
+            .read_thread_transcript(json!({"taskId":task,"navigationOnly":true}), None)
+            .await
+            .unwrap();
+        assert_eq!(navigation["turnNavigation"][1]["cursor"], "offset:2");
+        assert_eq!(
+            navigation["turnNavigation"][1]["promptPreview"],
+            "edited with presentation"
+        );
+
+        handler
+            .store
+            .record_shell_turn_revision(
+                task,
+                ShellTurnRevision {
+                    source_turn_id: "replacement",
+                    source_session_id: "replacement-session",
+                    replacement_turn_id: "latest",
+                    replacement_session: binding("latest-session", "latest"),
+                    user: message("latest-user".into(), "user", "latest", "second edit"),
+                    reply: message("latest-reply".into(), "assistant", "latest", "latest reply"),
+                    presentation: None,
+                    timestamp: 102,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        let before_reads = handler.store.full_task_read_count();
+        let legacy = handler
+            .read_thread_transcript(
+                json!({"taskId":task,"transcriptProtocolVersion":2,"limit":2,"beforeCursor":"offset:2"}),
+                None,
+            )
+            .await
+            .unwrap();
+        let ids = legacy["supersededTurnIds"].as_array().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&json!("source")));
+        assert!(ids.contains(&json!("replacement")));
+        for (candidates, expected) in [
+            (
+                json!(["unknown", "replacement", "previous", "replacement"]),
+                json!(["replacement"]),
+            ),
+            (json!([]), json!([])),
+        ] {
+            let reconciled = handler
+                .read_thread_transcript(
+                    json!({"taskId":task,"transcriptProtocolVersion":2,"limit":2,
+                        "beforeCursor":"offset:2","reconcileSupersededTurnIds":candidates}),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(reconciled["supersededTurnIds"], expected);
+            assert_eq!(reconciled["messages"], legacy["messages"]);
+            assert_eq!(reconciled["rangeEnd"], legacy["rangeEnd"]);
+        }
+        assert_eq!(handler.store.full_task_read_count(), before_reads);
     }
 }

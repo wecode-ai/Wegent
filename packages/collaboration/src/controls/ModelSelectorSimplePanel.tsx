@@ -16,8 +16,8 @@ interface ModelSelectorSimplePanelProps extends Pick<
   | "selectedModelOptions"
   | "onSelectModel"
   | "onSelectModelAndOptions"
-  | "onSelectModelOption"
 > {
+  onSelectModelOption: NonNullable<ModelSelectorProps["onSelectModelOption"]>;
   translate: CollaborationTranslate;
   panelRef: Ref<HTMLDivElement>;
   maxHeight: number;

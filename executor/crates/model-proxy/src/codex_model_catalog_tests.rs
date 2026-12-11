@@ -121,7 +121,7 @@ async fn bundled_catalog_export_reports_failures_without_substituting_models() {
         ("missing-models", "must contain a models array"),
     ] {
         let (home, binary) = catalog_export_fixture(mode);
-        let error = export_bundled_catalog(&binary, home.path())
+        let error = export_bundled_catalog(Path::new(&binary), home.path())
             .await
             .unwrap_err();
         assert!(error.contains(expected), "{error}");

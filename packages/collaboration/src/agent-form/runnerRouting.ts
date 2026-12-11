@@ -6,7 +6,7 @@ export type AgentExecutionPolicy =
   | { mode: 'fixed'; environment_id: string }
 
 export interface RunnerModelIdentity {
-  runtime: 'codex' | 'claude_code'
+  runtime: 'codex' | 'claude_code' | 'acp'
   provider: string
   model_id: string
   source?: 'native' | 'cloud' | null
@@ -41,12 +41,20 @@ export function agentDefinitionRouting(
 }
 
 export interface RunnerModel extends RunnerModelIdentity {
+  provider_instance_id?: string
+  provider_model_aliases?: string[]
+  model_family?: {
+    id: string
+    label: string
+    effort: { id: string; label: string; order: number }
+  }
   label: string
   local_model_id: string
   account_label: string
   is_default: boolean
   default_reasoning_effort?: string | null
   supported_reasoning_efforts?: string[] | null
+  supported_permission_modes?: string[]
 }
 
 export interface RunnerEnvironment {
@@ -104,6 +112,7 @@ export function cloudRunnerModelIdentity(
 ): RunnerModelIdentity | null {
   const protocol = getCloudModelUpstreamApiFormat(model)
   if (
+    runtime === 'acp' ||
     model.type === 'runtime' ||
     model.isActive === false ||
     model.compatibilityDisabled ||
@@ -152,10 +161,10 @@ export function runnerSupportsModel(
   model: RunnerModelIdentity
 ): boolean {
   if (model.source === 'cloud')
-    return [
-      ...(environment.runtimes ?? []),
-      ...environment.models.map(item => item.runtime),
-    ].includes(model.runtime)
+    return Boolean(
+      environment.runtimes?.includes(model.runtime) ||
+      environment.models.some(candidate => candidate.runtime === model.runtime)
+    )
   return environment.models.some(candidate => runnerModelKey(candidate) === runnerModelKey(model))
 }
 
@@ -182,10 +191,15 @@ export function policyModels(
   if (!policy) return []
   if (policy.mode === 'fixed')
     environments = environments.filter(item => item.id === policy.environment_id)
+  const cloudRuntimeAvailable =
+    policy.mode !== 'fixed' ||
+    environments.some(
+      environment =>
+        environment.runtimes?.includes(runtime) ||
+        environment.models.some(model => model.runtime === runtime)
+    )
   for (const model of cloudModels) {
-    if (model.runtime !== runtime) continue
-    if (policy.mode === 'fixed' && !environments.some(item => runnerSupportsModel(item, model)))
-      continue
+    if (model.runtime !== runtime || !cloudRuntimeAvailable) continue
     models.set(runnerModelKey(model), { ...model, environments: [] })
   }
   if (policy.mode !== 'fixed' || cloudOnly) return [...models.values()]

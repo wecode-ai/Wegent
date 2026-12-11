@@ -14,6 +14,7 @@ use super::{
     },
     model::{COLUMNS, Execution, terminal},
 };
+
 use crate::AppState;
 
 #[derive(FromMysqlRow)]

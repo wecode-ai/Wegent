@@ -98,6 +98,14 @@ async fn scheduled_review_uses_the_real_run_window_and_rejects_stale_versions() 
     let end = chrono::DateTime::parse_from_rfc3339(page["windowEnd"].as_str().unwrap()).unwrap();
     assert_eq!(end.timestamp_millis(), run.scheduled_for.timestamp_millis());
     let actor = handler.local_task_link(&identity.task_id).unwrap();
+    let other_review = handler
+        .automation_store
+        .create(weekly_review(8, "mac", "09:00", "UTC", "en").unwrap())
+        .unwrap();
+    let (_, other_run) = handler
+        .automation_store
+        .start_manual_run(&other_review.id)
+        .unwrap();
     for (pointer, value, reason) in [
         (
             "/executionRequest/standInSchedule/id",
@@ -108,6 +116,11 @@ async fn scheduled_review_uses_the_real_run_window_and_rejects_stale_versions() 
         (
             "/executionRequest/standInSchedule/runId",
             json!("missing"),
+            "run_missing",
+        ),
+        (
+            "/executionRequest/standInSchedule/runId",
+            json!(other_run.id),
             "run_missing",
         ),
     ] {
@@ -946,9 +959,48 @@ async fn review_actual_replies(provider_id: &'static str, kind: &'static str, de
         )
         .await
         .unwrap();
-    handler
-        .settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
-        .unwrap();
+    if declared {
+        // Persist settlement without a Tokio runtime, as if the Executor stopped
+        // immediately after writing the review result.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    handler.settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
+                })
+                .join()
+                .unwrap()
+                .unwrap();
+        });
+        assert_eq!(
+            handler
+                .automation_store
+                .pending_memory_evaluation_ids(7)
+                .unwrap()
+                .as_slice(),
+            std::slice::from_ref(&run.id)
+        );
+        assert!(report().await.unwrap()["lastBackgroundVerifiedAt"].is_null());
+        let contexts = handler.arrangement_contexts(&store).unwrap();
+        let revision = contexts
+            .iter()
+            .find(|context| context["id"] == "arrangements:7")
+            .expect("pending evaluation must reappear for its owner")["revision"]
+            .clone();
+        for _ in 0..2 {
+            let snapshot = handler
+                .coordination_rpc(
+                    "runtime.coordination.snapshot",
+                    json!({"contextId":"arrangements:7", "revision":revision}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(snapshot["skip"], true);
+        }
+    } else {
+        handler
+            .settle_arrangement(&run, AutomationRunStatus::Succeeded, None, None)
+            .unwrap();
+    }
     let verified = tokio::time::timeout(std::time::Duration::from_secs(4), async {
         loop {
             let result = report().await.unwrap();

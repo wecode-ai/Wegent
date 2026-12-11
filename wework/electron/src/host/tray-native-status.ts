@@ -23,6 +23,7 @@ interface CodexRateLimitsResponse {
 
 interface CodexHomeStatus {
   shouldPromptMigration?: unknown
+  accountUsageReady?: boolean
 }
 
 interface RuntimeRunningCountResponse {
@@ -304,7 +305,14 @@ export class TrayNativeStatusController {
   ): Promise<CodexRateLimitsResponse | null> {
     if (!enabled) return null
     const home = await this.read<CodexHomeStatus>('executor.codex_home.status')
-    if (!this.isCurrent(generation) || !home || home.shouldPromptMigration === true) return null
+    if (
+      !this.isCurrent(generation) ||
+      !home ||
+      home.shouldPromptMigration === true ||
+      home.accountUsageReady === false
+    ) {
+      return null
+    }
     return this.read<CodexRateLimitsResponse>('runtime.codex.rate_limits.read')
   }
 

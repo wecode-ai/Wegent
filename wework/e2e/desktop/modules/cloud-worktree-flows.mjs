@@ -513,7 +513,7 @@ export async function verifyQueuedWorktreeCancellation({
   control,
   workspacePath,
   queued,
-  runtimeWorkDirectory,
+  readArchived,
   readModelCount,
   requestsBefore,
 }) {
@@ -543,10 +543,7 @@ export async function verifyQueuedWorktreeCancellation({
 
   await archiveTask(control, queued, { expectWorktreeRemoval: false })
   await waitForCondition(
-    async () => {
-      const index = await readJson(join(runtimeWorkDirectory, 'index.json'))
-      return index.tasks?.[queued.taskId]?.archived === true
-    },
+    async () => (await readArchived(queued.taskId)) === true,
     WORKBENCH_READY_TIMEOUT_MS,
     'The queued Worktree task was not archived after cancellation'
   )
@@ -768,7 +765,10 @@ async function verifyQueuedCancel(context) {
       control: context.control,
       workspacePath: context.workspacePath,
       queued,
-      runtimeWorkDirectory: context.runtimeWorkDirectory,
+      async readArchived(taskId) {
+        const index = await readJson(join(context.runtimeWorkDirectory, 'index.json'))
+        return index.tasks?.[taskId]?.archived
+      },
       requestsBefore: queuedModelRequestsBefore,
       readModelCount: () => scenarioRequestCount(context.control, 'checkpoint_task'),
     })

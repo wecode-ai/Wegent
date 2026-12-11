@@ -15,10 +15,12 @@ const jsExpression = expression
   .replace("steps.windows-matrix", 'steps["windows-matrix"]');
 const evaluate = new Function(
   "github",
+  "inputs",
   "steps",
   "contains",
   `return ${jsExpression}`,
 );
+const contains = (values, value) => values.includes(value);
 const steps = {
   classify: { outputs: { wework_desktop_core_e2e: "true" } },
   "windows-matrix": { outputs: { matrix: "" } },
@@ -90,11 +92,23 @@ for (const [name, eventName, action, labels, draft, label, expected, matrix] of 
   };
   steps["windows-matrix"].outputs.matrix = JSON.stringify(matrix ?? { include: [{}] });
   assert.equal(
-    evaluate(github, steps, (values, value) => values.includes(value)),
+    evaluate(github, {}, steps, contains),
     expected,
     name,
   );
 }
+
+steps["windows-matrix"].outputs.matrix = JSON.stringify({ include: [{}] });
+assert.equal(
+  evaluate(
+    { event_name: "workflow_dispatch" },
+    { opencode_without_codex_only: true },
+    steps,
+    contains,
+  ),
+  false,
+  "OpenCode-only manual runs must omit Windows even with a populated matrix",
+);
 
 const gate = "needs.changes.outputs.windows_desktop_core_e2e == 'true'";
 const cloudBlock = workflow

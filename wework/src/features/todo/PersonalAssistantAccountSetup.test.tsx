@@ -241,6 +241,7 @@ test('imports a local profile before probing an old remote binding and keeps loc
       prompt: 'Handle support requests',
       preferences: '',
       taskPermissions: { permissionMode: 'full-access', commandApproval: 'automatic' } as const,
+      model: { runtime: 'claude_code', provider: 'claude', model_id: 'sonnet' } as const,
     },
   }
   const { personalGet, binding, initialize } = setup(null, blank, 'docker')
@@ -254,6 +255,7 @@ test('imports a local profile before probing an old remote binding and keeps loc
   expect(assistantDefinitionInputs(name, settings, device)[0]).toMatchObject({
     prompt: legacy.primary.prompt,
     executionDeviceId: 'mac',
+    model: { ...legacy.primary.model, source: 'native' },
   })
   expect(assistantDefinitionInputs(name, settings, device)[0]).not.toHaveProperty('taskPermissions')
   expect(binding).not.toHaveBeenCalled()
@@ -692,6 +694,80 @@ test('reopening a stopped profile completes a locally committed deletion after c
   expect(personalSave).toHaveBeenCalledTimes(1)
 })
 
+test('a shared role save requires the account to confirm the Executor model identity', async () => {
+  const selected = {
+    runtime: 'acp',
+    provider: 'antigravity',
+    model_id: 'hydrogen-high',
+    source: 'native',
+  } as const
+  const savedModel = { ...selected, model_id: 'hydrogen-low' }
+  const role = { ...newStandInRole('mac', 'specialist'), name: 'Specialist' }
+  const definition = {
+    roleId: role.id,
+    team: makeTeam(role.name),
+    bot: {
+      metadata: account.defaultTeamRef,
+      spec: { execution_policy: { mode: 'fixed', environment_id: 'mac' } },
+    },
+    ghost: { spec: { systemPrompt: role.prompt } },
+  }
+  let current = { ...account, definitions: [...account.definitions, definition] }
+  const updateDefinitions = vi.fn().mockResolvedValueOnce(current)
+  const publish = vi.fn()
+  const api = personalAssistantDeviceSettings(
+    {
+      personalAssistantAccountApi: { get: async () => current, updateDefinitions },
+      standInApi: {
+        personalGet: async () => ({ ...blank, roles: [role] }),
+        personalSave: async () => ({ ...blank, roles: [{ ...role, model: savedModel }] }),
+      },
+    } as unknown as WorkbenchServices,
+    () => current,
+    publish
+  ).standInApi!
+  const draft = {
+    ...blank,
+    cloudDefinitionRevision: current.revision,
+    roles: [{ ...role, model: selected }],
+  }
+  const change = { kind: 'update', roleId: role.id } as const
+  await expect(api.personalSave(7, draft, 'mac', undefined, change)).rejects.toMatchObject({
+    code: 'cloud_definition_save_unconfirmed',
+  })
+  expect(updateDefinitions).toHaveBeenCalledWith(
+    current.revision,
+    expect.arrayContaining([expect.objectContaining({ roleId: role.id, model: savedModel })])
+  )
+
+  const confirmed = {
+    ...current,
+    revision: 'model-saved',
+    definitions: [
+      ...account.definitions,
+      {
+        ...definition,
+        bot: {
+          ...definition.bot,
+          spec: {
+            ...definition.bot.spec,
+            model_policy: { mode: 'fixed', model: savedModel },
+          },
+        },
+      },
+    ],
+  }
+  updateDefinitions.mockResolvedValueOnce(confirmed)
+  await expect(api.personalSave(7, draft, 'mac', undefined, change)).resolves.toMatchObject({
+    cloudDefinitionRevision: 'model-saved',
+  })
+  expect(publish).toHaveBeenLastCalledWith(confirmed)
+  current = confirmed
+  expect((await api.personalGet(7, 'mac')).roles.find(row => row.id === role.id)?.model).toEqual(
+    savedModel
+  )
+})
+
 test('failed retirement recovery does not block reading settings and preserves HTTP status in diagnostics', async () => {
   const kept = { ...newStandInRole('mac', 'kept'), name: 'Kept' }
   const doomed = { ...newStandInRole('mac', 'doomed'), name: 'Doomed' }
@@ -799,6 +875,12 @@ test('failed retirement recovery does not block reading settings and preserves H
 test('applying a conversation proposal publishes only the changed shared definition', async () => {
   const local = newStandInRole('mac', 'local')
   const shared = { ...newStandInRole('mac', 'shared'), name: 'Device name', prompt: 'Old duties' }
+  const savedModel = {
+    runtime: 'acp',
+    provider: 'opencode',
+    model_id: 'opencode-test',
+    source: 'native',
+  } as const
   const current = {
     ...account,
     definitions: [
@@ -810,7 +892,21 @@ test('applying a conversation proposal publishes only the changed shared definit
       },
     ],
   }
-  const updateDefinitions = vi.fn(async () => current)
+  const updated = {
+    ...current,
+    definitions: current.definitions.map(definition => ({
+      ...definition,
+      bot: {
+        ...definition.bot,
+        spec: {
+          execution_policy: { mode: 'fixed', environment_id: 'cloud' },
+          model_policy: { mode: 'fixed', model: savedModel },
+        },
+      },
+      ghost: { spec: { systemPrompt: 'New duties' } },
+    })),
+  }
+  const updateDefinitions = vi.fn(async () => updated)
   const api = personalAssistantDeviceSettings(
     {
       personalAssistantAccountApi: { updateDefinitions },
@@ -820,7 +916,7 @@ test('applying a conversation proposal publishes only the changed shared definit
           ...blank,
           roles: [
             { ...local, prompt: 'Private work' },
-            { ...shared, prompt: 'New duties' },
+            { ...shared, prompt: 'New duties', executionDeviceId: 'cloud', model: savedModel },
           ],
         }),
       },
@@ -836,7 +932,8 @@ test('applying a conversation proposal publishes only the changed shared definit
       roleId: 'shared',
       name: 'Account name',
       prompt: 'New duties',
-      executionDeviceId: 'mac',
+      executionDeviceId: 'cloud',
+      model: savedModel,
     },
   ])
 })

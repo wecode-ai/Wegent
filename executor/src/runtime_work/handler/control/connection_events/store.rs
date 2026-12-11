@@ -7,6 +7,20 @@ use std::sync::{Mutex, MutexGuard};
 // An executor owns one event database. Queue its writes before acquiring a SQLite lock.
 static WRITER: Mutex<()> = Mutex::new(());
 
+const TASK_PROJECTION_SQL: &str = "SELECT section,id,metadata FROM records
+    WHERE section='operations' AND task=?1
+      AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered')
+      AND metadata<>'null'";
+
+// Keep receipts without public metadata outside the projection index.
+const TASK_OPERATION_INDEXES: &str = "
+    CREATE INDEX IF NOT EXISTS records_task_operation
+        ON records(section,task,status,json_extract(value,'$.operation_id'))
+        WHERE section='operations';
+    CREATE INDEX IF NOT EXISTS records_task_projection
+        ON records(section,task,status)
+        WHERE section='operations' AND metadata<>'null';";
+
 pub(super) enum Scope<'a> {
     Row(&'a str, &'a str),
     Task(&'a str),
@@ -74,7 +88,6 @@ fn open(path: &Path) -> Result<Connection, AppIpcError> {
         task TEXT, source TEXT, status TEXT, expires INTEGER, cloud TEXT, active INTEGER NOT NULL, metadata TEXT NOT NULL, waiting INTEGER NOT NULL, consuming INTEGER NOT NULL, consumers INTEGER NOT NULL DEFAULT 0, stop_pending INTEGER NOT NULL, stop_attempt INTEGER NOT NULL,
         PRIMARY KEY(section,id));
         CREATE INDEX IF NOT EXISTS records_task ON records(section,task,status);
-        CREATE INDEX IF NOT EXISTS records_task_operation ON records(section,task,status,json_extract(value,'$.operation_id')) WHERE section='operations';
         CREATE INDEX IF NOT EXISTS records_waiting ON records(section,task,waiting);
         CREATE INDEX IF NOT EXISTS records_active ON records(section,active,expires);
         CREATE INDEX IF NOT EXISTS records_source_status ON records(section,source,status);
@@ -100,6 +113,9 @@ fn open(path: &Path) -> Result<Connection, AppIpcError> {
           UPDATE records SET consumers=consumers-1 WHERE section='observations' AND id=OLD.source;
         END;",
         )
+        .map_err(storage)?;
+    transaction
+        .execute_batch(TASK_OPERATION_INDEXES)
         .map_err(storage)?;
     transaction
         .pragma_update(None, "user_version", 1)
@@ -195,7 +211,7 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::Row(section, id) => ("SELECT section,id,value FROM records WHERE section=?1 AND id=?2", vec![section,id]),
         Scope::Task(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1", vec![task]),
         Scope::AwaitingEvent(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed')", vec![task]),
-        Scope::TaskProjection(task) => ("SELECT section,id,metadata FROM records WHERE section='operations' AND task=?1 AND status IN ('preparing','armed','pending','resuming_goal','needs_attention','error','delivered') AND metadata<>'null'", vec![task]),
+        Scope::TaskProjection(task) => (TASK_PROJECTION_SQL, vec![task]),
         Scope::Waiting(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 AND waiting=1", vec![task]),
         Scope::TaskEvents(task) => ("SELECT section,id,value FROM records WHERE section='operations' AND task=?1 UNION ALL SELECT section,id,value FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND task=?1)", vec![task]),
         Scope::InquiryTask(task) => ("SELECT section,id,value FROM records WHERE section='inquiries' AND task=?1", vec![task]),
@@ -403,30 +419,37 @@ pub(super) fn remove_unreferenced(path: &Path, id: &str) -> Result<(), AppIpcErr
     Ok(())
 }
 
-fn has_operation_index(connection: &Connection) -> Result<bool, AppIpcError> {
-    let mut statement = connection
-        .prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='records_task_operation'")
-        .map_err(storage)?;
-    let mut rows = statement.query([]).map_err(storage)?;
-    Ok(rows.next().map_err(storage)?.is_some())
+fn has_task_operation_indexes(connection: &Connection) -> Result<bool, AppIpcError> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index'
+               AND name IN ('records_task_operation', 'records_task_projection')",
+            [],
+            |row| row.get::<_, i64>(0).map(|count| count == 2),
+        )
+        .map_err(storage)
 }
 
-fn ensure_operation_index_locked(connection: &mut Connection) -> Result<(), AppIpcError> {
-    if has_operation_index(connection)? {
+fn ensure_task_operation_indexes_locked(connection: &mut Connection) -> Result<(), AppIpcError> {
+    if has_task_operation_indexes(connection)? {
         return Ok(());
     }
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;
     transaction
-        .execute_batch(
-            "CREATE INDEX IF NOT EXISTS records_task_operation \
-             ON records(section,task,status,json_extract(value,'$.operation_id')) \
-             WHERE section='operations';",
-        )
+        .execute_batch(TASK_OPERATION_INDEXES)
         .map_err(storage)?;
     transaction.commit().map_err(storage)?;
     Ok(())
+}
+
+pub(in crate::runtime_work::handler) fn prepare_existing(path: &Path) -> Result<(), AppIpcError> {
+    if !path.try_exists().map_err(storage)? {
+        return Ok(());
+    }
+    let _writer = lock_writer();
+    ensure_task_operation_indexes_locked(&mut open(path)?)
 }
 
 fn query_resuming_goal_operations(
@@ -436,7 +459,7 @@ fn query_resuming_goal_operations(
 ) -> Result<Vec<(String, Value)>, AppIpcError> {
     let mut statement = connection
         .prepare(
-            "SELECT id, value FROM records \
+            "SELECT id, value FROM records INDEXED BY records_task_operation \
              WHERE section='operations' AND task=?1 AND status='resuming_goal' \
                AND json_extract(value,'$.operation_id')=?2",
         )
@@ -473,15 +496,6 @@ pub(super) fn fail_resuming_goal_operations(
         return Ok(None);
     }
     let connection = open(path)?;
-    let connection = if has_operation_index(&connection)? {
-        connection
-    } else {
-        drop(connection);
-        let _writer = lock_writer();
-        let mut connection = open(path)?;
-        ensure_operation_index_locked(&mut connection)?;
-        connection
-    };
     if query_resuming_goal_operations(&connection, task, operations)?.is_empty() {
         return Ok(None);
     }
@@ -489,7 +503,6 @@ pub(super) fn fail_resuming_goal_operations(
 
     let _writer = lock_writer();
     let mut connection = open(path)?;
-    ensure_operation_index_locked(&mut connection)?;
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(storage)?;

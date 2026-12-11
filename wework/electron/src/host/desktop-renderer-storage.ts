@@ -1,16 +1,29 @@
 import { requireCloudCredentialOwner } from './cloud-connection-profile.js'
-import { RendererStorageStore } from './renderer-storage-store.js'
+import { RendererStorageStore, type RendererStorageUpdate } from './renderer-storage-store.js'
 
 interface LoginRecovery {
   enabled: boolean
   isShuttingDown: () => boolean
   python: () => Promise<{ resumeAfterLogin(): Promise<unknown> }> | null
   development: () => { resumePythonAfterLogin(): Promise<void> } | null
+  invalidatePortableAccount?: () => Promise<void>
+}
+
+function connectionIdentity(value: string | undefined): string | null {
+  if (!value) return null
+  try {
+    const entry = JSON.parse(value)
+    const apiBaseUrl = entry?.apiBaseUrl
+    if (typeof apiBaseUrl !== 'string') return null
+    return JSON.stringify([apiBaseUrl, requireCloudCredentialOwner(entry, apiBaseUrl)])
+  } catch {
+    return null
+  }
 }
 
 /** Observe committed login state without blocking storage writes or creating Python demand. */
 export function createDesktopRendererStorage(directory: string, recovery: LoginRecovery) {
-  return new RendererStorageStore(directory, update => {
+  const onUpdate = (update: RendererStorageUpdate) => {
     if (!recovery.enabled || recovery.isShuttingDown()) return
     const value = update.changes['wework.cloudConnection']
     if (!value) return
@@ -44,5 +57,15 @@ export function createDesktopRendererStorage(directory: string, recovery: LoginR
         console.warn('[python-runtime] Login-triggered preparation failed')
     }
     void resume()
+  }
+  return new RendererStorageStore(directory, onUpdate, async (previous, next) => {
+    const key = 'wework.cloudConnection'
+    if (
+      recovery.invalidatePortableAccount &&
+      previous[key] !== next[key] &&
+      connectionIdentity(previous[key]) !== connectionIdentity(next[key])
+    ) {
+      await recovery.invalidatePortableAccount()
+    }
   })
 }

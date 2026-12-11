@@ -5,6 +5,12 @@ mod admission;
 mod ledger;
 mod replica;
 
+const ROLE_REQUESTS_FOR_CONVERSATION_SQL: &str = "SELECT id,created_at,metadata FROM loop_items
+ WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+   AND json_extract(metadata,'$.userId')=?1 AND json_extract(metadata,'$.intent.sourceDevice')=?2
+   AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
+ ORDER BY json_extract(metadata,'$.resultReceipt') IS NULL DESC,created_at DESC,id DESC LIMIT 64";
+
 fn effective_intent(intent: &Value) -> Value {
     let mut effective = intent.clone();
     if let Some(object) = effective.as_object_mut() {
@@ -422,13 +428,7 @@ impl LocalTaskStore {
         conversation: &str,
     ) -> Result<Vec<(String, String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
-            "SELECT id,created_at,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
-             AND json_extract(metadata,'$.userId')=?1
-             AND json_extract(metadata,'$.intent.sourceDevice')=?2
-             AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
-             ORDER BY json_extract(metadata,'$.resultReceipt') IS NULL DESC,created_at DESC,id DESC LIMIT 64",
-        )?;
+        let mut statement = connection.prepare(ROLE_REQUESTS_FOR_CONVERSATION_SQL)?;
         let rows = statement.query_map(params![user, device, conversation], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -935,6 +935,11 @@ mod tests {
         store
             .record_stand_in_role_route_failure("offline", 7, 0, "device_offline", true)
             .unwrap();
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP INDEX ix_stand_in_role_request_conversation")
+            .unwrap();
         drop(store);
         let store = LocalTaskStore::open(path).unwrap();
         let pending = store
@@ -954,6 +959,26 @@ mod tests {
             .pending_remote_stand_in_role_requests(7, "cloud")
             .unwrap()
             .is_empty());
+        let details = {
+            let connection = store.connection().unwrap();
+            let mut explain = connection
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN {ROLE_REQUESTS_FOR_CONVERSATION_SQL}"
+                ))
+                .unwrap();
+            let rows = explain
+                .query_map(params![7, "desktop", "original-conversation"], |row| {
+                    row.get::<_, String>(3)
+                })
+                .unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(details.len(), 1, "{details:?}");
+        assert!(
+            details[0]
+                .contains("SEARCH loop_items USING INDEX ix_stand_in_role_request_conversation"),
+            "{details:?}"
+        );
         let branches = store
             .role_requests_for_conversation(7, "desktop", "original-conversation")
             .unwrap();

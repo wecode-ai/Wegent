@@ -200,6 +200,29 @@ export class CloudCredentialService {
     return Promise.resolve()
   }
 
+  async verifyCredentialOwner(apiBaseUrl: string, expectedUserId: number): Promise<void> {
+    requireUserId(expectedUserId)
+    const revision = this.activeRevision
+    const owner = await this.serial(async () => {
+      this.requireActiveRevision(revision)
+      const credential = await this.readCredential()
+      this.requireActiveRevision(revision)
+      if (!credential?.refreshToken || credential.apiBaseUrl !== normalizeApiBaseUrl(apiBaseUrl)) {
+        throw new CloudCredentialError(
+          'credentials_unavailable',
+          'Desktop cloud credentials are unavailable'
+        )
+      }
+      return credential.ownerUserId
+    })
+    this.requireActiveRevision(revision)
+    if (owner === undefined) {
+      await this.refreshAccessToken(apiBaseUrl, expectedUserId)
+    } else if (owner !== expectedUserId) {
+      throw new CloudCredentialError('cloud_auth_expired', 'Cloud credential owner changed')
+    }
+  }
+
   refreshAccessToken(apiBaseUrl: string, expectedUserId: number): Promise<RefreshedAccessToken> {
     requireUserId(expectedUserId)
     const revision = this.activeRevision
@@ -257,7 +280,10 @@ export class CloudCredentialService {
     })
   }
 
-  clearCommittedAuthorization(authorizationId: string): Promise<boolean> {
+  clearCommittedAuthorization(
+    authorizationId: string,
+    beforeRemove?: () => Promise<void>
+  ): Promise<boolean> {
     const scopedAuthorizationId = authorizationId.trim()
     if (!scopedAuthorizationId) {
       return Promise.resolve(false)
@@ -269,17 +295,23 @@ export class CloudCredentialService {
         return false
       }
       this.activeRevision += 1
+      await beforeRemove?.()
       await this.removeCredential()
       this.committedAuthorizationId = null
       return true
     })
   }
 
-  clear(): Promise<void> {
+  clear(beforeRemove?: () => Promise<void>): Promise<void> {
+    // Invalidate the current candidate immediately; a new authorization may
+    // be prepared while portable account invalidation is still pending.
     this.candidate = null
     this.committedAuthorizationId = null
     this.activeRevision += 1
-    return this.serial(() => this.removeCredential())
+    return this.serial(async () => {
+      await beforeRemove?.()
+      await this.removeCredential()
+    })
   }
 
   /** Native-only result: pass directly to Executor, never to a renderer. */

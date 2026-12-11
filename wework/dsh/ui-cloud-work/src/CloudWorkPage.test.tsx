@@ -194,12 +194,12 @@ vi.mock('./DeviceSection', () => ({
     devices,
     onChanged,
   }: {
-    devices: Array<{ device_id: string; name: string }>
+    devices: Array<{ device_id: string; name: string; status: string }>
     onChanged: () => void | Promise<void>
   }) => (
     <div data-testid="cloud-device-section">
       {devices.map(device => (
-        <span key={device.device_id}>
+        <span key={device.device_id} data-status={device.status}>
           {device.device_id} {device.name}
         </span>
       ))}
@@ -289,6 +289,7 @@ describe('CloudWorkPage', () => {
       expect(screen.queryByTestId('cloud-work-devices-empty')).not.toBeInTheDocument()
       await screen.findByText('此账号暂无已注册的电脑。')
 
+      refreshDevices.mockClear()
       refreshDevices.mockImplementationOnce(async () => {
         cloudWorkStatus.deviceInventory = 'syncing'
         view.rerender(<CloudWorkPage />)
@@ -324,6 +325,7 @@ describe('CloudWorkPage', () => {
       const view = render(tree(false))
       expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Cloud Box')
       view.rerender(tree(true))
+      refreshDevices.mockClear()
       const completed = await screen.findByRole('button', { name: 'Complete device change' })
       getAllDevices.mockResolvedValue([updatedDevice])
       refreshDevices.mockImplementationOnce(async () => {
@@ -333,8 +335,18 @@ describe('CloudWorkPage', () => {
       await waitFor(() =>
         expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Renamed Box')
       )
+      expect(refreshDevices).toHaveBeenCalledExactlyOnceWith({ cloudOnly: true })
+
+      refreshDevices.mockClear()
+      const offlineDevice = { ...updatedDevice, status: 'offline' }
+      state.devices = [initialDevices[0], offlineDevice]
+      refreshDevices.mockImplementationOnce(async () => {
+        state.devices = [initialDevices[0], updatedDevice]
+        view.rerender(tree(false))
+      })
       view.rerender(tree(false))
       expect(screen.getByTestId('cloud-device-section')).toHaveTextContent('Renamed Box')
+      expect(screen.getByText('cloud-device Renamed Box')).toHaveAttribute('data-status', 'online')
       expect(refreshDevices).toHaveBeenCalledExactlyOnceWith({ cloudOnly: true })
     } finally {
       state.devices = initialDevices
