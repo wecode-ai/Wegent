@@ -7,7 +7,7 @@ use crate::apps_installed::connection::ConnectorConnection;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
-async fn compact_catalog_projects_stale_lazy_oauth_binding_as_expired() {
+async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
     let (admin, mysql, name) = connect(&address).await;
@@ -21,16 +21,20 @@ async fn compact_catalog_projects_stale_lazy_oauth_binding_as_expired() {
             mysql.execute(
                 "INSERT INTO kinds (id, user_id, kind, name, namespace, json, created_at, updated_at) \
                  VALUES (2, 0, 'ConnectorApp', ?, 'system', \
-                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old')), NOW(), NOW()), \
+                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old', 'mcpUrl', ?)), NOW(), NOW()), \
                  (9002, 0, 'ConnectorOAuthRegistration', 'dcr', 'system', \
                  JSON_OBJECT('spec', JSON_OBJECT('appId', 2, 'epoch', 'old')), NOW(), NOW())",
-                (SLUG,),
+                (SLUG, app.mcp_url.as_str()),
             ).await.unwrap();
             let apps = [app];
             let before = service::installed_apps(&mysql, &apps, &user(), true)
                 .await
                 .unwrap();
             assert!(before.apps[0].callable);
+            assert_eq!(
+                crate::connected_access_token(&mysql, SLUG, USER_ID).await.ok().as_deref(),
+                Some("A0")
+            );
             assert!(service::available_app_ids(&mysql, apps.iter(), USER_ID)
                 .await
                 .unwrap()
@@ -42,11 +46,22 @@ async fn compact_catalog_projects_stale_lazy_oauth_binding_as_expired() {
                 "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'new') WHERE id = 2",
                 (),
             ).await.unwrap();
-            let after = service::installed_apps(&mysql, &apps, &user(), true)
-                .await
-                .unwrap();
-            assert_eq!(after.apps[0].connection.status, "expired");
-            assert!(!after.apps[0].callable);
+            for compact in [false, true] {
+                let after = service::installed_apps(&mysql, &apps, &user(), compact)
+                    .await
+                    .unwrap();
+                assert_eq!(after.apps[0].connection.status, "expired");
+                assert!(!after.apps[0].callable);
+                assert!(after.apps[0].tool_summaries.is_empty());
+            }
+            assert!(matches!(
+                service::session_headers(&mysql, &apps[0], &user()).await,
+                Err(service::SessionError::AuthorizationRequired)
+            ));
+            assert!(matches!(
+                crate::connected_access_token(&mysql, SLUG, USER_ID).await,
+                Err(crate::ConnectorCredentialError::NotConnected)
+            ));
             assert!(!service::available_app_ids(&mysql, apps.iter(), USER_ID)
                 .await
                 .unwrap()
@@ -59,6 +74,24 @@ async fn compact_catalog_projects_stale_lazy_oauth_binding_as_expired() {
                 .unwrap()
                 .unwrap();
             assert_eq!(ConnectorConnection::from_row(&grant).oauth_registration_id, Some(9002));
+            // A newly issued grant for a replacement resource must not be
+            // sent to the old URL retained by an in-flight request.
+            let replacement = "http://127.0.0.1:1/replacement";
+            mysql.execute(
+                "UPDATE kinds SET json = JSON_SET(json, '$.spec.mcpUrl', ?) WHERE id = 2",
+                (replacement,),
+            ).await.unwrap();
+            mysql.execute(
+                "UPDATE kinds SET json = JSON_SET(json, '$.spec.epoch', 'new') WHERE id = 9002",
+                (),
+            ).await.unwrap();
+            assert!(matches!(
+                service::session_headers(&mysql, &apps[0], &user()).await,
+                Err(service::SessionError::AuthorizationRequired)
+            ));
+            let mut current_app = apps[0].clone();
+            current_app.mcp_url = replacement.into();
+            assert!(service::session_headers(&mysql, &current_app, &user()).await.is_ok());
         }
     })
     .await;
@@ -109,8 +142,10 @@ async fn http_refresh_replaces_cached_definitions_and_preserves_the_grant() {
             });
             mysql.execute(
                 "INSERT INTO kinds \
-                 (user_id, kind, name, namespace, json, is_active, created_at, updated_at) \
-                 VALUES (0, 'ConnectorApp', ?, 'system', CAST(? AS JSON), 1, NOW(), NOW())",
+                 (id, user_id, kind, name, namespace, json, is_active, created_at, updated_at) \
+                 VALUES (9001, 0, 'ConnectorApp', ?, 'system', CAST(? AS JSON), 1, NOW(), NOW()), \
+                 (9002, 0, 'ConnectorOAuthRegistration', 'fixture', 'system', \
+                  JSON_OBJECT('spec', JSON_OBJECT('appId', 9001, 'epoch', '')), 1, NOW(), NOW())",
                 (SLUG, crate::json_compat::python_json_value(&document)),
             ).await.unwrap();
 
@@ -216,22 +251,23 @@ async fn unreadable_credentials_are_configuration_faults_not_missing_authorizati
             for field in ["accessTokenEncrypted", "refreshTokenEncrypted"] {
                 mysql.execute("DELETE FROM kinds", ()).await.unwrap();
                 seed_current_grant(&mysql).await;
+                let app = bind_current_app(&mysql, &oauth_app().mcp_url).await;
                 mysql
                     .execute(
-                        "UPDATE kinds SET json = JSON_SET(json, ?, 'unreadable', '$.spec.oauthRegistrationId', 42, \
-                     '$.spec.expiresAt', '2020-01-01T00:00:00')",
+                        "UPDATE kinds SET json = JSON_SET(json, ?, 'unreadable', \
+                     '$.spec.expiresAt', '2020-01-01T00:00:00') WHERE kind = 'ConnectorConnection'",
                         (format!("$.spec.{field}"),),
                     )
                     .await
                     .unwrap();
                 let before = read_spec(&mysql).await;
                 assert!(matches!(
-                    service::session_headers(&mysql, &oauth_app(), &user()).await,
+                    service::session_headers(&mysql, &app, &user()).await,
                     Err(service::SessionError::Crypto)
                 ));
                 assert_eq!(read_spec(&mysql).await, before);
                 let user = user();
-                let apps = [oauth_app()];
+                let apps = [app];
                 let connected = service::connected_apps(&mysql, &apps, &user).await.unwrap();
                 assert_eq!(connected.len(), 1);
                 let tools = crate::connector_runtime::list_connected_tools(
@@ -279,7 +315,7 @@ async fn gateway_directory_errors_are_bound_to_the_requested_grant() {
                 mysql.execute("DELETE FROM kinds", ()).await.unwrap();
                 seed_current_grant(&mysql).await;
                 let (url, attempted, release) = rejecting_mcp_server(status).await;
-                let apps = [oauth_app_at(&url)];
+                let apps = [bind_current_app(&mysql, &url).await];
                 let listing = tokio::spawn({
                     let mysql = mysql.clone();
                     async move {
@@ -357,7 +393,7 @@ async fn installed_directory_rejection_expires_the_used_grant() {
         async move {
             seed_current_grant(&mysql).await;
             let (url, attempted, release) = rejecting_mcp_server(401).await;
-            let apps = [oauth_app_at(&url)];
+            let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
                 async move { service::installed_apps(&mysql, &apps, &user(), false).await }
@@ -395,7 +431,7 @@ async fn mcp_directory_late_rejection_keeps_a_newer_grant() {
         async move {
             seed_current_grant(&mysql).await;
             let (url, attempted, release) = rejecting_mcp_server(403).await;
-            let apps = [oauth_app_at(&url)];
+            let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
                 async move { crate::mcp_server::list_tools_for_user(&mysql, &apps, &user()).await }
@@ -437,7 +473,7 @@ async fn directory_transport_failure_keeps_the_grant_connected() {
         async move {
             seed_current_grant(&mysql).await;
             let (url, attempted, release) = rejecting_mcp_server(500).await;
-            let apps = [oauth_app_at(&url)];
+            let apps = [bind_current_app(&mysql, &url).await];
             let listing = tokio::spawn({
                 let mysql = mysql.clone();
                 async move { service::installed_apps(&mysql, &apps, &user(), false).await }

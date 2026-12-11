@@ -16,6 +16,7 @@ use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::connection::ConnectorConnection;
 use super::db::{self, UserRow};
 use super::refresh::{self, DiscoveryState};
 use super::service::{self, ConnectorApp};
@@ -300,6 +301,13 @@ fn oauth_app_at(url: &str) -> ConnectorApp {
         kinds_created_at: chrono::NaiveDateTime::default(),
         kinds_updated_at: chrono::NaiveDateTime::default(),
     })
+}
+
+async fn bind_current_app(mysql: &MysqlService, url: &str) -> ConnectorApp {
+    let mut app = oauth_app_at(url);
+    app.id = 9001;
+    concurrency::bind_registration(mysql, &app, "https://provider.example.test/token").await;
+    app
 }
 
 fn user() -> UserRow {
@@ -858,8 +866,9 @@ async fn a_late_tool_rejection_does_not_expire_a_newer_grant() {
                 )
                 .await
                 .unwrap();
+            let app = bind_current_app(&mysql, &oauth_app().mcp_url).await;
             let (headers, attempted_access) =
-                service::session_headers(&mysql, &oauth_app(), &user())
+                service::session_headers(&mysql, &app, &user())
                     .await
                     .unwrap();
             assert!(headers.contains(&(

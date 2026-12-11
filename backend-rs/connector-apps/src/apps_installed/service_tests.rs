@@ -251,7 +251,8 @@ fn cached_names_are_rebuilt_from_the_app_identity_after_reload() {
             10,
             "reports__archive",
             serde_json::json!({
-                "status": status, "toolsDiscoveredAt": chrono::Utc::now().to_rfc3339(),
+                "status": status, "oauthRegistrationId": 42,
+                "toolsDiscoveredAt": chrono::Utc::now().to_rfc3339(),
                 "toolSummaries":[{"name":"reports__archive__lookup","rawToolName":"lookup","inputSchema":{"type":"object"}}]
             }),
         ));
@@ -415,22 +416,19 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
 }
 
 #[tokio::test]
-async fn app_connected_looks_up_the_stored_authorization() {
+async fn connected_apps_batches_authorization_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let none = app_row(1, "a", serde_json::json!({"authType": "none"}));
-    let oauth = app_row(2, "b", serde_json::json!({"authType": "oauth2"}));
-    assert!(app_connected(&mysql, &row_to_app(&none), 83).await.unwrap());
-    // The capture returns no connection row, so the OAuth app is not
-    // connected.
-    assert!(
-        !app_connected(&mysql, &row_to_app(&oauth), 83)
-            .await
-            .unwrap()
-    );
-    // Only the authorized app needs a stored connection lookup.
+    let apps = [
+        row_to_app(&app_row(1, "a", serde_json::json!({"authType": "none"}))),
+        row_to_app(&app_row(2, "b", serde_json::json!({"authType": "oauth2"}))),
+        row_to_app(&app_row(3, "c", serde_json::json!({"authType": "oauth2"}))),
+    ];
+    let connected = connected_apps(&mysql, &apps, &user()).await.unwrap();
+    assert_eq!(connected.len(), 1);
+    assert_eq!(connected[0].slug, "a");
     assert_eq!(mysql.queries().len(), 1);
     assert!(mysql.queries()[0].sql.contains("ConnectorConnection"));
-    assert_eq!(mysql.queries()[0].args, 2);
+    assert_eq!(mysql.queries()[0].args, 3);
 }
 
 #[tokio::test]

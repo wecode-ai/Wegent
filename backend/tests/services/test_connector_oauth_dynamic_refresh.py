@@ -177,6 +177,7 @@ async def test_new_registrations_are_reused_per_callback_without_importing_legac
         redirect_uri,
     )
     registrations_sent = []
+    http_client = httpx.AsyncClient
 
     class RegistrationResponse:
         def raise_for_status(self) -> None:
@@ -247,6 +248,37 @@ async def test_new_registrations_are_reused_per_callback_without_importing_legac
         [redirect_uri],
         ["http://localhost:8000/api/connector-apps/oauth/callback"],
     ]
+
+    grant = connector_connection_service.save_oauth_connection(
+        test_db,
+        slug=app.slug,
+        user_id=test_user.id,
+        access_token="prod-access",
+        refresh_token="prod-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(seconds=1),
+        oauth_registration_id=prod["registration_id"],
+    )
+
+    def refresh(request: httpx.Request) -> httpx.Response:
+        assert parse_qs(request.content.decode()) == {
+            "grant_type": ["refresh_token"],
+            "client_id": [prod["client_id"]],
+            "refresh_token": ["prod-refresh"],
+            "resource": [app.mcp_url],
+        }
+        return httpx.Response(200, json={"access_token": "renewed"})
+
+    monkeypatch.setattr(
+        "app.services.connector_oauth.create_connector_http_client",
+        lambda **kwargs: http_client(transport=httpx.MockTransport(refresh), **kwargs),
+    )
+    renewed = await ConnectorOAuthService.refresh_connection(test_db, grant)
+    assert renewed.access_token() == "renewed"
+    assert renewed.oauth_registration_id == prod["registration_id"]
 
 
 @pytest.mark.asyncio

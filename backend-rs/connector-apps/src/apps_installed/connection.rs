@@ -138,10 +138,13 @@ pub async fn connected_access_token(
     slug: &str,
     user_id: i64,
 ) -> Result<String, ConnectorCredentialError> {
-    let row = super::db::find_connector_connection(mysql, slug, user_id)
-        .await
-        .map_err(|_| ConnectorCredentialError::Lookup)?
-        .ok_or(ConnectorCredentialError::NotConnected)?;
+    let row = if slug == "github" {
+        super::db::find_connector_connection(mysql, slug, user_id).await
+    } else {
+        super::db::find_bound_app_connection(mysql, slug, user_id, None).await
+    }
+    .map_err(|_| ConnectorCredentialError::Lookup)?
+    .ok_or(ConnectorCredentialError::NotConnected)?;
     let connection = ConnectorConnection::from_row(&row);
     if connection.status != "connected" {
         return Err(ConnectorCredentialError::NotConnected);

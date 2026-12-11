@@ -257,26 +257,16 @@ pub(crate) fn is_visible_for_role(app: &ConnectorApp, role: &str) -> bool {
         && (app.visibility == "all" || app.allowed_roles.iter().any(|allowed| allowed == role))
 }
 
-/// Whether the app is connected for the user (`_connected_apps`).
-///
-/// `auth_type == "none"` apps are always connected; every other app requires
-/// the caller's stored `ConnectorConnection` to have a `connected` view.
-pub(crate) async fn app_connected<M>(
+pub(super) async fn credential_row<M: Mysql>(
     mysql: &M,
     app: &ConnectorApp,
     user_id: i64,
-) -> MysqlResult<bool>
-where
-    M: Mysql,
-{
-    if app.auth_type == "none" {
-        return Ok(true);
+) -> MysqlResult<Option<KindRow>> {
+    if app.slug == "github" {
+        db::find_connector_connection(mysql, &app.slug, user_id).await
+    } else {
+        db::find_bound_app_connection(mysql, &app.slug, user_id, Some((app.id, &app.mcp_url))).await
     }
-    let row = db::find_connector_connection(mysql, &app.slug, user_id).await?;
-    let connection = row.as_ref().map(ConnectorConnection::from_row);
-    // `is_usable` keeps an expired grant visible while its refresh token can
-    // still renew it; discovery refreshes it before the upstream call.
-    Ok(connection::is_usable(connection.as_ref()))
 }
 
 /// Resolve usable grants for task construction in at most two queries.
@@ -347,13 +337,12 @@ where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
-    let mut connected = Vec::new();
-    for app in visible_apps(apps, user) {
-        if app_connected(mysql, app, user.user_id()).await? {
-            connected.push(app);
-        }
-    }
-    Ok(connected)
+    let visible = visible_apps(apps, user);
+    let available = available_app_ids(mysql, visible.iter().copied(), user.user_id()).await?;
+    Ok(visible
+        .into_iter()
+        .filter(|app| available.contains(&app.id))
+        .collect())
 }
 
 /// One `_server_config` failure. `_upstream_tools` converts every one of
@@ -428,7 +417,7 @@ where
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
     if app.auth_type != "none" {
-        let row = db::find_connector_connection(mysql, &app.slug, user.user_id())
+        let row = credential_row(mysql, app, user.user_id())
             .await
             .map_err(SessionError::Database)?;
         let mut connection = row.as_ref().map(ConnectorConnection::from_row);
@@ -692,19 +681,24 @@ where
     // "expired"; expired apps stay visible with their cached tool summaries
     // so users can see the integration exists and re-authorize it.
     let visible = visible_apps(apps, user);
+    let mut grants: HashMap<_, _> = db::list_connector_connections(
+        mysql,
+        user.user_id(),
+        visible
+            .iter()
+            .filter(|app| app.auth_type != "none")
+            .map(|app| app.slug.as_str())
+            .collect(),
+    )
+    .await?
+    .into_iter()
+    .map(|row| (row.kinds_name.clone(), ConnectorConnection::from_row(&row)))
+    .collect();
     let mut stored_apps = Vec::with_capacity(visible.len());
     let mut registration_ids = Vec::new();
     for app in visible {
-        let stored = if app.auth_type == "none" {
-            None
-        } else {
-            db::find_connector_connection(mysql, &app.slug, user.user_id())
-                .await?
-                .as_ref()
-                .map(ConnectorConnection::from_row)
-        };
-        let validate_registration =
-            compact && app.tool_loading_mode == "lazy" && app.slug != "github";
+        let stored = grants.remove(&app.slug);
+        let validate_registration = app.auth_type == "oauth2" && app.slug != "github";
         if validate_registration {
             registration_ids.extend(
                 stored
@@ -755,11 +749,15 @@ fn installed_app_projection(
     if !(connected || connection.status == "expired") {
         return None;
     }
-    let mut app_tools = live_tools.map(<[_]>::to_vec).unwrap_or_else(|| {
-        stored
-            .map(|stored| stored.tool_summaries.clone())
-            .unwrap_or_default()
-    });
+    let mut app_tools = if stored.is_some_and(|grant| !connection::has_oauth_client(grant)) {
+        Vec::new()
+    } else {
+        live_tools.map(<[_]>::to_vec).unwrap_or_else(|| {
+            stored
+                .map(|stored| stored.tool_summaries.clone())
+                .unwrap_or_default()
+        })
+    };
     app_tools.retain_mut(|tool| {
         let Some(raw_name) = tool
             .raw_tool_name

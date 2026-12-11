@@ -11,7 +11,7 @@ import time
 
 import httpx
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.config import settings
@@ -21,11 +21,18 @@ from app.core.distributed_lock import (
 )
 from app.models.kind import Kind
 from app.services.connector_apps import (
+    CONNECTOR_APP_KIND,
     CONNECTOR_APP_NAMESPACE,
     CONNECTOR_APP_USER_ID,
     ConnectorApp,
     ConnectorAppService,
     create_connector_http_client,
+)
+from app.services.connector_connections import (
+    CONNECTOR_CONNECTION_KIND,
+    CONNECTOR_CONNECTION_NAMESPACE,
+    ConnectorConnection,
+    connector_connection_service,
 )
 from app.services.connector_oauth_discovery import DISCOVERY_TIMEOUT_SECONDS
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
@@ -93,6 +100,75 @@ def _read(row: Kind | None, app: ConnectorApp) -> dict | None:
 
 def bound_client(db: Session, app: ConnectorApp, registration_id: int) -> dict | None:
     return _read(_rows(db).filter(Kind.id == registration_id).first(), app)
+
+
+def current_grant(
+    db: Session, app: ConnectorApp, user_id: int
+) -> ConnectorConnection | None:
+    """Load a credential and verify the current registration owner in one read."""
+    registration = aliased(Kind)
+    current_app = aliased(Kind)
+    registration_spec = registration.json["spec"]
+    app_spec = current_app.json["spec"]
+    row = (
+        db.query(
+            Kind,
+            registration.id,
+            registration_spec["appId"],
+            registration_spec["epoch"],
+            app_spec["oauthClientEpoch"],
+            app_spec["enabled"],
+            app_spec["mcpUrl"],
+        )
+        .select_from(Kind)
+        .join(
+            registration,
+            registration.id == Kind.json["spec"]["oauthRegistrationId"].as_integer(),
+        )
+        .join(current_app, current_app.id == app.id)
+        .filter(
+            Kind.kind == CONNECTOR_CONNECTION_KIND,
+            Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
+            Kind.name == app.slug,
+            Kind.user_id == user_id,
+            Kind.is_active,
+            registration.kind == REGISTRATION_KIND,
+            registration.namespace == CONNECTOR_APP_NAMESPACE,
+            registration.user_id == CONNECTOR_APP_USER_ID,
+            registration.is_active,
+            current_app.kind == CONNECTOR_APP_KIND,
+            current_app.namespace == CONNECTOR_APP_NAMESPACE,
+            current_app.user_id == CONNECTOR_APP_USER_ID,
+            current_app.name == app.slug,
+            current_app.is_active,
+            app_spec["authType"].as_string() == "oauth2",
+        )
+        .populate_existing()
+        .first()
+    )
+    if row is None:
+        return None
+    (
+        grant,
+        registration_id,
+        owner,
+        registered_epoch,
+        current_epoch,
+        enabled,
+        resource,
+    ) = row
+    connection = connector_connection_service._row_to_connection(grant)
+    if (
+        connection.oauth_registration_id != registration_id
+        or type(owner) is not int
+        or owner != app.id
+        or not isinstance(registered_epoch, str)
+        or registered_epoch != str(current_epoch or "")
+        or enabled not in (None, True)
+        or resource != app.mcp_url
+    ):
+        return None
+    return connection
 
 
 def binding_owners(

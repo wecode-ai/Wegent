@@ -66,7 +66,7 @@ where
             NOT_OAUTH,
         ));
     }
-    let Some(row) = db::find_connector_connection(mysql, slug, user.users_id)
+    let Some(row) = service::credential_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
@@ -153,11 +153,13 @@ where
         }
     }
 
-    let refreshed = db::find_connector_connection(mysql, slug, user.users_id)
+    let current = service::credential_row(mysql, &app, user.users_id)
         .await
-        .map_err(internal_error)?;
-    let current = refreshed.as_ref().map(ConnectorConnection::from_row);
-    Ok(connection::response(current.as_ref()))
+        .map_err(internal_error)?
+        .as_ref()
+        .map(ConnectorConnection::from_row)
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
+    Ok(connection::response(Some(&current)))
 }
 
 /// Probe the app's MCP endpoint once with the stored credential.

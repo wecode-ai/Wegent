@@ -6,6 +6,7 @@ import uuid
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
@@ -231,6 +232,40 @@ def test_late_rejection_does_not_expire_newer_grant(mysql_engine) -> None:
 
 def test_rejection_expires_only_the_used_grant(mysql_engine) -> None:
     verify_rejection_expires_only_the_used_grant(mysql_engine)
+
+
+@pytest.mark.asyncio
+async def test_client_clear_blocks_an_unexpired_mysql_grant(mysql_engine) -> None:
+    from app.schemas.connector import ConnectorAppUpdate
+    from app.services.connector_apps import connector_app_service
+    from app.services.connector_oauth_registrations import save_registration
+
+    with Session(mysql_engine) as db:
+        connector = app(db, 1, f"{SLUG}-clear")
+        registration = save_registration(
+            db,
+            connector,
+            "fixture",
+            {"client_id": "fixture", "resource": connector.mcp_url},
+        )
+        seed_connection(
+            db,
+            1,
+            slug=connector.slug,
+            access="A0",
+            refresh="R0",
+            registration_id=registration["registration_id"],
+        )
+        user = db.get(User, 1)
+        config, _ = await ConnectorRuntimeService._server_config(db, connector, user)
+        assert config["headers"]["Authorization"] == "Bearer A0"
+
+        connector_app_service.update_app(
+            db, connector, ConnectorAppUpdate(clear_oauth_client=True)
+        )
+        with pytest.raises(HTTPException) as rejected:
+            await ConnectorRuntimeService._server_config(db, connector, user)
+        assert rejected.value.status_code == 401
 
 
 def test_refresh_app_lock_allows_other_readers_but_blocks_updates(mysql_engine) -> None:

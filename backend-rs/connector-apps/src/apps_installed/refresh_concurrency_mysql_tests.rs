@@ -34,9 +34,9 @@ async fn refresh_keeps_its_lease_when_the_client_changes_mid_exchange() {
                 refresh::refresh_with(&worker, &app, USER_ID, &config),
                 provider
             );
-            let outcome = outcome.unwrap();
-            assert_eq!(outcome.disposition, refresh::RefreshDisposition::Superseded);
-            assert_eq!(outcome.connection.access_token().unwrap(), "A0");
+            assert!(matches!(outcome, Err(refresh::RefreshError::Unavailable)));
+            let grant = db::find_connector_connection(&worker, SLUG, USER_ID).await.unwrap().unwrap();
+            assert_eq!(ConnectorConnection::from_row(&grant).access_token().unwrap(), "A0");
             assert!(read_spec(&worker).await["oauthRefreshOwner"].is_string());
     })
     .await;
@@ -309,13 +309,13 @@ async fn assert_concurrent_refreshes(mysql: MysqlService) {
     }
 }
 
-async fn bind_registration(mysql: &MysqlService, app: &ConnectorApp, endpoint: &str) {
+pub(super) async fn bind_registration(mysql: &MysqlService, app: &ConnectorApp, endpoint: &str) {
     let client = crate::sensitive_data::encrypt_sensitive_data(
         &json!({"token_endpoint": endpoint, "client_id": "fixture", "resource": app.mcp_url})
             .to_string(),
     )
     .unwrap();
-    let app_spec = json!({"spec": {"authType": "oauth2", "enabled": true}});
+    let app_spec = json!({"spec": {"authType": "oauth2", "enabled": true, "mcpUrl": app.mcp_url}});
     let registration = json!({"spec": {"appId": app.id, "epoch": "", "clientEncrypted": client}});
     mysql.execute(
         "INSERT INTO kinds (id, user_id, kind, name, namespace, json, is_active, created_at, updated_at) \

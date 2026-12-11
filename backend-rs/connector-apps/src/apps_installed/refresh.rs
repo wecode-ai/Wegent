@@ -1055,7 +1055,7 @@ async fn load_refresh_row<M: Mysql>(
     let row = if app.slug == GITHUB_SLUG {
         db::find_connector_connection(mysql, &app.slug, user_id).await
     } else {
-        db::find_enabled_app_connection(mysql, &app.slug, user_id, app.id).await
+        db::find_bound_app_connection(mysql, &app.slug, user_id, Some((app.id, &app.mcp_url))).await
     };
     row.map_err(RefreshError::Database)?
         .ok_or(RefreshError::Unavailable)
