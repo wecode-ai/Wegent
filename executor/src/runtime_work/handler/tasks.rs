@@ -442,25 +442,26 @@ impl RuntimeWorkRpcHandler {
                     let child_id = thread_id.clone();
                     let cleanup = tokio::spawn(async move {
                         let _guard = child_guard;
-                        let result = fork.discard(&handler.codex_app_server).await;
-                        if result.is_ok()
-                            || result.as_ref().is_err_and(|error| {
-                                super::archives::codex_thread_is_already_deleted(error, &child_id)
-                            })
-                        {
-                            handler.remove_thread_event_route(&child_id);
-                            log_executor_event(
-                                "runtime failed fork deleted",
-                                &[("thread_id", child_id)],
-                            );
-                            Ok(())
-                        } else {
-                            let error = result.unwrap_err();
-                            log_executor_event(
-                                "runtime failed fork delete failed",
-                                &[("thread_id", child_id), ("error", error.clone())],
-                            );
+                        match fork.discard(&handler.codex_app_server).await {
                             Err(error)
+                                if !super::archives::codex_thread_is_already_deleted(
+                                    &error, &child_id,
+                                ) =>
+                            {
+                                log_executor_event(
+                                    "runtime failed fork delete failed",
+                                    &[("thread_id", child_id), ("error", error.clone())],
+                                );
+                                Err(error)
+                            }
+                            _ => {
+                                handler.remove_thread_event_route(&child_id);
+                                log_executor_event(
+                                    "runtime failed fork deleted",
+                                    &[("thread_id", child_id)],
+                                );
+                                Ok(())
+                            }
                         }
                     })
                     .await;
