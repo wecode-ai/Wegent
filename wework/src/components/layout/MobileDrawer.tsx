@@ -655,10 +655,7 @@ export function MobileDrawer({
                             taskItems,
                             runtimeTaskVisibleLimit,
                             currentRuntimeTask?.taskId,
-                            ({ workspace, task }) =>
-                              lifecycleSnapshot.runningTaskKeys.has(
-                                getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task))
-                              )
+                            lifecycleSnapshot.runningTaskKeys
                           )
                           const hasHiddenTasks = hasHiddenRuntimeSidebarTaskItems(
                             taskItems,

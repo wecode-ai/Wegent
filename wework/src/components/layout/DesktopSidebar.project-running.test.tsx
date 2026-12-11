@@ -11,6 +11,11 @@ import userEvent from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { DesktopSidebar } from './DesktopSidebar'
+import {
+  getVisibleRuntimeSidebarTaskItems,
+  hasHiddenRuntimeSidebarTaskItems,
+  type RuntimeSidebarTaskItem,
+} from './runtimeTaskSidebarHelpers'
 
 function localDevice(overrides: Partial<DeviceInfo> = {}): DeviceInfo {
   return {
@@ -115,6 +120,64 @@ beforeEach(async () => {
 })
 
 describe('DesktopSidebar running projects', () => {
+  test('updates old running tasks without reading the history on each status change', () => {
+    const workspace = projectRuntimeWork(new Set()).projects[0].deviceWorkspaces[0]
+    const remoteWorkspace = { ...workspace, deviceId: 'remote-device' }
+    let historyReads = 0
+    const history = Array.from({ length: 257 }, (_, index): RuntimeSidebarTaskItem => {
+      const taskId = 'old-' + index
+      const task = runtimeTask(taskId, false)
+      Object.defineProperty(task, 'taskId', {
+        get() {
+          historyReads++
+          return taskId
+        },
+      })
+      return { workspace, task }
+    })
+    const pinned = { workspace, task: runtimeTask('pinned', false), pinned: true }
+    const selected = { workspace, task: runtimeTask('selected', false) }
+    const local = { workspace, task: runtimeTask('shared', false) }
+    const queued = { workspace, task: runtimeTask('queued', false, { status: 'queued' }) }
+    const remote = { workspace: remoteWorkspace, task: runtimeTask('shared', false) }
+    const recent = {
+      workspace,
+      task: runtimeTask('recent', false, { updatedAt: '2026-10-15T15:08:35Z' }),
+    }
+    const items = [pinned, ...history, selected, local, queued, remote, recent]
+    const initial = [pinned, ...history.slice(0, 5), selected]
+    expect(
+      getVisibleRuntimeSidebarTaskItems(items, 5, 'selected', new Set(['remote-device\0shared']))
+    ).toEqual([...initial, queued, remote, recent])
+    historyReads = 0
+    const visible = getVisibleRuntimeSidebarTaskItems(
+      items,
+      5,
+      'selected',
+      new Set(['local-device\0shared', 'remote-device\0shared'])
+    )
+    expect(historyReads).toBeLessThanOrEqual(5)
+    expect(visible).toEqual([...initial, local, queued, recent])
+    expect(hasHiddenRuntimeSidebarTaskItems(items, visible)).toBe(true)
+    const allRunning = new Set(
+      [...history, local, remote].map(item => `${item.workspace.deviceId}\0${item.task.taskId}`)
+    )
+    expect(getVisibleRuntimeSidebarTaskItems(items, 5, 'selected', allRunning)).toEqual([
+      pinned,
+      ...history,
+      selected,
+      local,
+      queued,
+      recent,
+    ])
+    expect(
+      hasHiddenRuntimeSidebarTaskItems(
+        items,
+        getVisibleRuntimeSidebarTaskItems(items, items.length)
+      )
+    ).toBe(false)
+  })
+
   test('keeps a shared phase across StrictMode, later mounts and reconstructed animations', () => {
     const originalGetAnimations = Object.getOwnPropertyDescriptor(
       Element.prototype,

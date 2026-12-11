@@ -104,6 +104,18 @@ import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
 const EMPTY_PROJECT_ACTIONS: ActionMenuItem[] = []
 
+function countMatchingTaskKeys(counts: ReadonlyMap<string, number>, keys: ReadonlySet<string>) {
+  let total = 0
+  if (keys.size <= counts.size) {
+    for (const key of keys) total += counts.get(key) ?? 0
+  } else {
+    for (const [key, count] of counts) {
+      if (keys.has(key)) total += count
+    }
+  }
+  return total
+}
+
 export function ProjectItem({
   nowMs,
   project,
@@ -191,19 +203,21 @@ export function ProjectItem({
     () => getRuntimeSidebarTaskItems(runtimeWorkspaces ?? []),
     [runtimeWorkspaces]
   )
-  const lifecycleKeys = useMemo(
-    () =>
-      new Map(
-        allRuntimeTaskItems.map(item => [
-          item,
-          getRuntimeTaskLifecycleKey({
-            deviceId: item.workspace.deviceId,
-            taskId: item.task.taskId,
-          }),
-        ])
-      ),
-    [allRuntimeTaskItems]
-  )
+  const taskStatusCounts = useMemo(() => {
+    const all = new Map<string, number>()
+    const notWaiting = new Map<string, number>()
+    let listedWaiting = 0
+    for (const { workspace, task } of allRuntimeTaskItems) {
+      const key = getRuntimeTaskLifecycleKey({
+        deviceId: workspace.deviceId,
+        taskId: task.taskId,
+      })
+      all.set(key, (all.get(key) ?? 0) + 1)
+      if (isRuntimeTaskWaiting(task)) listedWaiting++
+      else notWaiting.set(key, (notWaiting.get(key) ?? 0) + 1)
+    }
+    return { all, notWaiting, listedWaiting }
+  }, [allRuntimeTaskItems])
   const runtimeTaskItems = useMemo(
     () =>
       allRuntimeTaskItems.filter(
@@ -237,11 +251,10 @@ export function ProjectItem({
         prioritizedRuntimeTaskItems,
         runtimeTaskVisibleLimit,
         currentRuntimeTask?.taskId,
-        item => runningTaskKeys.has(lifecycleKeys.get(item)!)
+        runningTaskKeys
       ),
     [
       currentRuntimeTask?.taskId,
-      lifecycleKeys,
       runningTaskKeys,
       prioritizedRuntimeTaskItems,
       runtimeTaskVisibleLimit,
@@ -311,22 +324,18 @@ export function ProjectItem({
       })
   )
   const projectActiveTaskCount = useMemo(
-    () => allRuntimeTaskItems.filter(item => runningTaskKeys.has(lifecycleKeys.get(item)!)).length,
-    [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys]
+    () => countMatchingTaskKeys(taskStatusCounts.all, runningTaskKeys),
+    [taskStatusCounts, runningTaskKeys]
   )
   const projectWaitingTaskCount = useMemo(
     () =>
-      allRuntimeTaskItems.filter(
-        item => waitingTaskKeys.has(lifecycleKeys.get(item)!) || isRuntimeTaskWaiting(item.task)
-      ).length,
-    [allRuntimeTaskItems, lifecycleKeys, waitingTaskKeys]
+      taskStatusCounts.listedWaiting +
+      countMatchingTaskKeys(taskStatusCounts.notWaiting, waitingTaskKeys),
+    [taskStatusCounts, waitingTaskKeys]
   )
   const projectUnreadTaskCount = useMemo(
-    () =>
-      allRuntimeTaskItems.filter(({ workspace, task }) =>
-        unreadTaskKeys.has(getRuntimeTaskReminderItemKey(workspace, task))
-      ).length,
-    [allRuntimeTaskItems, unreadTaskKeys]
+    () => countMatchingTaskKeys(taskStatusCounts.all, unreadTaskKeys),
+    [taskStatusCounts, unreadTaskKeys]
   )
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
