@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::ArchiveState;
 use crate::http_compat::FastApiError;
 
-use super::service;
+use super::service::{self, RestoreOutcome};
 
 /// The `validation_exception_handler` detail line.
 const VALIDATION_FAILED: &str = "Request parameter validation failed";
@@ -129,9 +129,7 @@ async fn restore_sandbox_workspace(
         .map_err(internal_error)?
         .0;
 
-    // `archive_service.restore_workspace(..., runtime_type="sandbox")`; the
-    // endpoint acknowledges either way, and only reports whether it skipped.
-    let restored = service::restore_workspace(
+    let outcome = service::restore_workspace(
         &state.http,
         &state.executor_manager,
         task_id,
@@ -140,12 +138,11 @@ async fn restore_sandbox_workspace(
         &request.executor_namespace,
     )
     .await;
-    restore_response(task_id, restored, &task_json)
+    restore_response(task_id, outcome, &task_json)
 }
 
-/// The source endpoint's decision after `restore_workspace` returns: an
-/// acknowledged restore, the no-archive skip, or a 409 when a stored archive
-/// exists but no restore happened.
+/// Acknowledge restoration or the absence of a usable archive. Preserve the
+/// conflict response for a restore attempt that failed.
 ///
 /// ```python
 /// if restored:
@@ -158,10 +155,10 @@ async fn restore_sandbox_workspace(
 /// ```
 fn restore_response(
     task_id: i64,
-    restored: bool,
+    outcome: RestoreOutcome,
     task_json: &Value,
 ) -> Result<SandboxRestoreResponse, FastApiError> {
-    if restored {
+    if matches!(outcome, RestoreOutcome::Restored(_)) {
         return Ok(SandboxRestoreResponse {
             success: true,
             task_id,
@@ -170,7 +167,7 @@ fn restore_response(
     }
     // A falsy `storageKey` ("", JSON null, a missing field) means the task has
     // no stored archive to restore, so the endpoint reports a skip.
-    if !stored_archive_key_is_truthy(task_json)? {
+    if matches!(outcome, RestoreOutcome::Unavailable) || !stored_archive_key_is_truthy(task_json)? {
         return Ok(SandboxRestoreResponse {
             success: true,
             task_id,
@@ -299,7 +296,12 @@ mod tests {
     /// serializes model defaults, so the restored path still emits the field.
     #[test]
     fn a_restored_task_acknowledges_without_the_skip_marker() {
-        let response = restore_response(228_011_223_960_243, true, &json!({"status": {}})).unwrap();
+        let response = restore_response(
+            228_011_223_960_243,
+            RestoreOutcome::Restored(json!({})),
+            &json!({"status": {}}),
+        )
+        .unwrap();
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
             r#"{"success":true,"task_id":228011223960243,"skipped":false}"#
@@ -323,10 +325,17 @@ mod tests {
             json!({"status": []}),
             json!({"status": 0}),
         ] {
-            let response = restore_response(7, false, &task_json).unwrap();
+            let response = restore_response(7, RestoreOutcome::NotRestored, &task_json).unwrap();
             assert!(response.success, "{task_json}");
             assert!(response.skipped, "{task_json}");
         }
+    }
+
+    #[test]
+    fn a_definitively_unavailable_archive_is_skipped() {
+        let task = json!({"status": {"archive": {"storageKey": "workspace-archives/7/a.tar.gz"}}});
+        let response = restore_response(7, RestoreOutcome::Unavailable, &task).unwrap();
+        assert!(response.success && response.skipped);
     }
 
     /// A stored archive that failed to restore is the source's 409 with the
@@ -335,7 +344,7 @@ mod tests {
     fn a_stored_archive_that_did_not_restore_conflicts() {
         let error = restore_response(
             7,
-            false,
+            RestoreOutcome::NotRestored,
             &json!({"status": {"archive": {"storageKey": "workspace-archives/7/a.tar.gz"}}}),
         )
         .unwrap_err();
@@ -356,7 +365,7 @@ mod tests {
             json!({"status": [1]}),
             json!({"status": 1}),
         ] {
-            let error = restore_response(7, false, &task_json).unwrap_err();
+            let error = restore_response(7, RestoreOutcome::NotRestored, &task_json).unwrap_err();
             assert_eq!(
                 error.status(),
                 StatusCode::INTERNAL_SERVER_ERROR,
