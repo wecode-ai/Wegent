@@ -1763,13 +1763,17 @@ async def test_runtime_file_changes_revert_preserves_device_failure_status(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "projection", ["conversationContextOnly", "interactionHistoryOnly"]
+)
 async def test_runtime_transcript_dispatches_full_content_payload(
     test_db,
     test_user,
     monkeypatch,
     runtime_transcript_sessions,
+    projection: str,
 ):
-    """Forward explicit full-content and navigation options to the device read."""
+    """Forward the requested history projection to the device read."""
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
 
@@ -1799,7 +1803,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             workspacePath="/repo/Wegent",
             afterCursor="offset:10",
             includeFullContent=True,
-            conversationContextOnly=True,
+            **{projection: True},
         ),
     )
 
@@ -1814,7 +1818,7 @@ async def test_runtime_transcript_dispatches_full_content_payload(
             "taskId": "codex-1",
             "afterCursor": "offset:10",
             "includeFullContent": True,
-            "conversationContextOnly": True,
+            projection: True,
             "transcriptProtocolVersion": 2,
         },
         timeout_seconds=30,

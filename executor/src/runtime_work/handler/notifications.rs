@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
+use crate::runtime_work::store::segment_retention::ClosedHistoryChange;
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn register_scoped_child_route(&self, parent_turn: &ActiveCodexTurn, child: &str) {
@@ -218,8 +219,12 @@ impl RuntimeWorkRpcHandler {
         let (closed_session, parent_allows_command_approval) = self
             .store
             .read_loaded_task(&local_task_id, |link| {
-                let closed_session =
-                    super::super::conversation_sessions::is_closed_thread(link, &thread_id);
+                let closed_session = !route_nested
+                    && link
+                        .thread_id
+                        .as_deref()
+                        .is_some_and(|active| active != thread_id)
+                    && super::super::conversation_sessions::is_identity_conversation(link);
                 let nested_identity = route_nested
                     && super::super::conversation_sessions::is_identity_conversation(link);
                 if closed_session || (!nested_identity && !nested_command_approval) {
@@ -339,6 +344,22 @@ impl RuntimeWorkRpcHandler {
                     poisoned.into_inner()
                 });
             if message.claim_runtime_delivery() {
+                if stand_in && !route_nested && !child_thread_ids.is_empty() {
+                    let item = notification_item(notification.params);
+                    let terminal = notification.method == "item/completed"
+                        && matches!(
+                            item["kind"].as_str(),
+                            Some("interrupted" | "cancelled" | "closed")
+                        );
+                    if item["kind"] != "completed" {
+                        self.observe_pending_native_children(
+                            &local_task_id,
+                            &thread_id,
+                            &child_thread_ids,
+                            terminal,
+                        );
+                    }
+                }
                 let mut message = message;
                 let active_execution = self
                     .active_local_executions
@@ -598,7 +619,7 @@ impl RuntimeWorkRpcHandler {
         request: ExecutionRequest,
         active: bool,
     ) -> bool {
-        if !self.record_local_task_thread(&local_task_id, thread_id) {
+        if !self.bind_local_task_thread(&local_task_id, thread_id, Some(&request)) {
             return false;
         }
         let pending_id = pending_thread_event_route_id(&local_task_id);
@@ -706,7 +727,17 @@ impl RuntimeWorkRpcHandler {
         );
     }
 
+    #[cfg(test)]
     pub(super) fn record_local_task_thread(&self, local_task_id: &str, thread_id: &str) -> bool {
+        self.bind_local_task_thread(local_task_id, thread_id, None)
+    }
+
+    fn bind_local_task_thread(
+        &self,
+        local_task_id: &str,
+        thread_id: &str,
+        request: Option<&ExecutionRequest>,
+    ) -> bool {
         if thread_id.trim().is_empty() {
             return false;
         }
@@ -716,17 +747,54 @@ impl RuntimeWorkRpcHandler {
             .read_task(local_task_id, |link| {
                 super::super::conversation_sessions::is_identity_conversation(link)
                     && (link.thread_id.as_deref() != Some(thread_id)
-                        || link.runtime_handle[PENDING_ISSUE_START].is_string())
+                        || link.runtime_handle[PENDING_ISSUE_START].is_string()
+                        || (request.is_some()
+                            && !link.runtime_handle
+                                [super::super::conversation_sessions::SEGMENT_NATIVE_HOME]
+                                .is_string()))
             })
             .unwrap_or(false);
+        let home = request.filter(|_| durable_switch).map(|request| {
+            crate::agents::instance_home::request_home(request)
+                .unwrap_or_else(crate::agents::wework_codex_home)
+        });
+        let previous_size = durable_switch
+            .then(|| {
+                let previous = self
+                    .store
+                    .read_loaded_task(local_task_id, |link| link.thread_id.clone())
+                    .flatten()?;
+                let bytes = self.store.active_segment_bytes(local_task_id, &previous)?;
+                Some((previous, bytes))
+            })
+            .flatten();
         let update = |link: &mut RuntimeTaskLink| {
             let changed = link.thread_id.as_deref() != Some(thread_id);
-            accepted = super::super::conversation_sessions::bind_thread(link, thread_id, now_ms());
+            if changed && super::stand_in_subagents::has_pending_native_children(link) {
+                accepted = false;
+                return;
+            }
+            let measured_bytes = previous_size
+                .as_ref()
+                .filter(|(prev, _)| link.thread_id.as_deref() == Some(prev.as_str()))
+                .map(|(_, bytes)| *bytes);
+            accepted = super::super::conversation_sessions::bind_thread(
+                link,
+                thread_id,
+                now_ms(),
+                measured_bytes,
+            );
             if !accepted {
                 return;
             }
             if let Some(handle) = link.runtime_handle.as_object_mut() {
                 handle.remove(PENDING_ISSUE_START);
+                if let Some(home) = home.as_deref() {
+                    handle.insert(
+                        super::super::conversation_sessions::SEGMENT_NATIVE_HOME.into(),
+                        json!(home),
+                    );
+                }
             }
             if changed {
                 clear_completed_transcript_messages(&mut link.runtime_handle);
@@ -738,7 +806,12 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if durable_switch {
-            match self.store.try_update_task(local_task_id, update) {
+            match self.store.try_update_task_segments(
+                local_task_id,
+                ClosedHistoryChange::Bind,
+                |_| true,
+                update,
+            ) {
                 Ok(Some(_)) => {}
                 Ok(None) => return false,
                 Err(error) => {

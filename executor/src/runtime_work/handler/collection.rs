@@ -107,6 +107,7 @@ impl RuntimeWorkRpcHandler {
                 full_content: true,
                 bounded_items: false,
                 prefer_rollout_history: false,
+                include_context_usage: false,
             },
         )
         .await

@@ -317,6 +317,7 @@ export function UserMessage({
           />
         ) : displayContent ? (
           <div
+            data-user-message-bubble=""
             className={[
               'relative overflow-hidden rounded-2xl bg-muted text-base leading-5 text-text-primary',
               hasImagePreviews ? 'max-w-[80%]' : 'max-w-full',

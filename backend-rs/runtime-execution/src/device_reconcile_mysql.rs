@@ -110,5 +110,35 @@ pub async fn verify_reconnect_projection(
         repeat.is_none(),
         "duplicate snapshots must not produce lifecycle effects"
     );
+
+    let turn_id = format!("fixture-conversation-execution-{execution_id}");
+    mysql.execute(
+        "UPDATE loop_item_executions SET execution_payload=JSON_SET(execution_payload,'$.origin_context',JSON_OBJECT('dispatch_role','member')) WHERE id=?",
+        (execution_id,),
+    ).await?;
+    mysql.execute(
+        "UPDATE project_chat_messages SET metadata=JSON_SET(metadata,'$.runtime_turn_id',?) WHERE id=?",
+        (turn_id.as_str(), effects.messages[0].id),
+    ).await?;
+    let payload = json!({
+        "subtaskId": turn_id,
+        "eventSeq": 51,
+        "data": {"value": "Late member result"},
+    });
+    let identity = runtime_projection::RuntimeIdentity {
+        event_name: "response.completed",
+        runtime_task_id: "fixture-conversation".into(),
+        payload: &payload,
+    };
+    let (projection, _) =
+        runtime_projection::project(mysql, activities, 7, "fixture-device", &identity).await?;
+    assert_eq!(projection.unwrap().message["content"], "Late member result");
+    let execution = mysql
+        .with_transaction(async |tx| runtime_projection::reload_execution(tx, execution_id).await)
+        .await?
+        .expect("the reconciled execution still exists");
+    let intent: Value =
+        serde_json::from_str(execution.execution_payload.as_deref().unwrap_or_default())?;
+    assert_eq!(intent["assignment_result"], "Late member result");
     Ok(())
 }
