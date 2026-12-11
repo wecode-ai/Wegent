@@ -97,44 +97,81 @@ export function createDesktopScenario(options) {
     return result.result
   }
   async function verifyInlineDependencyAndPluginEnable(control) {
-    // 1. Disabled Codex dependency -> inline enable without leaving Connections.
-    await requestExecutor(
-      control,
-      'runtime.codex.app_server.request',
-      {
-        method: 'config/value/write',
-        params: {
-          keyPath: 'plugins."dingtalk@wework".enabled',
-          value: false,
-          mergeStrategy: 'replace',
+    // 1. Disabled managed DingTalk dependency -> inline enable without leaving Connections.
+    const localIdentity = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+    const localDeviceId = localIdentity.deviceRouteId || localIdentity.deviceId
+    assert.ok(localDeviceId, 'Local executor identity must expose a deviceId')
+    const token = assistantOwnerToken ?? cloud.authToken
+    const pluginApi = async (path, method = 'GET', body) => {
+      const response = await fetch(`${cloud.backendUrl}/api${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
         },
-      },
-      uiTimeoutMs
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      const text = await response.text()
+      assert.equal(response.ok, true, `${method} ${path} failed (${response.status}): ${text}`)
+      return text ? JSON.parse(text) : null
+    }
+    const installedList = await pluginApi(
+      `/plugins/installed?device_id=${encodeURIComponent(localDeviceId)}`
     )
-    const disabledDepCatalog = await requestExecutor(
-      control,
-      'runtime.connections.catalog',
-      { providerId: DINGTALK },
-      uiTimeoutMs
+    const installedDingTalk = installedList.items?.find(
+      item => item.spec?.source?.pluginKey === 'dingtalk'
     )
-    assert.equal(
-      disabledDepCatalog.items.find(item => item.id === DINGTALK)?.availability.status,
-      'dependency_disabled',
-      'Disabling the DingTalk Codex plugin must surface dependency_disabled'
+    const installedDingTalkId = Number(installedDingTalk?.metadata?.labels?.id)
+    assert.ok(
+      Number.isSafeInteger(installedDingTalkId) && installedDingTalkId > 0,
+      'Installed DingTalk dependency must exist before disabling it'
     )
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
-    await openStandInSettings(control)
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
-    await openConnectionTypePicker(control)
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
-    const enableDeps = `[data-testid="stand-in-enable-dependencies-${DINGTALK}"]`
-    await control.command('waitFor', enableDeps, { visible: true, timeoutMs: uiTimeoutMs })
-    await control.command('clickWhenEnabled', enableDeps)
-    await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]', {
-      visible: true,
-      timeoutMs: workbenchReadyTimeoutMs,
-    })
-    await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    let dependencyDisabled = false
+    try {
+      await pluginApi(
+        `/plugins/installed/${installedDingTalkId}?device_id=${encodeURIComponent(localDeviceId)}`,
+        'PUT',
+        { enabled: false }
+      )
+      dependencyDisabled = true
+      await until(
+        () =>
+          requestExecutor(
+            control,
+            'runtime.connections.catalog',
+            { providerId: DINGTALK },
+            uiTimeoutMs
+          ),
+        catalog =>
+          catalog.items.find(item => item.id === DINGTALK)?.availability.status ===
+          'dependency_disabled',
+        'Disabling the DingTalk managed plugin must surface dependency_disabled',
+        workbenchReadyTimeoutMs
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
+      await openConnectionTypePicker(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
+      const enableDeps = `[data-testid="stand-in-enable-dependencies-${DINGTALK}"]`
+      await control.command('waitFor', enableDeps, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', enableDeps)
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]', {
+        visible: true,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      dependencyDisabled = false
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    } finally {
+      if (dependencyDisabled) {
+        await pluginApi(
+          `/plugins/installed/${installedDingTalkId}?device_id=${encodeURIComponent(localDeviceId)}`,
+          'PUT',
+          { enabled: true }
+        ).catch(() => undefined)
+      }
+    }
 
     // 2. Disabled local connection plugin -> inline hot-enable without reloading or losing drafts.
     let pluginDisabled = false
