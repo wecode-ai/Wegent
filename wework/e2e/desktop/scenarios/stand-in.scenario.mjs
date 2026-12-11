@@ -412,14 +412,20 @@ export async function createDesktopScenario({
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
       // The project header reloads after saving; the sidebar can already be visible.
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
-      await captureScreenshot(control, 'stand-in-05-saved-project-status.png')
+      const enabledIcon = `${CONTENT} [data-testid="stand-in-open"] svg[data-state="enabled"]`
+      await control.command(
+        'waitFor',
+        `${enabledIcon}:has(> use):has(.stand-in-icon-shadow > use)`,
+        { timeoutMs: uiTimeoutMs }
+      )
       assert.equal(
         await control.command(
           'getElementCount',
-          '[data-testid="stand-in-open"] svg[data-state="enabled"] > use, [data-testid="stand-in-open"] svg[data-state="enabled"] .stand-in-icon-shadow > use'
+          `${enabledIcon} > use, ${enabledIcon} .stand-in-icon-shadow > use`
         ),
         '2'
       )
+      await captureScreenshot(control, 'stand-in-05-saved-project-status.png')
       await reloadMainWindow(control, 'Stand-in settings did not survive renderer reload')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
       // Execution must not depend on the board being mounted or on composer navigation.

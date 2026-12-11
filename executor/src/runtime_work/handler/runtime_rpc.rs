@@ -427,7 +427,32 @@ impl RuntimeWorkRpcHandler {
                     return Err(denied());
                 }
                 match method.as_str() {
-                    "runtime.stand_in.device_identity" => {}
+                    method
+                        if crate::runtime_work::remote_task_access::stand_in_calendar_method(
+                            method,
+                        ) =>
+                    {
+                        let mut scoped = self.clone();
+                        scoped.automation_store =
+                            self.automation_store.for_assistant_calendar(owner);
+                        return scoped.dispatch_method(method, payload).await;
+                    }
+                    method
+                        if crate::runtime_work::remote_task_access::stand_in_device_method(
+                            method,
+                        ) =>
+                    {
+                        if payload
+                            .get("userId")
+                            .is_some_and(|id| id.as_i64() != Some(owner))
+                            || (method.starts_with("runtime.local_connector_auth.")
+                                && !crate::runtime_work::local_connector_auth::is_native_git_target(
+                                    &payload,
+                                ))
+                        {
+                            return Err(denied());
+                        }
+                    }
                     "runtime.tasks.get" => {
                         let task_id = payload["taskId"].as_str().ok_or_else(denied)?;
                         if !task_id.starts_with(&format!("stand-in-chat-{owner}-")) {

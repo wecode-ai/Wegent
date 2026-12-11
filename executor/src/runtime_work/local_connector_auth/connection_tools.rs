@@ -2,6 +2,8 @@
 use super::*;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+pub(crate) type ToolAdmission<'a> = dyn Fn() -> Result<(), AppIpcError> + Sync + 'a;
+
 const MAX_TOOL_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct PreparedPluginTool {
@@ -13,7 +15,12 @@ pub(crate) struct PreparedPluginTool {
 }
 
 impl PreparedPluginTool {
-    pub(crate) async fn run(self, args: &[String]) -> Result<Value, AppIpcError> {
+    pub(super) async fn run_checked(
+        self,
+        args: &[String],
+        admit: &ToolAdmission<'_>,
+    ) -> Result<Value, AppIpcError> {
+        admit()?;
         let mut result = run_tool_command(
             self.command,
             &self.tool,
@@ -112,8 +119,17 @@ pub(crate) async fn run_declared_plugin_tool(
     tool_id: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
+    run_declared_plugin_tool_checked(plugin_key, tool_id, args, &|| Ok(())).await
+}
+
+pub(crate) async fn run_declared_plugin_tool_checked(
+    plugin_key: &str,
+    tool_id: &str,
+    args: &[String],
+    admit: &ToolAdmission<'_>,
+) -> Result<Value, AppIpcError> {
     let (root, connector_slug) = resolve_declared_plugin_target(plugin_key, tool_id).await?;
-    run_connection_tool(&root, plugin_key, &connector_slug, args).await
+    run_connection_tool_checked(&root, plugin_key, &connector_slug, args, admit).await
 }
 
 fn resolve_declared_plugin_target<'a>(
@@ -155,6 +171,16 @@ pub(crate) async fn run_connection_tool(
     connector_slug: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
+    run_connection_tool_checked(root, plugin_key, connector_slug, args, &|| Ok(())).await
+}
+
+async fn run_connection_tool_checked(
+    root: &Path,
+    plugin_key: &str,
+    connector_slug: &str,
+    args: &[String],
+    admit: &ToolAdmission<'_>,
+) -> Result<Value, AppIpcError> {
     let manifest = read_plugin_manifest(root)?;
     if manifest["name"].as_str() != Some(plugin_key) {
         return Err(AppIpcError::new(
@@ -164,14 +190,15 @@ pub(crate) async fn run_connection_tool(
     }
     if plugin_key == "dingtalk" {
         if let Some(result) =
-            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args).await
+            super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args, admit)
+                .await
         {
             return result;
         }
     }
     prepare_connection_tool_from_manifest(root, &manifest, plugin_key, connector_slug)
         .await?
-        .run(args)
+        .run_checked(args, admit)
         .await
 }
 
@@ -895,6 +922,27 @@ mod connection_tool_tests {
         .await
         .unwrap();
         assert_eq!(actual, value);
+    }
+
+    #[tokio::test]
+    async fn dingtalk_tool_checks_current_admission_before_spawning() {
+        let tool = PreparedPluginTool {
+            command: Command::new("unavailable-dingtalk-test-tool"),
+            tool: PathBuf::from("unavailable-dingtalk-test-tool"),
+            plugin_key: "dingtalk".into(),
+            connector_slug: "dingtalk".into(),
+            dws: true,
+        };
+        let error = tool
+            .run_checked(&[], &|| {
+                Err(AppIpcError::new(
+                    "stand_in_reply_authorization_revoked",
+                    "Revoked",
+                ))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "stand_in_reply_authorization_revoked");
     }
 
     #[tokio::test]

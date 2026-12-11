@@ -2827,6 +2827,33 @@ impl RuntimeWorkRpcHandler {
                 return None;
             }
         }
+        if let Some(expected) = turn
+            .request
+            .extra
+            .remove(super::conversation_sessions::AUTOMATIC_SEGMENT_FROM)
+        {
+            let still_eligible = self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    link.thread_id.as_deref() == expected.as_str()
+                        && link.interaction_status.is_none()
+                        && link.goal_status.as_deref() != Some("active")
+                        && !super::stand_in_subagents::has_pending_native_children(link)
+                        && link.status != "archived"
+                })
+                .unwrap_or(false);
+            if !still_eligible {
+                turn.request.new_session = false;
+                if let Some(context) = turn
+                    .request
+                    .extra
+                    .get_mut("additionalContext")
+                    .and_then(Value::as_object_mut)
+                {
+                    context.remove(super::conversation_sessions::SEGMENT_CONTEXT);
+                }
+            }
+        }
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self
@@ -3110,8 +3137,8 @@ impl RuntimeWorkRpcHandler {
                     let route_request = request.clone();
                     let is_new_thread = resume_thread_id.is_none() && direct_thread_id.is_none();
                     let route_hook_request = Arc::clone(&hook_request);
-                    let thread_started: CodexThreadStartedCallback =
-                        Box::new(move |thread_id, model, provider| {
+                    let thread_started: CodexThreadStartedCallback = Box::new(
+                        move |thread_id, model, provider| {
                             let native_model = model.clone();
                             let native_provider = provider.clone();
                             let resolved = Arc::new(super::hooks::resolved_codex_hook_request(
@@ -3162,10 +3189,10 @@ impl RuntimeWorkRpcHandler {
                                 route_request.clone(),
                                 true,
                             ) && route_request.extra.get("origin").is_some_and(
-                                super::super::conversation_sessions::is_stand_in_issue_origin,
+                                super::super::conversation_sessions::is_identity_origin,
                             ) {
                                 return Err(
-                                    "Could not bind the Issue task to its native thread".into()
+                                    "Could not bind the assistant conversation to its native thread".into()
                                 );
                             }
                             route_handler
@@ -3176,7 +3203,8 @@ impl RuntimeWorkRpcHandler {
                                 is_new_thread,
                             );
                             Ok(())
-                        });
+                        },
+                    );
                     let active_turn_handler = handler.clone();
                     let active_turn_local_task_id = turn_local_task_id.clone();
                     let active_turn_execution_id = execution_id;
@@ -3568,6 +3596,13 @@ impl RuntimeWorkRpcHandler {
                             &turn_local_task_id,
                             execution_id,
                         ) {
+                            if let Some(turn) = active_turn.as_ref() {
+                                handler.observe_conversation_rollout(
+                                    &turn_local_task_id,
+                                    &turn.thread_id,
+                                    &event_request,
+                                );
+                            }
                             handler.finish_automation_run(
                                 &turn_local_task_id,
                                 &event_request,
@@ -4136,26 +4171,27 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
-                let finished = if active_turn.is_none()
-                    && request
-                        .extra
-                        .contains_key(command_journal::INTERRUPTED_TURN)
-                {
-                    // A terminal native turn found during recovery produces no new lifecycle events.
-                    self.finish_recovered_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                } else {
-                    self.finish_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                };
+                let interrupted_turn = request
+                    .extra
+                    .get(command_journal::INTERRUPTED_TURN)
+                    .and_then(Value::as_str);
+                let parent_outcome = active_turn
+                    .map(|turn| turn.turn_id.as_str())
+                    .or(interrupted_turn)
+                    .map(|turn_id| {
+                        (
+                            turn_id,
+                            matches!(&turn.outcome, ExecutionOutcome::Completed { .. }),
+                        )
+                    });
+                let finished = self.finish_codex_local_task(
+                    local_task_id,
+                    execution_id,
+                    thread_id.clone(),
+                    status,
+                    active_turn.is_none() && interrupted_turn.is_some(),
+                    parent_outcome,
+                );
                 if !finished {
                     log_executor_event(
                         "runtime work terminal result ignored for stale execution",
@@ -4170,6 +4206,8 @@ impl RuntimeWorkRpcHandler {
                 if turn.goal_status_observed {
                     self.observe_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
                 }
+                // Failed and interrupted native turns can still grow the rollout.
+                self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
                 self.register_thread_event_route(
                     &thread_id,
                     local_task_id.to_owned(),
@@ -4286,6 +4324,13 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                     return;
+                }
+                if let Some(turn) = active_turn {
+                    self.observe_conversation_rollout(
+                        local_task_id,
+                        &turn.thread_id,
+                        &event_request,
+                    );
                 }
                 self.mark_thread_event_routes_idle_for_local_task(local_task_id);
                 let failure_info = error_info(None, Some(&error));

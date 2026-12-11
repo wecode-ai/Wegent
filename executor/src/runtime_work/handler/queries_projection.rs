@@ -143,12 +143,18 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| string_field(&payload, "workspace_path"))
             .unwrap_or_default();
 
-        let context_usage = transcript_context_usage(&thread);
+        let interaction_history_only = payload["interactionHistoryOnly"] == true;
+        let context_usage = if interaction_history_only {
+            None
+        } else {
+            transcript_context_usage(&thread)
+        };
         let projection = super::super::transcript::project_transcript_cancellable(
             &thread,
             &handler.device_id,
             full_item_content,
             payload["transcriptProtocolVersion"] == 2,
+            !interaction_history_only,
             cancellation,
         )?;
         let mut native_turns = projection.turns;
@@ -193,6 +199,7 @@ impl RuntimeWorkRpcHandler {
         if before_cursor.is_none()
             && after_cursor.is_none()
             && !include_full_content
+            && !interaction_history_only
             && thread.get("timeline").and_then(Value::as_bool) != Some(true)
         {
             let snapshot_changed = local_link.as_ref().is_some_and(|link| {
@@ -220,8 +227,11 @@ impl RuntimeWorkRpcHandler {
         }
         let running = local_execution_running || codex_thread_has_in_progress_turn(&thread);
         let message_count = messages.len();
-        let turn_navigation = if include_full_content
-            || (before_cursor.is_none() && after_cursor.is_none() && page_before_cursor.is_none())
+        let turn_navigation = if !interaction_history_only
+            && (include_full_content
+                || (before_cursor.is_none()
+                    && after_cursor.is_none()
+                    && page_before_cursor.is_none()))
         {
             transcript_turn_navigation(&messages)
         } else {

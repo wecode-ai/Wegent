@@ -265,9 +265,11 @@ The titlebar's **Open workspace location** and neighboring IDE dropdown open the
 
 ### Choose apps and order
 
+On macOS, **Open** uses the system default app for the local file in the preview. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default. The title bar’s workspace menu offers shortcuts for opening the directory and selecting an IDE.
+
 <!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
 
-Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps detected on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
 Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 

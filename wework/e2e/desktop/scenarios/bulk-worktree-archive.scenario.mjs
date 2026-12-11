@@ -140,6 +140,12 @@ export function createDesktopScenario({
         await gates.reset()
       }
 
+      await until(
+        () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
+        ({ items }) => tasks.every(task => items.some(item => item.taskId === task.taskId)),
+        'The Executor did not publish all three bulk-archived conversations',
+        uiTimeoutMs
+      )
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
       for (const task of tasks) {
         const suffix = `${task.deviceId}-${task.taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')

@@ -1,7 +1,7 @@
 import { resolveWorkspaceFilePath } from './workspace-panels/workspaceFilePaths'
 import { workspaceFileTabId, type OpenWorkspaceFileTab } from './workspace-panels/workspaceFileTabs'
 import { useCallback, useMemo } from 'react'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { LOCAL_WORKBENCH_DEVICE_ALIAS, resolveLocalWorkbenchDeviceId } from '@/lib/workbench-device'
 import { isAbsoluteWorkspacePath, resolveHomeRelativeWorkspacePath } from '@/lib/workspace-paths'
 import {
@@ -123,7 +123,7 @@ export function useDesktopPaneFileActions({
   latestPreviousTurnSubtaskId,
   openRightPanelTab,
 }: Input) {
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const openReviewFromDiffLoader = useCallback(
     async (loadDiff: () => Promise<string>, metadata: DesktopReviewMetadata = {}) => {
       const scope = captureScope()

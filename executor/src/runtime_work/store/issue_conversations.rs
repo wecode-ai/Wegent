@@ -138,6 +138,14 @@ impl RuntimeWorkStore {
         &self,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
+        self.change_index_when(|_| true, change)
+    }
+
+    pub(super) fn change_index_when(
+        &self,
+        matches: impl FnOnce(&RuntimeWorkIndex) -> bool,
+        change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let _guard = self
             .write_lock
             .lock()
@@ -147,6 +155,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        if !matches(&current) {
+            return Ok(());
+        }
         let mut next = current.clone();
         if !change(&mut next)? {
             return Ok(());

@@ -17,6 +17,8 @@ pub(super) struct IndexedTasks {
     background_terminal_count: usize,
     #[serde(skip)]
     active_assistants: BTreeMap<(i64, String), BTreeSet<String>>,
+    #[serde(skip)]
+    native_child_results: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -28,7 +30,12 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
-    pub(super) fn insert(
+    pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
+        self.update_native_child_results(&id, native_child_result_keys(&task));
+        self.replace_preserving_child_results(id, task)
+    }
+
+    pub(super) fn replace_preserving_child_results(
         &mut self,
         id: String,
         mut task: RuntimeTaskLink,
@@ -51,6 +58,7 @@ impl IndexedTasks {
     pub(super) fn remove(&mut self, id: &str) -> Option<RuntimeTaskLink> {
         self.encoded.remove(id);
         let removed = self.links.remove(id)?;
+        self.native_child_results.remove(id);
         self.background_terminal_count -= count_background_terminals(&removed);
         self.update_assistant_index(id, active_assistant(&removed), None);
         Some(removed)
@@ -70,7 +78,13 @@ impl IndexedTasks {
         self.background_terminal_count =
             self.background_terminal_count - previous_count + count_background_terminals(task);
         let next_assistant = active_assistant(task);
+        let no_child_results = task.runtime_handle[super::super::handler::NATIVE_CHILD_RESULTS]
+            .as_object()
+            .is_none_or(|results| results.is_empty());
         self.update_assistant_index(id, previous_assistant, next_assistant);
+        if no_child_results {
+            self.native_child_results.remove(id);
+        }
         Some(result)
     }
 
@@ -87,7 +101,12 @@ impl IndexedTasks {
         }
         self.background_terminal_count = self.links.values().map(count_background_terminals).sum();
         self.active_assistants.clear();
+        self.native_child_results.clear();
         for (id, task) in &self.links {
+            let results = native_child_result_keys(task);
+            if !results.is_empty() {
+                self.native_child_results.insert(id.clone(), results);
+            }
             if let Some(assistant) = active_assistant(task) {
                 self.active_assistants
                     .entry(assistant)
@@ -95,6 +114,54 @@ impl IndexedTasks {
                     .insert(id.clone());
             }
         }
+    }
+
+    fn update_native_child_results(&mut self, task: &str, results: BTreeSet<String>) {
+        if results.is_empty() {
+            self.native_child_results.remove(task);
+        } else {
+            self.native_child_results.insert(task.to_owned(), results);
+        }
+    }
+
+    pub(super) fn update_native_child_result_key(&mut self, task: &str, child: &str) {
+        let present = self.links[task].runtime_handle[super::super::handler::NATIVE_CHILD_RESULTS]
+            .get(child)
+            .is_some();
+        if present {
+            self.native_child_results
+                .entry(task.to_owned())
+                .or_default()
+                .insert(child.to_owned());
+        } else if let Some(children) = self.native_child_results.get_mut(task) {
+            children.remove(child);
+            if children.is_empty() {
+                self.native_child_results.remove(task);
+            }
+        }
+    }
+
+    pub(super) fn deferred_native_child_results(
+        &self,
+        after: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Vec<(String, String, Value)> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let start = after.map_or(Unbounded, |(task, _)| Included(task));
+        self.native_child_results
+            .range::<str, _>((start, Unbounded))
+            .flat_map(|(task, children)| {
+                let start = after
+                    .filter(|(after_task, _)| task.as_str() == *after_task)
+                    .map_or(Unbounded, |(_, child)| Excluded(child));
+                let records = &self.links[task].runtime_handle
+                    [crate::runtime_work::handler::NATIVE_CHILD_RESULTS];
+                children
+                    .range::<str, _>((start, Unbounded))
+                    .map(move |child| (task.clone(), child.clone(), records[child].clone()))
+            })
+            .take(limit)
+            .collect()
     }
 
     fn update_assistant_index(
@@ -154,6 +221,14 @@ impl IndexedTasks {
         output.push(b'}');
         Ok(())
     }
+}
+
+fn native_child_result_keys(task: &RuntimeTaskLink) -> BTreeSet<String> {
+    task.runtime_handle[crate::runtime_work::handler::NATIVE_CHILD_RESULTS]
+        .as_object()
+        .into_iter()
+        .flat_map(|results| results.keys().cloned())
+        .collect()
 }
 
 fn active_assistant(task: &RuntimeTaskLink) -> Option<(i64, String)> {

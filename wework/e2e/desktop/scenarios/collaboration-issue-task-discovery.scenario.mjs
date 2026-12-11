@@ -62,6 +62,7 @@ export function createDesktopScenario({
   workspacePath,
   captureScreenshot,
   codexSqliteHome,
+  executorHome,
 }) {
   let cloud
   let proxy
@@ -447,6 +448,7 @@ export function createDesktopScenario({
         fixture: history,
         binding,
         codexSqliteHome,
+        executorHome,
         timeoutMs: workbenchReadyTimeoutMs,
         scope: scoped,
         proxy,
