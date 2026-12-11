@@ -1671,6 +1671,7 @@ mod operation_tests {
             let database = root.path().join("tasks.sqlite");
             let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
             handler.store = RuntimeWorkStore::open_device(index.clone(), &database, sqlite);
+            handler.task_store_path = Arc::new(database.clone());
             handler.upsert_local_task(RuntimeTaskLink {
                 local_task_id: "primary".into(),
                 runtime_handle: json!({
