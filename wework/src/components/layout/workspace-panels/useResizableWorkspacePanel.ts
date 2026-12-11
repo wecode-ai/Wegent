@@ -194,6 +194,17 @@ export function useResizableRightSplitChat({
   useDOMEvent('window', RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT, handleStoredPanelWidthRatioChange)
   useWindowEvent('storage', handleStoredPanelWidthRatioChange)
 
+  const persistWidth = (panelWidth: number, containerWidth: number) => {
+    if (defaultPanelWidth !== undefined) return
+    const nextRatio = getRightPanelRatio(panelWidth, containerWidth)
+    panelWidthRatioRef.current = nextRatio
+    storePanelWidthRatio(
+      RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY,
+      RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT,
+      nextRatio
+    )
+  }
+
   const handleResizeStart = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     stopResize()
@@ -253,15 +264,7 @@ export function useResizableRightSplitChat({
 
     function handleUp() {
       if (collapsed) return
-      if (resized && defaultPanelWidth === undefined) {
-        const nextRatio = getRightPanelRatio(resizedPanelWidth, containerWidth)
-        panelWidthRatioRef.current = nextRatio
-        storePanelWidthRatio(
-          RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_STORAGE_KEY,
-          RIGHT_WORKSPACE_PANEL_WIDTH_RATIO_EVENT,
-          nextRatio
-        )
-      }
+      if (resized) persistWidth(resizedPanelWidth, containerWidth)
     }
 
     setResizing(true)
@@ -275,7 +278,27 @@ export function useResizableRightSplitChat({
     })
   }
 
-  return { width, resizing, handleResizeStart }
+  const handleKeyDown = useStableEvent((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || resizing) return
+    const containerWidth = containerRef?.current?.getBoundingClientRect().width ?? 0
+    if (containerWidth <= 0) return
+    const maximum = getRightSplitChatMaxWidth(containerWidth)
+    const current = resizeState.getSnapshot().width
+    const targets: Record<string, number> = {
+      ArrowLeft: current - RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      ArrowRight: current + RIGHT_PANEL_KEYBOARD_RESIZE_STEP,
+      Home: maximum,
+      End: RIGHT_SPLIT_CHAT_MIN_WIDTH,
+    }
+    if (!Object.hasOwn(targets, event.key)) return
+    event.preventDefault()
+    const next = clamp(targets[event.key], RIGHT_SPLIT_CHAT_MIN_WIDTH, maximum)
+    if (next === current) return
+    setWidth(next)
+    persistWidth(containerWidth - next, containerWidth)
+  })
+
+  return { width, resizing, handleResizeStart, handleKeyDown }
 }
 
 export interface ResizableRightPanelOptions {

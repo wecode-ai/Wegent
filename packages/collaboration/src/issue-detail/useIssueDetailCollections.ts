@@ -143,7 +143,7 @@ function createCollections(
       while (listeners.size && barrier.owner === lifetime) {
         const tasks = latestLoads.get('tasks')
         const deliveries = latestLoads.get('deliveries')
-        if (!tasks || !deliveries) return
+        if (!tasks || !deliveries) break
         const result = await Promise.race([
           Promise.all([tasks.completion, deliveries.completion]).then(
             () => ({ ok: true as const }),
@@ -152,23 +152,26 @@ function createCollections(
           tasks.replaced,
           deliveries.replaced,
         ])
-        if (barrier.owner !== lifetime || !listeners.size) return
+        if (barrier.owner !== lifetime || !listeners.size) break
         if (latestLoads.get('tasks') !== tasks || latestLoads.get('deliveries') !== deliveries)
           continue
         if (!result) continue
         if (!result.ok) throw result.cause
         return
       }
+      throw new DOMException('Execution artifact read scope changed', 'AbortError')
     } finally {
       if (artifactBarrier === barrier) artifactBarrier = undefined
     }
   }
   const refreshExecutionArtifacts = async (propagateFailure = false) => {
     const refresh = Promise.all([refreshTasks(), refreshDeliveries()])
-    if (!propagateFailure || !issueId || !listeners.size) {
+    if (!propagateFailure || !issueId) {
       await refresh
       return
     }
+    if (!listeners.size)
+      throw new DOMException('Execution artifact read scope changed', 'AbortError')
     if (artifactBarrier?.owner === lifetime) return artifactBarrier.promise
     const barrier = { owner: lifetime, promise: Promise.resolve() }
     artifactBarrier = barrier

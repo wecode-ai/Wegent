@@ -20,8 +20,70 @@ function discussionMetadata(message: Message) {
   return value
 }
 
-function discussionGroups(): Record<DiscussionMode, Discussion[]> {
-  return { all: [], mentions: [], unread: [] }
+interface UnreadDiscussion {
+  activity: Discussion
+  position: number
+  sequence: number
+}
+
+/** First position whose sequence is strictly above the read cursor. */
+function unreadStart<T>(values: readonly T[], cursor: number, sequence: (value: T) => number) {
+  let start = 0
+  let end = values.length
+  while (start < end) {
+    const middle = start + Math.floor((end - start) / 2)
+    if (sequence(values[middle]) <= cursor) start = middle + 1
+    else end = middle
+  }
+  return start
+}
+
+function discussionGroups() {
+  const all: Discussion[] = []
+  const mentions: Discussion[] = []
+  const unread: UnreadDiscussion[] = []
+  let index: { sorted: UnreadDiscussion[]; first: UnreadDiscussion[] } | undefined
+  let cachedStart = -1
+  let cachedUnread: Discussion[] = []
+  function unreadIndex() {
+    if (index) return index
+    const sorted = [...unread].sort((a, b) => a.sequence - b.sequence)
+    const first = new Array<UnreadDiscussion>(sorted.length)
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const next = first[i + 1]
+      first[i] = !next || sorted[i].position < next.position ? sorted[i] : next
+    }
+    index = { sorted, first }
+    return index
+  }
+
+  return {
+    all,
+    mentions,
+    add(activity: Discussion, mentionsMe: boolean, latestUnread: number, position: number) {
+      all.push(activity)
+      if (mentionsMe) mentions.push(activity)
+      if (latestUnread > -Infinity) unread.push({ activity, position, sequence: latestUnread })
+    },
+    firstUnread(cursor: number) {
+      const { sorted, first } = unreadIndex()
+      return first[unreadStart(sorted, cursor, value => value.sequence)]?.activity
+    },
+    unreadAt(cursor: number) {
+      const { sorted } = unreadIndex()
+      const start = unreadStart(sorted, cursor, value => value.sequence)
+      if (start !== cachedStart) {
+        cachedStart = start
+        // Only the selected unread filter needs materialized rows. Preserve the
+        // timeline order even if reply timestamps and sequences differ.
+        cachedUnread = sorted
+          .slice(start)
+          .sort((a, b) => a.position - b.position)
+          .map(value => value.activity)
+      }
+      return cachedUnread
+    },
+  }
 }
 
 function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<string, string>) {
@@ -38,25 +100,20 @@ function discussionAuthorLabel(message: Message, memberNames?: ReadonlyMap<strin
 export function indexIssueDiscussion(
   activities: readonly IssueActivity[],
   ownIds: ReadonlySet<string>,
-  readSequence: number,
   memberNames?: ReadonlyMap<string, string>
 ) {
   const groups = discussionGroups()
   const byAuthor = new Map<string, ReturnType<typeof discussionGroups>>()
-  const history: IssueActivity[] = []
   const authors = new Map<string, string>()
-  let unreadMessageCount = 0
+  const unreadSequences: number[] = []
   let latestSequence = 0
 
   for (const activity of activities) {
-    if (activity.kind !== 'comment') {
-      history.push(activity)
-      continue
-    }
+    if (activity.kind !== 'comment') continue
 
     const participants = new Set<string>()
     let mentionsMe = false
-    let hasUnread = false
+    let latestUnread = -Infinity
     const inspect = (message: Message) => {
       const metadata = discussionMetadata(message)
       authors.set(metadata.sender, discussionAuthorLabel(message, memberNames))
@@ -66,34 +123,32 @@ export function indexIssueDiscussion(
         latestSequence = message.sequenceNumber
       }
       if (
-        message.sequenceNumber > readSequence &&
+        message.sequenceNumber > -Infinity &&
         !(message.sender.type === 'user' && ownIds.has(String(message.sender.id)))
       ) {
-        unreadMessageCount++
-        hasUnread = true
+        unreadSequences.push(message.sequenceNumber)
+        latestUnread = Math.max(latestUnread, message.sequenceNumber)
       }
     }
     inspect(activity.card.root)
     for (const message of activity.card.displayReplies ?? activity.card.replies) inspect(message)
 
-    groups.all.push(activity)
-    if (mentionsMe) groups.mentions.push(activity)
-    if (hasUnread) groups.unread.push(activity)
+    const position = groups.all.length
+    groups.add(activity, mentionsMe, latestUnread, position)
     for (const author of participants) {
       const filtered = byAuthor.get(author) ?? discussionGroups()
-      filtered.all.push(activity)
-      if (mentionsMe) filtered.mentions.push(activity)
-      if (hasUnread) filtered.unread.push(activity)
+      filtered.add(activity, mentionsMe, latestUnread, position)
       byAuthor.set(author, filtered)
     }
   }
 
+  unreadSequences.sort((a, b) => a - b)
   return {
     groups,
     authors,
     byAuthor,
-    unreadMessageCount,
+    unreadMessageCount: (cursor: number) =>
+      unreadSequences.length - unreadStart(unreadSequences, cursor, sequence => sequence),
     latestSequence,
-    history: history.reverse(),
   }
 }

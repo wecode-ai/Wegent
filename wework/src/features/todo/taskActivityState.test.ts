@@ -417,3 +417,54 @@ test('publishes only the matched Issue comment ID for a notification with restri
     stop()
   }
 })
+
+test('keeps terminal recovery pending when the active artifact collection changes', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const getLoopItem = vi.fn(async () => task)
+  let finishOld!: () => void
+  const oldRead = new Promise<void>(resolve => {
+    finishOld = resolve
+  })
+  const oldRefresh = vi.fn(() => oldRead)
+  const replacement = vi.fn().mockRejectedValue(new Error('New scope unavailable'))
+  const recovered = vi.fn().mockResolvedValue(undefined)
+  const source = createTaskActivityState(
+    undefined,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    task.id
+  )
+  const input: TaskActivityInput = {
+    task,
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onRefreshExecutionArtifacts: oldRefresh,
+  }
+  const stop = source.subscribe(() => {}, input)
+  let stopReplacement: (() => void) | undefined
+  let stopRecovered: (() => void) | undefined
+  try {
+    source.receiveMessages([terminalMessage(task.id, 1)])
+    await vi.waitFor(() => expect(oldRefresh).toHaveBeenCalledOnce())
+    stopReplacement = source.subscribe(() => {}, {
+      ...input,
+      onRefreshExecutionArtifacts: replacement,
+    })
+    finishOld()
+    await vi.waitFor(() => expect(replacement).toHaveBeenCalledExactlyOnceWith(true))
+    await vi.waitFor(() => expect(source.getSnapshot().refreshError).toBe(REFRESH_FAILED))
+    stopRecovered = source.subscribe(() => {}, { ...input, onRefreshExecutionArtifacts: recovered })
+    await vi.waitFor(() => expect(recovered).toHaveBeenCalledExactlyOnceWith(true))
+    await vi.waitFor(() => expect(source.getSnapshot().refreshError).toBeNull())
+    expect(getLoopItem).toHaveBeenCalledTimes(3)
+  } finally {
+    finishOld()
+    stopRecovered?.()
+    stopReplacement?.()
+    stop()
+  }
+})

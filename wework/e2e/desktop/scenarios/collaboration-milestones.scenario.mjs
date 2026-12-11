@@ -661,6 +661,30 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('waitFor', scoped(`cloud-todo-card-milestone-${localIssue}`), {
         text: '协作交付目标',
       })
+      await control.command('click', scoped(`cloud-todo-card-${localIssue}`))
+      await control.command('waitFor', scoped('cloud-todo-toggle-children'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      if (
+        (await control.command('getAttribute', scoped('cloud-todo-toggle-children'), {
+          value: 'aria-expanded',
+        })) !== 'true'
+      ) {
+        await control.command('click', scoped('cloud-todo-toggle-children'))
+      }
+      await control.command('clickWhenEnabled', scoped('issue-children-add-child'))
+      await control.command('waitFor', scoped('cloud-todo-create-confirm'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getAttribute', scoped('cloud-todo-create-parent'), {
+          value: 'data-value',
+        }),
+        localIssue,
+        'Child-list action must preselect its parent'
+      )
+      await control.command('click', scoped('cloud-todo-modal-close'))
+      await control.command('click', scoped('cloud-todo-detail-close'))
       await assertToolbarTypography(control)
       await selectCollaborationProjectView(control, CONTENT, 'milestones')
       await control.command('waitFor', scoped('milestones-back'))

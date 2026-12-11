@@ -290,6 +290,9 @@ export async function archiveRendererAssets(report, { appBinary, userDataDirecto
   for (const node of report.cpuProfile?.nodes ?? []) include(node.callFrame?.asset)
   for (const node of report.allocations?.nodes ?? []) include(node.callFrame?.asset)
   for (const event of report.traceEvents ?? []) include(event.bundle)
+  for (const frames of Object.values(report.concurrentLongFrames ?? {})) {
+    for (const frame of frames) for (const script of frame.scripts ?? []) include(script.source)
+  }
   const destination = join(directory, 'renderer-assets')
   await mkdir(join(destination, 'assets'), { recursive: true, mode: 0o700 })
   const files = []

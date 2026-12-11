@@ -142,6 +142,11 @@ export function requestDshExecutor<T>(
   options: DshExecutorRequestOptions = {}
 ): Promise<T> {
   const requestId = createRequestId('wework-local')
+  if (import.meta.env.VITE_WEWORK_E2E === 'true' && method === 'todos.list')
+    logRuntimeTaskCreateStage('local-issue-list-request', {
+      requestId,
+      sites: runtimeSubscriberSources(new Error()),
+    })
   const command = method === 'device.execute_command' ? String(params.command_key ?? '') : undefined
   const priority = options.priority ?? executorRequestPriority(method, params)
   return scheduleDshRequest(

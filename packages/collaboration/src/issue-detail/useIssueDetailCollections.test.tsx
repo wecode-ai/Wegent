@@ -49,8 +49,12 @@ it('reports explicit execution artifact failures while retaining data and indepe
     },
   } as unknown as TodoEditorProps
   let collections!: ReturnType<typeof useIssueDetailCollections>
-  function View() {
-    collections = useIssueDetailCollections(props)
+  function View({ invited = false }: { invited?: boolean }) {
+    collections = useIssueDetailCollections(
+      invited && props.mode === 'edit'
+        ? { ...props, item: { ...props.item, invited_only: true } }
+        : props
+    )
     return null
   }
   const container = document.createElement('div')
@@ -153,6 +157,20 @@ it('reports explicit execution artifact failures while retaining data and indepe
       await Promise.all([earlier, later])
       finishFirst([newerBinding])
     })
+    expect(collections.tasks).toEqual([binding])
+
+    let finishScoped!: (rows: SharedIssueDetailTaskBinding[]) => void
+    listTasks.mockReturnValueOnce(new Promise(resolve => { finishScoped = resolve }))
+    let rejected!: Promise<void>
+    await act(async () => {
+      rejected = collections.refreshExecutionArtifacts(true).then(
+        () => { throw new Error('Old scope reported successful recovery') },
+        cause => expect(cause).toMatchObject({ name: 'AbortError' })
+      )
+      root.render(<View invited />)
+    })
+    await rejected
+    await act(async () => { finishScoped([newerBinding]) })
     expect(collections.tasks).toEqual([binding])
   } finally {
     await act(async () => root.unmount())

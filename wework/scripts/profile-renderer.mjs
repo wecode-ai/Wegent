@@ -2197,6 +2197,17 @@ export function createDesktopScenario({
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         reportWritten = true
+        if (concurrentCpuExceeded && report.concurrentLongFrames) {
+          try {
+            await archiveRendererAssets(report, {
+              appBinary: process.env.WEWORK_E2E_APP_BIN,
+              userDataDirectory: electronUserDataDirectory,
+              directory: resultDir,
+            })
+          } catch (error) {
+            console.warn('[renderer-profile] Long-frame asset archive unavailable:', error.name)
+          }
+        }
         console.log('[renderer-profile]', JSON.stringify(measurements))
         assert.ok(validPresentation, 'The presentation path changed during the run')
         if (recording) {

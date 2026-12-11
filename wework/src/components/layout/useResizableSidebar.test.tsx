@@ -280,3 +280,42 @@ it('resizes, clamps, persists, collapses, and isolates expanded drags in useResi
     localStorage.removeItem(storageKey)
   }
 })
+
+it('resizes the workspace split by keyboard with the same bounds and saved ratio as dragging', async () => {
+  const { useResizableRightSplitChat } =
+    await import('./workspace-panels/useResizableWorkspacePanel')
+  const container = document.createElement('div')
+  vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({ width: 1000.5 } as DOMRect)
+  const containerRef = { current: container }
+  const storageKey = 'wework.desktop.right-workspace.panel-width-ratio'
+  const previous = localStorage.getItem(storageKey)
+  localStorage.removeItem(storageKey)
+  function Split() {
+    const { width, handleKeyDown } = useResizableRightSplitChat({ containerRef })
+    return <div role="separator" tabIndex={0} onKeyDown={handleKeyDown} data-width={width} />
+  }
+  const view = render(<Split />)
+  const changed = vi.fn()
+  const event = 'wework:right-workspace-panel-width-ratio'
+  window.addEventListener(event, changed)
+  try {
+    const handle = view.getByRole('separator')
+    expect(handle.getAttribute('data-width')).toBe('420')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(handle.getAttribute('data-width')).toBe('404')
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(handle.getAttribute('data-width')).toBe('740.5')
+    expect(localStorage.getItem(storageKey)).toBe('0')
+    changed.mockClear()
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(changed).not.toHaveBeenCalled()
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(handle.getAttribute('data-width')).toBe('360')
+    expect(localStorage.getItem(storageKey)).toBe('1')
+  } finally {
+    window.removeEventListener(event, changed)
+    view.unmount()
+    if (previous === null) localStorage.removeItem(storageKey)
+    else localStorage.setItem(storageKey, previous)
+  }
+})

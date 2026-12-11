@@ -65,6 +65,7 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
   let changed = false
   let wake
   let failure
+  let stream
   const pending = new Set(requestIds)
   const decoder = new StringDecoder('utf8')
   const chunks = []
@@ -75,7 +76,8 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
     wake?.()
   })
   const fail = error => {
-    failure = error
+    failure ??= error
+    stream?.destroy(failure)
     wake?.()
   }
   watcher.on('error', fail)
@@ -85,7 +87,8 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
   try {
     while (!failure) {
       changed = false
-      for await (const chunk of createReadStream(executorLog, { start: cursor })) {
+      stream = createReadStream(executorLog, { start: cursor })
+      for await (const chunk of stream) {
         cursor += chunk.length
         const decoded = decoder.write(chunk)
         chunks.push(decoded)
@@ -98,6 +101,8 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
         partialLine = decoded.slice(lastNewline + 1)
         for (const requestId of taskStoreSqliteProfiles(completed).keys()) pending.delete(requestId)
       }
+      stream = undefined
+      if (failure) throw failure
       if (!pending.size) return chunks.join('') + decoder.end()
       if (!changed && !failure)
         await new Promise(resolve => {
@@ -108,6 +113,7 @@ export async function readTaskStoreSqliteEvents(executorLog, start, requestIds, 
     throw failure
   } finally {
     clearTimeout(timeout)
+    stream?.destroy()
     watcher.close()
   }
 }

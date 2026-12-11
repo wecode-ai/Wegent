@@ -84,6 +84,7 @@ export function createTaskActivityState(
         version: number
         status: CloudLoopItem['status']
         devices: TaskActivityInput['devices']
+        refresh: TaskActivityInput['onRefreshExecutionArtifacts']
       }
     | undefined
   const requestedBindings = new Set<string>()
@@ -153,7 +154,8 @@ export function createTaskActivityState(
     failedTerminalInput.generation !== generation ||
     failedTerminalInput.version !== current.task.version ||
     failedTerminalInput.status !== current.task.status ||
-    failedTerminalInput.devices !== current.devices
+    failedTerminalInput.devices !== current.devices ||
+    failedTerminalInput.refresh !== current.onRefreshExecutionArtifacts
   function refreshExecutionFacts() {
     const current = input
     if (!current || !active()) return
@@ -170,6 +172,7 @@ export function createTaskActivityState(
       pendingTerminalRefresh = undefined
       failedTerminalInput = undefined
       const attempt = ++terminalRefreshAttempt
+      const refresh = current.onRefreshExecutionArtifacts
       const isCurrent = () => active() && generation === epoch && terminalRefreshAttempt === attempt
       // This full artifact read covers bindings known when the request starts.
       // A distinct runtime address arriving later may still need its own read.
@@ -183,14 +186,17 @@ export function createTaskActivityState(
       })
       void Promise.all([
         api.getLoopItem(issueId).then(updated => {
-          if (isCurrent()) input?.onTaskUpdated?.(updated)
+          if (isCurrent() && input?.onRefreshExecutionArtifacts === refresh)
+            input?.onTaskUpdated?.(updated)
         }),
         Promise.resolve().then(() => {
-          if (isCurrent()) return input?.onRefreshExecutionArtifacts?.(true)
+          if (isCurrent()) return refresh?.(true)
         }),
       ])
         .then(() => {
           if (isCurrent()) {
+            if (input?.onRefreshExecutionArtifacts !== refresh)
+              throw new DOMException('Execution artifact read scope changed', 'AbortError')
             terminalRecoveryRequired = false
             terminalCoverageThrough = undefined
             if (snapshot.refreshError) publish({ refreshError: null })
@@ -210,6 +216,7 @@ export function createTaskActivityState(
               version: current.task.version,
               status: current.task.status,
               devices: current.devices,
+              refresh,
             }
           }
           if (isCurrent()) {

@@ -87,6 +87,7 @@ import {
 import { indexIssueDiscussion, type DiscussionMode } from './issueDiscussionIndex'
 
 const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
+const EMPTY_COMMENT_CARDS: IssueActivityThreadModel<ProjectChatMessage>[] = []
 
 export function useTaskActivityController({
   commentActions,
@@ -644,18 +645,31 @@ export function useTaskActivityController({
       projectLocation === 'local' ? new Map(agents.map(agent => [agent.id, agent])) : undefined,
     [agents, projectLocation]
   )
+  const separateHistory = linear && issueTimeline
+  const timelineCards = separateHistory ? EMPTY_COMMENT_CARDS : commentCards
   const activityEntries = useMemo(
     () =>
       issueActivityTimeline({
-        cards: commentCards,
+        cards: timelineCards,
         enabled: issueTimeline,
         createdAt: task.created_at,
         ...activityHistory,
         assignmentAgents,
       }),
-    [activityHistory, assignmentAgents, commentCards, issueTimeline, task.created_at]
+    [activityHistory, assignmentAgents, timelineCards, issueTimeline, task.created_at]
   )
-  const separateHistory = linear && issueTimeline
+  const discussionTimeline = useMemo(
+    () =>
+      separateHistory
+        ? issueActivityTimeline({
+            cards: commentCards,
+            enabled: true,
+            statusHistory: [],
+            assignmentHistory: [],
+          })
+        : EMPTY_ACTIVITY_ENTRIES,
+    [commentCards, separateHistory]
+  )
   const discussionMemberNames = useMemo(
     () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
     [projectMembers]
@@ -664,39 +678,39 @@ export function useTaskActivityController({
     () =>
       separateHistory
         ? indexIssueDiscussion(
-            activityEntries,
+            discussionTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            effectiveReadSequence,
             discussionMemberNames
           )
         : null,
-    [
-      activityEntries,
-      chatCurrentUserId,
-      currentUserId,
-      discussionMemberNames,
-      effectiveReadSequence,
-      separateHistory,
-    ]
+    [discussionTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
   )
   const discussionGroups = discussionIndex?.groups
   const selectedDiscussion = discussionAuthor
     ? discussionIndex?.byAuthor.get(discussionAuthor)
     : discussionGroups
   const discussionEntries = separateHistory
-    ? (selectedDiscussion?.[discussionFilter] ?? EMPTY_ACTIVITY_ENTRIES)
+    ? ((discussionFilter === 'unread'
+        ? selectedDiscussion?.unreadAt(effectiveReadSequence)
+        : selectedDiscussion?.[discussionFilter]) ?? EMPTY_ACTIVITY_ENTRIES)
     : activityEntries
+  const firstUnread = discussionGroups?.firstUnread(effectiveReadSequence)
   const discussion = {
     entries: discussionEntries,
     total: discussionGroups?.all.length ?? 0,
-    unread: discussionIndex?.unreadMessageCount ?? 0,
+    unread: discussionIndex?.unreadMessageCount(effectiveReadSequence) ?? 0,
     mentions: discussionGroups?.mentions.length ?? 0,
-    firstUnreadId: discussionGroups?.unread[0]?.card.root.messageId,
+    firstUnreadId: firstUnread?.card.root.messageId,
     authors: discussionIndex?.authors,
   }
-  const issueHistory = discussionIndex?.history ?? EMPTY_ACTIVITY_ENTRIES
-  const latestAssignment = activityEntries.findLast(activity => activity.kind === 'assignment')
-  const firstUnread = discussionGroups?.unread[0]
+  const issueHistory = useMemo(
+    () => (separateHistory ? [...activityEntries].reverse() : EMPTY_ACTIVITY_ENTRIES),
+    [activityEntries, separateHistory]
+  )
+  const latestAssignment = useMemo(
+    () => activityEntries.findLast(activity => activity.kind === 'assignment'),
+    [activityEntries]
+  )
   const anchorContextKey = [
     activityScope,
     filterScope ?? '',
@@ -705,7 +719,8 @@ export function useTaskActivityController({
     discussionFilter,
     replyTarget?.root.messageId ?? '',
   ].join('|')
-  const firstUnreadMessageId = firstUnread?.card.root.messageId
+  const unreadFilterAnchor =
+    discussionFilter === 'unread' ? firstUnread?.card.root.messageId : undefined
   const replyTargetMessageId = replyTarget?.root.messageId
   const activeUnreadRevealId =
     unreadReveal && unreadReveal.contextKey === anchorContextKey ? unreadReveal.id : undefined
@@ -716,15 +731,14 @@ export function useTaskActivityController({
       notificationCommentId,
       focusedCommentId,
       replyTargetMessageId,
-      discussionFilter === 'unread' ? firstUnreadMessageId : undefined,
+      unreadFilterAnchor,
     ]) {
       if (candidate && !ids.includes(candidate)) ids.push(candidate)
     }
     return ids
   }, [
     activeUnreadRevealId,
-    discussionFilter,
-    firstUnreadMessageId,
+    unreadFilterAnchor,
     focusedCommentId,
     notificationCommentId,
     replyTargetMessageId,
@@ -1177,7 +1191,6 @@ export function useTaskActivityController({
     acceptTask,
     activeUserId,
     activity,
-    activityEntries,
     discussion,
     revealFirstUnread,
     unreadJumpPending,

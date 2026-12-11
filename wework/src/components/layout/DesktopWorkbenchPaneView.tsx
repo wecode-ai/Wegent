@@ -201,6 +201,9 @@ export function DesktopWorkbenchPaneView({
     isDesktop,
     setWorkbenchMainRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth,
+    rightPanelMaxWidth,
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -431,7 +434,11 @@ export function DesktopWorkbenchPaneView({
               testId="right-workspace-resize-handle"
               ariaLabel={t('workbench.resize_right_workspace_panel')}
               controlsId="right-workspace-panel-shell"
+              width={rightPanelTargetPx ?? undefined}
+              minWidth={rightPanelMinWidth}
+              maxWidth={rightPanelMaxWidth}
               onPointerDown={handleRightSplitResizeStart}
+              onKeyDown={handleRightSplitResizeKeyDown}
             />
           )}
           <RightWorkspacePanelMotion
