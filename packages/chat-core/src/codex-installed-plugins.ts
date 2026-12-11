@@ -11,6 +11,7 @@ import type {
   WegentStorePluginSummary,
 } from './codex-plugin-types'
 import { isPersonalMarketplaceId } from './personal-plugin-identity'
+import { normalizeWorkspaceSeparators } from './workspace-file-contract'
 import {
   INTERNAL_DEVICE_MARKETPLACE_ID,
   isInternalDeviceMarketplaceId,
@@ -227,21 +228,25 @@ export function localPluginRoot(
   plugin: CodexPluginSummary,
   detail?: CodexPluginDetail | null
 ): string | null {
-  if (marketplace.path && isLocalMarketplacePath(marketplace.path)) {
+  const marketplacePath = normalizeWorkspaceSeparators(marketplace.path ?? '')
+  if (isLocalMarketplacePath(marketplacePath)) {
     const sourcePath =
-      plugin.source && typeof plugin.source.path === 'string' ? plugin.source.path.trim() : ''
+      plugin.source && typeof plugin.source.path === 'string'
+        ? normalizeWorkspaceSeparators(plugin.source.path)
+        : ''
     if (sourcePath) {
       if (isLocalMarketplacePath(sourcePath)) return sourcePath.replace(/[\\/]+$/, '')
       const relativeSourcePath = safeRelativePluginAssetPath(sourcePath)
       if (relativeSourcePath) {
-        return `${normalizeMarketplaceSource(marketplace.path).replace(/[\\/]+$/, '')}/${relativeSourcePath}`
+        return `${normalizeMarketplaceSource(marketplacePath).replace(/[\\/]+$/, '')}/${relativeSourcePath}`
       }
     }
   }
 
   for (const path of (detail?.skills ?? []).map(skill => skill.path)) {
-    if (!path || !isLocalMarketplacePath(path)) continue
-    const normalized = path.replace(/\\/g, '/')
+    if (!path) continue
+    const normalized = normalizeWorkspaceSeparators(path)
+    if (!isLocalMarketplacePath(normalized)) continue
     const skillsIndex = normalized.lastIndexOf('/skills/')
     if (skillsIndex > 0) return normalized.slice(0, skillsIndex)
   }

@@ -77,6 +77,60 @@ describe('runtime composer plugin source', () => {
     })
   })
 
+  it.each([String.raw`D:\plugin cache\local-tools`, String.raw`\\?\D:\plugin cache\local-tools`])(
+    'reads versioned Windows cache assets from %s without hiding other plugins',
+    async marketplacePath => {
+      const value = decodeRuntimeComposerSnapshot(address, {
+        ...wire,
+        runtime: 'codex',
+        projectPluginIds: ['desktop-probe@local-tools'],
+        marketplaces: [
+          {
+            name: 'local-tools',
+            path: marketplacePath,
+            plugins: [
+              {
+                ...plugin,
+                source: {
+                  path: String.raw`\\?\D:\plugin cache\local-tools\pdf\local`,
+                },
+              },
+              { id: 'desktop-probe@local-tools', name: 'desktop-probe', enabled: false },
+            ],
+          },
+        ],
+        store: {
+          storePath: 'D:/store',
+          plugins: [
+            {
+              name: 'python-probe',
+              packageId: 'python-probe-1',
+              marketplace: 'wegent',
+              pluginPath: 'D:/store/python-probe',
+              enabled: true,
+            },
+          ],
+        },
+      })
+      const resolveAsset = vi.fn(async (path: string) => {
+        expect(path).toBe('D:/plugin cache/local-tools/pdf/local/assets/icon.svg')
+        return 'data:image/svg+xml;base64,PHN2Zy8+'
+      })
+      const source = createRuntimeComposerPluginSource(
+        async () => value,
+        address,
+        translate,
+        resolveAsset
+      )
+      const apps = await source.listApps()
+      expect(apps.map(app => app.id)).toContain('plugin:python-probe')
+      expect(apps.map(app => app.id)).toContain('plugin:desktop-probe')
+      expect(apps.find(app => app.id === 'plugin:pdf')?.logoUrl).toBe(
+        'data:image/svg+xml;base64,PHN2Zy8+'
+      )
+    }
+  )
+
   it('limits the Wework inventory to plugins registered in the selected runtime', () => {
     const value = snapshot()
     value.marketplaces = []
