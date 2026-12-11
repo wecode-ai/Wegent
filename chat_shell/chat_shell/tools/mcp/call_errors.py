@@ -25,6 +25,18 @@ _QUOTA_CODES = frozenset(
 _PARAMETER_CODES = frozenset({"400", "422", "invalid_argument", "invalid_params"})
 _KNOWN_CODES = _TEMPORARY_CODES | _QUOTA_CODES | _PARAMETER_CODES
 _MAX_ERROR_LENGTH = 4096
+_BUSY_MESSAGES = frozenset(
+    {
+        "temporarily overloaded",
+        "server busy",
+        "service temporarily unavailable",
+        "服务繁忙",
+        "系统繁忙",
+    }
+)
+_ACCEPTED_JOB_STATES = frozenset(
+    {"accepted", "queued", "pending", "running", "processing", "completed", "succeeded"}
+)
 
 
 class MCPCallError(ToolException):
@@ -40,7 +52,11 @@ class ToolFailure:
 
 def _error_payload(result: CallToolResult) -> tuple[dict, str]:
     block = result.content[0] if result.content else None
-    text = block.text[:_MAX_ERROR_LENGTH] if isinstance(block, TextContent) else ""
+    text = (
+        block.text[:_MAX_ERROR_LENGTH].lstrip()
+        if isinstance(block, TextContent)
+        else ""
+    )
     if result.structuredContent:
         return result.structuredContent, text
     if text.startswith("{"):
@@ -86,9 +102,8 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
             "before submitting a new request.",
             code,
         )
-    if code in _TEMPORARY_CODES or any(
-        marker in detail
-        for marker in ("temporarily overloaded", "server busy", "服务繁忙", "系统繁忙")
+    if code in _TEMPORARY_CODES or (
+        code in {"429", "unknown"} and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
     ):
         return ToolFailure("The image provider is temporarily busy.", code, True)
     if code == "429":
@@ -96,6 +111,20 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
             "The provider rejected the request due to rate limiting.", code
         )
     return ToolFailure("The MCP server reported a tool execution error.", code)
+
+
+def _has_accepted_job(payload: dict) -> bool:
+    for fields in (payload, payload.get("data"), payload.get("error")):
+        if not isinstance(fields, dict):
+            continue
+        state = fields.get("status")
+        if isinstance(state, str) and len(state) <= 16:
+            if state.strip().lower() in _ACCEPTED_JOB_STATES:
+                return True
+        job_id = fields.get("job_id")
+        if (isinstance(job_id, str) and job_id) or (type(job_id) is int and job_id > 0):
+            return True
+    return False
 
 
 def _tool_failure(
@@ -121,10 +150,19 @@ def _tool_failure(
         code = "unknown"
     if code not in _KNOWN_CODES and not re.fullmatch(r"[45][0-9]{2}", code):
         code = "unknown"
+    if request.name == _IMAGE_TOOL and _has_accepted_job(payload):
+        return ToolFailure(
+            "The provider accepted the job. Check the original request's status "
+            "before submitting a new request.",
+            code,
+        )
     message = fields.get("message")
-    detail = message if isinstance(message, str) else text
-    if not detail and isinstance(error, str):
+    if isinstance(message, str):
+        detail = message
+    elif isinstance(error, str):
         detail = error
+    else:
+        detail = "" if payload else text
     parameter = fields.get("param")
     if not isinstance(parameter, str) or parameter not in request.args:
         parameter = None

@@ -268,7 +268,15 @@ class TestMCPClientToolNamePrefix:
                 1,
             ),
             ('{"code":503,"message":"image request timed out"}', "original request", 1),
-            ('{"code":503,"message":"service busy"}', "already attempted", 2),
+            (
+                '{"code":503,"data":{"status":"running","job_id":"job-one"}}',
+                "accepted the job",
+                1,
+            ),
+            ('{"code":403,"message":"Denied prompt: server busy"}', "code: 403", 1),
+            ('{"error":"server busy"}', "already attempted", 2),
+            (' \n{"code":503,"message":"service busy"}', "already attempted", 2),
+            ('{"code":503,"data":{"status":"succeeded"}}', "accepted the job", 1),
         ],
     )
     async def test_image_retry_reports_safe_provider_reason(
