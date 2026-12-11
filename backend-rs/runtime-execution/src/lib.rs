@@ -36,10 +36,10 @@ pub trait ProjectionActivities<T: MysqlTransaction>: Send + Sync {
     ) -> MysqlResult<()>;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct TestActivities;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait::async_trait]
 impl<T: MysqlTransaction> ProjectionActivities<T> for TestActivities {
     async fn start(&self, _: &mut T, _: &mut Message, _: Option<i64>) -> MysqlResult<()> {
