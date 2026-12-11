@@ -31,7 +31,7 @@ In a Codex conversation, select **Full access** in the permission menu. Choose h
 - **Review risky commands with AI** (default) lets Codex decide whether to approve.
 - **Run risky commands automatically** opens a confirmation with all three choices. You can change your selection there. Eligible risky commands can run automatically once enabled.
 
-In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually** or **Run risky commands automatically**. Confirm the first time you enable automatic execution. A saved Codex AI review setting uses manual confirmation in Antigravity.
+In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually** or **Run risky commands automatically**. Confirm each time you switch to automatic execution. A saved Codex AI review setting uses manual confirmation in Antigravity.
 
 Wework remembers your last choice and uses it for Full access in new standalone conversations when the execution tool supports it.
 
