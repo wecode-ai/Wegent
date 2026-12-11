@@ -17,6 +17,7 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicReleaseWrite, optionalText } from './release-store.js'
 import { copyPhysicalRelease, removePhysicalRelease } from './physical-release-files.js'
+import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
 const PROFILE_FILES = [
   'package.json',
@@ -299,6 +300,24 @@ async function statOptional(
   }
 }
 
+async function readRegularFileUtf8(
+  path: string,
+  ops: Pick<RelocateProfileLinkOps, 'lstat' | 'readFile'>,
+  label: string
+): Promise<string | null> {
+  const stat = await statOptional(path, ops)
+  if (!stat) return null
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`${label} is not a regular file`)
+  }
+  try {
+    return await ops.readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 async function unlinkIfPresent(path: string, ops: RelocateProfileLinkOps): Promise<void> {
   try {
     await ops.unlink(path)
@@ -483,12 +502,7 @@ async function recoverTransactionDir(
     const oldPath = join(txDirPath, `${slotId}.old`)
     let relPath: string | null = null
     if (slot.hasMeta) {
-      let rawMeta: string | null = null
-      try {
-        rawMeta = await ops.readFile(metaPath, 'utf8')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
+      const rawMeta = await readRegularFileUtf8(metaPath, ops, 'Relocation slot metadata')
       if (rawMeta !== null) {
         try {
           const parsed = JSON.parse(rawMeta) as { relPath?: unknown }
@@ -763,18 +777,8 @@ async function writeRelocationJournal(
 export async function resumePendingProfileRelocation(profileDir: string): Promise<void> {
   const journalPath = join(profileDir, RELOCATION_JOURNAL)
   const ops = defaultRelocateOps()
-  const journalStat = await statOptional(journalPath, ops)
-  if (!journalStat) return
-  if (journalStat.isSymbolicLink() || !journalStat.isFile()) {
-    throw new Error('Relocation journal is not a regular file')
-  }
-  let raw: string
-  try {
-    raw = await ops.readFile(journalPath, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw error
-  }
+  const raw = await readRegularFileUtf8(journalPath, ops, 'Relocation journal')
+  if (raw === null) return
   let journal: RelocationJournal
   try {
     const parsed = JSON.parse(raw) as Partial<RelocationJournal>
@@ -848,16 +852,37 @@ export async function retainReleaseProfile(dataDirectory: string, target: string
   await selectReleaseProfile(dataDirectory, target, join(dirname(target), 'legacy-profile'))
 }
 
+async function tryResumeTargetRelocation(target: string): Promise<void> {
+  try {
+    await resumePendingProfileRelocation(target)
+  } catch (error) {
+    // Preserve the journal and any parked backups on disk, pause the risky relocation,
+    // and let the already-readable profile open normally. Mutating operations
+    // (cloneReleaseProfile, retainReleaseProfile, and baseline moves) still enforce
+    // strict recovery and refuse unsafe writes.
+    const message = error instanceof Error ? error.message : String(error)
+    const code = (error as NodeJS.ErrnoException).code
+    recordReleaseDiagnostic('profile-relocation-paused', { code, message }, true)
+    console.warn(
+      '[release] Paused unsafe profile link relocation during launch; journal and backups preserved',
+      { code, message }
+    )
+  }
+}
+
 /** Called by the stable entry before either version opens its profile. */
 export async function selectReleaseProfile(
   dataDirectory: string,
   target: string,
   baseline: string
 ): Promise<void> {
-  await resumePendingProfileRelocation(target)
   const pointer = currentCoreProfile(dataDirectory)
-  if (resolve(pointer) === resolve(target)) return
+  if (resolve(pointer) === resolve(target)) {
+    await tryResumeTargetRelocation(target)
+    return
+  }
   await readFile(join(target, 'package.json'))
+  await tryResumeTargetRelocation(target)
   let metadata
   try {
     metadata = await lstat(pointer)

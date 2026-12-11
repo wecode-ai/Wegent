@@ -493,6 +493,63 @@ test('does not block healthy launches on failing baseline, preserves unknown bac
   )
   expect((await lstat(linkJournalPath)).isSymbolicLink()).toBe(true)
 
+  // 3a-iii. Corrupt top-level journal on a readable target must NOT block normal startup
+  //         via selectReleaseProfile: it pauses risky relocation, keeps journal + txDir intact,
+  //         and lets the readable profile open, while mutating cloneReleaseProfile still refuses.
+  const readableCorruptRoot = join(root, 'readable-corrupt-launch')
+  const readableCorruptTarget = join(readableCorruptRoot, 'active-slot')
+  const readableCorruptJournal = join(readableCorruptTarget, '.wework-profile-relocation.json')
+  const readableCorruptTx = join(readableCorruptTarget, '.wework-profile-relocation-paused')
+  const readableCorruptLive = currentCoreProfile(readableCorruptRoot)
+  await mkdir(readableCorruptTx, { recursive: true })
+  await writeFile(join(readableCorruptTarget, 'package.json'), '{"version":"readable"}')
+  await writeFile(join(readableCorruptTx, 'slot-kept.old'), 'kept-backup')
+  await writeFile(readableCorruptJournal, '{corrupt-journal')
+  await mkdir(join(readableCorruptLive, '..'), { recursive: true })
+  await symlink(readableCorruptTarget, readableCorruptLive, linkType)
+  await expect(
+    selectReleaseProfile(
+      readableCorruptRoot,
+      readableCorruptTarget,
+      join(readableCorruptRoot, 'legacy')
+    )
+  ).resolves.toBeUndefined()
+  expect(await readFile(join(readableCorruptLive, 'package.json'), 'utf8')).toContain('readable')
+  expect(await readFile(readableCorruptJournal, 'utf8')).toBe('{corrupt-journal')
+  expect(await readFile(join(readableCorruptTx, 'slot-kept.old'), 'utf8')).toBe('kept-backup')
+  await expect(
+    cloneReleaseProfile(readableCorruptTarget, join(readableCorruptRoot, 'cloned-slot'))
+  ).rejects.toThrow(/cannot resume interrupted profile relocation/i)
+
+  // 3a-iv. Non-regular .meta inside txDir (symlink/junction or directory) must be rejected
+  //        before reading and must preserve parked .old/.new backups intact.
+  const nonRegularMetaProfile = join(root, 'nonregular-meta-profile')
+  const nonRegularMetaTxName = '.wework-profile-relocation-meta-link'
+  const nonRegularMetaTxDir = join(nonRegularMetaProfile, nonRegularMetaTxName)
+  const nonRegularMetaPath = join(nonRegularMetaTxDir, 'slot-m.meta')
+  const nonRegularOldPath = join(nonRegularMetaTxDir, 'slot-m.old')
+  const nonRegularNewPath = join(nonRegularMetaTxDir, 'slot-m.new')
+  await mkdir(nonRegularMetaTxDir, { recursive: true })
+  await symlink(outsideDir, nonRegularMetaPath, linkType)
+  await symlink(oldRoot, nonRegularOldPath, linkType)
+  await symlink(nonRegularMetaProfile, nonRegularNewPath, linkType)
+  let readMetaCalled = false
+  await expect(
+    relocateInternalProfileLinks(nonRegularMetaProfile, [oldRoot], nonRegularMetaProfile, {
+      txDir: nonRegularMetaTxName,
+      ops: {
+        readFile: async (path, options) => {
+          if (String(path) === nonRegularMetaPath) readMetaCalled = true
+          return fsPromises.readFile(path, options)
+        },
+      },
+    })
+  ).rejects.toThrow(/not a regular file/i)
+  expect(readMetaCalled).toBe(false)
+  expect((await lstat(nonRegularOldPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(nonRegularNewPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(nonRegularMetaPath)).isSymbolicLink()).toBe(true)
+
   // 3b. Symlinked txDir pointing outside must be rejected without touching outsideDir.
   const symlinkTxProfile = join(root, 'symlink-tx-profile')
   const symlinkTxName = '.wework-profile-relocation-escaped'
