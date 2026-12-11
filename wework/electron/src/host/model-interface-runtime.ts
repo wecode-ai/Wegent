@@ -1,4 +1,8 @@
-import type { ProviderModel, ResolvedProviderModel } from './model-configuration-contract.js'
+import type {
+  ModelApiFormat,
+  ProviderModel,
+  ResolvedProviderModel,
+} from './model-configuration-contract.js'
 
 const MODEL_RUNTIME_METHODS = new Set([
   'runtime.tasks.create',
@@ -103,16 +107,16 @@ export function modelInterfaceRuntimeConfig(
   }
 }
 
-/** Keep secrets in the native runtime projection, never in public runner identities. */
-export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
-  const enabled = entries.filter(
-    ({ model, provider }) => model.enabled !== false && provider.enabled !== false
-  )
-  const enabledById = new Map<string, ResolvedProviderModel>()
-  for (const entry of enabled) {
-    if (!enabledById.has(entry.model.id)) enabledById.set(entry.model.id, entry)
-  }
-  const normalize = ({ model, provider }: ResolvedProviderModel): ModelInterfaceRuntimeInput => ({
+export type ResolvedModelInterfaceInput = ModelInterfaceRuntimeInput & {
+  apiFormat: ModelApiFormat
+  toolProfile?: ProviderModel['tool_profile']
+}
+
+export function modelInterfaceInput({
+  model,
+  provider,
+}: ResolvedProviderModel): ResolvedModelInterfaceInput {
+  return {
     id: model.id,
     modelId: model.model_id,
     displayName: model.display_name || model.model_id,
@@ -136,48 +140,113 @@ export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
     maxOutputTokens: model.max_output_tokens,
     webSearchMode: model.web_search_mode,
     imageGenerationEnabled: model.image_generation_enabled,
-  })
+  }
+}
+
+export function resolveModelInterface(
+  entry: ResolvedProviderModel,
+  protocol: ModelApiFormat,
+  connections: ReadonlyMap<string, ResolvedProviderModel['provider']>
+): ResolvedModelInterfaceInput | null {
+  const alternate = entry.model.interfaces?.[protocol]
+  if (!alternate) return null
+  const primary = modelInterfaceInput(entry)
+  const provider = alternate.provider_id ? connections.get(alternate.provider_id) : entry.provider
+  if (!provider || provider.enabled === false || (provider.api_key_ref && !provider.api_key))
+    throw new Error('The selected model interface is unavailable')
+  return {
+    ...primary,
+    modelId: alternate.model_id ?? primary.modelId,
+    apiFormat: protocol,
+    baseUrl: provider.base_url,
+    apiKey: provider.api_key,
+    requestPath:
+      alternate.request_path ??
+      (provider.id === entry.provider.id && primary.apiFormat === protocol
+        ? primary.requestPath
+        : provider.api_format === protocol
+          ? provider.request_path
+          : undefined),
+    codexToolCompatibility:
+      primary.apiFormat === protocol ? primary.codexToolCompatibility : 'standard',
+    toolProfile: primary.apiFormat === protocol ? primary.toolProfile : 'function',
+  }
+}
+
+export function modelInterfaceRunnerConfig(
+  entry: ResolvedProviderModel,
+  vision?: ResolvedProviderModel,
+  config = modelInterfaceInput(entry)
+): Record<string, unknown> {
+  const visionConfig = vision ? modelInterfaceInput(vision) : null
+  const sidecar = visionConfig
+    ? {
+        enabled: true,
+        request_url: modelInterfaceRuntimeConfig(visionConfig).responses_url,
+        api_format: visionConfig.apiFormat,
+        api_key: visionConfig.apiKey || 'dummy',
+        model_id: visionConfig.modelId,
+        max_descriptions_per_turn: 8,
+        timeout_ms: 45000,
+      }
+    : null
+  const reasoning = entry.model.catalog_entry?.default_reasoning_level
+  const runtimeConfig = modelInterfaceRuntimeConfig(
+    config,
+    sidecar,
+    typeof reasoning === 'string' ? reasoning : null
+  )
+  if (
+    entry.model.provider_profile_id &&
+    entry.model.provider_profile_id !== 'custom' &&
+    !entry.model.codex_catalog_model_id &&
+    !entry.model.catalog_entry?.slug
+  )
+    runtimeConfig.codex_catalog_model_id = null
+  return runtimeConfig
+}
+
+/** Keep secrets in the native runtime projection, never in public runner identities. */
+export function modelInterfaceRunnerModels(
+  entries: ResolvedProviderModel[],
+  connections: ReadonlyMap<string, ResolvedProviderModel['provider']> = new Map()
+) {
+  const enabled = entries.filter(
+    ({ model, provider }) => model.enabled !== false && provider.enabled !== false
+  )
+  const enabledById = new Map<string, ResolvedProviderModel>()
+  for (const entry of enabled) {
+    if (!enabledById.has(entry.model.id)) enabledById.set(entry.model.id, entry)
+  }
   return enabled.flatMap(entry => {
-    const config = normalize(entry)
-    const vision = entry.model.vision_model_config_id
-      ? enabledById.get(entry.model.vision_model_config_id)
+    const { model, provider } = entry
+    const vision = model.vision_model_config_id
+      ? enabledById.get(model.vision_model_config_id)
       : undefined
-    if (entry.model.vision_model_config_id && !vision) return []
-    const visionConfig = vision ? normalize(vision) : null
-    const sidecar = visionConfig
-      ? {
-          enabled: true,
-          request_url: modelInterfaceRuntimeConfig(visionConfig).responses_url,
-          api_format: visionConfig.apiFormat,
-          api_key: visionConfig.apiKey || 'dummy',
-          model_id: visionConfig.modelId,
-          max_descriptions_per_turn: 8,
-          timeout_ms: 45000,
-        }
-      : null
-    const reasoning = entry.model.catalog_entry?.default_reasoning_level
-    const runtimeConfig = modelInterfaceRuntimeConfig(
-      config,
-      sidecar,
-      typeof reasoning === 'string' ? reasoning : null
-    )
     if (
-      entry.model.provider_profile_id &&
-      entry.model.provider_profile_id !== 'custom' &&
-      !entry.model.codex_catalog_model_id &&
-      !entry.model.catalog_entry?.slug
+      model.vision_model_config_id &&
+      (!vision || (vision.provider.api_key_ref && !vision.provider.api_key))
     )
-      runtimeConfig.codex_catalog_model_id = null
+      return []
+    let config: ResolvedModelInterfaceInput | null
+    try {
+      config = resolveModelInterface(entry, 'openai-responses', connections)
+    } catch {
+      // An unavailable alternate must not prevent other local models from loading.
+      return []
+    }
+    if (!config && provider.api_key_ref && !provider.api_key) return []
+    const id = 'local-model:' + model.id
     return [
       {
         runtime: 'codex',
-        provider: modelInterfaceProviderId(config.id),
-        model_id: `local-model:${config.id}`,
-        local_model_id: `local-model:${config.id}`,
-        label: config.displayName,
-        account_label: entry.provider.name,
+        provider: modelInterfaceProviderId(model.id),
+        model_id: id,
+        local_model_id: id,
+        label: model.display_name || model.model_id,
+        account_label: provider.name,
         is_default: false,
-        modelConfig: runtimeConfig,
+        modelConfig: modelInterfaceRunnerConfig(entry, vision, config ?? undefined),
       },
     ]
   })

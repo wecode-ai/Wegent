@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { readRequestBody } from './response-protocol.mjs'
+
+export const ANTIGRAVITY_MODEL = 'wework-antigravity'
+export const ANTIGRAVITY_SECOND_MODEL = 'wework-antigravity-secondary'
+export const ANTIGRAVITY_MODELS = [ANTIGRAVITY_MODEL, ANTIGRAVITY_SECOND_MODEL]
+export const ANTIGRAVITY_UPSTREAM_PATH = '/antigravity-model/v1/chat/completions'
+
+function promptText(message) {
+  if (typeof message.content === 'string') return message.content
+  return (message.content ?? []).map(part => part.text ?? '').join('\n')
+}
+
+function shellCall(tools, command) {
+  const shell = tools.find(({ function: tool }) => tool?.name === 'run_command')?.function
+  assert.ok(shell?.parameters?.properties?.CommandLine, 'Antigravity must advertise run_command')
+  return {
+    index: 0,
+    id: 'call_wework_shell',
+    type: 'function',
+    function: {
+      name: shell.name,
+      arguments: JSON.stringify({
+        CommandLine: command,
+        toolSummary: 'Write test file',
+        WaitMsBeforeAsync: 5000,
+      }),
+    },
+  }
+}
+
+function writeCompletion(response, body, delta, reason) {
+  const identity = {
+    id: 'chatcmpl-wework-antigravity',
+    created: 1,
+    model: body.model,
+  }
+  if (!body.stream) {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(
+      JSON.stringify({
+        ...identity,
+        object: 'chat.completion',
+        choices: [{ index: 0, message: { role: 'assistant', ...delta }, finish_reason: reason }],
+      })
+    )
+    return
+  }
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  const chunk = (delta, finish_reason) =>
+    'data: ' +
+    JSON.stringify({
+      ...identity,
+      object: 'chat.completion.chunk',
+      choices: [{ index: 0, delta, finish_reason }],
+    }) +
+    '\n\n'
+  response.end(
+    chunk({ role: 'assistant', ...delta }, null) + chunk({}, reason) + 'data: [DONE]\n\n'
+  )
+}
+
+export function createAntigravityModelFixture() {
+  const requests = []
+  const models = new Set()
+  const toolResults = new Set()
+  return {
+    requests,
+    receivedModel: (marker, model) => models.has(`${marker}:${model}`),
+    receivedShellResult: marker => toolResults.has(marker),
+    async handleHttp(request, response, url) {
+      if (request.method !== 'POST' || url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
+      const body = await readRequestBody(request)
+      assert.ok(ANTIGRAVITY_MODELS.includes(body.model), 'Unexpected Antigravity upstream model ID')
+      const messages = body.messages ?? []
+      // Antigravity appends its own user-role instructions after a resumed prompt.
+      const commandPattern =
+        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
+      const markerPattern =
+        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE)_[a-f0-9]+/
+      const userIndex = messages.findLastIndex(message => {
+        if (message.role !== 'user') return false
+        const text = promptText(message)
+        return markerPattern.test(text) || commandPattern.test(text)
+      })
+      const prompt = userIndex < 0 ? '' : promptText(messages[userIndex])
+      const command = prompt.match(commandPattern)?.[0]
+      const marker = prompt.match(markerPattern)?.[0]
+      const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
+      requests.push({ model: body.model, marker, command, toolResult: toolResult?.tool_call_id })
+      if (marker) {
+        models.add(`${marker}:${body.model}`)
+        if (toolResult?.tool_call_id === 'call_wework_shell') toolResults.add(marker)
+      }
+      if (command && !toolResult && body.tools?.length) {
+        writeCompletion(
+          response,
+          body,
+          { tool_calls: [shellCall(body.tools, command)] },
+          'tool_calls'
+        )
+      } else {
+        // Native discovery and other short probes have no scenario marker.
+        writeCompletion(response, body, { content: marker ?? 'Antigravity model ready.' }, 'stop')
+      }
+      return true
+    },
+  }
+}

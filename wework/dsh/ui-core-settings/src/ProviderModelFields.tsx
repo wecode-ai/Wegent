@@ -34,10 +34,12 @@ const FORMATS = ['openai-responses', 'openai-chat-completions', 'anthropic-messa
 export function ProviderModelFields({
   model,
   provider,
+  connections,
   onChange,
 }: {
   model: ProviderModel
   provider: ModelProvider
+  connections: readonly ModelProvider[]
   onChange: (value: Partial<ProviderModel>) => void
 }) {
   const { t } = useTranslation('modelConnections')
@@ -268,6 +270,79 @@ export function ProviderModelFields({
               </label>
             )}
           </div>
+          <fieldset className="mt-3 space-y-3 border-t border-border pt-3">
+            <legend className="text-sm text-text-secondary">{t('modelInterfaces')}</legend>
+            {FORMATS.map(protocol => {
+              const endpoint = model.interfaces?.[protocol]
+              const update = (value: typeof endpoint) => {
+                const interfaces = { ...model.interfaces }
+                if (value) interfaces[protocol] = value
+                else delete interfaces[protocol]
+                onChange({ interfaces: Object.keys(interfaces).length ? interfaces : undefined })
+              }
+              const fieldId = `provider-model-interface-${model.id}-${protocol}`
+              return (
+                <div key={protocol} className="space-y-2">
+                  <label className="flex items-center gap-2 text-sm text-text-secondary">
+                    <Checkbox
+                      data-testid={fieldId}
+                      checked={endpoint !== undefined}
+                      onCheckedChange={checked => update(checked === true ? {} : undefined)}
+                    />
+                    {protocol}
+                  </label>
+                  {endpoint && (
+                    <div className="grid gap-3 md:grid-cols-3">
+                      <label className="grid gap-1 text-sm text-text-secondary">
+                        {t('interfaceConnection')}
+                        <SelectRoot
+                          value={normalizeSelectValue(endpoint.provider_id ?? '')}
+                          onValueChange={value => {
+                            if (value !== null)
+                              update({ ...endpoint, provider_id: value || undefined })
+                          }}
+                        >
+                          <SelectTrigger data-testid={fieldId + '-connection'} />
+                          <SelectContent>
+                            <SelectItem value="">{provider.name || t('inherit')}</SelectItem>
+                            {connections
+                              .filter(connection => connection.id !== provider.id)
+                              .map(connection => (
+                                <SelectItem key={connection.id} value={connection.id}>
+                                  {connection.name}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </SelectRoot>
+                      </label>
+                      <label className="grid gap-1 text-sm text-text-secondary">
+                        {t('interfaceModelId')}
+                        <ControlInput
+                          data-testid={fieldId + '-model-id'}
+                          value={endpoint.model_id ?? ''}
+                          placeholder={model.model_id}
+                          onChange={event =>
+                            update({ ...endpoint, model_id: event.target.value || undefined })
+                          }
+                        />
+                      </label>
+                      <label className="grid gap-1 text-sm text-text-secondary">
+                        {t('requestPath')}
+                        <ControlInput
+                          data-testid={fieldId + '-path'}
+                          value={endpoint.request_path ?? ''}
+                          placeholder={t('inherit')}
+                          onChange={event =>
+                            update({ ...endpoint, request_path: event.target.value || undefined })
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </fieldset>
         </CollapsiblePanel>
       </CollapsibleRoot>
     </div>

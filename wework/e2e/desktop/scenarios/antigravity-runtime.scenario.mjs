@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, symlink } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
+import {
+  ANTIGRAVITY_MODEL,
+  ANTIGRAVITY_MODELS,
+  ANTIGRAVITY_SECOND_MODEL,
+  createAntigravityModelFixture,
+} from '../modules/antigravity-model-fixture.mjs'
+import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
@@ -49,16 +56,11 @@ const APPROVAL = testId('request-user-input-question-__mcp_approval')
 export function antigravityPrerequisites(env = process.env) {
   assert.equal(env.WEWORK_E2E_WITHOUT_CODEX, '1', 'Antigravity must run in the Codex-free package')
   const executable = env.WEWORK_E2E_ANTIGRAVITY_BINARY
-  const profile = env.WEWORK_E2E_ANTIGRAVITY_PROFILE
   assert.ok(
     executable && isAbsolute(executable),
     'Set WEWORK_E2E_ANTIGRAVITY_BINARY to the installed executable'
   )
-  assert.ok(
-    profile && isAbsolute(profile),
-    'Set WEWORK_E2E_ANTIGRAVITY_PROFILE to the authorized CLI profile'
-  )
-  return { executable, profile }
+  return { executable }
 }
 
 function modelsFrom(catalog) {
@@ -119,7 +121,9 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workspacePath,
 }) {
-  const { executable, profile } = antigravityPrerequisites()
+  const { executable } = antigravityPrerequisites()
+  const modelFixture = createAntigravityModelFixture()
+  let modelProxy
   let cloud
   return {
     supportsWithoutCodex: true,
@@ -134,12 +138,42 @@ export function createDesktopScenario({
     setCloudEnvironment(environment) {
       cloud = environment
     },
-    async prepareApp() {
+    handleHttp: modelFixture.handleHttp,
+    diagnostics: () => ({ modelRequests: modelFixture.requests }),
+    async prepareApp({ control }) {
       await access(executable, constants.X_OK)
-      const profiles = join(executorHome, 'runtime-work', 'antigravity-profiles')
-      await mkdir(profiles, { recursive: true })
-      // The verified profile stays in place. The test does not read or copy its files.
-      await symlink(profile, join(profiles, 'default'), 'dir')
+      modelProxy = await new TransportFaultProxy(control.url).start()
+      const directory = join(
+        executorHome,
+        'runtime-work',
+        'antigravity-profiles',
+        'default',
+        'config'
+      )
+      await mkdir(directory, { recursive: true })
+      await writeFile(
+        join(directory, 'config.json'),
+        JSON.stringify({
+          gateway: {
+            enabled: true,
+            url: modelProxy.url + '/antigravity-model',
+            apiKey: 'wework-antigravity-fixture',
+            wireProtocol: 'openai',
+          },
+          models: {
+            defaultModelId: ANTIGRAVITY_MODEL,
+            list: ANTIGRAVITY_MODELS.map(modelId => ({
+              modelId,
+              maxTokens: 262_144,
+              maxOutputTokens: 8192,
+            })),
+          },
+        }),
+        { mode: 0o600 }
+      )
+    },
+    async cleanup() {
+      await modelProxy?.stop()
     },
     async verify(control) {
       const capture = filename => captureScreenshot(control, filename)
@@ -158,13 +192,14 @@ export function createDesktopScenario({
       assert.equal(
         provider.available,
         true,
-        'The authorized profile must open a native ACP session'
+        'The gateway profile must open a native ACP session without Google login'
       )
       const nativeModels = modelsFrom(await rpc('runtime.runner.catalog'))
       const ids = models => [...new Set(models.map(model => model.model_id))].sort()
       const before = ids(nativeModels)
-      assert.ok(before.length > 1, 'Antigravity must advertise its native model choices')
-      const model = nativeModels.find(row => row.is_default) ?? nativeModels[0]
+      assert.deepEqual(before, [...ANTIGRAVITY_MODELS].sort())
+      const model = nativeModels.find(row => row.model_id === ANTIGRAVITY_SECOND_MODEL)
+      assert.ok(model, 'Antigravity must advertise the configured non-default model')
       await restartDesktopApp()
       const restarted = await until(
         () => rpc('runtime.runner.catalog'),
@@ -315,6 +350,10 @@ export function createDesktopScenario({
           assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply),
         timeoutMs: modelResponseTimeoutMs,
       })
+      assert.ok(
+        modelFixture.receivedShellResult(firstReply),
+        'The real shell result must return through the Antigravity gateway'
+      )
       await verifyAcpMessageSequence(
         control,
         executorHome,
@@ -344,6 +383,10 @@ export function createDesktopScenario({
           assert.equal(await readFile(join(workspacePath, automaticLeaf), 'utf8'), automaticReply),
         timeoutMs: modelResponseTimeoutMs,
       })
+      assert.ok(
+        modelFixture.receivedShellResult(automaticReply),
+        'The automatically approved shell result must return through the Antigravity gateway'
+      )
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
@@ -388,6 +431,12 @@ export function createDesktopScenario({
         issueDescription: replyPrompt(issueReply),
         capture: filename => capture(filename.replace('acp-conversation', 'antigravity')),
       })
+      for (const marker of [reply, firstReply, secondReply, assistantReply, issueReply]) {
+        assert.ok(
+          modelFixture.receivedModel(marker, model.model_id),
+          'The selected Antigravity model did not reach the upstream for ' + marker
+        )
+      }
     },
   }
 }
