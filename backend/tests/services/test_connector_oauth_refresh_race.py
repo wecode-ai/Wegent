@@ -612,7 +612,11 @@ async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("encoded", [False, True])
 async def test_oversized_token_response_stops_reading_and_preserves_lease(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, encoded: bool
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    encoded: bool,
 ) -> None:
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
@@ -633,7 +637,9 @@ async def test_oversized_token_response_stops_reading_and_preserves_lease(
 
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.headers["Accept-Encoding"] == "identity"
-        headers = {"Content-Encoding": "gzip"} if encoded else {}
+        headers = {"X-Acs-Request-Id": "upstream-bounded-response"}
+        if encoded:
+            headers["Content-Encoding"] = "gzip"
         return httpx.Response(200, headers=headers, stream=Body())
 
     monkeypatch.setattr(
@@ -646,6 +652,8 @@ async def test_oversized_token_response_stops_reading_and_preserves_lease(
     current = _current(test_db, test_user)
     assert closed and current.refresh_token() == "R0"
     assert current.row.json["spec"]["oauthRefreshOwner"]
+    assert f"connector={SLUG} upstream_http_status=200" in caplog.text
+    assert "upstream_request_id=upstream-bounded-response" in caplog.text
 
 
 @pytest.mark.asyncio

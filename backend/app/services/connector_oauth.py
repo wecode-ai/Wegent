@@ -82,7 +82,7 @@ def _refresh_rejection_code(payload: object) -> str | None:
 
 
 async def _dynamic_token_response(
-    client: httpx.AsyncClient, endpoint: str, data: dict[str, str]
+    client: httpx.AsyncClient, slug: str, endpoint: str, data: dict[str, str]
 ) -> httpx.Response:
     request = client.build_request(
         "POST",
@@ -131,6 +131,9 @@ async def _dynamic_token_response(
                 content=bytes(body),
                 request=request,
             )
+        except (_UncertainRefresh, httpx.RequestError):
+            _report_refresh_response_failure(slug, response, None)
+            raise
         finally:
             await response.aclose()
     raise AssertionError("Token redirect limit was not enforced")
@@ -803,7 +806,7 @@ class ConnectorOAuthService:
             ) as client:
                 if registration_id:
                     response = await _dynamic_token_response(
-                        client, token_endpoint, data
+                        client, connection.slug, token_endpoint, data
                     )
                 else:
                     response = await client.post(
