@@ -510,13 +510,17 @@ export class ReleaseStore {
   }
 
   async prune(): Promise<ReleasePruneResult> {
-    return this.serial(() => this.pruneReleases())
+    return this.serial(() => this.pruneReleases('all'))
   }
 
-  private async pruneReleases(): Promise<ReleasePruneResult> {
+  async pruneSnapshots(): Promise<ReleasePruneResult> {
+    return this.serial(() => this.pruneReleases('snapshots'))
+  }
+
+  private async pruneReleases(scope: 'all' | 'snapshots'): Promise<ReleasePruneResult> {
     let plan
     try {
-      plan = await planReleaseCleanup(this)
+      plan = await planReleaseCleanup(this, scope)
     } catch (error) {
       // Cleanup is optional. An incomplete ownership graph must never permit partial deletion.
       return {

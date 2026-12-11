@@ -45,6 +45,7 @@ pub(crate) struct CodexTranscriptRequest<'a> {
     pub full_content: bool,
     pub bounded_items: bool,
     pub prefer_rollout_history: bool,
+    pub include_context_usage: bool,
 }
 
 pub(crate) struct CodexTranscriptPage {
@@ -348,10 +349,11 @@ pub(crate) async fn load_codex_transcript_navigation(
 ) -> Result<CodexTranscriptNavigation, String> {
     if prefer_rollout_history {
         if let Some(path) = string_field(thread, "path") {
-            if let Some(turns) = read_rollout_turns(path)
+            if let Some(rollout) = read_rollout_transcript(path, false)
                 .await
                 .map_err(|error| error.to_string())?
             {
+                let turns = rollout.turns;
                 let mut navigation_turns = Vec::with_capacity(turns.len());
                 for (index, turn) in turns.into_iter().enumerate() {
                     let turn_id = string_field(&turn, "id").ok_or_else(|| {
@@ -528,11 +530,23 @@ async fn load_rollout_transcript_page(
     let Some(path) = string_field(metadata, "path") else {
         return Ok(None);
     };
-    let Some(mut turns) = read_rollout_turns(path).await? else {
+    let collect_usage = request.include_context_usage
+        && super::codex_rollout::thread_context_usage(metadata).is_none();
+    let Some(RolloutTranscript {
+        mut turns,
+        context_usage,
+    }) = read_rollout_transcript(path, collect_usage).await?
+    else {
         return Ok(None);
     };
+    let mut thread = metadata.clone();
+    if request.include_context_usage {
+        thread["rolloutContextIndexed"] = json!(true);
+        if let Some(usage) = context_usage {
+            thread["tokenUsage"] = usage;
+        }
+    }
     if request.full_content {
-        let mut thread = metadata.clone();
         thread["turns"] = Value::Array(turns);
         return Ok(Some(CodexTranscriptPage {
             thread,
@@ -560,7 +574,6 @@ async fn load_rollout_transcript_page(
     let page_turns = turns.drain(start..end).collect();
     let before_cursor = (start > 0).then(|| rollout_cursor(start));
     let after_cursor = (end < turn_count).then(|| rollout_cursor(end));
-    let mut thread = metadata.clone();
     thread["turns"] = Value::Array(page_turns);
     Ok(Some(CodexTranscriptPage {
         thread,
@@ -569,7 +582,16 @@ async fn load_rollout_transcript_page(
     }))
 }
 
-async fn read_rollout_turns(path: String) -> Result<Option<Vec<Value>>, CodexTranscriptError> {
+#[derive(Debug)]
+struct RolloutTranscript {
+    turns: Vec<Value>,
+    context_usage: Option<Value>,
+}
+
+async fn read_rollout_transcript(
+    path: String,
+    collect_usage: bool,
+) -> Result<Option<RolloutTranscript>, CodexTranscriptError> {
     super::transcript_work::run(move |cancellation| {
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
@@ -581,7 +603,10 @@ async fn read_rollout_turns(path: String) -> Result<Option<Vec<Value>>, CodexTra
                 ));
             }
         };
-        rollout_turns_reader(BufReader::new(file), &|| cancellation.check()).map(Some)
+        rollout_turns_reader(BufReader::new(file), collect_usage, &|| {
+            cancellation.check()
+        })
+        .map(Some)
     })
     .await
     .map_err(Into::into)
@@ -589,14 +614,18 @@ async fn read_rollout_turns(path: String) -> Result<Option<Vec<Value>>, CodexTra
 
 #[cfg(test)]
 fn rollout_turns(text: &str) -> Result<Vec<Value>, String> {
-    rollout_turns_reader(std::io::Cursor::new(text), &|| Ok(())).map_err(|error| error.message)
+    rollout_turns_reader(std::io::Cursor::new(text), false, &|| Ok(()))
+        .map(|rollout| rollout.turns)
+        .map_err(|error| error.message)
 }
 
 fn rollout_turns_reader(
     mut reader: impl BufRead,
+    collect_usage: bool,
     checkpoint: &dyn Fn() -> Result<(), AppIpcError>,
-) -> Result<Vec<Value>, AppIpcError> {
+) -> Result<RolloutTranscript, AppIpcError> {
     let mut turns = Vec::<Value>::new();
+    let mut context_usage = None;
     let mut turn_indexes = HashMap::<String, usize>::new();
     let mut line = String::new();
     loop {
@@ -629,7 +658,12 @@ fn rollout_turns_reader(
                 ));
             }
         };
-        if string_field(&value, "type").as_deref() != Some("event_msg") {
+        if collect_usage {
+            if let Some(usage) = super::codex_rollout::record_context_usage(&value) {
+                context_usage = Some(usage);
+            }
+        }
+        if value["type"].as_str().map(str::trim) != Some("event_msg") {
             continue;
         }
         let Some(payload) = value.get_mut("payload") else {
@@ -685,7 +719,10 @@ fn rollout_turns_reader(
             .and_then(Value::as_array)
             .is_some_and(|items| !items.is_empty())
     });
-    Ok(turns)
+    Ok(RolloutTranscript {
+        turns,
+        context_usage,
+    })
 }
 
 fn parse_rollout_cursor(cursor: &str) -> Result<usize, String> {
@@ -761,7 +798,11 @@ fn turn_items_view(paginated_history: bool) -> &'static str {
 mod tests {
     use serde_json::json;
 
-    use super::{codex_thread_metadata_is_pending, codex_turn_history_is_pending, rollout_turns};
+    use super::{
+        codex_thread_metadata_is_pending, codex_turn_history_is_pending,
+        load_rollout_transcript_page, rollout_turns, CodexTranscriptDirection,
+        CodexTranscriptRequest,
+    };
 
     #[test]
     fn full_rollout_reads_stop_at_record_checkpoints_and_preserve_runtime_error_codes() {
@@ -771,7 +812,7 @@ mod tests {
         }});
         let records = format!("{record}\n{record}\n");
         let checkpoints = std::cell::Cell::new(0);
-        let error = super::rollout_turns_reader(std::io::Cursor::new(records), &|| {
+        let error = super::rollout_turns_reader(std::io::Cursor::new(records), false, &|| {
             checkpoints.set(checkpoints.get() + 1);
             if checkpoints.get() == 2 {
                 Err(super::AppIpcError::new("request_cancelled", "cancelled"))
@@ -859,5 +900,50 @@ mod tests {
         ))
         .is_err());
         assert!(rollout_turns(&format!("{complete}\nnot-json")).is_err());
+    }
+
+    #[tokio::test]
+    async fn rollout_page_carries_the_latest_valid_context_usage_with_its_turns() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let usage = |total| {
+            json!({
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {"total_tokens": total},
+                    "last_token_usage": {"total_tokens": 2},
+                    "model_context_window": 200
+                }
+            })
+        };
+        let records = [
+            usage(10),
+            json!({"type":"event_msg","payload":{
+                "type":"item_completed","turn_id":"turn-1",
+                "item":{"id":"user-1","type":"userMessage"}
+            }}),
+            json!({"type":"response_item","payload":usage(20)}),
+            json!({"type":"event_msg","payload":{"type":"token_count","info":null}}),
+        ];
+        std::fs::write(file.path(), records.map(|line| line.to_string()).join("\n")).unwrap();
+        let metadata = json!({"path":file.path()});
+        let request = CodexTranscriptRequest {
+            thread_id: "thread-1",
+            cursor: None,
+            limit: 1,
+            direction: CodexTranscriptDirection::Descending,
+            full_content: true,
+            bounded_items: false,
+            prefer_rollout_history: true,
+            include_context_usage: true,
+        };
+        let page = load_rollout_transcript_page(&metadata, &request)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(file);
+
+        assert_eq!(page.thread["turns"][0]["items"][0]["id"], "user-1");
+        let usage = super::super::codex_rollout::rollout_context_usage(&page.thread).unwrap();
+        assert_eq!(usage["total"]["totalTokens"], 20);
     }
 }

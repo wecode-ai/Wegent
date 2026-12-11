@@ -346,8 +346,8 @@ export function createDeviceApi(client: HttpClient) {
       return client.delete<{ message: string }>(`/cloud-devices/${encodeURIComponent(deviceId)}`)
     },
 
-    async deleteDevice(deviceId: string): Promise<{ message: string }> {
-      return client.delete<{ message: string }>(`/devices/${encodeURIComponent(deviceId)}`)
+    async deleteOfflineDeviceRegistration(recordId: number): Promise<{ message: string }> {
+      return client.delete<{ message: string }>(`/devices/records/${recordId}?offline_only=true`)
     },
 
     upgradeDevice(

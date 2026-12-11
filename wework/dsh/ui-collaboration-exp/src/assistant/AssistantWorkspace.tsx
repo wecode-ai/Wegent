@@ -39,6 +39,7 @@ interface AssistantWorkspaceProps {
   onOpenWelcome?(): void
   stoppedRoleIds?: readonly string[]
   headerActions?: ReactNode
+  rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   onClose(): void
 }
@@ -119,6 +120,7 @@ function AssistantWorkspaceContent({
   stoppedRoleIds,
   services: assistantServices,
   headerActions,
+  rightWorkspaceAction,
   stoppedContent,
 }: AssistantWorkspaceProps) {
   const { state, services } = useWorkbench()
@@ -196,6 +198,7 @@ function AssistantWorkspaceContent({
           )}
           <AssistantHomeToolbar panel={panel} onPanelChange={setPanel} />
           {headerActions}
+          {!conversation && rightWorkspaceAction}
         </>
       ),
       content: (
@@ -233,6 +236,7 @@ function AssistantWorkspaceContent({
       minWidth: 320,
       defaultWidth: 560,
       onBack: () => navigateTo('/stand-in'),
+      actions: rightWorkspaceAction,
       content: (
         <AssistantConversationPane
           active={active}

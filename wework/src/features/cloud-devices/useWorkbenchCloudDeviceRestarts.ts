@@ -12,7 +12,6 @@ export interface DeviceRestartProgress {
 
 interface RestartActions {
   requestRestart: (devices: DeviceInfo[], upgrade?: boolean) => void
-  remindOnUse: (deviceId: string | null | undefined) => void
   progress: Record<string, DeviceRestartProgress>
   isConfirming: boolean
   isRestarting: (device: DeviceInfo) => boolean
@@ -26,4 +25,12 @@ export const CloudDeviceRestartContext = createContext<RestartActions | null>(nu
 
 export function useWorkbenchCloudDeviceRestarts() {
   return useContext(CloudDeviceRestartContext)
+}
+
+export const CloudDeviceUpgradeReminderContext = createContext<
+  ((deviceId: string | null | undefined) => void) | undefined
+>(undefined)
+
+export function useCloudDeviceUpgradeReminder() {
+  return useContext(CloudDeviceUpgradeReminderContext)
 }

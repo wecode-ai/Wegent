@@ -4,7 +4,10 @@ import {
   verifyStandInProfileNavigation,
 } from '../modules/stand-in-profile-navigation.mjs'
 import { createStandInDingTalkFixture } from '../modules/stand-in-dingtalk-fixture.mjs'
-import { verifyPrimaryDingTalkConnections } from '../modules/stand-in-primary-dingtalk-connections.mjs'
+import {
+  seedPreviousDingTalkScope,
+  verifyPrimaryDingTalkConnections,
+} from '../modules/stand-in-primary-dingtalk-connections.mjs'
 import { openConnectionTypePicker } from '../modules/stand-in-flows.mjs'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -118,6 +121,7 @@ export function createDesktopScenario(options) {
         assert.ok(provider, 'The real Wework plugin registry must expose the DingTalk provider')
         assert.deepEqual(provider.resourceKinds, ['group', 'direct'])
         assert.equal(provider.dependencies[0].source.pluginId, 'dingtalk@wework')
+        await seedPreviousDingTalkScope(control, USER, initial, uiTimeoutMs)
         await verifyInstallAndAuthorize(control)
         // Startup sync also restarts Codex. Both local markets and the installed
         // dependency must survive that boundary, rather than exist only in memory.

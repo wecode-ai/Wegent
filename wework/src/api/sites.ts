@@ -144,6 +144,12 @@ export interface SiteCollaborator {
   created_at: string
 }
 
+export interface SiteUserCandidate {
+  id: number
+  user_name: string
+  email?: string | null
+}
+
 export interface SiteAccessPolicy {
   id: string
   project_id: string
@@ -193,6 +199,7 @@ export interface SitesApi {
     subject: string,
     idempotencyKey: string
   ): Promise<SiteCollaborator>
+  searchUsers(query: string, signal?: AbortSignal): Promise<SiteUserCandidate[]>
   removeCollaborator(siteid: string, subject: string): Promise<void>
   getSiteAccess(siteid: string): Promise<SiteAccessPolicy>
   updateSiteAccess(
@@ -271,6 +278,13 @@ export function createSitesApi(baseUrl: string, options: SitesApiOptions = {}): 
         }
       )
     },
+    async searchUsers(query, signal) {
+      const response = await client.get<{ users: SiteUserCandidate[] }>(
+        `/users/search?q=${encodeURIComponent(query)}&limit=20`,
+        { signal }
+      )
+      return response.users
+    },
     removeCollaborator(siteid, subject) {
       return client.delete<void>(
         `/sites/${encodeURIComponent(siteid)}/collaborators/${encodeURIComponent(subject)}`
@@ -303,6 +317,7 @@ export function createUnavailableSitesApi(): SitesApi {
     getSiteAnalytics: unavailable,
     listCollaborators: unavailable,
     addCollaborator: unavailable,
+    searchUsers: unavailable,
     removeCollaborator: unavailable,
     getSiteAccess: unavailable,
     updateSiteAccess: unavailable,

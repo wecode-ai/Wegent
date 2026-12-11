@@ -17,6 +17,8 @@ export interface MessageLayoutTypography {
   userLineHeight: number
   codeLineHeight: number
   rootFontSize: number
+  textBubbleMaxWidth?: number
+  assistantBubblePadding?: number
 }
 
 export const MESSAGE_LAYOUT_CSS_PROPERTIES = [
@@ -25,6 +27,8 @@ export const MESSAGE_LAYOUT_CSS_PROPERTIES = [
   '--font-ui',
   '--font-weight-ui',
   '--text-code',
+  '--conversation-text-bubble-max-width',
+  '--conversation-assistant-bubble-padding',
 ] as const
 
 interface MessageLayoutStyleValues {
@@ -45,6 +49,11 @@ export function messageLayoutTypographyFromStyles(
   const rootSize = Number.parseFloat(style.rootFontSize) || 16
   return {
     rootFontSize: rootSize,
+    textBubbleMaxWidth:
+      Number.parseFloat(style.properties['--conversation-text-bubble-max-width'] ?? '') || undefined,
+    assistantBubblePadding:
+      Number.parseFloat(style.properties['--conversation-assistant-bubble-padding'] ?? '') ||
+      undefined,
     font: `${weight} ${size}px ${family}`,
     userFont: `${weight} ${userSize}px ${family}`,
     // Body leading-6 is 1.5rem; virtualized compact cards cannot define this input.
@@ -162,7 +171,10 @@ function estimateUserMessageHeight(
 ): number {
   const contentWidth = Math.max(
     MIN_TEXT_WIDTH,
-    Math.floor(containerWidth * USER_MAX_WIDTH_RATIO) - USER_CONTENT_HORIZONTAL_PADDING
+    Math.min(
+      Math.floor(containerWidth * USER_MAX_WIDTH_RATIO),
+      typography.textBubbleMaxWidth ?? Infinity
+    ) - USER_CONTENT_HORIZONTAL_PADDING
   )
   const textHeight = message.content
     ? measurePretextHeight(
@@ -192,8 +204,11 @@ function estimateAssistantMessageHeight(
     return FAILED_ASSISTANT_CARD_HEIGHT + HOVER_ACTION_HEIGHT
   }
 
+  const textWidth =
+    Math.min(containerWidth, typography.textBubbleMaxWidth ?? Infinity) -
+    2 * (typography.assistantBubblePadding ?? 0)
   const textHeight = message.content.trim()
-    ? measureAssistantMarkdownHeight(message, containerWidth, typography)
+    ? measureAssistantMarkdownHeight(message, textWidth, typography)
     : 0
   // A finished turn renders its process section collapsed: one summary row, however many blocks it ran.
   // The per-block rows only exist once the reader opens it, and that re-measure is a real layout change,

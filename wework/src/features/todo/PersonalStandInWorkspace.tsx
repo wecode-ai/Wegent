@@ -77,6 +77,7 @@ type PersonalStandInWorkspaceProps = {
   homeProjects?: CollaborationProject[]
   collaborationWork?: PersonalHomeCollaborationWork
   experienceEnabled?: boolean
+  rightWorkspaceAction?: import('react').ReactNode
 }
 
 type CollaborationModule = Pick<
@@ -155,6 +156,7 @@ function AccountStandInWorkspace({
   homeProjects = [],
   collaborationWork,
   experienceEnabled: preferenceEnabled = false,
+  rightWorkspaceAction,
   account,
   publishAccount,
   readAccount,
@@ -687,6 +689,7 @@ function AccountStandInWorkspace({
             stoppedRoleIds={account?.definitions
               .filter(row => row.stopped || row.startPending)
               .map(row => row.roleId)}
+            rightWorkspaceAction={rightWorkspaceAction}
             onOpenWelcome={starterHome ? () => setDashboardOpen(false) : undefined}
             onClose={onClose}
           />
@@ -711,6 +714,7 @@ function AccountStandInWorkspace({
           <StandInOverviewPage
             key={JSON.stringify([ownerId, selectedDevice, contentRoute])}
             ref={overview}
+            rightWorkspaceAction={rightWorkspaceAction}
             stoppedContent={recoveryContent}
             linkedRole={independentRole?.profileId}
             directoryError={directory?.error === failure ? undefined : directory?.error}

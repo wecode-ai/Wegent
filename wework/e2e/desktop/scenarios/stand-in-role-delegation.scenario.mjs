@@ -775,8 +775,20 @@ export function createDesktopScenario({
         await captureScreenshot(control, '05a-completed-delegation-out-of-details.png')
         await control.command('press', POPOVER, { key: 'Escape' })
         await control.command('waitFor', POPOVER, { visible: false })
+        const [chatBeforeDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
         await control.command('clickWhenEnabled', PANEL_TOGGLE)
-        await control.command('waitFor', PANEL, { text: '已完成 3/3', visible: true })
+        await control.command('waitFor', `${PANEL}[role="dialog"]`, {
+          text: '已完成 3/3',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        const [chatWithDelegation] = JSON.parse(await control.command('getElementMetrics', CHAT))
+        assert.ok(chatBeforeDelegation?.width > 0, 'The assistant conversation is visible')
+        assert.equal(
+          chatWithDelegation?.width,
+          chatBeforeDelegation.width,
+          'The delegation popover must not resize the assistant conversation'
+        )
         await control.command('waitFor', `${PANEL} [data-testid="stand-in-sidebar-task"]`, {
           text: ORDINARY_TASK,
           visible: true,
@@ -797,8 +809,8 @@ export function createDesktopScenario({
             visible: true,
           }
         )
-        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png', ROOT)
-        await control.command('clickWhenEnabled', PANEL_TOGGLE)
+        await captureScreenshot(control, '05b-delegation-and-tasks-panel.png')
+        await control.command('press', PANEL, { key: 'Escape' })
         await control.command('waitFor', PANEL, { visible: false })
         assert.equal(reported.size, 2)
         for (const [index, role] of roles.entries()) {
@@ -953,7 +965,7 @@ export function createDesktopScenario({
             timeoutMs: uiTimeoutMs,
           }
         )
-        await captureScreenshot(control, '15-open-earlier-delegation.png', ROOT)
+        await captureScreenshot(control, '15-open-earlier-delegation.png')
         await control.command(
           'clickElementWithText',
           `${PANEL} [data-testid="stand-in-sidebar-task"]`,
@@ -1031,7 +1043,15 @@ export function createDesktopScenario({
         await control.command('waitFor', '[data-testid="stand-in-profile-panel"]', {
           visible: false,
         })
-        await ownerFollowup.verify({ control, rpc, send, waitForReply, userId: USER, uiTimeoutMs })
+        await ownerFollowup.verify({
+          control,
+          rpc,
+          send,
+          waitForReply,
+          userId: USER,
+          uiTimeoutMs,
+          modelResponseTimeoutMs,
+        })
         await grantMultiRepoRoleWritePermission(
           cloud,
           assistantOwnerToken,

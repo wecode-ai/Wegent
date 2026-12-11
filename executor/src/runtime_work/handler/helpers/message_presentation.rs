@@ -11,7 +11,8 @@ fn normalize_user_message_presentation(payload: &mut Value) -> Result<(), AppIpc
         .get("content")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if content.trim().is_empty() && normalized_attachments(payload.get("attachments")).is_empty() {
+    if content.trim().is_empty() && normalized_attachments(payload.get("attachments"), 0).is_empty()
+    {
         return Err(invalid());
     }
     let client = ["clientUserMessageId", "client_user_message_id"]
@@ -52,7 +53,8 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
+    let created_at = timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms);
+    let attachments = normalized_attachments(payload.get("attachments"), created_at);
     if content.is_empty() && attachments.is_empty() {
         return None;
     }
@@ -65,7 +67,7 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         "clientUserMessageId": client_user_message_id,
         "content": content,
         "attachments": attachments,
-        "createdAt": timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms),
+        "createdAt": created_at,
         "ensureVisible": true,
         "references": references,
         "source": source,
@@ -101,7 +103,7 @@ fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &
         return;
     };
     let content = string_field(correction, "content").unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
+    let attachments = normalized_attachments(payload.get("attachments"), now_ms());
     let Some(presentations) = runtime_handle
         .get_mut("userMessagePresentations")
         .and_then(Value::as_array_mut)
@@ -236,12 +238,14 @@ fn attach_user_message_presentations_for_page(
                 ) =>
             {
                 let content = string_field(&presentation, "content").unwrap_or_default();
-                let attachments = normalized_attachments(presentation.get("attachments"));
+                let created_at = timestamp_ms_field(&presentation, "createdAt");
+                let attachments = normalized_attachments(
+                    presentation.get("attachments"),
+                    created_at.unwrap_or_default(),
+                );
                 if content.trim().is_empty() && attachments.is_empty() {
                     continue;
                 }
-                let created_at =
-                    timestamp_ms_field(&presentation, "createdAt").unwrap_or_else(now_ms);
                 let turn_id = string_field(&presentation, "turnId")
                     .or_else(|| string_field(&presentation, "turn_id"));
                 let index = turn_id
@@ -257,6 +261,7 @@ fn attach_user_message_presentations_for_page(
                         })
                     })
                     .or_else(|| {
+                        let created_at = created_at?;
                         messages.iter().position(|message| {
                             timestamp_ms_field(message, "createdAt").is_some_and(|message_at| {
                                 message_at > created_at
@@ -280,7 +285,7 @@ fn attach_user_message_presentations_for_page(
                     "role": "user",
                     "content": content,
                     "status": "done",
-                    "createdAt": created_at,
+                    "createdAt": created_at.unwrap_or_default(),
                     "source": presentation.get("source").cloned(),
                 });
                 if !attachments.is_empty() {
@@ -298,7 +303,10 @@ fn attach_user_message_presentations_for_page(
         let message = &mut messages[message_index];
         let content = string_field(message, "content").unwrap_or_default();
         let presentation_content = string_field(&presentation, "content").unwrap_or_default();
-        let attachments = normalized_attachments(presentation.get("attachments"));
+        let created_at = timestamp_ms_field(&presentation, "createdAt")
+            .or_else(|| timestamp_ms_field(message, "createdAt"))
+            .unwrap_or_default();
+        let attachments = normalized_attachments(presentation.get("attachments"), created_at);
         // Provider input is an execution projection, not the user's presentation.
         // Restore native references even when the host routes a plugin to CLI text.
         let restore_content = bool_field(&presentation, "restoreContent") == Some(true)

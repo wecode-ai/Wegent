@@ -586,6 +586,13 @@ The active-conversation capture is also normative:
 - User messages are right-aligned compact neutral bubbles. Assistant content is
   left-aligned prose, not wrapped in a card. Turn metadata and feedback actions
   are quiet and subordinate.
+- Personal assistant conversations use blue user bubbles and neutral gray
+  assistant bubbles, with separate light and dark values.
+  Both sides cap text bubbles at `456px`. Assistant acknowledgements and replies
+  appear as independent bubbles. While awaiting a reply, the thread shows a
+  compact thinking indicator. Tool timelines and elapsed time stay in task
+  conversations. On send, submitted text travels from the composer to its
+  user bubble with a short transition that respects reduced motion.
 - Conversation prose and tool-process rows inherit the primary UI `445` weight; chat
   headings, strong text, and table headings use `500`. Keep document-preview
   typography separate. Tool summaries use tertiary text and expandable details,

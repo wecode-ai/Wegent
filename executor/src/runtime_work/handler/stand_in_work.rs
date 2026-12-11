@@ -559,7 +559,7 @@ impl RuntimeWorkRpcHandler {
             if !manual && requires_dingtalk_delegation(&role, source) {
                 return Err(AppIpcError::new(
                     "stand_in_confirmation_required",
-                    "Save the DingTalk connection with confirmation before sending",
+                    "Save the current DingTalk connection before sending",
                 ));
             }
             if !manual && (role["enabled"] != true || source["policy"]["automatic"] != true) {

@@ -43,6 +43,7 @@ function ScrollableMessagePaneContent({
   historyError,
   isWaitingForAssistant = false,
   waitingIndicatorStyle,
+  animatedUserMessage,
   hasMoreBefore = false,
   beforeCursor,
   loadingMoreBefore = false,
@@ -327,6 +328,7 @@ function ScrollableMessagePaneContent({
               searchMessageId={searchTarget?.messageId}
               isWaitingForAssistant={isWaitingForAssistant}
               waitingIndicatorStyle={waitingIndicatorStyle}
+              animatedUserMessage={animatedUserMessage}
               disableContentVisibility={turnNavigationLoading}
               devices={devices}
               onContinueInNewConversation={onContinueInNewConversation}

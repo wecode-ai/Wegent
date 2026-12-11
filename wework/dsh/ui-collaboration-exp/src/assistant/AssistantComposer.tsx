@@ -1,6 +1,12 @@
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
+import type { ChatInputHandle } from '@/components/chat/ChatInput'
+import {
+  assistantMessageOrigin,
+  createAssistantMessageMotion,
+} from '@/components/layout/workspace-panels/assistantMessageMotion'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useStandInConversationModel } from '@/features/todo/useStandInConversationModel'
 import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
@@ -65,6 +71,7 @@ function AssistantComposerSession({
 }) {
   const { t } = useTranslation('collaborationExp')
   const { t: common } = useTranslation('common')
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const { services, state, projectChat, refreshWorkLists } = useWorkbench()
   const role = settings.roles.find(item => item.id === roleId)
   const deviceId = role?.executionDeviceId || settings.executionDeviceId
@@ -85,6 +92,7 @@ function AssistantComposerSession({
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
+  const editorRef = useRef<ChatInputHandle>(null)
   const pageActive = useRef(active)
   useLayoutEffect(() => {
     pageActive.current = active
@@ -126,8 +134,10 @@ function AssistantComposerSession({
     setError(null)
     let submission: ReturnType<typeof draft.beginSubmission> | undefined
     try {
+      const origin = assistantMessageOrigin(editorRef.current?.element)
       submission = draft.beginSubmission(content)
       const additionalContext = appendConversationMentionContext(content, undefined)
+      remindOnUse?.(deviceId)
       const address = await services.standInApi!.conversation(
         settings.userId,
         deviceId,
@@ -145,7 +155,10 @@ function AssistantComposerSession({
         settings.userId,
         address,
         content.trim(),
-        role?.id
+        role?.id,
+        origin && pageActive.current
+          ? createAssistantMessageMotion(submission.clientMessageId, origin)
+          : undefined
       )
       submission.clearIfUnchanged()
       attachments.resetAttachments()
@@ -164,6 +177,7 @@ function AssistantComposerSession({
 
   return (
     <BufferedChatInput
+      inputRef={editorRef}
       value={value}
       onChange={next => {
         setValue(next)
