@@ -500,9 +500,11 @@ describe('createCloudConnectionSession', () => {
       email: 'recovered@example.test',
     }
     const diskError = new Error('disk full')
+    const clearGate = deferred<Record<string, unknown>>()
     let secondAccountAttempts = 0
     updateAppPreferencesMock.mockImplementation(
       (patch: { cloudConnection?: { backendUrl?: string } | null }) => {
+        if (patch.cloudConnection === null) return clearGate.promise
         if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8004') {
           secondAccountAttempts += 1
           if (secondAccountAttempts === 1) {
@@ -530,9 +532,12 @@ describe('createCloudConnectionSession', () => {
       // Switching to a second account fails when app-preferences.json cannot be written:
       // must reject, clear stale browser/native credentials, and reset snapshot out of User A
       // so background refresh cannot silently reconnect stale identity.
-      await expect(
-        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
-      ).rejects.toThrow('disk full')
+      const failed = vi.fn()
+      const failedLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
+      void failedLogin.then(failed, failed)
+      // The native cleanup and durable marker settle while the queued
+      // preference clear stays pending.
+      await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(diskError))
       expect(session.getSnapshot().isConnected).toBe(false)
       expect(session.getSnapshot().status).toBe('error')
       expect(session.getSnapshot().user).toBeNull()
@@ -544,9 +549,12 @@ describe('createCloudConnectionSession', () => {
       expect(session.getSnapshot().isConnected).toBe(false)
 
       // Retrying after storage recovers persists the new account and connects cleanly.
-      await expect(
-        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
-      ).resolves.toEqual(secondUser)
+      const retry = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8004')
+      await vi.waitFor(() => expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(3))
+      expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({ cloudConnection: null })
+      expect(session.getSnapshot().isConnected).toBe(false)
+      clearGate.resolve({})
+      await expect(retry).resolves.toEqual(secondUser)
       expect(session.getSnapshot().isConnected).toBe(true)
       expect(session.getSnapshot().user).toEqual(secondUser)
       expect(updateAppPreferencesMock).toHaveBeenLastCalledWith({
@@ -556,172 +564,218 @@ describe('createCloudConnectionSession', () => {
         }),
       })
     } finally {
+      clearGate.resolve({})
       unsubscribe()
     }
   })
 
-  it('transitions out of stale connected state when preference persistence fails while another login is still polling', async () => {
-    const secondUser: User = {
-      ...TEST_USER,
-      id: 12,
-      user_name: 'failed-persist-user',
-      email: 'failed-persist@example.test',
-    }
-    const failingWrite = deferred<Record<string, unknown>>()
-    const secondPoll = deferred<{ status: 'declined' }>()
-    updateAppPreferencesMock.mockImplementation(
-      (patch: { cloudConnection?: { backendUrl?: string } | null }) => {
-        if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8005') {
-          return failingWrite.promise
-        }
-        return Promise.resolve({})
+  it.each([false, true])(
+    'transitions out of stale connected state while another login is polling (rollback fails: %s)',
+    async failRollback => {
+      const secondUser: User = {
+        ...TEST_USER,
+        id: 12,
+        user_name: 'failed-persist-user',
+        email: 'failed-persist@example.test',
       }
-    )
-    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
-
-    const session = createCloudConnectionSession(translate)
-    const unsubscribe = session.subscribe(() => {}, translate)
-    try {
-      await expect(
-        session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
-      ).resolves.toEqual(TEST_USER)
-      expect(session.getSnapshot().isConnected).toBe(true)
-
-      const firstSwitch = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8005')
-      await vi.waitFor(() => {
-        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
-      })
-
-      // Start a third login that blocks during polling before the second login's preference write rejects.
-      pollWeworkAuthSessionMock.mockImplementationOnce(() => secondPoll.promise)
-      const thirdLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8006')
-      await vi.waitFor(() => {
-        expect(pollWeworkAuthSessionMock).toHaveBeenCalledTimes(3)
-      })
-
-      failingWrite.reject(new Error('disk full'))
-      await expect(firstSwitch).rejects.toThrow('disk full')
-      expect(session.getSnapshot().isConnected).toBe(false)
-      expect(session.getSnapshot().status).toBe('connecting')
-      expect(session.getSnapshot().user).toBeNull()
-
-      // Cancelling the polling login must NOT restore stale User A as connected.
-      secondPoll.resolve({ status: 'declined' })
-      await expect(thirdLogin).rejects.toThrow()
-      expect(session.getSnapshot().isConnected).toBe(false)
-      expect(session.getSnapshot().status).toBe('error')
-      expect(session.getSnapshot().user).toBeNull()
-    } finally {
-      unsubscribe()
-    }
-  })
-
-  it('does not restore a stale legacy account on restart when switching fails to persist or clear disk preferences', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'wework-cloud-restart-'))
-    let hostStore = new RendererStorageStore(root)
-    isElectronRuntimeMock.mockReturnValue(true)
-    invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
-      if (method === 'rendererStorage.initialize') {
-        const { entries } = params as { entries: Record<string, string> }
-        return hostStore.initialize(entries)
-      }
-      if (method === 'rendererStorage.readValue') {
-        return hostStore.readValue((params as { key: string }).key)
-      }
-      if (method === 'rendererStorage.update') {
-        await hostStore.update(params as { clear: boolean; changes: Record<string, string | null> })
-        return { persisted: true }
-      }
-      throw new Error(`Unexpected desktop host method: ${method}`)
-    })
-    const legacyExpiry = Date.now() + 3_600_000
-    const staleLegacyPreference = {
-      backendUrl: 'http://127.0.0.1:8000',
-      apiBaseUrl: 'http://127.0.0.1:8000/api',
-      socketBaseUrl: 'http://127.0.0.1:8000',
-      socketPath: '/socket.io',
-      webUrl: 'http://127.0.0.1:3000',
-      credentialMode: 'legacy_access_token' as const,
-      token: 'unexpired-legacy-token',
-      tokenExpiresAt: legacyExpiry,
-      user: TEST_USER,
-      connectedAt: new Date(Date.now() - 60_000).toISOString(),
-    }
-    const secondUser: User = {
-      ...TEST_USER,
-      id: 13,
-      user_name: 'switch-target-user',
-      email: 'switch-target@example.test',
-    }
-    let diskPreference: Record<string, unknown> | null = staleLegacyPreference
-    let diskWritable = false
-    getAppPreferencesMock.mockImplementation(async () => ({
-      cloudConnection: diskPreference,
-    }))
-    updateAppPreferencesMock.mockImplementation(
-      async (patch: { cloudConnection?: Record<string, unknown> | null }) => {
-        if (!diskWritable) {
-          throw new Error('disk read-only')
-        }
-        diskPreference = patch.cloudConnection ?? null
-        return {}
-      }
-    )
-    fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
-    prepareDesktopCloudAuthorizationMock.mockResolvedValueOnce({
-      authorizationId: 'auth-failed-switch',
-      publicKey: { kty: 'OKP', crv: 'Ed25519', x: 'test-key' },
-    })
-
-    try {
-      await hostStore.initialize({})
-      // Start from the existing legacy account on disk.
-      const firstSession = createCloudConnectionSession(translate)
-      const unsubscribeFirst = firstSession.subscribe(() => {}, translate)
-      try {
-        await vi.waitFor(() => {
-          expect(firstSession.getSnapshot().isConnected).toBe(true)
+      const failingWrite = deferred<Record<string, unknown>>()
+      const secondPoll = deferred<{ status: 'declined' }>()
+      if (failRollback) {
+        isElectronRuntimeMock.mockReturnValue(true)
+        invokeDesktopHostMock.mockImplementation(async (method: string) => {
+          if (method === 'rendererStorage.readValue') return null
+          if (method === 'rendererStorage.update') throw new Error('marker unavailable')
+          throw new Error(`Unexpected desktop host method: ${method}`)
         })
-        expect(firstSession.getSnapshot().user).toEqual(TEST_USER)
+      }
+      updateAppPreferencesMock.mockImplementation(
+        (patch: { cloudConnection?: { backendUrl?: string } | null }) => {
+          if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8005') {
+            return failingWrite.promise
+          }
+          if (failRollback && patch.cloudConnection === null) {
+            return Promise.reject(new Error('preferences unavailable'))
+          }
+          return Promise.resolve({})
+        }
+      )
+      fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
 
-        // Account switch fails both persisting Account B and clearing app-preferences.json.
+      const session = createCloudConnectionSession(translate)
+      const unsubscribe = session.subscribe(() => {}, translate)
+      try {
         await expect(
-          firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8007')
-        ).rejects.toThrow('disk read-only')
-        expect(firstSession.getSnapshot().isConnected).toBe(false)
-        expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
-        expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledWith('auth-failed-switch')
-        expect(diskPreference).toEqual(staleLegacyPreference)
-      } finally {
-        unsubscribeFirst()
-      }
+          session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+        ).resolves.toEqual(TEST_USER)
+        expect(session.getSnapshot().isConnected).toBe(true)
 
-      // Close host store, clear browser localStorage, and re-open a fresh RendererStorageStore
-      // from disk to simulate a real Electron restart with stale app-preferences.json still on disk.
-      await hostStore.close()
-      localStorage.clear()
-      hostStore = new RendererStorageStore(root)
-      expect(await hostStore.read()).toHaveProperty('wework.cloudConnection.invalidatedAt')
-
-      diskWritable = true
-      const restartedSession = createCloudConnectionSession(translate)
-      const unsubscribeRestarted = restartedSession.subscribe(() => {}, translate)
-      try {
+        const firstSwitch = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8005')
         await vi.waitFor(() => {
-          expect(diskPreference).toBeNull()
+          expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(2)
         })
-        expect(restartedSession.getSnapshot().isConnected).toBe(false)
-        expect(restartedSession.getSnapshot().status).toBe('disconnected')
-        expect(restartedSession.getSnapshot().user).toBeNull()
-        expect(readStoredCloudConnection()).toBeNull()
+
+        // Start a third login that blocks during polling before the second login's preference write rejects.
+        pollWeworkAuthSessionMock.mockImplementationOnce(() => secondPoll.promise)
+        const thirdLogin = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8006')
+        await vi.waitFor(() => {
+          expect(pollWeworkAuthSessionMock).toHaveBeenCalledTimes(3)
+        })
+
+        failingWrite.reject(new Error('disk full'))
+        await expect(firstSwitch).rejects.toThrow('disk full')
+        expect(session.getSnapshot().isConnected).toBe(false)
+        expect(session.getSnapshot().status).toBe('connecting')
+        expect(session.getSnapshot().user).toBeNull()
+
+        // Cancelling the polling login must NOT restore stale User A as connected.
+        secondPoll.resolve({ status: 'declined' })
+        await expect(thirdLogin).rejects.toThrow()
+        expect(session.getSnapshot().isConnected).toBe(false)
+        expect(session.getSnapshot().status).toBe(failRollback ? 'disconnect_failed' : 'error')
+        expect(session.getSnapshot().user).toBeNull()
       } finally {
-        unsubscribeRestarted()
+        unsubscribe()
       }
-    } finally {
-      await hostStore.close()
-      await rm(root, { recursive: true, force: true })
     }
-  })
+  )
+
+  it.each([false, true])(
+    'does not restore stale legacy account after failed switch and durable cleanup (marker initially fails: %s)',
+    async failMarker => {
+      const root = await mkdtemp(join(tmpdir(), 'wework-cloud-restart-'))
+      let hostStore = new RendererStorageStore(root)
+      let preferences = new PreferencesStore(root)
+      let markerWritable = !failMarker
+      isElectronRuntimeMock.mockReturnValue(true)
+      invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
+        if (method === 'rendererStorage.initialize') {
+          const { entries } = params as { entries: Record<string, string> }
+          return hostStore.initialize(entries)
+        }
+        if (method === 'rendererStorage.readValue') {
+          return hostStore.readValue((params as { key: string }).key)
+        }
+        if (method === 'rendererStorage.update') {
+          if (!markerWritable) throw new Error('marker read-only')
+          await hostStore.update(
+            params as { clear: boolean; changes: Record<string, string | null> }
+          )
+          return { persisted: true }
+        }
+        throw new Error(`Unexpected desktop host method: ${method}`)
+      })
+      const legacyExpiry = Date.now() + 3_600_000
+      const staleLegacyPreference = {
+        backendUrl: 'http://127.0.0.1:8000',
+        apiBaseUrl: 'http://127.0.0.1:8000/api',
+        socketBaseUrl: 'http://127.0.0.1:8000',
+        socketPath: '/socket.io',
+        webUrl: 'http://127.0.0.1:3000',
+        credentialMode: 'legacy_access_token' as const,
+        token: 'unexpired-legacy-token',
+        tokenExpiresAt: legacyExpiry,
+        user: TEST_USER,
+        connectedAt: new Date(Date.now() + (failMarker ? 60_000 : -60_000)).toISOString(),
+      }
+      const secondUser: User = {
+        ...TEST_USER,
+        id: 13,
+        user_name: 'switch-target-user',
+        email: 'switch-target@example.test',
+      }
+      let diskWritable = false
+      getAppPreferencesMock.mockImplementation(() => preferences.read())
+      updateAppPreferencesMock.mockImplementation(
+        async (patch: { cloudConnection?: Record<string, unknown> | null }) => {
+          if (!diskWritable) {
+            throw new Error('disk read-only')
+          }
+          return preferences.update(patch)
+        }
+      )
+      fetchCloudUserMock.mockResolvedValueOnce(TEST_USER).mockResolvedValueOnce(secondUser)
+      prepareDesktopCloudAuthorizationMock.mockResolvedValueOnce({
+        authorizationId: 'auth-failed-switch',
+        publicKey: { kty: 'OKP', crv: 'Ed25519', x: 'test-key' },
+      })
+
+      try {
+        await preferences.update({ cloudConnection: staleLegacyPreference })
+        await hostStore.initialize({})
+        // Start from the existing legacy account on disk.
+        const firstSession = createCloudConnectionSession(translate)
+        const unsubscribeFirst = firstSession.subscribe(() => {}, translate)
+        try {
+          await vi.waitFor(() => {
+            expect(firstSession.getSnapshot().isConnected).toBe(true)
+          })
+          expect(firstSession.getSnapshot().user).toEqual(TEST_USER)
+
+          // Account switch fails both persisting Account B and clearing app-preferences.json.
+          await expect(
+            firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8007')
+          ).rejects.toThrow('disk read-only')
+          expect(firstSession.getSnapshot().isConnected).toBe(false)
+          expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+          expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledWith('auth-failed-switch')
+          expect((await preferences.read()).cloudConnection).toEqual(staleLegacyPreference)
+          if (failMarker) {
+            expect(firstSession.getSnapshot()).toMatchObject({
+              status: 'disconnect_failed',
+              connectedAt: staleLegacyPreference.connectedAt,
+              error: 'workbench.cloud_connection_disconnect_failed_desc',
+              user: null,
+            })
+            expect(await readCloudConnection(preferences, hostStore)).toEqual(staleLegacyPreference)
+            // A newer, declined authorization cannot turn the pending cleanup
+            // warning back into an ordinary login failure.
+            pollWeworkAuthSessionMock.mockResolvedValueOnce({ status: 'declined' })
+            await expect(
+              firstSession.getSnapshot().connectWithAuthorization('http://127.0.0.1:8008')
+            ).rejects.toThrow()
+            expect(firstSession.getSnapshot().status).toBe('disconnect_failed')
+            localStorage.removeItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+            markerWritable = true
+            await expect(firstSession.getSnapshot().disconnect()).resolves.toBe(true)
+            expect(firstSession.getSnapshot().status).toBe('disconnected')
+          } else {
+            expect(firstSession.getSnapshot().status).toBe('error')
+          }
+          expect(await readCloudConnection(preferences, hostStore)).toBeNull()
+        } finally {
+          unsubscribeFirst()
+        }
+
+        // Close host store, clear browser localStorage, and re-open a fresh RendererStorageStore
+        // from disk to simulate a real Electron restart with stale app-preferences.json still on disk.
+        await hostStore.close()
+        await preferences.close()
+        localStorage.clear()
+        hostStore = new RendererStorageStore(root)
+        preferences = new PreferencesStore(root)
+        expect(await hostStore.read()).toHaveProperty('wework.cloudConnection.invalidatedAt')
+
+        diskWritable = true
+        const restartedSession = createCloudConnectionSession(translate)
+        const unsubscribeRestarted = restartedSession.subscribe(() => {}, translate)
+        try {
+          await vi.waitFor(async () => {
+            expect((await preferences.read()).cloudConnection).toBeNull()
+          })
+          expect(restartedSession.getSnapshot().isConnected).toBe(false)
+          expect(restartedSession.getSnapshot().status).toBe('disconnected')
+          expect(restartedSession.getSnapshot().user).toBeNull()
+          expect(readStoredCloudConnection()).toBeNull()
+        } finally {
+          unsubscribeRestarted()
+        }
+      } finally {
+        await hostStore.close()
+        await preferences.close()
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
 
   it.each([
     { failPreference: true, failMarker: true },
@@ -920,81 +974,101 @@ describe('createCloudConnectionSession', () => {
     }
   })
 
-  it('waits for a pending disconnect marker before committing a new login after preference success', async () => {
-    const markerTime = Date.now() + 60_000
-    const markerGate = deferred<void>()
-    const markerStarted = deferred<void>()
-    const userFetched = deferred<void>()
-    let marker: string | null = null
-    let profile: Record<string, unknown> | null = {
-      backendUrl: 'http://127.0.0.1:8000',
-      apiBaseUrl: 'http://127.0.0.1:8000/api',
-      socketBaseUrl: 'http://127.0.0.1:8000',
-      socketPath: '/socket.io',
-      credentialMode: 'legacy_access_token',
-      token: 'previous-token',
-      tokenExpiresAt: Date.now() + 3_600_000,
-      user: TEST_USER,
-      connectedAt: new Date(markerTime).toISOString(),
-    }
-    const secondUser = { ...TEST_USER, id: 8 }
-    isElectronRuntimeMock.mockReturnValue(true)
-    getAppPreferencesMock.mockImplementation(async () => ({ cloudConnection: profile }))
-    updateAppPreferencesMock.mockImplementation(async patch => {
-      profile = patch.cloudConnection
-      return {}
-    })
-    invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
-      if (method === 'rendererStorage.readValue') return marker
-      if (method === 'rendererStorage.update') {
-        markerStarted.resolve()
-        await markerGate.promise
-        marker = (params as { changes: Record<string, string | null> }).changes[
-          CLOUD_CONNECTION_INVALIDATED_AT_KEY
-        ]
-        return { persisted: true }
+  it.each(['disconnect', 'rollback'])(
+    'waits for a pending %s marker before committing a new login after preference success',
+    async source => {
+      const markerTime = Date.now() + 60_000
+      const markerGate = deferred<void>()
+      const markerStarted = deferred<void>()
+      const userFetched = deferred<void>()
+      const diskError = new Error('profile write failed')
+      let marker: string | null = null
+      let profile: Record<string, unknown> | null = {
+        backendUrl: 'http://127.0.0.1:8000',
+        apiBaseUrl: 'http://127.0.0.1:8000/api',
+        socketBaseUrl: 'http://127.0.0.1:8000',
+        socketPath: '/socket.io',
+        credentialMode: 'legacy_access_token',
+        token: 'previous-token',
+        tokenExpiresAt: Date.now() + 3_600_000,
+        user: TEST_USER,
+        connectedAt: new Date(markerTime).toISOString(),
       }
-      throw new Error(`Unexpected desktop host method: ${method}`)
-    })
-    commitDesktopCloudAuthorizationMock.mockImplementation(async () => {
-      expect(marker).toBe(String(markerTime))
-    })
-    const session = createCloudConnectionSession(translate)
-    const unsubscribe = session.subscribe(() => {}, translate)
-    try {
-      await vi.waitFor(() => expect(session.getSnapshot().isConnected).toBe(true))
-      const disconnect = session.getSnapshot().disconnect()
-      await markerStarted.promise
-      await expectConfirmedDisconnect(disconnect)
-      expect(profile).toBeNull()
-      expect(marker).toBeNull()
-      expect(session.getSnapshot().status).toBe('disconnected')
-      expect(session.getSnapshot().disconnect()).toBe(disconnect)
-
-      fetchCloudUserMock.mockImplementation(async () => {
-        userFetched.resolve()
-        return secondUser
+      const secondUser = { ...TEST_USER, id: 8 }
+      isElectronRuntimeMock.mockReturnValue(true)
+      getAppPreferencesMock.mockImplementation(async () => ({ cloudConnection: profile }))
+      updateAppPreferencesMock.mockImplementation(async patch => {
+        if (patch.cloudConnection?.backendUrl === 'http://127.0.0.1:8002') throw diskError
+        profile = patch.cloudConnection
+        return {}
       })
-      const login = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8001')
-      await userFetched.promise
-      expect(session.getSnapshot().isConnected).toBe(false)
-      expect(commitDesktopCloudAuthorizationMock).not.toHaveBeenCalled()
-      markerGate.resolve()
-      await expect(login).resolves.toEqual(secondUser)
-      expect(Date.parse(session.getSnapshot().connectedAt!)).toBeGreaterThan(markerTime)
-      expect(
-        await readCloudConnection(
-          { readCloudProfile: async () => ({ profile, readable: true }) },
-          { readValue: async () => marker }
+      invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
+        if (method === 'rendererStorage.readValue') return marker
+        if (method === 'rendererStorage.update') {
+          markerStarted.resolve()
+          await markerGate.promise
+          marker = (params as { changes: Record<string, string | null> }).changes[
+            CLOUD_CONNECTION_INVALIDATED_AT_KEY
+          ]
+          return { persisted: true }
+        }
+        throw new Error(`Unexpected desktop host method: ${method}`)
+      })
+      if (source === 'rollback') {
+        commitDesktopCloudAuthorizationMock.mockResolvedValueOnce(undefined)
+      }
+      commitDesktopCloudAuthorizationMock.mockImplementation(async () => {
+        expect(marker).toBe(String(markerTime))
+      })
+      const session = createCloudConnectionSession(translate)
+      const unsubscribe = session.subscribe(() => {}, translate)
+      try {
+        await vi.waitFor(() => expect(session.getSnapshot().isConnected).toBe(true))
+        if (source === 'rollback') {
+          const failed = vi.fn()
+          const login = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8002')
+          void login.then(failed, failed)
+          await markerStarted.promise
+          await vi.waitFor(() => expect(failed).toHaveBeenCalledExactlyOnceWith(diskError))
+          expect(session.getSnapshot().status).toBe('error')
+          expect(clearDesktopCloudCredentialsMock).toHaveBeenCalledTimes(1)
+        } else {
+          const disconnect = session.getSnapshot().disconnect()
+          await markerStarted.promise
+          await expectConfirmedDisconnect(disconnect)
+          expect(session.getSnapshot().status).toBe('disconnected')
+          expect(session.getSnapshot().disconnect()).toBe(disconnect)
+        }
+        expect(profile).toBeNull()
+        expect(marker).toBeNull()
+
+        fetchCloudUserMock.mockImplementation(async () => {
+          userFetched.resolve()
+          return secondUser
+        })
+        const login = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8001')
+        await userFetched.promise
+        expect(session.getSnapshot().isConnected).toBe(false)
+        expect(commitDesktopCloudAuthorizationMock).toHaveBeenCalledTimes(
+          source === 'rollback' ? 1 : 0
         )
-      ).toMatchObject({ backendUrl: 'http://127.0.0.1:8001', user: secondUser })
-      expect(session.getSnapshot().status).toBe('connected')
-    } finally {
-      markerGate.resolve()
-      await readCommittedCloudConnectionPreferenceInvalidated()
-      unsubscribe()
+        markerGate.resolve()
+        await expect(login).resolves.toEqual(secondUser)
+        expect(Date.parse(session.getSnapshot().connectedAt!)).toBeGreaterThan(markerTime)
+        expect(
+          await readCloudConnection(
+            { readCloudProfile: async () => ({ profile, readable: true }) },
+            { readValue: async () => marker }
+          )
+        ).toMatchObject({ backendUrl: 'http://127.0.0.1:8001', user: secondUser })
+        expect(session.getSnapshot().status).toBe('connected')
+      } finally {
+        markerGate.resolve()
+        await readCommittedCloudConnectionPreferenceInvalidated()
+        unsubscribe()
+      }
     }
-  })
+  )
 
   it.each(['current session', 'restart'])(
     'uses the durable marker timestamp even without a browser marker after %s',
@@ -1057,6 +1131,89 @@ describe('createCloudConnectionSession', () => {
         )
         expect(connection).toMatchObject({ backendUrl: 'http://127.0.0.1:8001' })
       } finally {
+        unsubscribe()
+      }
+    }
+  )
+
+  it.each([false, true])(
+    'keeps the marker floor when disconnect overtakes a failed-login rollback (wall clock advances: %s)',
+    async advanceClock => {
+      const initialFloor = Date.now() + 60_000
+      const firstMarkerGate = deferred<void>()
+      const secondMarkerGate = deferred<void>()
+      const firstMarkerStarted = deferred<void>()
+      const secondMarkerStarted = deferred<void>()
+      const markerWrites: string[] = []
+      let marker = String(initialFloor)
+      let profile: Record<string, unknown> | null = null
+      const diskError = new Error('preferences response lost')
+      isElectronRuntimeMock.mockReturnValue(true)
+      getAppPreferencesMock.mockImplementation(async () => ({ cloudConnection: profile }))
+      updateAppPreferencesMock.mockImplementation(async patch => {
+        // A failed acknowledgement can leave the attempted profile on disk;
+        // keep that profile when subsequent clears fail.
+        if (patch.cloudConnection) profile = patch.cloudConnection
+        throw diskError
+      })
+      invokeDesktopHostMock.mockImplementation(async (method: string, params: unknown) => {
+        if (method === 'rendererStorage.readValue') return marker
+        if (method === 'rendererStorage.update') {
+          const value = (params as { changes: Record<string, string> }).changes[
+            CLOUD_CONNECTION_INVALIDATED_AT_KEY
+          ]
+          markerWrites.push(value)
+          if (markerWrites.length === 1) {
+            firstMarkerStarted.resolve()
+            await firstMarkerGate.promise
+            throw new Error('first marker write failed')
+          }
+          secondMarkerStarted.resolve()
+          await secondMarkerGate.promise
+          marker = value
+          return { persisted: true }
+        }
+        throw new Error(`Unexpected desktop host method: ${method}`)
+      })
+      const session = createCloudConnectionSession(translate)
+      const unsubscribe = session.subscribe(() => {}, translate)
+      try {
+        await vi.waitFor(() => expect(session.getSnapshot().status).toBe('disconnected'))
+        const login = session.getSnapshot().connectWithAuthorization('http://127.0.0.1:8000')
+        const loginError = vi.fn()
+        void login.then(loginError, loginError)
+        await firstMarkerStarted.promise
+        expect(profile).toMatchObject({
+          connectedAt: new Date(initialFloor + 1).toISOString(),
+        })
+        expect(markerWrites).toEqual([String(initialFloor + 1)])
+        const clock = advanceClock
+          ? vi.spyOn(Date, 'now').mockReturnValue(initialFloor + 100)
+          : null
+        const disconnect = session.getSnapshot().disconnect()
+        clock?.mockRestore()
+        const expected = String(initialFloor + (advanceClock ? 100 : 1))
+        firstMarkerGate.resolve()
+        await secondMarkerStarted.promise
+        expect(markerWrites).toEqual([String(initialFloor + 1), expected])
+        await vi.waitFor(() => {
+          expect(localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)).toBe(expected)
+        })
+        expect(session.getSnapshot().status).toBe('disconnecting')
+        secondMarkerGate.resolve()
+        await expect(disconnect).resolves.toBe(true)
+        await vi.waitFor(() => expect(loginError).toHaveBeenCalledExactlyOnceWith(diskError))
+        expect(session.getSnapshot().status).toBe('disconnected')
+        expect(
+          await readCloudConnection(
+            { readCloudProfile: async () => ({ profile, readable: true }) },
+            { readValue: async () => marker }
+          )
+        ).toBeNull()
+      } finally {
+        firstMarkerGate.resolve()
+        secondMarkerGate.resolve()
+        await readCommittedCloudConnectionPreferenceInvalidated()
         unsubscribe()
       }
     }

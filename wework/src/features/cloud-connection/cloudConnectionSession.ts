@@ -72,6 +72,33 @@ type DesktopPreferenceWriteResult =
 type DesktopRestoreStatus = 'idle' | 'pending' | 'complete' | 'failed'
 const RESTORING_STATE: CloudConnectionSnapshot = { ...DISCONNECTED_STATE, status: 'restoring' }
 
+function waitForDurableRevocation(
+  invalidation: Promise<boolean>,
+  preference: Promise<DesktopPreferenceWriteResult>,
+  onBothSettled?: () => void
+): Promise<boolean> {
+  // A cleared profile or committed marker independently prevents an old
+  // legacy account from being restored. Only two failures mean revocation
+  // remains unconfirmed; release any retry guard before reporting them.
+  const bothSettled = Promise.allSettled([invalidation, preference]).then(([marker, profile]) => {
+    onBothSettled?.()
+    return (
+      (marker.status === 'fulfilled' && marker.value) ||
+      (profile.status === 'fulfilled' && profile.value.status === 'persisted')
+    )
+  })
+  return Promise.race([
+    invalidation.then(
+      persisted => (persisted ? true : bothSettled),
+      () => bothSettled
+    ),
+    preference.then(
+      profile => (profile.status === 'persisted' ? true : bothSettled),
+      () => bothSettled
+    ),
+  ])
+}
+
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
 export function createCloudConnectionSession(initialTranslate: TFunction) {
   let t = initialTranslate
@@ -233,13 +260,13 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     saveStoredCloudConnection(stored)
     void enqueueDesktopPreferenceWrite(stored)
   }
-  const invalidatePreferences = async (referenceConnectedAt?: string | null) => {
-    const { invalidatedAt, persisted } = await persistCloudConnectionPreferenceInvalidated(
+  const invalidatePreferences = (referenceConnectedAt?: string | null) => {
+    const { invalidatedAt, persisted } = persistCloudConnectionPreferenceInvalidated(
       referenceConnectedAt,
-      latestInvalidatedAt
+      () => latestInvalidatedAt
     )
-    // A marker can still exist on disk when preference persistence has removed
-    // its renderer copy. Keep the floor for a subsequent login in this session.
+    // Reserve the floor before waiting for disk. A second revocation may
+    // already be queued while this one is pending or its browser copy is gone.
     latestInvalidatedAt = Math.max(latestInvalidatedAt, invalidatedAt)
     return persisted
   }
@@ -277,6 +304,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     const disconnectRevision = disconnectEpoch
     let authorizationId: string | null = null
     let persistenceFailed = false
+    let rollbackRevoked = false
+    let rollbackConnectedAt: string | null = null
     let activeCommitRevision = 0
     // Keep candidate endpoints request-local until their authenticated user is
     // ready, so consumers never observe a new backend with the previous owner.
@@ -414,38 +443,51 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
               throw new Error('Cloud connection was cancelled')
             }
             if (writeResult.status === 'failed') {
-              const rolledBack = await enqueueNativeCredentialOperation(async () => {
-                if (
-                  nativeCredentialOwnerRevision !== commitRevision ||
-                  commitRevision < committedRevision ||
-                  disconnectEpoch !== disconnectRevision
-                ) {
-                  return false
+              const rollback = await new Promise<{ revoked: Promise<boolean> } | null>(
+                (resolve, reject) => {
+                  void enqueueNativeCredentialOperation(async () => {
+                    if (
+                      nativeCredentialOwnerRevision !== commitRevision ||
+                      commitRevision < committedRevision ||
+                      disconnectEpoch !== disconnectRevision
+                    ) {
+                      resolve(null)
+                      return
+                    }
+                    persistenceFailed = true
+                    // The failed request may already have persisted its profile;
+                    // invalidate either that timestamp or the previous owner.
+                    rollbackConnectedAt =
+                      previousConnectedAt &&
+                      Date.parse(previousConnectedAt) > Date.parse(connectedSnapshot.connectedAt!)
+                        ? previousConnectedAt
+                        : connectedSnapshot.connectedAt
+                    clearStoredCloudConnection()
+                    const invalidation = invalidatePreferences(rollbackConnectedAt)
+                    const preference = enqueueDesktopPreferenceWrite(null)
+                    const revoked = waitForDurableRevocation(invalidation, preference)
+                    try {
+                      await clearDesktopCloudCredentials(committedAuthorizationId)
+                    } catch (clearError) {
+                      console.error(
+                        '[CloudConnection] Failed to roll back desktop cloud credentials',
+                        clearError
+                      )
+                    } finally {
+                      if (nativeCredentialOwnerRevision === commitRevision) {
+                        nativeCredentialOwnerRevision = 0
+                      }
+                    }
+                    // Return the durable result as soon as native cleanup is
+                    // done, but hold the existing queue until the pending
+                    // marker has established the floor for the next commit.
+                    resolve({ revoked })
+                    await invalidation
+                  }).catch(reject)
                 }
-                persistenceFailed = true
-                clearStoredCloudConnection()
-                await invalidatePreferences(previousConnectedAt)
-                try {
-                  await clearDesktopCloudCredentials(committedAuthorizationId)
-                } catch (clearError) {
-                  console.error(
-                    '[CloudConnection] Failed to roll back desktop cloud credentials',
-                    clearError
-                  )
-                } finally {
-                  if (nativeCredentialOwnerRevision === commitRevision) {
-                    nativeCredentialOwnerRevision = 0
-                  }
-                }
-                return true
-              })
-              if (rolledBack) {
-                // Attempt to clear stale desktop preferences so disk does not retain
-                // an earlier account; if this also fails, the invalidation tombstone
-                // blocks restoring the stale record on restart until a clear persists.
-                if (commitRevision >= committedRevision && disconnectEpoch === disconnectRevision) {
-                  await enqueueDesktopPreferenceWrite(null)
-                }
+              )
+              if (rollback) {
+                rollbackRevoked = await rollback.revoked
                 throw writeResult.error instanceof Error
                   ? writeResult.error
                   : new Error('Failed to persist desktop cloud connection')
@@ -487,13 +529,17 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           }
           return {
             ...DISCONNECTED_STATE,
-            status: 'error',
-            error: getCloudErrorMessage(error, t),
+            status: rollbackRevoked ? 'error' : 'disconnect_failed',
+            connectedAt: rollbackRevoked ? null : rollbackConnectedAt,
+            error: rollbackRevoked
+              ? getCloudErrorMessage(error, t)
+              : t('workbench.cloud_connection_disconnect_failed_desc'),
           }
         }
         if (
           candidateGeneration !== authorizationGeneration ||
-          (current.status === 'connected' && current.token)
+          (current.status === 'connected' && current.token) ||
+          current.status === 'disconnect_failed'
         ) {
           return current
         }
@@ -640,30 +686,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       return { invalidation, preference }
     })
     // Keep the pending marker available to a newer login until both writes
-    // settle. A retryable failure must also release this record before notifying
-    // subscribers, which may immediately retry.
-    const bothSettled = Promise.allSettled([writes.invalidation, writes.preference]).then(
-      ([invalidation, preference]) => {
-        if (disconnectInFlight?.result === result) disconnectInFlight = null
-        return (
-          (invalidation.status === 'fulfilled' && invalidation.value) ||
-          (preference.status === 'fulfilled' && preference.value.status === 'persisted')
-        )
-      }
-    )
-    const result = Promise.race([
-      writes.invalidation.then(
-        persisted => (persisted ? true : bothSettled),
-        () => bothSettled
-      ),
-      writes.preference.then(
-        preference => (preference.status === 'persisted' ? true : bothSettled),
-        () => bothSettled
-      ),
-    ]).then(persisted => {
+    // settle, even after the first success confirms disconnect.
+    const result = waitForDurableRevocation(writes.invalidation, writes.preference, () => {
+      if (disconnectInFlight?.result === result) disconnectInFlight = null
+    }).then(persisted => {
       if (disconnectEpoch !== currentDisconnectEpoch || !disconnectRequested) return false
-      // A cleared profile or a committed marker independently prevents an
-      // old legacy account from being restored by the host and renderer.
       if (persisted) {
         setSnapshot(DISCONNECTED_STATE)
         track('cloud_connection_changed', { connected: false })

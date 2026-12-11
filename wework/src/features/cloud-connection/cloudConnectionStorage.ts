@@ -264,27 +264,41 @@ export function markCloudConnectionPreferenceInvalidated(
   return invalidatedAt
 }
 
-export async function persistCloudConnectionPreferenceInvalidated(
+export function persistCloudConnectionPreferenceInvalidated(
   referenceConnectedAt?: string | null,
-  invalidatedAtFloor = 0
-): Promise<{ invalidatedAt: number; persisted: boolean }> {
+  getInvalidatedAtFloor: () => number = () => 0
+): { invalidatedAt: number; persisted: Promise<boolean> } {
   const invalidatedAt = computeCloudConnectionInvalidatedAt(
     referenceConnectedAt,
-    invalidatedAtFloor
+    getInvalidatedAtFloor()
   )
-  try {
-    await commitLocalStorageValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
-    return { invalidatedAt, persisted: true }
-  } catch (error) {
-    // Fall back to in-memory browser storage so the active process still blocks restoring stale preferences.
-    try {
-      localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
-    } catch {
-      // Ignore browser storage quota/availability failures.
+  const persisted = commitLocalStorageValue(
+    CLOUD_CONNECTION_INVALIDATED_AT_KEY,
+    String(invalidatedAt)
+  ).then(
+    () => true,
+    error => {
+      // Keep the in-memory marker at least as recent as any later invalidation
+      // that has started while this request was pending. Browser persistence
+      // may also enqueue this fallback behind that newer durable write.
+      try {
+        const fallbackAt = Math.max(
+          invalidatedAt,
+          getInvalidatedAtFloor(),
+          readBrowserInvalidatedAtMs()
+        )
+        localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(fallbackAt))
+      } catch {
+        // Ignore browser storage quota/availability failures.
+      }
+      console.warn(
+        '[CloudConnection] Failed to persist cloud preference invalidation marker',
+        error
+      )
+      return false
     }
-    console.warn('[CloudConnection] Failed to persist cloud preference invalidation marker', error)
-    return { invalidatedAt, persisted: false }
-  }
+  )
+  return { invalidatedAt, persisted }
 }
 
 export function clearCloudConnectionPreferenceInvalidated(): void {

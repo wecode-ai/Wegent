@@ -192,35 +192,40 @@ async def test_monitor_uses_async_distributed_lock() -> None:
 async def test_stop_device_monitor_exits_promptly_when_cancelled_during_watchdog_cleanup() -> (
     None
 ):
-    check_entered = asyncio.Event()
-    release_lock = AsyncMock(return_value=True)
+    watchdog_waiting = asyncio.Event()
+    watchdog_cleaning = asyncio.Event()
+    release_watchdog = asyncio.Event()
+    real_sleep = asyncio.sleep
+    lease = MagicMock(
+        acquire=AsyncMock(return_value=True),
+        extend=AsyncMock(return_value=True),
+        release=AsyncMock(),
+    )
+    redis_client = MagicMock()
+    redis_client.lock.return_value = lease
+
+    async def watchdog_sleep(delay: float) -> None:
+        if delay != 10:
+            await real_sleep(delay)
+            return
+        watchdog_waiting.set()
+        try:
+            await asyncio.Future()
+        finally:
+            watchdog_cleaning.set()
+            await release_watchdog.wait()
 
     async def fake_check() -> int:
-        check_entered.set()
-        await asyncio.sleep(0)
+        await watchdog_waiting.wait()
         return 0
 
     with (
         patch.object(
             device_monitor.distributed_lock,
             "_async_redis_client",
-            object(),
+            redis_client,
         ),
-        patch.object(
-            device_monitor.distributed_lock,
-            "acquire_async",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            device_monitor.distributed_lock,
-            "extend_async",
-            new=AsyncMock(return_value=True),
-        ),
-        patch.object(
-            device_monitor.distributed_lock,
-            "release_async",
-            new=release_lock,
-        ),
+        patch.object(device_monitor.asyncio, "sleep", new=watchdog_sleep),
         patch.object(
             device_monitor,
             "check_and_mark_failed_subtasks",
@@ -228,15 +233,20 @@ async def test_stop_device_monitor_exits_promptly_when_cancelled_during_watchdog
         ),
     ):
         device_monitor.start_device_monitor()
+        monitor_task = device_monitor._monitor_task
         try:
-            await asyncio.wait_for(check_entered.wait(), timeout=1.0)
-            # Advance to the finally block's `await watchdog_task` suspension point.
-            await asyncio.sleep(0)
+            assert monitor_task is not None
+            # Hold the canceled watchdog in cleanup until the outer monitor is canceled.
+            await asyncio.wait_for(watchdog_cleaning.wait(), timeout=1.0)
+            lease.release.assert_not_awaited()
             await asyncio.wait_for(
                 device_monitor.stop_device_monitor_async(),
                 timeout=1.0,
             )
+            assert monitor_task.cancelled()
+            assert device_monitor._monitor_task is None
         finally:
+            release_watchdog.set()
             device_monitor._monitor_running = False
             if device_monitor._monitor_task is not None:
                 device_monitor._monitor_task.cancel()
@@ -246,4 +256,11 @@ async def test_stop_device_monitor_exits_promptly_when_cancelled_during_watchdog
                     pass
                 device_monitor._monitor_task = None
 
-    release_lock.assert_awaited_once_with("device_heartbeat_monitor")
+    redis_client.lock.assert_called_once_with(
+        "wegent:lock:device_heartbeat_monitor",
+        timeout=device_monitor.LOCK_EXPIRE_SECONDS,
+        blocking=False,
+        thread_local=False,
+    )
+    lease.acquire.assert_awaited_once_with()
+    lease.release.assert_awaited_once_with()

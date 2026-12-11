@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
+import { authorizeDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
+import { waitForLogPattern } from '../modules/shared.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 
 async function startLoopbackProxy(target, hostname) {
@@ -58,9 +59,12 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
       backendProxy = await startLoopbackProxy(cloud.backendUrl, '127.0.0.2')
       frontendProxy = await startLoopbackProxy(origin, '127.0.0.3')
       let authorizationUrl
+      const authorizationRequests = new Map()
       frontendProxy.rule = (entry, request) => {
         if (entry.path === '/auth/wework/authorize') {
-          authorizationUrl = new URL(request.url, frontendProxy.url).href
+          const url = new URL(request.url, frontendProxy.url)
+          authorizationUrl = url.href
+          authorizationRequests.set(url.searchParams.get('session_id'), { url: url.href, entry })
         }
         return null
       }
@@ -143,45 +147,134 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
         assert.equal(JSON.parse(signedIn['wework.cloudConnection']).user.id, user.id)
         const signedInProfile = JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection
         assert.equal(signedInProfile?.user?.id, user.id)
+        const assertOldAccountRemainsOnDisk = async () => {
+          assert.equal(
+            await control.command('getLocalStorageItem', 'body', {
+              value: 'wework.cloudConnection',
+            }),
+            '',
+            'The failed durable logout must still clear the active renderer connection'
+          )
+          const failedStorage = JSON.parse(await readFile(storagePath, 'utf8')).entries
+          assert.equal(JSON.parse(failedStorage['wework.cloudConnection']).user.id, user.id)
+          assert.equal(
+            failedStorage['wework.cloudConnection.invalidatedAt'],
+            signedIn['wework.cloudConnection.invalidatedAt'],
+            'The failed invalidation must leave the durable marker unchanged'
+          )
+          const failedProfile = JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection
+          assert.equal(failedProfile?.user?.id, user.id)
+          assert.equal(failedProfile?.connectedAt, signedInProfile.connectedAt)
+        }
+
+        const assertSettingsRetryOffered = async () => {
+          await control.command('waitFor', disconnectAlert, {
+            visible: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          assert.match(
+            await control.command('getText', statusCard, { visible: true }),
+            /Disconnect failed|断开连接失败/
+          )
+          assert.match(
+            await control.command('getText', disconnectAlert, { visible: true }),
+            /Please retry before restarting the app|请在重启应用前重试/
+          )
+          await control.command('waitFor', disconnectButton, {
+            visible: true,
+            enabled: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          assert.match(
+            await control.command('getText', disconnectButton, { visible: true }),
+            /Retry disconnect|重试断开连接/
+          )
+        }
 
         await control.command('clickWhenEnabled', disconnectButton)
-        await control.command('waitFor', disconnectAlert, {
+        await assertSettingsRetryOffered()
+        await assertOldAccountRemainsOnDisk()
+        console.log('[desktop-e2e] Both durable disconnect writes failed; retry offered')
+
+        // A new native authorization can succeed while storing its profile and
+        // rolling it back both fail. The original retry must remain available.
+        await control.command('waitFor', connectButton, {
           visible: true,
+          enabled: true,
           timeoutMs: uiTimeoutMs,
         })
-        assert.match(
-          await control.command('getText', statusCard, { visible: true }),
-          /Disconnect failed|断开连接失败/
+        const appLogPath = join(resultDir, 'app.log')
+        const loginLogOffset = (await readFile(appLogPath, 'utf8')).length
+        const backendRequestOffset = backendProxy.requests.length
+        const sessionId = await authorizeDesktopCloud(control, cloud, {
+          backendUrl: backendProxy.url,
+          timeoutMs: uiTimeoutMs,
+        })
+        const authorization = await until(
+          () => authorizationRequests.get(sessionId),
+          request => request?.entry.responseCompleted,
+          'The system browser did not load the new authorization session',
+          uiTimeoutMs
         )
-        assert.match(
-          await control.command('getText', disconnectAlert, { visible: true }),
-          /Please retry before restarting the app|请在重启应用前重试/
-        )
-        await control.command('waitFor', disconnectButton, {
+        await externalBrowser.waitForPage(authorization.url, '')
+        const dialogClose = testId('cloud-connection-close-button')
+        const dialogError = testId('cloud-connection-error')
+        const dialogRetry = testId('cloud-disconnect-button')
+        // The close button is disabled until submission finishes. An earlier
+        // disconnect warning alone could otherwise satisfy the retry assertion.
+        await control.command('waitFor', dialogClose, {
+          visible: true,
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', dialogError, { visible: true, timeoutMs: uiTimeoutMs })
+        const errorText = await control.command('getText', dialogError, { visible: true })
+        assert.match(errorText, /Disconnect failed|断开连接失败/)
+        assert.match(errorText, /Please retry before restarting the app|请在重启应用前重试/)
+        await control.command('waitFor', dialogRetry, {
           visible: true,
           enabled: true,
           timeoutMs: uiTimeoutMs,
         })
         assert.match(
-          await control.command('getText', disconnectButton, { visible: true }),
+          await control.command('getText', dialogRetry, { visible: true }),
           /Retry disconnect|重试断开连接/
         )
-        assert.equal(
-          await control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' }),
-          '',
-          'The failed durable logout must still clear the active renderer connection'
+        // Require the new login to reach preferences persistence and both real
+        // rollback writes, rather than failing before credential verification.
+        assert.ok(
+          backendProxy.requests
+            .slice(backendRequestOffset)
+            .some(entry => entry.path === '/api/users/me' && entry.responseCompleted),
+          'The new cloud authorization did not verify the authenticated user'
         )
-        const failedStorage = JSON.parse(await readFile(storagePath, 'utf8')).entries
-        assert.equal(JSON.parse(failedStorage['wework.cloudConnection']).user.id, user.id)
-        assert.equal(
-          failedStorage['wework.cloudConnection.invalidatedAt'],
-          signedIn['wework.cloudConnection.invalidatedAt'],
-          'The failed invalidation must leave the durable marker unchanged'
+        const persistFailure = '[CloudConnection] Failed to persist desktop cloud connection'
+        const loginLog = await waitForLogPattern(
+          appLogPath,
+          /\[CloudConnection\] Failed to persist desktop cloud connection/,
+          { fromOffset: loginLogOffset, timeoutMs: uiTimeoutMs }
         )
-        const failedProfile = JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection
-        assert.equal(failedProfile?.user?.id, user.id)
-        assert.equal(failedProfile?.connectedAt, signedInProfile.connectedAt)
-        console.log('[desktop-e2e] Both durable disconnect writes failed; retry offered')
+        const rollbackLogOffset = loginLog.indexOf(persistFailure, loginLogOffset)
+        assert.ok(rollbackLogOffset >= loginLogOffset)
+        await Promise.all([
+          waitForLogPattern(
+            appLogPath,
+            /\[CloudConnection\] Failed to persist cloud preference invalidation marker/,
+            { fromOffset: rollbackLogOffset, timeoutMs: uiTimeoutMs }
+          ),
+          waitForLogPattern(
+            appLogPath,
+            /\[CloudConnection\] Failed to clear desktop cloud connection/,
+            { fromOffset: rollbackLogOffset, timeoutMs: uiTimeoutMs }
+          ),
+        ])
+        await control.command('clickWhenEnabled', dialogClose)
+        await control.command('waitFor', testId('cloud-connection-dialog'), { visible: false })
+        await assertSettingsRetryOffered()
+        await assertOldAccountRemainsOnDisk()
+        console.log(
+          '[desktop-e2e] Authorized login rollback writes failed; disconnect retry retained'
+        )
 
         // Repair preferences and retry through the same visible button. Keep the
         // renderer write blocked to prove that one durable logout is sufficient.
