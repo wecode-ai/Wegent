@@ -1183,17 +1183,19 @@ describe('local plugin source isolation', () => {
           localStorage.removeItem(key)
           sessionStorage.setItem(key, JSON.stringify(durable))
         } else localStorage.setItem(key, JSON.stringify(durable))
-      } else {
-        saveStoredCloudConnection(
-          cloudSession(
-            change === 'account' ? 2 : 1,
-            change === 'backend' ? 'https://another.example' : undefined
-          )
-        )
       }
+      const currentConnection = cloudSession(
+        change === 'account' ? 2 : 1,
+        change === 'backend' ? 'https://another.example' : undefined
+      )
+      saveStoredCloudConnection(currentConnection)
       vi.resetModules()
+      const coldStorage = await import('@/features/cloud-connection/cloudConnectionStorage')
       const cold = await import('./codexPlugins')
       try {
+        // A fresh renderer must wait for the host to confirm the cloud profile.
+        expect(coldStorage.readStoredCloudConnection()).toBeNull()
+        coldStorage.saveStoredCloudConnection(currentConnection)
         expect(cold.peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
         const fresh = await cold
           .createLocalCodexPluginApi()
@@ -1214,6 +1216,7 @@ describe('local plugin source isolation', () => {
         ).toBe(true)
       } finally {
         cold.clearLocalCodexPluginsReadStateCache()
+        coldStorage.clearStoredCloudConnection()
         clearStoredCloudConnection()
       }
     }
