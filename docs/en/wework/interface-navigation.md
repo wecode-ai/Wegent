@@ -186,6 +186,8 @@ View plugin-generated images through **task reply → image gallery → image** 
 
 While browsing **Plugins** or **Applications** in the desktop app, select [**My assistants**](./personal-stand-in.md) in the left sidebar to open the assistant page.
 
+Use **Left sidebar → Applications → Sites → Site row … → Access permissions** to manage the audience. See [Site access permissions](./plugins-and-skills.md#site-access-permissions).
+
 Internal routes below support version maintenance and automated checks; they are not website URLs. Use the click paths for navigation.
 
 | Click path                  | Purpose and conditions                                                                                                                                                                                                        | Internal route |

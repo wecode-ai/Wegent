@@ -631,10 +631,6 @@ path = "/api/sites/app-types"
 methods = ["POST"]
 path = "/api/internal/sites/department-membership"
 
-[[routes]]
-methods = ["POST"]
-path = "/api/sites/department-selection-preview"
-
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/skill-market/search"

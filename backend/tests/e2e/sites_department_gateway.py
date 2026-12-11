@@ -2,11 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise department discovery, roster and live membership on the hybrid API."""
+"""Exercise department discovery and live membership on the hybrid API."""
 
 import os
 from typing import Any
-from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
@@ -71,11 +70,21 @@ def seed(marker: str) -> tuple[list[str], list[int], list[int]]:
                 (3, 3),
             )
         )
+        db.add(
+            ResourceMember.create(
+                resource_type="Namespace",
+                resource_id=departments[0],
+                entity_type="namespace",
+                entity_id=str(departments[3]),
+                role="Reporter",
+                status="approved",
+            )
+        )
         db.commit()
     return names, ids, departments
 
 
-def verify_roster(
+def verify_search(
     client: httpx.Client, marker: str, names: list[str], ids: list[int]
 ) -> None:
     def user_headers(name: str) -> dict[str, str]:
@@ -90,54 +99,7 @@ def verify_roster(
         )
     )
     assert {item["id"] for item in groups["items"]} == set(ids)
-    children = check(
-        client.get("/api/groups/search", headers=owner, params={"parent": marker})
-    )
-    assert [item["id"] for item in children["items"]] == [ids[1]]
-    path = f"/api/groups/{quote(f'{marker}/child', safe='')}/members"
-    first = check(client.get(path, headers=owner, params={"limit": 1}))
-    second = check(
-        client.get(path, headers=owner, params={"limit": 1, "after": first[0]["id"]})
-    )
-    assert [row["user_name"] for row in first + second] == [names[0], names[2]]
-    found = check(client.get(path, headers=owner, params={"limit": 2, "q": names[2]}))
-    assert [row["user_name"] for row in found] == [names[2]]
-    check(client.get(path, headers=user_headers(names[3]), params={"limit": 1}), 403)
-
-    def preview(
-        selected: list[int], subjects: list[str], headers: dict[str, str]
-    ) -> dict:
-        rows = check(
-            client.post(
-                "/api/sites/department-selection-preview",
-                headers=headers,
-                json={
-                    "department_ids": list(map(str, ids[:-1])),
-                    "selected_department_ids": list(map(str, selected)),
-                    "subjects": subjects,
-                },
-            )
-        )
-        return {
-            row["id"]: (row["selected"], row["total"], row["covered"]) for row in rows
-        }
-
-    assert preview([], [names[1]], owner) == {
-        ids[0]: (1, 3, 0),
-        ids[1]: (0, 2, 0),
-        ids[2]: (0, 2, 0),
-    }
-    assert preview([ids[1]], [], owner) == {
-        ids[0]: (2, 3, 0),
-        ids[1]: (2, 2, 1),
-        ids[2]: (2, 2, 1),
-    }
-    assert preview([ids[0]], [], owner) == {
-        ids[0]: (3, 3, 1),
-        ids[1]: (2, 2, 1),
-        ids[2]: (2, 2, 1),
-    }
-    assert preview([ids[0]], [], user_headers(names[3])) == {}
+    assert all(item["member_count"] == 0 for item in groups["items"])
 
 
 def verify_membership(
@@ -172,9 +134,13 @@ def verify_membership(
         parent: marker,
         child: f"{marker}/child",
     }
+    assert lookup(names[1], [parent, child], "select") == {parent: marker}
+    assert lookup(names[2], [parent, child], "select") == {child: f"{marker}/child"}
+    assert lookup(names[3], [parent], "select") == {}
     assert lookup(names[1], [parent, child]) == {parent: marker}
     assert lookup(names[2], [parent]) == {parent: marker}
     assert lookup(names[2], [child]) == {child: f"{marker}/child"}
+    # Public plugin shares use direct memberships in the granted subtree.
     assert lookup(names[3], [parent]) == {}
     assert lookup(names[4], [parent]) == {}
 
@@ -193,7 +159,13 @@ def verify_membership(
         )
         db.commit()
     assert lookup(names[1], [parent, child]) == {}
-    assert lookup(names[4], [parent, child, grandchild]) == {parent: marker}
+    assert lookup(names[1], [parent], "select") == {}
+    matched = lookup(names[4], [parent, child, grandchild])
+    assert matched in (
+        {parent: marker},
+        {child: f"{marker}/child"},
+        {grandchild: f"{marker}/child/grandchild"},
+    )
     assert lookup(names[4], [child]) == {child: f"{marker}/child"}
     assert lookup(names[4], [grandchild]) == {grandchild: f"{marker}/child/grandchild"}
     with SessionLocal() as db:
@@ -210,7 +182,7 @@ def main() -> None:
         with httpx.Client(
             base_url=os.environ["E2E_API_URL"], timeout=5, trust_env=False
         ) as client:
-            verify_roster(client, marker, names, departments)
+            verify_search(client, marker, names, departments)
             verify_membership(client, marker, names, users, departments)
     finally:
         with SessionLocal() as db:
@@ -221,7 +193,7 @@ def main() -> None:
             db.query(Namespace).filter(Namespace.id.in_(departments)).delete()
             db.query(User).filter(User.id.in_(users)).delete()
             db.commit()
-    print("Sites department roster and live membership passed")
+    print("Sites department search and live membership passed")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,6 @@ This replaces the direct usage of NamespaceMember model.
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -519,7 +518,7 @@ def get_group_all_members(db: Session, group_name: str) -> list[ResourceMember]:
 
 
 def iter_user_groups_with_roles(
-    db: Session, user_id: int, namespace_scope: Select[tuple[int]] | None = None
+    db: Session, user_id: int
 ) -> list[tuple[str, str, Optional[str], Optional[str]]]:
     """Get all group names and roles for a user, including entity paths.
 
@@ -542,18 +541,17 @@ def iter_user_groups_with_roles(
         get_entity_resolver,
     )
 
-    approved = db.query(ResourceMember).filter(
-        ResourceMember.resource_type == NAMESPACE_RESOURCE_TYPE,
-        ResourceMember.status == MemberStatus.APPROVED.value,
-    )
-    if namespace_scope is not None:
-        approved = approved.filter(ResourceMember.resource_id.in_(namespace_scope))
-
     # 1) Direct user memberships
-    direct_memberships = approved.filter(
-        ResourceMember.entity_type == "user",
-        ResourceMember.entity_id == str(user_id),
-    ).all()
+    direct_memberships = (
+        db.query(ResourceMember)
+        .filter(
+            ResourceMember.resource_type == NAMESPACE_RESOURCE_TYPE,
+            ResourceMember.entity_type == "user",
+            ResourceMember.entity_id == str(user_id),
+            ResourceMember.status == MemberStatus.APPROVED.value,
+        )
+        .all()
+    )
 
     # Collect namespace info
     namespace_ids = [m.resource_id for m in direct_memberships]
@@ -585,9 +583,15 @@ def iter_user_groups_with_roles(
             continue
 
         # Resource visibility cannot identify which binding granted a role.
-        entity_members = approved.filter(
-            ResourceMember.entity_type == entity_type
-        ).all()
+        entity_members = (
+            db.query(ResourceMember)
+            .filter(
+                ResourceMember.resource_type == NAMESPACE_RESOURCE_TYPE,
+                ResourceMember.entity_type == entity_type,
+                ResourceMember.status == MemberStatus.APPROVED.value,
+            )
+            .all()
+        )
         if not entity_members:
             continue
         matched_entity_ids = set(
@@ -634,9 +638,7 @@ def iter_user_groups_with_roles(
     return result
 
 
-def get_user_groups_with_roles(
-    db: Session, user_id: int, namespace_scope: Select[tuple[int]] | None = None
-) -> list[tuple[str, str]]:
+def get_user_groups_with_roles(db: Session, user_id: int) -> list[tuple[str, str]]:
     """Get all group names and roles for a user (backward-compatible format).
 
     Args:
@@ -649,6 +651,6 @@ def get_user_groups_with_roles(
     return [
         (group_name, role)
         for group_name, role, _src_type, _src_id in iter_user_groups_with_roles(
-            db, user_id, namespace_scope
+            db, user_id
         )
     ]

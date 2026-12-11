@@ -385,9 +385,21 @@ async function verifySitesAccessConfiguration(control) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   await control.command('clickWhenEnabled', '[data-testid="site-access-audience-custom"]')
-  await control.command('fill', '[data-testid="site-access-subjects"]', {
-    value: 'e2e-viewer-b, e2e-viewer-a',
+  await control.command('waitFor', '[data-testid="site-access-empty"]', {
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  assert.equal(
+    await control.command('clickIfPresent', '[data-testid="site-access-save"]:not([disabled])'),
+    'missing',
+    'An empty restricted scope must require a selection or a scope change'
+  )
+  for (const username of ['e2e-viewer-b', 'e2e-viewer-a']) {
+    await control.command('fill', '[data-testid="site-access-search"]', { value: username })
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="site-access-member-select-${username}"]`
+    )
+  }
   await control.command('clickWhenEnabled', '[data-testid="site-access-save"]')
   await waitForSnapshot(
     control,

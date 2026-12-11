@@ -5,10 +5,10 @@ import { createRequestId } from '@/lib/request-id'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Radio, RadioGroup } from '@wegent/collaboration/controls/RadioGroup'
-import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Loader2, X } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
+import type { PluginAccessTarget } from '@/types/api'
 import { useSiteDialogScope } from './useSiteDialogScope'
 import { SiteAccessTargetPicker } from './SiteAccessTargetPicker'
 
@@ -16,23 +16,6 @@ interface SiteAccessDialogProps {
   api: SitesApi
   site: Site
   onClose: () => void
-}
-
-const SUBJECT_PATTERN = /^[A-Za-z0-9._+-]+$/
-
-function parseSubjects(value: string): string[] | null {
-  const subjects = value
-    .split(/[,\n]+/)
-    .map(subject => subject.trim())
-    .filter(Boolean)
-  if (
-    subjects.length > 1000 ||
-    subjects.some(subject => subject.length > 255 || !SUBJECT_PATTERN.test(subject)) ||
-    new Set(subjects).size !== subjects.length
-  ) {
-    return null
-  }
-  return [...subjects].sort()
 }
 
 export function SiteAccessDialog(props: SiteAccessDialogProps) {
@@ -51,45 +34,33 @@ function SiteAccessDialogContent({
     createAsyncResource(site.siteid, () => api.getSiteAccess(site.siteid))
   )
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const [draft, setDraft] = useState<{ audience: SiteAccessAudience; subjectsText: string } | null>(
-    null
-  )
+  const [audienceDraft, setAudienceDraft] = useState<SiteAccessAudience | null>(null)
+  const [subjectsDraft, setSubjectsDraft] = useState<string[] | null>(null)
   const [departmentDraft, setDepartmentDraft] = useState<Record<string, string> | null>(null)
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null)
   const [conflict, setConflict] = useState(false)
-  const audience = draft?.audience ?? snapshot.data?.audience ?? 'all'
-  const subjectsText = draft?.subjectsText ?? snapshot.data?.subjects.join(', ') ?? ''
-  const subjects = useMemo(() => parseSubjects(subjectsText), [subjectsText])
+  const audience = audienceDraft ?? snapshot.data?.audience ?? 'all'
+  const subjects = subjectsDraft ?? snapshot.data?.subjects ?? []
   const departmentSharing = snapshot.data?.department_sharing === true
   const versionedPolicy = snapshot.data?.department_ids !== undefined || departmentSharing
-  const savedDepartments = useMemo(
-    () =>
-      Object.fromEntries(
-        (snapshot.data?.department_ids ?? []).map(id => [
-          id,
-          snapshot.data?.department_names?.[id] ?? id,
-        ])
-      ),
-    [snapshot.data]
-  )
-  const departments = departmentDraft ?? savedDepartments
+  const departments =
+    departmentDraft ??
+    Object.fromEntries(
+      (snapshot.data?.department_ids ?? []).map(id => [
+        id,
+        snapshot.data?.department_names?.[id] ?? id,
+      ])
+    )
   const departmentCount = Object.keys(departments).length
+  const emptySelection = audience === 'custom' && !subjects.length && !departmentCount
   const loading = snapshot.status === 'idle' || snapshot.status === 'loading'
   const loadFailed = snapshot.status === 'error'
   const [saving, setSaving] = useState(false)
-  const [loadingMembers, setLoadingMembers] = useState(false)
   const [actionError, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const operation = useRef(false)
-  const rosterRequest = useRef<AbortController | null>(null)
   const pendingWrite = useRef<{ signature: string; key: string } | null>(null)
-  const abortRosterOnDetach = useCallback((element: HTMLDivElement | null) => {
-    if (element) return () => rosterRequest.current?.abort()
-  }, [])
   const close = () => {
-    if (operation.current) return
-    rosterRequest.current?.abort()
-    onClose()
+    if (!operation.current) onClose()
   }
   const error =
     actionError ??
@@ -98,102 +69,69 @@ function SiteAccessDialogContent({
         ? snapshot.error.message || t('access_load_failed', '访问权限加载失败')
         : t('access_load_failed', '访问权限加载失败')
       : null)
+  const resetDraft = () => {
+    setAudienceDraft(null)
+    setSubjectsDraft(null)
+    setDepartmentDraft(null)
+    pendingWrite.current = null
+  }
   const retryLoad = async () => {
     setError(null)
     setSaved(false)
     await resource.reload()
     if (resource.getSnapshot().status === 'ready') {
-      setDraft(null)
-      setDepartmentDraft(null)
-      pendingWrite.current = null
+      resetDraft()
       setConflict(false)
     }
   }
-  const updateSubjects = (value: string) => {
-    setDraft({ audience, subjectsText: value })
+  const editSelection = () => {
     setSaved(false)
     setError(null)
   }
-  const updateMembers = (usernames: string[], checked: boolean) => {
-    if (!subjects) {
-      setError(t('access_subjects_invalid'))
-      return
+  const selectTarget = (target: PluginAccessTarget) => {
+    if (target.entityType === 'user') {
+      if (subjects.includes(target.displayName)) return
+      if (!/^[A-Za-z0-9._+-]{1,255}$/.test(target.displayName)) {
+        setError(t('access_member_username_invalid', { name: target.displayName }))
+        return
+      }
+      if (subjects.length >= 1000) {
+        setError(t('access_member_limit'))
+        return
+      }
+      setSubjectsDraft([...subjects, target.displayName])
+    } else {
+      if (Object.hasOwn(departments, target.entityId)) return
+      if (departmentCount >= 100) {
+        setError(t('access_departments_limit'))
+        return
+      }
+      setDepartmentDraft({ ...departments, [target.entityId]: target.displayName })
     }
-    const next = new Set(subjects)
-    for (const username of usernames) {
-      if (checked) next.add(username)
-      else next.delete(username)
-    }
-    if (next.size > 1000) {
-      setError(t('access_member_limit'))
-      return
-    }
-    updateSubjects([...next].join(', '))
+    editSelection()
   }
-  const toggleMember = (username: string) =>
-    updateMembers([username], !subjects?.includes(username))
-  const toggleRoster = async (load: (signal: AbortSignal) => Promise<string[]>) => {
-    if (operation.current || rosterRequest.current) return
-    if (!subjects) {
-      setError(t('access_subjects_invalid'))
-      return
+  const removeTarget = (type: PluginAccessTarget['entityType'], id: string) => {
+    if (type === 'user') {
+      setSubjectsDraft(subjects.filter(subject => subject !== id))
+    } else {
+      const next = { ...departments }
+      delete next[id]
+      setDepartmentDraft(next)
     }
-    const controller = new AbortController()
-    rosterRequest.current = controller
-    setLoadingMembers(true)
-    setSaved(false)
-    setError(null)
-    try {
-      const usernames = await load(controller.signal)
-      if (controller.signal.aborted) return
-      const selected = new Set(subjects)
-      updateMembers(usernames, !usernames.every(username => selected.has(username)))
-    } catch {
-      if (!controller.signal.aborted) setError(t('access_search_failed'))
-    } finally {
-      rosterRequest.current = null
-      if (!controller.signal.aborted) setLoadingMembers(false)
-    }
-  }
-  const clearSelection = () => {
-    setDepartmentDraft({})
-    updateSubjects('')
-  }
-  const toggleDepartment = (id: string, name: string) => {
-    const next = { ...departments }
-    if (Object.hasOwn(next, id)) delete next[id]
-    else if (departmentCount >= 100) {
-      setError(t('access_departments_limit'))
-      return
-    } else next[id] = name
-    setDepartmentDraft(next)
-    setSaved(false)
-    setError(null)
+    editSelection()
   }
 
   const save = async () => {
-    if (
-      operation.current ||
-      rosterRequest.current ||
-      loading ||
-      loadFailed ||
-      conflict ||
-      !snapshot.data
-    )
+    if (operation.current || loading || loadFailed || conflict || emptySelection || !snapshot.data)
       return
     const departmentIds = audience === 'custom' ? Object.keys(departments).sort() : []
-    if (audience === 'custom' && (!subjects || (!subjects.length && !departmentIds.length))) {
-      setSaved(false)
-      setError(t(subjects ? 'access_targets_required' : 'access_subjects_invalid'))
-      return
-    }
     operation.current = true
     setSaving(true)
     setSaved(false)
     setError(null)
     const input = {
       audience,
-      subjects: audience === 'custom' ? (subjects ?? []) : [],
+      subjects: audience === 'custom' ? [...subjects].sort() : [],
       ...(versionedPolicy && {
         department_ids: departmentIds,
         expected_revision_number: snapshot.data.revision_number,
@@ -206,9 +144,7 @@ function SiteAccessDialogContent({
     try {
       const policy = await api.updateSiteAccess(site.siteid, input, pendingWrite.current.key)
       resource.update(() => policy)
-      pendingWrite.current = null
-      setDraft(null)
-      setDepartmentDraft(null)
+      resetDraft()
       setSaved(true)
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) {
@@ -265,10 +201,7 @@ function SiteAccessDialogContent({
   ]
 
   return (
-    <div
-      ref={abortRosterOnDetach}
-      className="fixed inset-0 z-modal flex items-center justify-center bg-black/40 px-4"
-    >
+    <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/40 px-4">
       <DialogSurface
         onClose={close}
         initialFocus={'[data-testid="site-access-close"]'}
@@ -319,14 +252,13 @@ function SiteAccessDialogContent({
                 onValueChange={next => {
                   const option = options.find(option => option.value === next)
                   if (option) {
-                    setDraft({ audience: option.value, subjectsText })
-                    setSaved(false)
-                    setError(null)
+                    setAudienceDraft(option.value)
+                    editSelection()
                   }
                 }}
                 render={<fieldset />}
                 className="mt-2 space-y-1"
-                disabled={saving || loadingMembers}
+                disabled={saving}
               >
                 <legend className="sr-only">{t('access_scope', '访问范围')}</legend>
                 {options.map(option => (
@@ -350,51 +282,17 @@ function SiteAccessDialogContent({
                 ))}
               </RadioGroup>
 
-              {audience === 'custom' ? (
-                <div className="mt-2 space-y-2">
-                  <SiteAccessTargetPicker
-                    api={api}
-                    subjects={subjects ?? []}
-                    departments={departments}
-                    departmentSharing={departmentSharing}
-                    disabled={saving || loadingMembers}
-                    onMember={toggleMember}
-                    onMembers={updateMembers}
-                    onLoadMembers={toggleRoster}
-                    onClear={clearSelection}
-                    onDepartment={toggleDepartment}
-                  />
-                  <details
-                    open={manualOpen ?? !departmentSharing}
-                    onToggle={event => setManualOpen(event.currentTarget.open)}
-                  >
-                    <summary
-                      data-testid="site-access-manual-selection"
-                      className="min-h-11 cursor-pointer rounded px-1 py-2 text-sm text-text-secondary md:min-h-8"
-                    >
-                      {t('access_manual_selection')}
-                    </summary>
-                    <label className="block">
-                      <span className="sr-only">
-                        {t('access_custom_subjects', '指定成员用户名')}
-                      </span>
-                      <ControlTextarea
-                        value={subjectsText}
-                        data-testid="site-access-subjects"
-                        disabled={saving || loadingMembers}
-                        rows={3}
-                        maxLength={8192}
-                        placeholder={t('access_custom_subjects_placeholder', '例如 alice, bob')}
-                        className="mt-2 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-text-primary outline-none placeholder:text-text-muted keyboard:focus:border-focus/70 keyboard:focus:ring-2 keyboard:focus:ring-focus/15 disabled:opacity-60"
-                        onChange={event => updateSubjects(event.target.value)}
-                      />
-                      <span className="mt-1 block text-xs leading-5 text-text-muted">
-                        {t('access_custom_subjects_hint', '多个用户名使用逗号或换行分隔')}
-                      </span>
-                    </label>
-                  </details>
-                </div>
-              ) : null}
+              {audience === 'custom' && (
+                <SiteAccessTargetPicker
+                  api={api}
+                  subjects={subjects}
+                  departments={departments}
+                  departmentSharing={departmentSharing}
+                  disabled={saving}
+                  onSelect={selectTarget}
+                  onRemove={removeTarget}
+                />
+              )}
 
               <p className="mt-2 text-xs leading-5 text-text-muted">
                 {t('access_members_always_allowed', '项目所有者和协作者始终可以访问该站点。')}
@@ -415,30 +313,11 @@ function SiteAccessDialogContent({
         ) : null}
 
         <footer className="mt-5 flex shrink-0 flex-wrap items-center justify-end gap-2">
-          {audience === 'custom' && !loading && !loadFailed && (
-            <span className="mr-auto text-xs text-text-secondary" role="status">
-              {t(
-                departmentSharing || departmentCount
-                  ? 'access_selection_summary'
-                  : 'access_members_summary',
-                {
-                  departments: departmentCount,
-                  members: subjects?.length ?? 0,
-                }
-              )}
-            </span>
-          )}
-          {loadingMembers && (
-            <span role="status" className="text-xs text-text-secondary">
-              {t('access_loading_roster')}
-            </span>
-          )}
           {loadFailed || conflict ? (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="site-access-retry"
-              disabled={loadingMembers}
               onClick={() => void retryLoad()}
               className="h-10 rounded-lg px-4 text-sm text-text-primary hover:bg-surface"
             >
@@ -461,7 +340,7 @@ function SiteAccessDialogContent({
             size="sm"
             type="button"
             data-testid="site-access-save"
-            disabled={loading || saving || loadingMembers || loadFailed || conflict}
+            disabled={loading || saving || loadFailed || conflict || emptySelection}
             onClick={() => void save()}
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}

@@ -834,6 +834,72 @@ def test_update_site_access_policy_forwards_idempotency_and_normalized_subjects(
     }
 
 
+def test_update_site_access_policy_requires_each_subject_to_be_a_single_account(
+    test_client: TestClient,
+    test_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    httpx_mock: HTTPXMock,
+) -> None:
+    monkeypatch.setattr(settings, "SITES_API_BASE_URL", SITES_API_BASE_URL)
+    response = test_client.put(
+        "/api/sites/prj_01K0A0BCDEFGHJKMNPQRSTVWXY/access",
+        json={"audience": "custom", "subjects": ["member-a,member-b"]},
+        headers={
+            **_authorization(test_token),
+            "Idempotency-Key": "site-access-12345678",
+        },
+    )
+
+    assert response.status_code == 422
+    assert httpx_mock.get_requests() == []
+
+
+def test_update_site_access_policy_saves_departments_without_personal_grants(
+    test_client: TestClient,
+    test_token: str,
+    monkeypatch: pytest.MonkeyPatch,
+    httpx_mock: HTTPXMock,
+) -> None:
+    monkeypatch.setattr(settings, "SITES_API_BASE_URL", SITES_API_BASE_URL)
+    project_id = "prj_01K0A0BCDEFGHJKMNPQRSTVWXY"
+    httpx_mock.add_response(
+        method="PUT",
+        url=f"{SITES_API_BASE_URL}/api/v1/projects/{project_id}/access",
+        json=_access_policy(
+            audience="custom",
+            department_sharing=True,
+            department_ids=["7"],
+            department_names={"7": "Engineering"},
+            revision_number=3,
+        ),
+    )
+
+    response = test_client.put(
+        f"/api/sites/{project_id}/access",
+        json={
+            "audience": "custom",
+            "department_ids": ["7"],
+            "expected_revision_number": 2,
+        },
+        headers={
+            **_authorization(test_token),
+            "Idempotency-Key": "site-access-12345678",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["department_names"] == {"7": "Engineering"}
+    request = httpx_mock.get_requests()[0]
+    assert request.headers["x-site-access-policy-version"] == "2"
+    assert _json_body(request) == {
+        "username": "testuser",
+        "target": "inner",
+        "audience": "custom",
+        "department_ids": ["7"],
+        "expected_revision_number": 2,
+    }
+
+
 def test_add_site_collaborator_forwards_idempotency_and_request_identity(
     test_client: TestClient,
     test_token: str,

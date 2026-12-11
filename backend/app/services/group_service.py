@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import CustomHTTPException
@@ -265,7 +265,6 @@ def search_groups(
     user_role: str | None = None,
     include_organization: bool = False,
     include_member_counts: bool = True,
-    parent: str | None = None,
 ) -> tuple[list[GroupResponse], int]:
     """
     Search accessible groups by name or display_name.
@@ -289,13 +288,6 @@ def search_groups(
         Namespace.level.in_(levels),
     )
 
-    if parent is not None:
-        prefix = parent + "/"
-        query = query.filter(
-            Namespace.name.startswith(prefix, autoescape=True),
-            ~func.substr(Namespace.name, len(prefix) + 1).contains("/"),
-        )
-
     if q:
         search_pattern = f"%{q}%"
         query = query.filter(
@@ -307,10 +299,7 @@ def search_groups(
 
     # Filter to groups where user is a member
     if user_id is not None:
-        namespace_scope = (
-            query.with_entities(Namespace.id).statement if parent is not None else None
-        )
-        member_data = get_user_groups_with_roles(db, user_id, namespace_scope)
+        member_data = get_user_groups_with_roles(db, user_id)
         role_map = {name: role for name, role in member_data}
         if include_organization and user_role == "admin":
             organization_names = (

@@ -1,16 +1,10 @@
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
 import type { PluginShareGroupSearchItem, PluginShareUserSearchItem } from '@/api/plugins'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginAccessTarget } from '@/types/api'
 import { SearchableSelect } from '@wegent/collaboration/controls/SearchableSelect'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useMemo, useState, useSyncExternalStore } from 'react'
-
-const SEARCH_DEBOUNCE_MS = 180
+import { useCallback, useState } from 'react'
+import { shareTargetKey, useShareTargetSearch } from './useShareTargetSearch'
 
 interface PluginShareTargetSearchProps {
   searchUsers: (query: string) => Promise<PluginShareUserSearchItem[]>
@@ -26,31 +20,11 @@ export function PluginShareTargetSearch({
   const { t } = useTranslation('common')
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(true)
-  const normalizedQuery = query.trim()
-  const resource = useMemo(
-    () =>
-      createAsyncResource(
-        normalizedQuery,
-        async () => {
-          const [users, groups] = await Promise.all([
-            searchUsers(normalizedQuery),
-            searchGroups(normalizedQuery),
-          ])
-          return { users, groups }
-        },
-        { delayMs: SEARCH_DEBOUNCE_MS, refreshOnSubscribe: true }
-      ),
-    [normalizedQuery, searchGroups, searchUsers]
-  )
-  const result = useSyncExternalStore(
-    normalizedQuery ? resource.subscribe : subscribeIdleResource,
-    resource.getSnapshot,
-    getIdleResourceSnapshot
-  )
-  const users = result.data?.users ?? []
-  const groups = result.data?.groups ?? []
+  const lookupUsers = useCallback((value: string) => searchUsers(value), [searchUsers])
+  const lookupGroups = useCallback((value: string) => searchGroups(value), [searchGroups])
+  const { result, retry } = useShareTargetSearch(query, lookupUsers, lookupGroups)
   const searching = Boolean(
-    normalizedQuery && (result.status === 'idle' || result.status === 'loading')
+    query.trim() && (result.status === 'idle' || result.status === 'loading')
   )
   const error = result.status === 'error'
 
@@ -59,21 +33,6 @@ export function PluginShareTargetSearch({
     setQuery('')
   }
 
-  const targets: PluginAccessTarget[] = [
-    ...users.map(user => ({
-      entityType: 'user' as const,
-      entityId: String(user.id),
-      displayName: user.user_name,
-    })),
-    ...groups.map(group => ({
-      entityType: 'namespace' as const,
-      entityId: String(group.id),
-      displayName: group.display_name || group.name,
-    })),
-  ]
-  const uniqueTargets = [
-    ...new Map(targets.map(target => [target.entityType + ':' + target.entityId, target])).values(),
-  ]
   const searchLabel = t('workbench.plugins_share_search', '搜索成员或部门')
   return (
     <SearchableSelect
@@ -88,8 +47,8 @@ export function PluginShareTargetSearch({
       query={query}
       onSearchChange={setQuery}
       filter={false}
-      options={uniqueTargets.map(target => ({
-        value: target.entityType + ':' + target.entityId,
+      options={Array.from(result.data?.values() ?? [], target => ({
+        value: shareTargetKey(target),
         label: target.displayName,
         description:
           target.entityType === 'user'
@@ -98,9 +57,7 @@ export function PluginShareTargetSearch({
         testId: 'plugin-share-' + target.entityType + '-' + target.entityId,
       }))}
       onChange={value => {
-        const target = uniqueTargets.find(
-          target => target.entityType + ':' + target.entityId === value
-        )
+        const target = result.data?.get(value)
         if (target) selectTarget(target)
       }}
       onOpenChange={next => {
@@ -118,7 +75,7 @@ export function PluginShareTargetSearch({
             <ControlButton
               variant="ghost"
               data-testid="plugin-share-search-retry"
-              onClick={() => void resource.reload()}
+              onClick={() => void retry()}
             >
               {t('workbench.retry', '重试')}
             </ControlButton>

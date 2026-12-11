@@ -35,6 +35,7 @@ function source() {
       { id: 1, user_name: 'new-member' },
       { id: 2, user_name: 'another-member' },
     ]),
+    searchAccessDepartments: vi.fn().mockResolvedValue([]),
     removeCollaborator: vi.fn().mockResolvedValue(undefined),
   }
   return { ...methods, api: methods as unknown as SitesApi }
@@ -59,7 +60,8 @@ test('resets access drafts and ignores late old-owner saves', async () => {
   const { rerender } = render(<SiteAccessDialog api={old.api} site={site} onClose={vi.fn()} />)
   await screen.findByTestId('site-access-audience-custom')
   fireEvent.click(screen.getByTestId('site-access-audience-custom'))
-  fireEvent.change(screen.getByTestId('site-access-subjects'), { target: { value: 'alice' } })
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'new-member' } })
+  fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))
   fireEvent.click(screen.getByTestId('site-access-save'))
   fireEvent.click(screen.getByTestId('site-access-save'))
   expect(old.updateSiteAccess).toHaveBeenCalledTimes(1)
@@ -95,39 +97,38 @@ test('traps access focus, refuses Escape during save and restores the opener', a
   opener.remove()
 })
 
-test('closing a site cancels an in-flight multi-page roster read', async () => {
+test('keeps a selected department and member across scope switches and saves the current revision', async () => {
   const f = source()
-  const department = { id: 7, name: 'engineering' }
-  const members = Array.from({ length: 21 }, (_, index) => ({
-    id: index + 1,
-    user_name: 'member-' + (index + 1),
-  }))
-  const close = vi.fn()
-  const pending = deferred<typeof members>()
-  let signal: AbortSignal | undefined
-  f.getSiteAccess.mockResolvedValue({ ...policy, audience: 'custom', department_sharing: true })
-  Object.assign(f.api, {
-    searchAccessDepartments: vi
-      .fn()
-      .mockImplementation((_query, _page, _signal, parent) =>
-        Promise.resolve(parent ? { items: [], total: 0 } : { items: [department], total: 1 })
-      ),
-    previewDepartmentSelection: vi.fn().mockResolvedValue([]),
-    listAccessDepartmentMembers: vi.fn().mockResolvedValue(members),
-    listAllAccessDepartmentMembers: (_name: string, _query: string, request: AbortSignal) => {
-      signal = request
-      return pending.promise
-    },
-  })
-  render(<SiteAccessDialog api={f.api} site={site} onClose={close} />)
-  fireEvent.click(await screen.findByTestId('site-access-department-members-7'))
-  fireEvent.click(await screen.findByTestId('site-access-members-select-page'))
+  f.getSiteAccess.mockResolvedValue({ ...policy, department_sharing: true })
+  f.searchAccessDepartments.mockResolvedValue([{ id: 7, name: 'engineering' }])
+
+  render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByTestId('site-access-audience-custom'))
+  expect(screen.getByTestId('site-access-empty')).toBeVisible()
   expect(screen.getByTestId('site-access-save')).toBeDisabled()
-  fireEvent.click(screen.getByTestId('site-access-cancel'))
-  expect(close).toHaveBeenCalledOnce()
-  expect(signal?.aborted).toBe(true)
-  await act(async () => pending.resolve(members))
-  expect(screen.queryByTestId('site-access-member-remove-member-1')).not.toBeInTheDocument()
+
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'engineering' } })
+  fireEvent.click(await screen.findByTestId('site-access-search-department-7'))
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'new-member' } })
+  fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))
+  fireEvent.click(screen.getByTestId('site-access-audience-owner'))
+  expect(screen.queryByTestId('site-access-search')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('site-access-audience-custom'))
+  expect(screen.getByTestId('site-access-department-remove-7')).toBeVisible()
+  expect(screen.getByTestId('site-access-member-remove-new-member')).toBeVisible()
+
+  fireEvent.click(screen.getByTestId('site-access-save'))
+  expect(f.updateSiteAccess).toHaveBeenCalledExactlyOnceWith(
+    site.siteid,
+    {
+      audience: 'custom',
+      subjects: ['new-member'],
+      department_ids: ['7'],
+      expected_revision_number: 1,
+    },
+    expect.any(String)
+  )
+  await waitFor(() => expect(screen.getByTestId('site-access-save')).toBeEnabled())
 })
 
 test('does not present failed collaborator reads as an empty list and permits retry', async () => {

@@ -167,10 +167,11 @@ class SiteAccessPolicyUpdateRequest(BaseModel):
     @classmethod
     def normalize_subjects(cls, subjects: list[str]) -> list[str]:
         normalized = [subject.strip() for subject in subjects]
-        if any(not subject or len(subject) > 255 for subject in normalized):
-            raise ValueError(
-                "subjects must contain non-empty values of at most 255 characters"
-            )
+        if any(
+            not re.fullmatch(r"[A-Za-z0-9._+-]{1,255}", subject)
+            for subject in normalized
+        ):
+            raise ValueError("subjects must contain valid site account names")
         if len(set(normalized)) != len(normalized):
             raise ValueError("subjects must be unique")
         return sorted(normalized)

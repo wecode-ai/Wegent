@@ -34,11 +34,8 @@ impl<R: Redis> EntityResolver<R> for NamespaceResolver {
         purpose: ResolutionPurpose,
     ) -> MysqlResult<Vec<String>> {
         let ids: Vec<i64> = entity_ids.iter().filter_map(|id| id.parse().ok()).collect();
-        let hits: std::collections::BTreeSet<_> =
-            namespace_entity_matches(&self.0, redis, registry, user_id, &ids, purpose)
-                .await?
-                .into_iter()
-                .collect();
+        let hits =
+            namespace_entity_matches(&self.0, redis, registry, user_id, &ids, purpose).await?;
         Ok(entity_ids
             .iter()
             .filter(|id| id.parse::<i64>().is_ok_and(|id| hits.contains(&id)))
@@ -204,9 +201,6 @@ where
             .into_iter()
             .map(|row| row.resource_members_resource_id),
     );
-    if matched.len() == namespace_ids.len() {
-        return Ok(matched);
-    }
 
     // 2) Non-user entity members of those namespaces, delegated per type.
     let entity_members: Vec<BindingRow> = mysql
@@ -247,11 +241,9 @@ async fn resolve_memberships<R: Redis>(
             .iter()
             .map(|row| row.resource_members_entity_id.clone())
             .collect::<Vec<_>>();
-        let hits: std::collections::BTreeSet<_> = resolvers
+        let hits = resolvers
             .match_bindings(redis, user_id, entity_type, &ids, purpose)
-            .await?
-            .into_iter()
-            .collect();
+            .await?;
         matched.extend(
             rows.iter()
                 .filter(|row| hits.contains(&row.resource_members_entity_id))
