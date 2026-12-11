@@ -6,6 +6,12 @@ export const MODEL_API_FORMATS = [
 ] as const
 export type ModelApiFormat = (typeof MODEL_API_FORMATS)[number]
 
+export interface ProviderModelInterface {
+  provider_id?: string
+  model_id?: string
+  request_path?: string
+}
+
 export interface ProviderModel {
   id: string
   model_id: string
@@ -13,6 +19,7 @@ export interface ProviderModel {
   enabled?: boolean
   api_format?: ModelApiFormat
   request_path?: string
+  interfaces?: Partial<Record<ModelApiFormat, ProviderModelInterface>>
   context_window?: number
   max_output_tokens?: number
   tool_profile?: 'custom' | 'function' | 'shell'

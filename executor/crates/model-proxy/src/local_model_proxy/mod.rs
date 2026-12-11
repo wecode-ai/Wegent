@@ -241,12 +241,21 @@ struct ResponsesToolCapabilities {
 impl LocalModelProxyUpstream {
     pub fn resolved_request_url(&self) -> String {
         self.request_url.clone().unwrap_or_else(|| {
+            let base = self.base_url.trim_end_matches('/');
+            if base.ends_with("/api/runtime-work/llm-responses-proxy")
+                && self
+                    .default_headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("x-wegent-model-interface"))
+            {
+                return format!("{base}/responses");
+            }
             let path = match self.api_format.as_str() {
                 "anthropic-messages" => "/messages",
                 "openai-chat-completions" => "/chat/completions",
                 _ => "/responses",
             };
-            format!("{}{path}", self.base_url.trim_end_matches('/'))
+            format!("{base}{path}")
         })
     }
 

@@ -239,7 +239,7 @@ pub(crate) async fn runtime_model_config(
         let owner = super::authority::integer(&options["weworkCloudModelResourceUserId"])
             .filter(|value| *value >= 0)
             .ok_or(IncompleteCloudModelIdentity)?;
-        let (config, _, model_kind_id) = crate::llm_proxy::resolve_model_config_with_spec(
+        let (mut config, spec, model_kind_id) = crate::llm_proxy::resolve_model_config_with_spec(
             &state.llm_model_lookup(),
             user,
             model,
@@ -249,6 +249,12 @@ pub(crate) async fn runtime_model_config(
         )
         .await
         .map_err(|error| anyhow::anyhow!("Cloud model is unavailable: {error:?}"))?;
+        let preferred = "openai-responses";
+        let selected_interface = spec["modelConfig"]["interfaces"][preferred].is_object();
+        if selected_interface {
+            crate::llm_proxy::model_config::select_model_interface(&spec, &mut config, preferred)
+                .map_err(|error| anyhow::anyhow!("Cloud model interface is invalid: {error:?}"))?;
+        }
         let protocol =
             crate::llm_proxy::model_config::resolve_llm_proxy_protocol(model, &config)
                 .map_err(|error| anyhow::anyhow!("Cloud model protocol is invalid: {error:?}"))?;
@@ -270,6 +276,9 @@ pub(crate) async fn runtime_model_config(
         }
         let access = sign(state, &claims)?;
         let mut result = json!({"model":"openai","model_id":model,"api_format":"responses","protocol":"openai-responses","upstream_api_format":format,"codex_catalog_model_id":"wework-gpt-5.6-sol","base_url":format!("{}/api/runtime-work/llm-responses-proxy",base.trim_end_matches('/')),"api_key":access,"default_headers":{"X-Wegent-Model-Type":kind,"X-Wegent-Model-Namespace":namespace,"X-Wegent-Model-User-Id":owner.to_string(),"X-Wegent-Upstream-Header-wecode-executor":"codex","X-Wegent-Upstream-Header-wecode-source":"wegent-agent"},"runtime_config":{"codex":{"use_user_config":false,"configured":true}},"wework_model_kind":"cloud","tool_profile":"function","codex_responses_compat_proxy":true,"native_tool_search":false,"native_namespace_tools":false});
+        if selected_interface {
+            result["default_headers"]["X-Wegent-Model-Interface"] = json!(preferred);
+        }
         apply_model_options(&mut result, options);
         return Ok(result);
     }

@@ -1180,11 +1180,23 @@ fn prepare_claude_cloud_model_route(
         .ok_or_else(|| {
             "Claude Code cloud model resource user ID must be a non-negative integer".to_owned()
         })?;
-    let upstream_api_format = options
-        .get(CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION)
+    let interface = options
+        .get("weworkCloudModelInterfaces")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .is_some_and(|interfaces| {
+            interfaces
+                .split(',')
+                .any(|protocol| protocol == "anthropic-messages")
+        })
+        .then_some("anthropic-messages");
+    let upstream_api_format = interface
+        .or_else(|| {
+            options
+                .get(CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
         .unwrap_or("openai-responses")
         .to_owned();
     let backend_url = backend_credentials
@@ -1240,6 +1252,9 @@ fn prepare_claude_cloud_model_route(
         ),
     ] {
         default_headers.insert(key.to_owned(), Value::String(value));
+    }
+    if let Some(interface) = interface {
+        default_headers.insert("X-Wegent-Model-Interface".to_owned(), json!(interface));
     }
     // Forward the session (task) id through the gateway to the upstream provider.
     let task_id = request.task_id.trim();

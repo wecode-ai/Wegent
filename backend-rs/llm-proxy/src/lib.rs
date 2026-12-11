@@ -258,7 +258,7 @@ async fn proxy_llm_responses(
         MODEL_NAMESPACE_HEADER,
     )?;
     let resource_user_id = resource_user_id(headers.first(MODEL_USER_ID_HEADER))?;
-    let (model_config, _, model_kind_id) = timeout_at(
+    let (mut model_config, model_spec, model_kind_id) = timeout_at(
         deadline,
         resolve_model_config_with_spec(
             &state.model_lookup(),
@@ -277,6 +277,9 @@ async fn proxy_llm_responses(
             StatusCode::FORBIDDEN,
             "Cloud model access denied",
         ));
+    }
+    if let Some(interface) = headers.first("x-wegent-model-interface") {
+        model_config::select_model_interface(&model_spec, &mut model_config, &interface)?;
     }
     let provider_base_url = model_config.base_url.trim().to_string();
     let provider_model_id = model_config.model_id.trim().to_string();

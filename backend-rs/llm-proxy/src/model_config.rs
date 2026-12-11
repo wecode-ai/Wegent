@@ -63,6 +63,55 @@ pub fn extract_and_process_model_config(
     Ok(config)
 }
 
+/// Resolve an explicitly selected interface on the already-authorized Model.
+pub fn select_model_interface(
+    spec: &Value,
+    config: &mut ModelConfig,
+    interface: &str,
+) -> Result<(), FastApiError> {
+    let protocol = match interface {
+        "openai-responses" | "openai-chat-completions" | "anthropic-messages" => interface,
+        _ => {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "Unknown model interface",
+            ));
+        }
+    };
+    let endpoint = spec["modelConfig"]["interfaces"][protocol]
+        .as_object()
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::BAD_REQUEST, "Model interface is unavailable")
+        })?;
+    if endpoint
+        .keys()
+        .any(|key| !matches!(key.as_str(), "base_url" | "model_id"))
+    {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Invalid model interface fields",
+        ));
+    }
+    for (key, target) in [
+        ("base_url", &mut config.base_url),
+        ("model_id", &mut config.model_id),
+    ] {
+        if let Some(value) = endpoint.get(key) {
+            *target = value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model interface value")
+                })?
+                .to_owned();
+        }
+    }
+    config.protocol = Some(protocol.to_owned());
+    config.api_format = None;
+    Ok(())
+}
+
 /// `_extract_model_config`.
 fn extract_model_config(spec: &Value) -> Result<ModelConfig, FastApiError> {
     let model_config = spec.get("modelConfig").and_then(Value::as_object);
@@ -652,6 +701,26 @@ mod tests {
             api_format: api_format.map(str::to_string),
             ..ModelConfig::default()
         }
+    }
+
+    #[test]
+    fn selects_an_interface_without_replacing_the_model_credential() {
+        let spec = json!({"modelConfig":{"env":{
+            "base_url":"https://example.com/default","model_id":"primary"
+        },"interfaces":{
+            "anthropic-messages":{"base_url":"https://example.com/anthropic","model_id":"alias"}
+        }},"protocol":"openai-responses"});
+        let mut config = extract_model_config(&spec).unwrap();
+        let api_key = config.api_key.clone();
+        select_model_interface(&spec, &mut config, "anthropic-messages").unwrap();
+        assert_eq!(config.base_url, "https://example.com/anthropic");
+        assert_eq!(config.model_id, "alias");
+        assert_eq!(config.api_key, api_key);
+        assert_eq!(
+            resolve_llm_proxy_protocol("model", &config).unwrap(),
+            Protocol::AnthropicMessages
+        );
+        assert!(select_model_interface(&spec, &mut config, "openai-chat-completions").is_err());
     }
 
     #[test]

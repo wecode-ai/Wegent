@@ -19,5 +19,9 @@
   "scenario": "./scenarios/antigravity-runtime.scenario.mjs",
   "scenarioOnly": true,
   "ciHost": "acp-conversation",
-  "codexFreeOnly": true
+  "codexFreeOnly": true,
+  "paths": [
+    "wework/e2e/desktop/scenarios/antigravity-runtime.scenario.mjs",
+    "wework/e2e/desktop/modules/antigravity-model-fixture.mjs"
+  ]
 }

@@ -14,6 +14,7 @@ export const CLOUD_MODEL_RESOURCE_USER_ID_OPTION = 'weworkCloudModelResourceUser
 export const CLOUD_MODEL_CONTEXT_WINDOW_OPTION = 'weworkCloudModelContextWindow'
 export const CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION = 'weworkCloudModelMaxOutputTokens'
 export const CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION = 'weworkCloudModelUpstreamApiFormat'
+export const CLOUD_MODEL_INTERFACES_OPTION = 'weworkCloudModelInterfaces'
 export const CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION = 'weworkCloudModelCodexCatalogModelId'
 export const CLOUD_MODEL_VISION_SIDECAR_OPTION = 'weworkCloudVisionSidecar'
 export const CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION = 'weworkCloudModelNativeToolSearch'
@@ -197,8 +198,13 @@ export function resolveLocalRuntimeModelConfig({
     }
     const contextWindow = Number(modelOptions?.[CLOUD_MODEL_CONTEXT_WINDOW_OPTION])
     const maxOutputTokens = Number(modelOptions?.[CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION])
+    const preferredInterface = runtime === 'claude_code'
+      ? 'anthropic-messages'
+      : runtime === 'acp' ? 'openai-chat-completions' : 'openai-responses'
+    const selectedInterface = modelOptions?.[CLOUD_MODEL_INTERFACES_OPTION]?.split(',')
+      .includes(preferredInterface) ? preferredInterface : undefined
     const upstreamApiFormat =
-      modelOptions?.[CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION] ?? 'openai-responses'
+      selectedInterface ?? modelOptions?.[CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION] ?? 'openai-responses'
     const gatewayConfig = {
       model: 'openai',
       model_id: modelName,
@@ -212,6 +218,7 @@ export function resolveLocalRuntimeModelConfig({
         'X-Wegent-Model-Type': modelType,
         'X-Wegent-Model-Namespace': namespace,
         'X-Wegent-Model-User-Id': resourceUserId,
+        ...(selectedInterface ? { 'X-Wegent-Model-Interface': selectedInterface } : {}),
         'X-Wegent-Upstream-Header-wecode-executor': wecodeExecutorForRuntime(runtime),
         'X-Wegent-Upstream-Header-wecode-source': 'wegent-local',
       },

@@ -100,6 +100,19 @@ impl UnifiedModel {
         };
         let mut safe_config = self.config;
         safe_config.remove("env");
+        if let Some(interfaces) = safe_config.remove("interfaces") {
+            let protocols: Vec<_> = [
+                "openai-responses",
+                "openai-chat-completions",
+                "anthropic-messages",
+            ]
+            .into_iter()
+            .filter(|protocol| interfaces[*protocol].is_object())
+            .collect();
+            if !protocols.is_empty() {
+                safe_config.insert("interfaceProtocols".into(), serde_json::json!(protocols));
+            }
+        }
         safe_config.remove("modelCapabilities");
         if let Some(capabilities) = &self.model_capabilities {
             safe_config.insert(

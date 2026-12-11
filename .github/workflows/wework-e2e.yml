@@ -565,6 +565,23 @@ jobs:
         if: contains(matrix.segments, 'local-harness') || contains(matrix.segments, 'claude-runtime') || contains(matrix.segments, 'collaboration-agent-automation-chain') || contains(matrix.segments, 'acp-conversation') || contains(matrix.segments, 'stand-in-acp-provider')
         uses: ./.github/actions/setup-wework-linux-harness-clis
 
+      - name: Restore Antigravity CLI
+        if: contains(matrix.segments, 'acp-conversation')
+        id: antigravity-cli-cache
+        uses: actions/cache@v5
+        with:
+          path: .ci-artifacts/antigravity-cli
+          key: antigravity-cli-linux-x64-1.5.29
+
+      - name: Install the pinned Antigravity CLI
+        if: contains(matrix.segments, 'acp-conversation') && steps.antigravity-cli-cache.outputs.cache-hit != 'true'
+        run: |
+          agy_dir=.ci-artifacts/antigravity-cli
+          mkdir -p "$agy_dir"
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/agy.tar.gz" https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.29-4984632496750592/linux-x64/cli_linux_x64.tar.gz
+          echo "c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26  $RUNNER_TEMP/agy.tar.gz" | sha512sum --check
+          tar -xzf "$RUNNER_TEMP/agy.tar.gz" -C "$agy_dir" antigravity
+
       - name: Download Wework desktop Core E2E build
         uses: actions/download-artifact@v6
         with:
@@ -632,6 +649,11 @@ jobs:
           WEWORK_E2E_CPU_BENCHMARK_DIR: ${{ github.workspace }}/.ci-artifacts/wework-cpu-benchmarks
         run: |
           WEWORK_E2E_SEGMENTS="$(node .github/scripts/order-wework-linux-e2e.mjs)"
+          if [[ ",$WEWORK_E2E_SEGMENTS," == *",acp-conversation,"* ]]; then
+            export WEWORK_E2E_ANTIGRAVITY_BINARY="$GITHUB_WORKSPACE/.ci-artifacts/antigravity-cli/antigravity"
+            test "$("$WEWORK_E2E_ANTIGRAVITY_BINARY" --version)" = "1.5.29"
+            WEWORK_E2E_SEGMENTS="$WEWORK_E2E_SEGMENTS,antigravity-runtime"
+          fi
           if [[ "$CLAUDE_WITHOUT_CODEX" == "true" ]]; then
             segments=",$WEWORK_E2E_SEGMENTS,"
             segments="${segments/,claude-runtime,/,claude-runtime-without-codex,}"

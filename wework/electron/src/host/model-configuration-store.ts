@@ -1,3 +1,4 @@
+import type { ModelApiFormat, ProviderModel } from './model-configuration-contract.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -46,10 +47,36 @@ async function atomicWrite(path: string, source: string): Promise<void> {
   }
 }
 
+function runtimeConnectionMetadata(provider: ModelProvider): ResolvedProviderModel['provider'] {
+  return {
+    id: provider.id,
+    name: provider.name,
+    base_url: provider.base_url,
+    api_format: provider.api_format,
+    request_path: provider.request_path,
+    enabled: provider.enabled,
+  }
+}
+
 /** One file owns local connections; renderer caches and catalogs are derived. */
 export class ModelConfigurationStore {
   private operation: Promise<unknown> = Promise.resolve()
   private lastGood: LoadedConfiguration | null = null
+  private modelsById = new Map<string, { provider: ModelProvider; model: ProviderModel }>()
+  private providersById = new Map<string, ModelProvider>()
+
+  private remember(loaded: LoadedConfiguration): void {
+    if (this.lastGood?.revision !== loaded.revision) {
+      this.modelsById.clear()
+      this.providersById.clear()
+      for (const provider of loaded.config.providers) {
+        this.providersById.set(provider.id, provider)
+        for (const model of provider.models)
+          this.modelsById.set('local-model:' + model.id, { provider, model })
+      }
+    }
+    this.lastGood = loaded
+  }
   private lastError: string | undefined
 
   /** Use an application configuration directory and the existing encrypted credential store. */
@@ -226,7 +253,7 @@ export class ModelConfigurationStore {
         JSON.stringify({ path: loaded.path, source: loaded.source })
       )
     }
-    this.lastGood = loaded
+    this.remember(loaded)
     this.lastError = undefined
     return loaded
   }
@@ -268,12 +295,12 @@ export class ModelConfigurationStore {
     if (!saved) return
     const recovery = JSON.parse(saved) as { path: string; source: string }
     if (recovery.path !== path) return
-    this.lastGood = {
+    this.remember({
       path,
       source: recovery.source,
       revision: digest(path, recovery.source),
       config: parseModelConfiguration(recovery.source).config,
-    }
+    })
   }
 
   private requireWritable(): void {
@@ -306,7 +333,7 @@ export class ModelConfigurationStore {
             path === join(this.directory, 'model.yml')
         )
         if (this.readOnly) {
-          this.lastGood = loaded
+          this.remember(loaded)
           this.lastError = undefined
           return this.publicSnapshot(loaded)
         }
@@ -472,12 +499,62 @@ export class ModelConfigurationStore {
     })
   }
 
+  /** Materialize only the requested model, its selected connection and its vision model. */
+  async runtimeModel(id: string, protocol: ModelApiFormat) {
+    return this.serial(async () => {
+      const entry = this.modelsById.get(id)
+      if (!entry || entry.model.enabled === false || entry.provider.enabled === false) return null
+      const connections = new Map<string, ResolvedProviderModel['provider']>()
+      const resolve = async (provider: ModelProvider) => {
+        const cached = connections.get(provider.id)
+        if (cached) return cached
+        if (provider.enabled === false) return undefined
+        const key = await this.credential(provider)
+        if (provider.api_key_ref && !key) return undefined
+        const resolved = {
+          ...runtimeConnectionMetadata(provider),
+          ...(key ? { api_key: key } : {}),
+        }
+        connections.set(provider.id, resolved)
+        return resolved
+      }
+      const alternate = entry.model.interfaces?.[protocol]
+      const alternateProvider = alternate?.provider_id
+        ? this.providersById.get(alternate.provider_id)
+        : entry.provider
+      if (!alternateProvider || !(await resolve(alternateProvider))) return null
+      // The owner supplies the model's defaults. An alternate connection owns its own key.
+      const provider =
+        connections.get(entry.provider.id) ?? runtimeConnectionMetadata(entry.provider)
+      const vision = entry.model.vision_model_config_id
+        ? this.modelsById.get('local-model:' + entry.model.vision_model_config_id)
+        : undefined
+      const visionProvider =
+        vision?.model.enabled !== false && vision ? await resolve(vision.provider) : undefined
+      if (entry.model.vision_model_config_id && !visionProvider) return null
+      return {
+        primary: { provider, model: entry.model },
+        vision:
+          vision && visionProvider ? { provider: visionProvider, model: vision.model } : undefined,
+        connections,
+      }
+    })
+  }
+
   /** Resolve usable providers independently; unavailable credentials must not disable other connections. */
-  async runtime(draft?: unknown): Promise<{ revision: string; models: ResolvedProviderModel[] }> {
+  async runtime(draft?: unknown): Promise<{
+    revision: string
+    models: ResolvedProviderModel[]
+    connections: Map<string, ResolvedProviderModel['provider']>
+  }> {
     return this.serial(async () => {
       let providers = this.lastGood?.config.providers ?? []
       if (draft !== undefined) {
-        const provider = validateModelConfiguration({ version: 1, providers: [draft] }).providers[0]
+        const draftId = (draft as { id?: unknown } | null)?.id
+        const provider = validateModelConfiguration({
+          version: 1,
+          providers: [draft, ...providers.filter(entry => entry.id !== draftId)],
+        }).providers[0]
         const saved = providers.find(entry => entry.id === provider.id)
         // Drafts may reuse only the credential owned by their saved provider.
         delete provider.api_key_ref
@@ -488,19 +565,30 @@ export class ModelConfigurationStore {
           provider.api_key = saved.api_key
           provider.api_key_ref = saved.api_key_ref
         }
-        providers = [provider]
+        const referenced = new Set(
+          provider.models.flatMap(model =>
+            Object.values(model.interfaces ?? {}).flatMap(endpoint => endpoint.provider_id ?? [])
+          )
+        )
+        providers = [
+          provider,
+          ...providers.filter(entry => entry.id !== provider.id && referenced.has(entry.id)),
+        ]
       }
       const models: ResolvedProviderModel[] = []
+      const connections = new Map<string, ResolvedProviderModel['provider']>()
       for (const provider of providers) {
         const { models: entries, ...connection } = provider
         const key = await this.credential(provider)
         // Do not expose an authenticated connection as an unauthenticated runtime model.
         // Keep its public settings row editable so the user can supply a replacement key.
         if (connection.api_key_ref && !key) continue
-        for (const model of entries)
-          models.push({ provider: { ...connection, ...(key ? { api_key: key } : {}) }, model })
+        const resolved = { ...connection, ...(key ? { api_key: key } : {}) }
+        connections.set(provider.id, resolved)
+        if (draft === undefined || provider === providers[0])
+          for (const model of entries) models.push({ provider: resolved, model })
       }
-      return { revision: this.lastGood?.revision ?? '', models }
+      return { revision: this.lastGood?.revision ?? '', models, connections }
     })
   }
 
