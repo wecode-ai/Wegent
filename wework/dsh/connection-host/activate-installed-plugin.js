@@ -240,6 +240,9 @@ export function createInstalledPluginActivator({
             }
           }
         }
+        // Revoke any providers registered by the failed attempt immediately so
+        // catalog queries cannot observe a stale active entry while dispose() runs.
+        revokeFailedRegistrations()
         const disposeFiber = () =>
           Promise.resolve()
             .then(() => failedFiber?.dispose?.())
@@ -255,13 +258,15 @@ export function createInstalledPluginActivator({
         if (!fiberSettled) {
           pendingFailedRevokers.set(packageName, revokeFailedRegistrations)
           void Promise.resolve(failedFiber).then(
-            () =>
-              disposeFiber().finally(() => {
+            () => {
+              revokeFailedRegistrations()
+              return disposeFiber().finally(() => {
                 revokeFailedRegistrations()
                 if (pendingFailedRevokers.get(packageName) === revokeFailedRegistrations) {
                   pendingFailedRevokers.delete(packageName)
                 }
-              }),
+              })
+            },
             () => {
               revokeFailedRegistrations()
               if (pendingFailedRevokers.get(packageName) === revokeFailedRegistrations) {

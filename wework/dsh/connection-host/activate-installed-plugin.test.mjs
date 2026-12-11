@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ConnectionRegistry, parseConnections } from '../plugin-runtime/connections.js'
 import { createInstalledPluginActivator } from './activate-installed-plugin.js'
+import { installedProviders } from './installed-providers.js'
 
 const VALID_CONNECTIONS = {
   apiVersion: 1,
@@ -261,59 +262,96 @@ test('times out hanging plugin activation and disposes late-mounted fibers witho
   }
 })
 
-test('waits for an old instance to unregister from real registry before retrying', async () => {
+async function readDeviceCatalog(profileRoot, registry, providerId, { checkAccounts = true } = {}) {
+  const active = await registry.catalog({ checkAccounts, providerId })
+  return installedProviders(profileRoot, active, parseConnections, providerId)
+}
+
+async function setProfileBundles(profileRoot, bundles) {
+  await writeFile(
+    join(profileRoot, 'package.json'),
+    JSON.stringify({
+      dependencies: { '@test/mail': '1.0.0' },
+      dsh: { profile: { bundles } },
+    })
+  )
+}
+
+test('revokes registration immediately on startup timeout so catalog reflects rollback while async dispose blocks duplicate mounts', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
     const registry = createRealRegistry()
     let attempt = 0
     let releaseDispose
-    let publishCalls = 0
+    let firstEntry
     const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
       attempt += 1
       const currentAttempt = attempt
-      const promise = Promise.resolve(mod.apply(scopedCtx))
-      return Object.assign(promise, {
-        dispose() {
-          if (currentAttempt === 1) {
+      if (currentAttempt === 1) {
+        // Register provider first, then hang during plugin startup while dispose() also hangs.
+        const hungAfterRegister = mod.apply(scopedCtx).then(() => {
+          firstEntry = registry.entries.get('@test/mail/inbox')
+          return new Promise(() => {})
+        })
+        return Object.assign(hungAfterRegister, {
+          dispose() {
             return new Promise(resolve => {
               releaseDispose = () => {
                 runEffects()
                 resolve()
               }
             })
-          }
-          runEffects()
-        },
-      })
+          },
+        })
+      }
+      return Object.assign(Promise.resolve(mod.apply(scopedCtx)), { dispose: runEffects })
     })
     const activate = createInstalledPluginActivator({
       ctx,
       profileRoot,
       registry,
       parseConnections,
-      publishHost: async () => {
-        publishCalls += 1
-        if (publishCalls === 1) return new Promise(() => {})
-      },
+      publishHost: async () => {},
       activationTimeoutMs: 120,
       cleanupTimeoutMs: 40,
     })
 
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
     assert.equal(attempt, 1)
-    const firstEntry = registry.entries.get('@test/mail/inbox')
-    assert.ok(firstEntry, 'Old instance entry is still registered while async dispose() runs')
+    assert.ok(firstEntry, 'Attempt 1 registered into the real registry before hanging')
+    assert.equal(
+      registry.entries.has('@test/mail/inbox'),
+      false,
+      'Failed instance must be revoked immediately without waiting for async dispose()'
+    )
+    assert.equal(firstEntry.controller.signal.aborted, true)
 
+    // While dispose() is still unfinished, catalog must not report the failed provider as active.
+    const catalogBeforeRollback = await readDeviceCatalog(profileRoot, registry)
+    assert.equal(catalogBeforeRollback.length, 1)
+    assert.equal(catalogBeforeRollback[0].availability?.status, 'plugin_unavailable')
+
+    // After config rollback (disabling the bundle), catalog must surface plugin_disabled immediately.
+    await setProfileBundles(profileRoot, [])
+    const catalogAfterRollback = await readDeviceCatalog(profileRoot, registry)
+    assert.equal(catalogAfterRollback.length, 1)
+    assert.equal(catalogAfterRollback[0].availability?.status, 'plugin_disabled')
+    const singleProviderCatalog = await readDeviceCatalog(profileRoot, registry, '@test/mail/inbox')
+    assert.equal(singleProviderCatalog.length, 1)
+    assert.equal(singleProviderCatalog[0].availability?.status, 'plugin_disabled')
+
+    // Re-enabling while async dispose() is still running must not mount a duplicate fiber.
+    await setProfileBundles(profileRoot, ['@test/mail'])
     let retrySettled = false
     const retryPromise = activate('@test/mail').then(value => {
       retrySettled = true
       return value
     })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await new Promise(resolve => setTimeout(resolve, 15))
     assert.equal(
       retrySettled,
       false,
-      'Retry must not report success while the old instance is still disposing'
+      'Retry must wait for in-flight dispose() before mounting a replacement fiber'
     )
     assert.equal(attempt, 1, 'Retry must not mount a second fiber while cleanup is in progress')
 
@@ -324,8 +362,11 @@ test('waits for an old instance to unregister from real registry before retrying
     const secondEntry = registry.entries.get('@test/mail/inbox')
     assert.ok(secondEntry)
     assert.notEqual(secondEntry, firstEntry)
-    assert.equal(firstEntry.controller.signal.aborted, true)
     assert.equal(secondEntry.controller.signal.aborted, false)
+
+    const liveCatalog = await readDeviceCatalog(profileRoot, registry)
+    assert.equal(liveCatalog.length, 1)
+    assert.equal(liveCatalog[0].availability?.status, 'ready')
   } finally {
     await rm(home, { recursive: true, force: true })
   }
@@ -393,12 +434,13 @@ test('revokes leaked registrations by instance identity when fiber dispose fails
     const ctx = createPluginHost(registry, (mod, scopedCtx, runEffects) => {
       attempt += 1
       const currentAttempt = attempt
-      const promise = Promise.resolve(mod.apply(scopedCtx))
+      const promise = Promise.resolve(mod.apply(scopedCtx)).then(() => {
+        if (currentAttempt === 1) failedEntry = registry.entries.get('@test/mail/inbox')
+      })
       if (currentAttempt === 1) {
         // Simulate a failing dispose() that never invokes ConnectionRegistry's unregister callback.
         return Object.assign(promise, {
           dispose() {
-            failedEntry = registry.entries.get('@test/mail/inbox')
             throw new Error('dispose crashed before unregistering')
           },
         })
