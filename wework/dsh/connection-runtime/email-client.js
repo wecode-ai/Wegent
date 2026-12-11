@@ -3,25 +3,16 @@ import { join } from 'node:path'
 
 // Core DSH launches from the selected immutable Harness runtime, while the remote
 // connection service chdirs into its owner HOME and exports WEWORK_CONNECTION_RUNTIME_ROOT.
+// When WEWORK_CONNECTION_RUNTIME_ROOT is set, resolve strictly from that immutable root
+// and never fall back to the writable owner working directory.
 export function loadRuntimeModule(
   specifier,
   runtimeRoot = process.env.WEWORK_CONNECTION_RUNTIME_ROOT
 ) {
-  const roots = [runtimeRoot, process.cwd()].filter(Boolean)
-  let lastError
-  for (const root of roots) {
-    try {
-      return createRequire(join(root, 'package.json'))(specifier)
-    } catch (error) {
-      if (error?.code !== 'MODULE_NOT_FOUND') throw error
-      lastError = error
-    }
+  if (runtimeRoot) {
+    return createRequire(join(runtimeRoot, 'package.json'))(specifier)
   }
-  try {
-    return createRequire(import.meta.url)(specifier)
-  } catch (error) {
-    throw lastError ?? error
-  }
+  return createRequire(join(process.cwd(), 'package.json'))(specifier)
 }
 
 export async function imapSession(account, action, signal) {
@@ -52,7 +43,8 @@ export async function imapSession(account, action, signal) {
   }
 }
 
-export async function smtpTransport(account) {
+export async function smtpTransport(account, signal) {
+  signal?.throwIfAborted()
   const nodemailer = loadRuntimeModule('nodemailer')
   return nodemailer.createTransport({
     ...account.smtp,

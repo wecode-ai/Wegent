@@ -2132,6 +2132,21 @@ export function createHybridWorkbenchServices(
           aliases
         )
       },
+      async emailAccounts(deviceId) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.emailAccounts) throw new Error('email_unavailable')
+        return api.emailAccounts(deviceId)
+      },
+      async saveEmailAccount(deviceId, account) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.saveEmailAccount) throw new Error('email_unavailable')
+        return api.saveEmailAccount(deviceId, account)
+      },
+      async removeEmailAccount(deviceId, id) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.removeEmailAccount) throw new Error('email_unavailable')
+        return api.removeEmailAccount(deviceId, id)
+      },
       async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope, profile) {
         return (await standInApiForDevice(deviceId)).searchConnectionResources(
           deviceId,

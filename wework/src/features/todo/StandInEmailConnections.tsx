@@ -117,7 +117,7 @@ function StandInEmailConnectionsContent({
   const editedAccountMissing = editedInbox && missingAccount(editedInbox.profile)
   const manageable = Boolean(local || (api?.emailAccounts && deviceId))
   const availableInboxes = manageable
-    ? accounts.filter(account => !rows.some(row => row.profile === account.id))
+    ? accounts.filter(account => !accountScopes.has(account.id))
     : []
   const openInbox = (id: string, name: string) => {
     setSelectingInbox(false)

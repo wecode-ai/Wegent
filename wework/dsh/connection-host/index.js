@@ -474,10 +474,19 @@ export async function apply(ctx) {
                 'invalid_connection',
                 'Email account management is unsupported'
               )
+            if (
+              boundOwner !== undefined &&
+              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
+                body.input.expectedOwnerId !== boundOwner)
+            )
+              throw new ConnectionError(
+                'observation_owner_changed',
+                'Connection service belongs to another account'
+              )
             const entry = registry.entries.get(body.providerId)
             if (typeof entry?.implementation?.manageAccounts !== 'function')
               throw new ConnectionError('connection_unavailable', 'Connection is not active')
-            return entry.implementation.manageAccounts(body.input ?? {})
+            return entry.implementation.manageAccounts(body.input ?? {}, signal)
           }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)

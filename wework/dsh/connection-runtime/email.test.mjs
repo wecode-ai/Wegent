@@ -400,7 +400,7 @@ test('file secure storage encrypts credentials at rest, rejects tampering, and b
   }
 })
 
-test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROOT outside cwd', async () => {
+test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROOT and never falls back to cwd', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wework-email-runtime-root-'))
   try {
     const modDir = join(root, 'node_modules', 'synthetic-mail-dep')
@@ -413,9 +413,96 @@ test('loadRuntimeModule resolves dependencies from WEWORK_CONNECTION_RUNTIME_ROO
     await writeFile(join(modDir, 'index.cjs'), 'module.exports = { loadedFromRuntime: true }\n')
     const loaded = loadRuntimeModule('synthetic-mail-dep', root)
     assert.equal(loaded.loadedFromRuntime, true)
+    assert.throws(() => loadRuntimeModule('vitest', root), { code: 'MODULE_NOT_FOUND' })
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('per-account storage isolates single-account reads/writes, migrates legacy data, and honors abort signals', async () => {
+  const secret = storage()
+  const reads = []
+  const writes = []
+  const tracked = {
+    async get(key) {
+      reads.push(key)
+      return secret.get(key)
+    },
+    async set(key, value) {
+      writes.push(key)
+      return secret.set(key, value)
+    },
+    async delete(key) {
+      return secret.delete(key)
+    },
+  }
+  await secret.set(
+    'accounts',
+    JSON.stringify({
+      legacy1: { ...config, id: 'legacy1', email: 'legacy@example.com' },
+    })
+  )
+  let abortDuringVerify
+  const network = {
+    imapSession: async (_account, action, signal) => {
+      signal?.throwIfAborted()
+      return action({ mailboxOpen: async () => {} })
+    },
+    smtpTransport: async (_account, signal) => {
+      signal?.throwIfAborted()
+      return {
+        verify: async () => {
+          abortDuringVerify?.()
+        },
+        close() {},
+      }
+    },
+  }
+  const accounts = createEmailAccounts(tracked, network)
+  const listed = await accounts.list()
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].id, 'legacy1')
+  assert.equal(listed[0].password, undefined)
+  assert.equal(await secret.get('accounts'), undefined)
+
+  const { id: secondId } = await accounts.save({
+    ...config,
+    email: 'second@example.com',
+    username: 'second@example.com',
+  })
+  reads.length = 0
+  writes.length = 0
+  const fetched = await accounts.get(secondId)
+  assert.equal(fetched.email, 'second@example.com')
+  assert.deepEqual(reads, [`account-${secondId}`])
+  assert.deepEqual(writes, [])
+
+  const controller = new AbortController()
+  abortDuringVerify = () => controller.abort(mailError('connection_timeout'))
+  await assert.rejects(
+    accounts.save(
+      { ...config, email: 'aborted@example.com', username: 'aborted@example.com' },
+      controller.signal
+    ),
+    { code: 'connection_timeout' }
+  )
+  abortDuringVerify = undefined
+  assert.equal((await accounts.list()).length, 2)
+
+  let releaseUse
+  const useGate = new Promise(resolve => {
+    releaseUse = resolve
+  })
+  const activeUse = accounts.use(secondId, async () => {
+    await useGate
+  })
+  const removeController = new AbortController()
+  const abortedRemove = accounts.remove({ id: secondId }, removeController.signal)
+  removeController.abort(mailError('connection_timeout'))
+  releaseUse()
+  await activeUse
+  await assert.rejects(abortedRemove, { code: 'connection_timeout' })
+  assert.equal((await accounts.get(secondId)).email, 'second@example.com')
 })
 
 test('remote connection runtime activates without desktop services and exposes account management', async () => {

@@ -9,12 +9,13 @@ export const name = 'wework-connection-runtime'
 export const inject = ['weworkConnections']
 
 function createAccountManager(accounts) {
-  return async input => {
+  return async (input, signal) => {
+    signal?.throwIfAborted()
     const action = input?.action
-    if (action === 'list') return { items: await accounts.list() }
-    if (action === 'save') return accounts.save(input?.account ?? {})
+    if (action === 'list') return { items: await accounts.list(signal) }
+    if (action === 'save') return accounts.save(input?.account ?? {}, signal)
     if (action === 'remove') {
-      await accounts.remove({ id: input?.id })
+      await accounts.remove({ id: input?.id }, signal)
       return { removed: true }
     }
     throw mailError('email_invalid_configuration')
