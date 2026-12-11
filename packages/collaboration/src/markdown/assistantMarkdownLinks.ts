@@ -89,6 +89,8 @@ const MARKDOWN_LINK_PROTOCOLS = new Set([
   'wegent',
   'wework',
   'wework-conversation',
+  'wework-device',
+  'wework-project',
   'wework-issue',
   'wework-member',
   'wework-agent',
@@ -129,6 +131,7 @@ export function classifyMarkdownLink(href?: string): MarkdownLinkTarget {
   }
   if (/^(https?|mailto|tel):/i.test(value)) return { kind: 'external' }
   if (value.startsWith('#')) return { kind: 'none' }
+  if (/^wework-(device|project):/i.test(value)) return { kind: 'none' }
   if (value.startsWith('folder://')) {
     try {
       return {
