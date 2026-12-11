@@ -1,5 +1,5 @@
 {
-  "revision": "a6ce3f190bd2",
+  "revision": "6a21c9de5e74",
   "tables": [
     {
       "table": "background_executions",
@@ -28,9 +28,8 @@
     {
       "table": "kinds",
       "statements": [
-        "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\treferenced_ghost_name VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(CASE WHEN kind = 'Bot' AND LOWER(JSON_TYPE(json -> '$.spec.ghostRef.name')) IN ('string', 'text') THEN json ->> '$.spec.ghostRef.name' WHEN kind = 'Ghost' AND LOWER(JSON_TYPE(json -> '$.spec.baseGhostRef.name')) IN ('string', 'text') THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)), \n\treferenced_ghost_namespace VARCHAR(101) GENERATED ALWAYS AS (SUBSTR(COALESCE(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.namespace' WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.namespace' END, 'default'), 1, 101)), \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
+        "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
         "CREATE INDEX idx_kinds_name_kind_ns_active ON kinds (name, kind, namespace, is_active)",
-        "CREATE INDEX ix_kinds_ghost_reference ON kinds (kind, referenced_ghost_name, referenced_ghost_namespace)",
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
         "CREATE INDEX ix_kinds_kind_ns_active ON kinds (kind, namespace, is_active)",

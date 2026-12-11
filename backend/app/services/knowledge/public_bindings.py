@@ -16,27 +16,34 @@ from app.services.knowledge.knowledge_visibility_query import (
 _KNOWLEDGE_REFS = TypeAdapter(list[KnowledgeBaseDefaultRef])
 
 
-def validate_public_knowledge_bindings(db: Session, refs: object) -> list[dict] | None:
-    if refs is None:
-        return None
+def validate_public_knowledge_bindings(
+    db: Session, refs: object, *, additional_refs: object = None
+) -> list[dict] | None:
     try:
-        parsed = _KNOWLEDGE_REFS.validate_python(refs)
+        parsed = _KNOWLEDGE_REFS.validate_python(refs) if refs is not None else None
+        additional = (
+            _KNOWLEDGE_REFS.validate_python(additional_refs)
+            if additional_refs is not None
+            else []
+        )
     except ValidationError as exc:
         raise HTTPException(
             status_code=400, detail="Invalid default knowledge bases"
         ) from exc
-    ids = {ref.id for ref in parsed}
-    if not ids:
-        return []
-    public_ids = get_acl_accessible_knowledge_base_ids(
-        db, user_id=0, candidate_ids=list(ids)
-    )
-    if public_ids != ids:
+    ids = {ref.id for ref in parsed or []}
+    ids.update(ref.id for ref in additional)
+    if (
+        ids
+        and get_acl_accessible_knowledge_base_ids(
+            db, user_id=0, candidate_ids=list(ids)
+        )
+        != ids
+    ):
         raise HTTPException(
             status_code=400,
             detail="Public bots can only bind organization knowledge bases",
         )
-    return [ref.model_dump() for ref in parsed]
+    return [ref.model_dump() for ref in parsed] if parsed is not None else None
 
 
 def get_public_ghost_knowledge_refs(ghost_json: object) -> object:

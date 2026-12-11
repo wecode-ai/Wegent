@@ -39,7 +39,6 @@ from app.services.knowledge.catalog import (
 )
 from app.services.knowledge.knowledge_service import KnowledgeService
 from app.services.project_agent_teams import SHELL_TO_RUNTIME
-from app.services.public_bot_ghosts import lock_public_ghost
 from app.services.skill_binding_policy import (
     SkillBindingPolicy,
     normalize_binding_groups,
@@ -138,15 +137,9 @@ class BotKindsService(BaseService[Kind, BotCreate, BotUpdate]):
                 detail="Default chat agent bot is unavailable",
             )
         bot_crd = Bot.model_validate(bot.json)
-        ghost_ref = bot_crd.spec.ghostRef
-        ghost = lock_public_ghost(db, ghost_ref.name, ghost_ref.namespace)
-        if ghost is None or not ghost.is_active:
-            raise HTTPException(
-                status_code=400, detail="Default chat agent Ghost is unavailable"
-            )
         return {
-            "name": ghost.name,
-            "namespace": ghost.namespace,
+            "name": bot_crd.spec.ghostRef.name,
+            "namespace": bot_crd.spec.ghostRef.namespace,
             "user_id": 0,
         }
 

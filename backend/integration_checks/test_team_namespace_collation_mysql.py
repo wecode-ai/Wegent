@@ -8,20 +8,14 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
-from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session
 
-from app.api.endpoints.admin.public_ghosts import (
-    create_public_ghost,
-    delete_public_ghost,
-)
 from app.models.kind import Kind
 from app.models.knowledge import KnowledgeDocument
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
-from app.schemas.admin import PublicGhostCreate
 from app.services.adapters.task_kinds.task_detail_helpers import get_bots_for_subtasks
 from app.services.adapters.team_kinds import team_kinds_service
 from app.services.execution.readiness_context import TeamReadinessContext
@@ -30,12 +24,6 @@ from app.services.knowledge import catalog_providers
 from app.services.knowledge.catalog import (
     KnowledgeCatalogFilters,
     get_knowledge_catalog_response,
-)
-from app.services.public_bot_ghosts import (
-    ghost_references,
-    lock_public_ghost,
-    retire_bot_ghost,
-    save_bot_ghost,
 )
 from app.services.workspaces.personal_resources import _list_owned_agents
 
@@ -301,156 +289,6 @@ def test_recovered_shell_references_preserve_exact_user_ids(
         "",
         "",
     ]
-
-
-def test_ghost_reference_index_distinguishes_json_null_from_a_string(
-    mysql_db: Session,
-) -> None:
-    ghost = _resource("Ghost", "null", {}, user_id=0)
-    malformed = _resource("Bot", "null-ref", {"ghostRef": {"name": None}}, user_id=0)
-    valid = _resource(
-        "Bot", "literal-null-ref", {"ghostRef": {"name": "null"}}, user_id=0
-    )
-    mysql_db.add_all([ghost, malformed, valid])
-    mysql_db.flush()
-
-    bots, _ = ghost_references(mysql_db, ghost)
-    assert [row.id for row in bots.all()] == [valid.id]
-
-
-@pytest.mark.asyncio
-async def test_retiring_owned_ghost_preserves_a_legacy_reference_with_different_case(
-    mysql_db: Session,
-) -> None:
-    owner = _resource("Bot", "owner", {}, user_id=0)
-    source = _resource("Ghost", "MixedCaseGhost", {}, user_id=0)
-    mysql_db.add_all([owner, source])
-    mysql_db.flush()
-    owned = save_bot_ghost(mysql_db, source, source.json, owner.id)
-    mysql_db.flush()
-    mysql_db.add(
-        _resource(
-            "Bot", "legacy", {"ghostRef": {"name": owned.name.lower()}}, user_id=0
-        )
-    )
-    mysql_db.flush()
-
-    with pytest.raises(HTTPException, match="referenced by public bots: legacy"):
-        await delete_public_ghost(owned.id, mysql_db, None)
-    retire_bot_ghost(mysql_db, (owned.name, owned.namespace), owner.id)
-    mysql_db.flush()
-
-    assert mysql_db.get(Kind, owned.id) is not None
-
-
-@pytest.mark.asyncio
-async def test_inherited_ghost_is_indexed_and_preserved_when_its_owner_edits(
-    mysql_db: Session,
-) -> None:
-    owner = _resource("Bot", "inheritance-owner", {}, user_id=0)
-    source = _resource(
-        "Ghost", "InheritanceBase", {"systemPrompt": "original"}, user_id=0
-    )
-    mysql_db.add_all([owner, source])
-    mysql_db.flush()
-    owned = save_bot_ghost(mysql_db, source, source.json, owner.id)
-    mysql_db.flush()
-    mysql_db.add(
-        _resource(
-            "Ghost",
-            "derived",
-            {"baseGhostRef": {"name": owned.name.lower(), "user_id": 0}},
-            user_id=23,
-        )
-    )
-    mysql_db.flush()
-
-    _, inherited = ghost_references(mysql_db, owned)
-    query = inherited.with_entities(Kind.id).statement
-    explain = (
-        mysql_db.execute(
-            text(
-                "EXPLAIN FORMAT=TRADITIONAL "
-                + str(
-                    query.compile(
-                        mysql_db.get_bind(), compile_kwargs={"literal_binds": True}
-                    )
-                )
-            )
-        )
-        .mappings()
-        .all()
-    )
-    assert explain[0]["key"] == "ix_kinds_ghost_reference"
-    with pytest.raises(HTTPException, match="still referenced"):
-        await delete_public_ghost(owned.id, mysql_db, None)
-
-    modified = save_bot_ghost(
-        mysql_db, owned, {"spec": {"systemPrompt": "edited"}}, owner.id
-    )
-    assert modified is not owned
-    retire_bot_ghost(mysql_db, (owned.name, owned.namespace), owner.id)
-    mysql_db.flush()
-    assert mysql_db.get(Kind, owned.id).json["spec"]["systemPrompt"] == "original"
-
-
-def test_retiring_case_alias_does_not_reload_pending_bindings(
-    mysql_db: Session,
-) -> None:
-    source = _resource("Ghost", "AliasBase", {"systemPrompt": "original"}, user_id=0)
-    source.namespace = "MixedSpace"
-    owner = _resource("Bot", "alias-owner", {}, user_id=0)
-    mysql_db.add_all([owner, source])
-    mysql_db.flush()
-    owned = save_bot_ghost(mysql_db, source, source.json, owner.id)
-    mysql_db.flush()
-    mysql_db.autoflush = False
-    alias = lock_public_ghost(mysql_db, owned.name, "mixedspace")
-    assert alias is owned
-    save_bot_ghost(
-        mysql_db,
-        alias,
-        {
-            "spec": {
-                "systemPrompt": "original",
-                "defaultKnowledgeBaseRefs": [{"id": 77}],
-            }
-        },
-        owner.id,
-    )
-    retire_bot_ghost(
-        mysql_db, (owned.name, "MixedSpace"), owner.id, (owned.name, "mixedspace")
-    )
-    mysql_db.flush()
-    mysql_db.expire(owned)
-    assert owned.json["spec"]["defaultKnowledgeBaseRefs"] == [{"id": 77}]
-
-
-@pytest.mark.asyncio
-async def test_creating_inheritor_rechecks_base_after_concurrent_deletion(
-    mysql_db: Session,
-) -> None:
-    base = _resource("Ghost", "concurrent-base", {"systemPrompt": "base"}, user_id=0)
-    mysql_db.add(base)
-    mysql_db.flush()
-    base_id = base.id
-    mysql_db.commit()
-
-    with Session(mysql_db.bind) as writer:
-        # The writer's consistent-read snapshot predates the deletion in the
-        # other transaction. The locking read must still see the deletion.
-        assert writer.get(Kind, base_id) is not None
-        await delete_public_ghost(base_id, mysql_db, None)
-        with pytest.raises(HTTPException, match="base Ghost is unavailable"):
-            await create_public_ghost(
-                PublicGhostCreate(
-                    name="concurrent-derived",
-                    namespace="default",
-                    ghost_json={"spec": {"baseGhostRef": {"name": "concurrent-base"}}},
-                ),
-                writer,
-                None,
-            )
 
 
 @pytest.mark.parametrize("collation", ["utf8mb4_0900_ai_ci", "utf8mb4_unicode_ci"])

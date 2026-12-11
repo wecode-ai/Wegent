@@ -584,12 +584,8 @@ export class ApiClient {
   }
 
   /** Generic PUT request. */
-  async put<T = unknown>(
-    endpoint: string,
-    data?: unknown,
-    timeout?: number
-  ): Promise<ApiResponse<T>> {
-    return this.call<T>('PUT', endpoint, data, timeout)
+  async put<T = unknown>(endpoint: string, data?: unknown): Promise<ApiResponse<T>> {
+    return this.call<T>('PUT', endpoint, data)
   }
 
   /**
