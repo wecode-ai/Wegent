@@ -454,6 +454,45 @@ test('does not block healthy launches on failing baseline, preserves unknown bac
   await expect(resumePendingProfileRelocation(foreignProfile)).rejects.toThrow(/does not match/i)
   expect(await readFile(join(foreignTx, 'keep.txt'), 'utf8')).toBe('foreign-tx-intact')
 
+  // 3a-ii. Empty, corrupt, or non-regular top-level journals must fail and preserve the unfinished
+  //        transaction instead of being ignored or deleted.
+  const emptyJournalProfile = join(root, 'empty-journal-profile')
+  const emptyJournalPath = join(emptyJournalProfile, '.wework-profile-relocation.json')
+  const emptyJournalTx = join(emptyJournalProfile, '.wework-profile-relocation-unfinished')
+  await mkdir(emptyJournalTx, { recursive: true })
+  await writeFile(join(emptyJournalTx, 'slot.old'), 'parked-link')
+  await writeFile(emptyJournalPath, '')
+  await expect(resumePendingProfileRelocation(emptyJournalProfile)).rejects.toThrow(
+    /cannot resume interrupted profile relocation/i
+  )
+  expect((await lstat(emptyJournalPath)).isFile()).toBe(true)
+  expect(await readFile(join(emptyJournalTx, 'slot.old'), 'utf8')).toBe('parked-link')
+
+  await writeFile(emptyJournalPath, '{"version":2,"broken":true}')
+  await expect(resumePendingProfileRelocation(emptyJournalProfile)).rejects.toThrow(
+    /cannot resume interrupted profile relocation/i
+  )
+  expect((await lstat(emptyJournalPath)).isFile()).toBe(true)
+  expect(await readFile(join(emptyJournalTx, 'slot.old'), 'utf8')).toBe('parked-link')
+
+  // Non-regular journals (directory or symlink/junction) must be rejected before reading.
+  const dirJournalProfile = join(root, 'dir-journal-profile')
+  const dirJournalPath = join(dirJournalProfile, '.wework-profile-relocation.json')
+  await mkdir(dirJournalPath, { recursive: true })
+  await expect(resumePendingProfileRelocation(dirJournalProfile)).rejects.toThrow(
+    /not a regular file/i
+  )
+  expect((await lstat(dirJournalPath)).isDirectory()).toBe(true)
+
+  const linkJournalProfile = join(root, 'link-journal-profile')
+  const linkJournalPath = join(linkJournalProfile, '.wework-profile-relocation.json')
+  await mkdir(linkJournalProfile, { recursive: true })
+  await symlink(outsideDir, linkJournalPath, linkType)
+  await expect(resumePendingProfileRelocation(linkJournalProfile)).rejects.toThrow(
+    /not a regular file/i
+  )
+  expect((await lstat(linkJournalPath)).isSymbolicLink()).toBe(true)
+
   // 3b. Symlinked txDir pointing outside must be rejected without touching outsideDir.
   const symlinkTxProfile = join(root, 'symlink-tx-profile')
   const symlinkTxName = '.wework-profile-relocation-escaped'

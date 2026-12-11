@@ -762,13 +762,18 @@ async function writeRelocationJournal(
 /** Resume or clear an interrupted profile relocation journal left by a previous crash or retry. */
 export async function resumePendingProfileRelocation(profileDir: string): Promise<void> {
   const journalPath = join(profileDir, RELOCATION_JOURNAL)
-  const raw = await optionalText(journalPath)
-  if (!raw) return
   const ops = defaultRelocateOps()
   const journalStat = await statOptional(journalPath, ops)
   if (!journalStat) return
   if (journalStat.isSymbolicLink() || !journalStat.isFile()) {
     throw new Error('Relocation journal is not a regular file')
+  }
+  let raw: string
+  try {
+    raw = await ops.readFile(journalPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
   }
   let journal: RelocationJournal
   try {
@@ -776,22 +781,25 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
     if (
       parsed.version !== 2 ||
       !Array.isArray(parsed.oldRoots) ||
+      parsed.oldRoots.length === 0 ||
+      !parsed.oldRoots.every((entry): entry is string => typeof entry === 'string') ||
       typeof parsed.target !== 'string' ||
       typeof parsed.txDir !== 'string' ||
       !isValidTxDirName(parsed.txDir)
     ) {
-      await unlinkIfPresent(journalPath, ops)
-      return
+      throw new Error('Relocation journal is incomplete or invalid')
     }
     journal = {
       version: 2,
-      oldRoots: parsed.oldRoots.filter((entry): entry is string => typeof entry === 'string'),
+      oldRoots: parsed.oldRoots,
       target: parsed.target,
       txDir: parsed.txDir,
     }
-  } catch {
-    await unlinkIfPresent(journalPath, ops)
-    return
+  } catch (error) {
+    throw new Error(
+      `Cannot resume interrupted profile relocation: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
   }
   const platform = process.platform
   const current = resolve(normalizeLocalPath(profileDir))
