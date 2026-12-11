@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -12,7 +13,7 @@ import {
 } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'
-import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { isDetachedResponsesContext, modelRequestTexts } from '../modules/model-tool-output.mjs'
 import {
   assistantMessage,
   createSse,
@@ -123,12 +124,12 @@ async function verifyRetentionOnFreshDevice({
   assert.equal(restored.available, true)
   assert.equal(restored.importedThrough, afterPrune.sequence)
   const readHistory = () => rpc('runtime.tasks.transcript', { taskId: RETENTION_TRANSCRIPT_ID })
-  const readWatermark = async () => {
-    const index = JSON.parse(await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8'))
-    return index.tasks[RETENTION_TRANSCRIPT_ID]?.runtime_handle?.conversationHistoryPrunedThrough
+  const readWatermark = () => {
+    const task = readPersistedRuntimeWorkTask(executorHome, RETENTION_TRANSCRIPT_ID)
+    return task?.runtime_handle?.conversationHistoryPrunedThrough
   }
   const before = await readHistory()
-  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.equal(readWatermark(), afterPrune.historyPrunedThrough)
   assert.ok(JSON.stringify(before.messages).includes(SEGMENT_PRESSURE_REPLY))
   assert.ok(!JSON.stringify(before.messages).includes(SEGMENT_DECISION))
   await assert.rejects(
@@ -136,23 +137,17 @@ async function verifyRetentionOnFreshDevice({
     /snapshot predates conversation history retention/
   )
   const after = await readHistory()
-  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.equal(readWatermark(), afterPrune.historyPrunedThrough)
   assert.deepEqual(after.messages, before.messages)
 }
 
 function isAutomaticHistoryRecall(item) {
-  // Codex serializes the separate additionalContext result as a user message.
-  // Keep native history assertions independent of the existing cross-conversation search.
-  const content = item.content
-  if (
-    item.type !== 'message' ||
-    item.role !== 'user' ||
-    !Array.isArray(content) ||
-    content.length !== 2 ||
-    content[0].text !== '[tool_result without a matching tool_call]'
-  )
-    return false
-  const text = content[1].text
+  // Additional context may be a detached tool result or a legacy user envelope.
+  const namedRecall =
+    item.type === 'function_call_output' && item.name === 'weworkstandinrecall' && !item.call_id
+  const detached = isDetachedResponsesContext(item) && item.content.length === 2
+  if (!namedRecall && !detached) return false
+  const text = namedRecall ? item.output : item.content[1].text
   return (
     typeof text === 'string' &&
     text.includes(
@@ -220,12 +215,13 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
-    const result = await storyUntil(
-      async () => JSON.parse(await control.command('getBundledPluginUpdates', 'body')),
-      value => value.states?.['wework-runtime']?.status === 'ready',
-      workbenchReadyTimeoutMs,
-      'The default runtime plugin must be ready'
+    const result = JSON.parse(
+      await control.command('ensureBundledPluginUpdated', 'body', {
+        value: 'wework-runtime',
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
     )
+    assert.equal(result.state?.status, 'ready', 'The default runtime plugin must be ready')
     assert.ok(result.marketplace?.path)
     return result.marketplace.path
   }
@@ -293,6 +289,10 @@ export function createDesktopScenario({
         await mkdir(downloadsPath, { recursive: true })
         appEnvironment.WEWORK_E2E_DOWNLOADS_DIR = downloadsPath
       }
+      if (appEnvironment) {
+        // The assistant selects the real default Codex runner model from the Executor.
+        appEnvironment.WEWORK_E2E_SEED_LOCAL_MODELS = 'false'
+      }
       const capabilities = join(executorHome, 'capabilities')
       await mkdir(capabilities, { recursive: true })
       await writeFile(
@@ -300,14 +300,17 @@ export function createDesktopScenario({
         JSON.stringify(
           [
             DEFAULT_MODEL_ID,
+            'wework-gpt-6-astra',
             `wework-${DEFAULT_MODEL_ID}`,
             ...CLOUD_MODEL_CASES.filter(model => model.protocol === 'responses').map(
               model => `wework-${model.modelId}`
             ),
-          ].map(slug => ({
-            slug,
-            fields: { experimental_supported_tools: ['request_user_input_async'] },
-          }))
+          ]
+            .filter((slug, index, slugs) => slugs.indexOf(slug) === index)
+            .map(slug => ({
+              slug,
+              fields: { experimental_supported_tools: ['request_user_input_async'] },
+            }))
         )
       )
       await rm(join(executorHome, 'codex', 'models_cache.json'), { force: true })
@@ -471,12 +474,16 @@ export function createDesktopScenario({
         const answer = toolOutputText(body, 'session-async-question')
         if (answer === null) {
           assert.equal(asyncQuestionAccepted, false, 'The assistant question must not be repeated')
-          events = selectedToolCall(
-            'session-async-question',
-            selectTool(body, 'request_user_input_async', {
-              questions: [{ title: ASYNC_QUESTION }],
-            })
+          // The current full catalog supersedes declarations retained in Lite history.
+          const catalog = body.tools ? { tools: body.tools } : body
+          const tool = selectTool(catalog, 'request_user_input_async', {
+            questions: [{ title: ASYNC_QUESTION }],
+          })
+          assert.ok(
+            !tool.codeMode,
+            `The model ${body.model} must advertise the native async question`
           )
+          events = selectedToolCall('session-async-question', tool)
         } else {
           assert.deepEqual(JSON.parse(answer), { accepted: true })
           asyncQuestionAccepted = true
@@ -531,7 +538,7 @@ export function createDesktopScenario({
       return true
     },
     async verify(control) {
-      // Let the idle-only plugin sync finish before the conversation starts native turns.
+      // Prepare the real bundled plugin before the conversation starts native turns.
       const marketplace = await bundledRuntime(control)
       await ensureExperimentalFeaturesEnabled(control)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
@@ -1113,11 +1120,8 @@ export function createDesktopScenario({
           async () => {
             const task = await readTask()
             // The task API omits the observations used by the retention scheduler.
-            const index = JSON.parse(
-              await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
-            )
-            const observed =
-              index.tasks[task?.taskId]?.runtime_handle?.conversationRolloutObservation
+            const persisted = task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
+            const observed = persisted?.runtime_handle?.conversationRolloutObservation
             return { task, observedThreadId: observed?.threadId }
           },
           ({ task, observedThreadId }) =>

@@ -15,7 +15,7 @@ export interface ModelRuntimeTransport {
   dispose(): void
 }
 
-type NativeModels = ReturnType<typeof modelInterfaceRunnerModels>
+type NativeModels = Map<string, ReturnType<typeof modelInterfaceRunnerModels>[number]>
 
 /** Materialize secrets only inside the host, immediately before an existing runtime RPC. */
 export class ModelRuntimeRequest {
@@ -44,7 +44,10 @@ export class ModelRuntimeRequest {
         input.target ? this.remote(input) : this.local
       )
       const snapshot = await trace.run('store', () => this.store.runtime())
-      const models = modelInterfaceRunnerModels(snapshot.models)
+      const models: NativeModels = new Map()
+      for (const model of modelInterfaceRunnerModels(snapshot.models)) {
+        if (!models.has(model.local_model_id)) models.set(model.local_model_id, model)
+      }
       const prepared = (await trace.run('materialize', () =>
         this.materialize(params, models, !input.target, trace)
       )) as Record<string, unknown>
@@ -91,12 +94,10 @@ export class ModelRuntimeRequest {
     local: boolean,
     trace: ModelRuntimeTrace
   ): Promise<Record<string, unknown>> {
-    const model = models.find(
-      entry =>
-        entry.local_model_id === reference.wework_local_model_id &&
-        entry.provider === reference.model_provider
-    )
-    if (!model) throw new Error('The selected native model is unavailable; select it again')
+    const id = reference.wework_local_model_id
+    const model = typeof id === 'string' ? models.get(id) : undefined
+    if (!model || model.provider !== reference.model_provider)
+      throw new Error('The selected native model is unavailable; select it again')
     const config = { ...model.modelConfig }
     for (const option of ['reasoning', 'service_tier'])
       if (reference[option] != null) config[option] = reference[option]

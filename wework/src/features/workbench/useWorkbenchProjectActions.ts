@@ -187,7 +187,6 @@ export function useWorkbenchProjectActions({
       const response = await executorClient.runtime.upsertLocalRuntimeProject({
         ...data,
         projectKey: crypto.randomUUID(),
-        runtime: 'codex',
       })
       if (!response.accepted) {
         throw new Error(response.error || 'Failed to create local project')
@@ -288,7 +287,6 @@ export function useWorkbenchProjectActions({
             deviceId: runtimeWorkspace.deviceId,
             projectKey: runtimeProject?.key,
             workspacePath: runtimeWorkspace.workspacePath,
-            runtime: 'codex',
             name,
           })
         const primaryTargetsRemoteProjectState =
@@ -313,7 +311,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
               name,
             })
           )
@@ -447,7 +444,6 @@ export function useWorkbenchProjectActions({
           deviceId: runtimeWorkspace.deviceId,
           projectKey: runtimeProject?.key,
           workspacePath: runtimeWorkspace.workspacePath,
-          runtime: 'codex',
         })
       const primaryTargetsRemoteProjectState =
         Boolean(runtimeProject?.sidebarStateKey) &&
@@ -477,7 +473,6 @@ export function useWorkbenchProjectActions({
               deviceId: runtimeProject.stateDeviceId!,
               projectKey: runtimeProject.sidebarStateKey,
               workspacePath: runtimeWorkspace.workspacePath,
-              runtime: 'codex',
             })
           )
           if (!response.accepted) {
@@ -549,7 +544,6 @@ export function useWorkbenchProjectActions({
         deviceId: standaloneDeviceId,
         projectKey: standaloneRuntimeProjectKey(standaloneWorkspacePath),
         workspacePath: standaloneWorkspacePath,
-        runtime: 'codex',
       })
       if (!response.accepted) {
         const message = response.error || 'Failed to remove runtime workspace'

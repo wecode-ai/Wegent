@@ -598,7 +598,7 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
     await control.command('waitFor', MENU, { visible: true })
     await assertCollaboratorMenuBounds(control)
     await assertCollaboratorAccessibilityIsolation('open', true)
-    await assertCollaboratorSearchLayout()
+    await assertCollaboratorSearchLayout(control)
     const collaboratorMenuSide = await control.command('getAttribute', MENU, { value: 'data-side' })
     assert.match(collaboratorMenuSide, /^(top|bottom)$/)
     for (const [category, emptyText] of [

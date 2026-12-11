@@ -552,14 +552,18 @@ pub(super) fn execution_agent_name(
     name: Option<String>,
     title: Option<String>,
 ) -> Option<String> {
+    chat_agent_display_name(metadata)
+        .map(ToOwned::to_owned)
+        .or_else(|| name.filter(|value| !value.trim().is_empty()))
+        .or_else(|| title.filter(|value| !value.trim().is_empty()))
+}
+
+pub(super) fn chat_agent_display_name(metadata: &Value) -> Option<&str> {
     metadata
         .get("display_name")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-        .or_else(|| name.filter(|value| !value.trim().is_empty()))
-        .or_else(|| title.filter(|value| !value.trim().is_empty()))
 }
 
 pub(super) fn local_execution_display_state(

@@ -185,7 +185,6 @@ async function seedLocalProject(command: DesktopControlCommand): Promise<string>
     projectKey: fixture.projectKey ?? crypto.randomUUID(),
     name: fixture.name?.trim() || 'AI Verify',
     roots,
-    runtime: 'codex',
   })
   return JSON.stringify(response)
 }
@@ -403,7 +402,7 @@ export async function executeVerificationControlCommand(
     }
     case 'ensureLocalModelCatalogReady': {
       const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
-      await ensureLocalModelCatalogReady()
+      await ensureLocalModelCatalogReady(command.value === 'claude_code' ? 'claude_code' : undefined)
       return { handled: true, value: '' }
     }
     case 'configurePluginNativeAuthorization': {

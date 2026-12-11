@@ -16,6 +16,6 @@
     "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
   },
   "order": 35000,
-  "scenario": "./scenarios/stand-in-scheduled-context.scenario.mjs",
+  "scenario": "./scenarios/stand-in-scheduled-context-with-acp.scenario.mjs",
   "scenarioOnly": true
 }

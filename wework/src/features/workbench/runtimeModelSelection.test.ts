@@ -3,12 +3,117 @@
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import {
+  conversationExecutionTool,
+  conversationExecutionToolLabel,
+  conversationExecutionTools,
   defaultNewChatModelSelection,
   requiresNewConversationForModelSwitch,
   selectedModelExecutionFields,
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('labels a bound Claude conversation before its tool inventory loads', () => {
+    const sharedModel = conversationExecutionTool({
+      name: 'shared-responses-model',
+      type: 'public',
+      provider: 'cloud',
+      config: { harnessProviderLabel: 'Claude Code', protocol: 'openai-responses' },
+    })
+    expect(sharedModel?.id).toBe('codex')
+    expect(conversationExecutionToolLabel('claude_code', undefined, sharedModel)).toBe(
+      'Claude Code'
+    )
+  })
+
+  test('groups every Antigravity model by its stable instance without including other tools', () => {
+    const antigravity = (
+      name: string,
+      instance: string,
+      modelPickerDefault = false
+    ): UnifiedModel => ({
+      name,
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'acp' },
+      config: { providerInstanceId: instance, harnessProviderLabel: 'Agent', modelPickerDefault },
+    })
+    const hydrogen = antigravity('Hydrogen', 'antigravity')
+    const helium = antigravity('Helium', 'antigravity', true)
+    const other = antigravity('Hydrogen', 'other-agent')
+    const cached = antigravity('Cached model', 'unavailable-agent', true)
+    const tools = conversationExecutionTools(
+      [hydrogen, helium, other, cached],
+      [
+        { id: 'antigravity', label: 'Antigravity', runtime: 'acp', available: true },
+        { id: 'empty-agent', label: 'Agent', runtime: 'acp', available: false },
+        { id: 'unavailable-agent', label: 'Agent', runtime: 'acp', available: false },
+      ]
+    )
+
+    expect(tools.get('acp:antigravity')).toMatchObject({
+      label: 'Antigravity',
+      models: [hydrogen, helium],
+      preferredModel: helium,
+    })
+    expect(tools.get('acp:other-agent')?.models).toEqual([other])
+    expect(tools.get('acp:empty-agent')?.preferredModel).toBeNull()
+    expect(tools.get('acp:unavailable-agent')).toMatchObject({
+      models: [cached],
+      preferredModel: null,
+    })
+  })
+
+  test('requires a new conversation when a saved ACP session moves to another instance', () => {
+    const selection: ModelSelectionConfig = {
+      modelName: 'shared-model',
+      modelType: 'runtime',
+      options: { providerInstanceId: 'antigravity' },
+    }
+    const model: UnifiedModel = {
+      name: 'shared-model',
+      type: 'runtime',
+      config: { providerInstanceId: 'another-acp-tool' },
+    }
+    expect(requiresNewConversationForModelSwitch(null, model, selection)).toBe(true)
+    expect(
+      requiresNewConversationForModelSwitch(
+        null,
+        { ...model, config: { providerInstanceId: 'antigravity' } },
+        selection
+      )
+    ).toBe(false)
+    expect(requiresNewConversationForModelSwitch(null, model)).toBe(false)
+  })
+
+  test('requires a new conversation only for a known different native harness', () => {
+    const codex: UnifiedModel = {
+      name: 'native-codex',
+      type: 'runtime',
+      config: { weworkModelKind: 'codex-official' },
+      runtime: { family: 'openai.openai-responses' },
+    }
+    const claude: UnifiedModel = {
+      name: 'native-claude',
+      type: 'runtime',
+      runtime: { family: 'claude_code' },
+    }
+    const shared: UnifiedModel = { name: 'shared', type: 'public', provider: 'cloud' }
+
+    expect(requiresNewConversationForModelSwitch(null, claude, null, null, true, 'codex')).toBe(
+      true
+    )
+    expect(requiresNewConversationForModelSwitch(null, codex, null, null, true, 'claude')).toBe(
+      true
+    )
+    expect(
+      requiresNewConversationForModelSwitch(null, claude, null, null, true, 'claude_code')
+    ).toBe(false)
+    expect(requiresNewConversationForModelSwitch(null, shared, null, null, true, 'codex')).toBe(
+      false
+    )
+    expect(requiresNewConversationForModelSwitch(null, claude, null, null, true)).toBe(false)
+  })
+
   test.each(['openai', 'company', '~'])(
     'keeps the native conversation across providers when runtime supports thread routing (%s)',
     provider => {

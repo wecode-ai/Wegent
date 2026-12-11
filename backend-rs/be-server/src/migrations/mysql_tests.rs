@@ -17,9 +17,29 @@ mod historical;
 mod task_continuation;
 
 #[tokio::test]
+#[ignore = "requires disposable loopback MySQL; uses an isolated schema"]
+async fn issue_reply_projection_reauthorizes_the_exact_late_completion() -> Result<()> {
+    isolated(async |mysql| {
+        seed_collaboration(mysql).await?;
+        wegent_runtime_execution::runtime_projection::verify_public_reply(mysql).await
+    })
+    .await
+}
+
+#[tokio::test]
 #[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; creates and drops an isolated migration_test_* schema"]
 async fn fresh_schema_and_historical_upgrade_round_trip() -> Result<()> {
     isolated(verify).await
+}
+
+#[tokio::test]
+#[ignore = "requires WEGENT_TEST_MYSQL_ADDRESS; uses an isolated schema"]
+async fn personal_assistant_native_models_respect_account_device_bindings() -> Result<()> {
+    isolated(async |mysql| {
+        upgrade(mysql).await?;
+        crate::stand_in_account::verify_concurrent_initialization(mysql).await
+    })
+    .await
 }
 
 #[tokio::test]

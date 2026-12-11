@@ -1,3 +1,4 @@
+import { providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
@@ -122,20 +123,28 @@ function isCloudModel(model: UnifiedModel): boolean {
 }
 
 function selectionForModel(model: UnifiedModel): ModelSelectionConfig {
+  const defaults = getDefaultModelOptions(model);
   return {
     modelName: model.name,
     modelType: model.type,
     options: {
-      ...getDefaultModelOptions(model),
-      ...modelSelectionIdentityOptions(model),
+      ...defaults,
+      ...modelSelectionIdentityOptions(model, defaults),
     },
   };
 }
 
+export { providerModelSelectionName };
+
 export function modelSelectionIdentityOptions(
   model: UnifiedModel,
+  selectedOptions?: ModelOptions,
 ): ModelOptions {
   const options: ModelOptions = {};
+  if (model.runtime?.family === "claude_code") {
+    options.runnerModelRuntime = model.runtime.family;
+  }
+  Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",
@@ -190,6 +199,11 @@ export function defaultNewChatModel(
       (model) => isCloudModel(model) && isModelPickerDefault(model),
     ) ??
     candidates.find(isCloudModel) ??
+    candidates.find(
+      (model) =>
+        isLocalModel(model) &&
+        (model.runtime?.family === "claude_code" || model.runtime?.family === "acp"),
+    ) ??
     null
   );
 }
@@ -203,7 +217,8 @@ export function defaultNewChatModelSelection(
 
 export function inferRuntimeName(
   model: UnifiedModel | null,
-): "codex" | "claude_code" {
+): "codex" | "claude_code" | "acp" {
+  if (model?.runtime?.family === "acp") return "acp";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
 }
@@ -222,6 +237,7 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
+  Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
@@ -318,7 +334,7 @@ export function selectedModelExecutionFields(
     }
   }
   return {
-    modelId: executionModel.modelName,
+    modelId: providerModelSelectionName(selectedModel, modelOptions),
     modelType: executionModel.modelType,
     modelOptions,
   };

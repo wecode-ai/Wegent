@@ -108,7 +108,7 @@ def _collaboration_session_owners(
 def resolve_project_transcript(
     db: Session, user_id: int, request: RuntimeSessionReadRequest
 ) -> tuple[int, RuntimeTaskAddress]:
-    """Grant access to one recorded session, never to the owner's device catalog."""
+    """Resolve the recorded owner and address after checking project visibility."""
     scope = request.project_session
     if scope is None:
         raise ValueError("Project session scope is required")
@@ -156,3 +156,13 @@ def resolve_project_transcript(
     return owners.pop(), RuntimeTaskAddress(
         deviceId=request.device_id, taskId=next(iter(task_ids), request.local_task_id)
     )
+
+
+def resolve_owned_project_transcript(
+    db: Session, user_id: int, request: RuntimeSessionReadRequest
+) -> tuple[int, RuntimeTaskAddress]:
+    """Restrict full native history to the owner of the recorded task."""
+    owner_id, address = resolve_project_transcript(db, user_id, request)
+    if owner_id != user_id:
+        raise HTTPException(404, "Project session binding not found")
+    return owner_id, address

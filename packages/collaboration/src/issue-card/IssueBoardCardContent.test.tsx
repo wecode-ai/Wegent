@@ -27,11 +27,13 @@ const labels = {
     urgent: "紧急",
   },
   unassigned: "未指定",
+  statuses: { in_review: "待确认" },
 };
 
 const badgeTestId = "cloud-todo-card-needs-execution-config-issue-1";
+const waitingApprovalTestId = "cloud-todo-card-waiting-approval-issue-1";
 
-function render(execution_state?: string | null): string {
+function render(execution_state?: string | null, status?: string): string {
   return renderToStaticMarkup(
     <IssueBoardCardContent
       item={{
@@ -39,6 +41,7 @@ function render(execution_state?: string | null): string {
         title: "Owner assigned",
         priority: "none",
         execution_state,
+        status,
       }}
       reference="PRJ-1"
       display={display}
@@ -60,5 +63,25 @@ describe("issue board card execution configuration", () => {
     expect(render("queued")).not.toContain(badgeTestId);
     expect(render(null)).not.toContain(badgeTestId);
     expect(render(undefined)).not.toContain(badgeTestId);
+  });
+
+  it("preserves review status while showing a running continuation", () => {
+    const runningTestId = "cloud-todo-card-execution-running-issue-1";
+    const active = render("running", "in_review");
+    expect(active).toContain("待确认");
+    expect(active).toContain(runningTestId);
+    expect(active).toContain("运行中");
+
+    const settled = render("succeeded", "in_review");
+    expect(settled).toContain("待确认");
+    expect(settled).not.toContain(runningTestId);
+  });
+
+  it("shows a read-only hint for an execution awaiting approval", () => {
+    const markup = render("waiting_approval");
+    expect(markup).toContain(waitingApprovalTestId);
+    expect(markup).toContain("等待批准");
+    expect(markup).not.toContain(badgeTestId);
+    expect(render("running")).not.toContain(waitingApprovalTestId);
   });
 });
