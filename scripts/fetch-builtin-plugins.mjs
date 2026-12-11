@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { stageCloudBuiltinPlugins } from "./stage-cloud-builtin-plugins.mjs";
 import {
   builtinPluginStagingDefinitions,
   stageBuiltinPlugin,
@@ -156,3 +157,4 @@ async function fetchAndStagePlugin(definition) {
 for (const definition of builtinPluginStagingDefinitions) {
   await fetchAndStagePlugin(definition);
 }
+await stageCloudBuiltinPlugins();

@@ -69,7 +69,7 @@ async function verifyShortConversationLayout({
     )
   )
   await prepareCompletedTurnScreenshot(control)
-  await verifyEmptyConversationFind(control, composerSelector)
+  await verifyEmptyConversationFind(control, composerSelector, resultDir)
   await captureVerificationScreenshot(control, 'short-conversation-00-ready.png')
   await control.command('fill', composerSelector, { value: FRESH_CHAT_PROMPT })
   await control.command('waitFor', composerSelector, {

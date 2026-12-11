@@ -53,13 +53,12 @@ pub(crate) async fn refresh_for<M>(
 where
     M: Mysql,
 {
-    let rows = db::list_connector_app_kinds(mysql)
+    let app = db::find_connector_app(mysql, slug)
         .await
-        .map_err(internal_error)?;
-    let apps: Vec<ConnectorApp> = rows.iter().map(service::row_to_app).collect();
-    let app = service::list_visible_apps(&apps, user)
-        .into_iter()
-        .find(|app| app.slug == slug)
+        .map_err(internal_error)?
+        .as_ref()
+        .map(service::row_to_app)
+        .filter(|app| app.slug == slug && service::is_visible(app, user))
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, APP_NOT_FOUND))?;
     if app.auth_type != "oauth2" {
         return Err(FastApiError::detail(
@@ -67,7 +66,7 @@ where
             NOT_OAUTH,
         ));
     }
-    let Some(row) = db::find_connector_connection(mysql, slug, user.users_id)
+    let Some(row) = service::credential_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
@@ -81,7 +80,7 @@ where
     let connection = ConnectorConnection::from_row(&row);
     if connection::response(Some(&connection)).status == "expired" {
         let started = Instant::now();
-        let refreshed = refresh::refresh(mysql, app, user.users_id)
+        let refreshed = refresh::refresh(mysql, &app, user.users_id)
             .await
             .map_err(|error| {
                 tracing::warn!(
@@ -108,10 +107,10 @@ where
         );
     }
 
-    match probe_upstream(mysql, app, user).await {
+    match probe_upstream(mysql, &app, user).await {
         Ok((tools, attempted_access)) => {
             let discovered_at = Utc::now().to_rfc3339();
-            let summaries = tool_summaries(app, &tools);
+            let summaries = tool_summaries(&app, &tools);
             let _ = refresh::write_discovery_state(
                 mysql,
                 &row,
@@ -154,11 +153,13 @@ where
         }
     }
 
-    let refreshed = db::find_connector_connection(mysql, slug, user.users_id)
+    let current = service::credential_row(mysql, &app, user.users_id)
         .await
-        .map_err(internal_error)?;
-    let current = refreshed.as_ref().map(ConnectorConnection::from_row);
-    Ok(connection::response(current.as_ref()))
+        .map_err(internal_error)?
+        .as_ref()
+        .map(ConnectorConnection::from_row)
+        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND))?;
+    Ok(connection::response(Some(&current)))
 }
 
 /// Probe the app's MCP endpoint once with the stored credential.

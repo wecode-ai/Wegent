@@ -8,9 +8,9 @@
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
+use wegent_device_identity::DeviceIdentitySnapshot;
 
 /// Row abstraction for `coalesce_plugin_device_rows`, letting the marketplace
 /// and installed-plugin APIs share the source coalescing contract while each
@@ -39,8 +39,8 @@ fn state_order<R: DeviceRow>(row: &R, canonical_id: &str) -> (NaiveDateTime, Nai
 ///
 /// Returns `(installed_kind_id, canonical_id) -> selected_row` as an
 /// insertion-ordered vector, mirroring the source's Python dict (which
-/// preserves insertion order). The identity cache mirrors the source: one
-/// `plugin_device_id` call per unique `(user_id, device_id)` pair.
+/// preserves insertion order). Resolve persisted canonical keys independently
+/// from external aliases in one account-scoped identity batch.
 pub async fn coalesce_plugin_device_rows<M, R>(
     mysql: &M,
     rows: Vec<R>,
@@ -62,17 +62,14 @@ where
     Q: MysqlQuery,
     R: DeviceRow + Clone,
 {
-    let mut identities: HashMap<(i64, String), String> = HashMap::new();
-    for row in &rows {
-        let key = (row.user_id(), row.device_id().to_string());
-        if let Entry::Vacant(entry) = identities.entry(key) {
-            let canonical = plugin_device_id_on(query, row.user_id(), row.device_id()).await?;
-            entry.insert(canonical);
-        }
-    }
+    let identities = rows
+        .iter()
+        .map(|row| (row.user_id(), row.device_id().to_owned()))
+        .collect();
+    let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
     Ok(coalesce_plugin_device_rows_resolved(
         rows,
-        |user_id, device_id| identities[&(user_id, device_id.to_string())].clone(),
+        |user_id, device_id| snapshot.resolve_persisted(user_id, device_id),
     ))
 }
 
@@ -296,7 +293,7 @@ where
     };
     let selected = match devices {
         Some(snapshot) => coalesce_plugin_device_rows_resolved(rows.clone(), |owner, id| {
-            snapshot.resolve_shared(owner, id)
+            snapshot.resolve_persisted_shared(owner, id)
         }),
         None => coalesce_plugin_device_rows_on(query, rows.clone()).await?,
     };

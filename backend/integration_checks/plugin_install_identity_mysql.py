@@ -1,5 +1,6 @@
 """Real HTTP, JWT, MySQL and Redis checks for existing installation identities."""
 
+import json
 import logging
 import threading
 import uuid
@@ -10,7 +11,7 @@ from copy import deepcopy
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, func, select
 
 from app.api.dependencies import get_db
 from app.api.endpoints.installed_plugins import router
@@ -41,7 +42,11 @@ from app.services.plugin_marketplace_identity import (
     personal_catalog_namespace,
 )
 from app.services.plugin_marketplace_service import plugin_marketplace_service
-from app.services.plugin_write_coordination import PluginWriteError
+from app.services.plugin_write_coordination import (
+    PluginWriteError,
+    acquire_plugin_write_lock,
+)
+from app.services.plugin_write_revision import MAX_REVISION
 
 
 def _seed_catalog(context, active: bool, warm_state: bool):
@@ -351,3 +356,269 @@ def test_private_restore_and_delete_use_one_lock_order(
         with context.sessions.begin() as db:
             db.query(PluginRelease).filter_by(plugin_id=plugin_id).delete()
             db.query(Plugin).filter_by(id=plugin_id).delete()
+
+
+@pytest.mark.parametrize("writer", ["orm", "cas"])
+def test_mysql_history_versions_preserve_legacy_delta(context, writer):
+    from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
+    from app.services.plugin_kind_revision import replace_installed_kind
+    from app.services.plugin_sync_revision import _counter_value
+
+    prefix = f"history.{uuid.uuid4().hex}"
+    first, second, final = (
+        f"{prefix}.{suffix}" for suffix in ("first", "second", "final")
+    )
+    intent = {"enabled": False, "updatePolicy": "manual", "installState": "uninstalled"}
+    with context.sessions() as db:
+        state = lock_plugin_sync_state(db, context.user_id)
+        # An older writer contributes to E, without knowing the new tracked counter T.
+        db.query(Kind).filter(Kind.id == state.id).update(
+            {
+                Kind.json: func.json_set(
+                    Kind.json,
+                    "$.spec.historyMembershipRevision",
+                    1,
+                    "$.spec.revision",
+                    _counter_value("$.spec.revision") + 1,
+                )
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+
+    def rename(db, row, name):
+        if writer == "orm":
+            row.name = name
+            db.flush()
+        else:
+            replace_installed_kind(db, row, row.json, name=name)
+
+    installed_ids = []
+    for name in (first, second):
+        with context.sessions() as db:
+            acquire_plugin_write_lock(db, context.user_id, name=name)
+            row = Kind(
+                user_id=context.user_id,
+                kind="InstalledPlugin",
+                namespace="default",
+                name=name,
+                json={"spec": deepcopy(intent)},
+                is_active=False,
+            )
+            db.add(row)
+            db.commit()
+            installed_ids.append(row.id)
+    with context.sessions() as db:
+        acquire_plugin_write_lock(db, context.user_id, installed_id=installed_ids[0])
+        row = db.get(Kind, installed_ids[0])
+        rename(db, row, second)
+        db.commit()
+        acquire_plugin_write_lock(db, context.user_id, installed_id=installed_ids[0])
+        with db.begin_nested() as savepoint:
+            rename(db, row, f"{prefix}.savepoint-rollback")
+            savepoint.rollback()
+        payload = deepcopy(row.json)
+        payload["spec"]["componentStates"] = {"mcp/search": False}
+        replace_installed_kind(db, row, payload)
+        db.commit()
+        acquire_plugin_write_lock(db, context.user_id, installed_id=installed_ids[0])
+        rename(db, row, final)
+        db.commit()
+        acquire_plugin_write_lock(db, context.user_id, installed_id=installed_ids[0])
+        rename(db, row, f"{prefix}.root-rollback")
+        db.rollback()
+    with context.sessions() as db:
+        state = lock_plugin_sync_state(db, context.user_id)
+        spec = state.json["spec"]
+        assert spec["historyMembershipRevision"] == 5
+        assert spec["historyMembershipTrackedRevision"] == 4
+        assert (
+            spec["historyMembershipRevision"] - spec["historyMembershipTrackedRevision"]
+            == 1
+        )
+        assert spec["historyMembershipRevisions"] == {first: 2, second: 3, final: 1}
+        assert all(spec["creationRevisions"][name] == 1 for name in (first, second))
+        paths = [
+            f"$.spec.historyMembershipRevisions.{json.dumps(name)}"
+            for name in (first, second, final)
+        ]
+        paths += [
+            f"$.spec.creationRevisions.{json.dumps(name)}" for name in (first, second)
+        ]
+        paths += [
+            "$.spec.historyMembershipRevision",
+            "$.spec.historyMembershipTrackedRevision",
+        ]
+        types = db.execute(
+            select(
+                *(func.json_type(func.json_extract(Kind.json, path)) for path in paths)
+            ).where(Kind.id == state.id)
+        ).one()
+        assert tuple(types) == ("INTEGER",) * len(paths), types
+        row = db.get(Kind, installed_ids[0])
+        assert row.name == final and row.is_active is False
+        assert all(row.json["spec"][key] == value for key, value in intent.items())
+        assert row.json["spec"]["componentStates"] == {"mcp/search": False}
+
+
+@pytest.mark.parametrize(
+    ("writer", "patch", "accepted"),
+    [
+        pytest.param(
+            "orm",
+            {"historyMembershipRevision": MAX_REVISION - 1},
+            False,
+            id="epoch-exhausted",
+        ),
+        pytest.param(
+            "cas", {"historyMembershipTrackedRevision": 1}, False, id="tracked-ahead"
+        ),
+        pytest.param(
+            "orm", {"historyMembershipRevision": 1.0}, False, id="epoch-double"
+        ),
+        pytest.param(
+            "cas",
+            {"historyMembershipRevision": "not-an-integer"},
+            False,
+            id="epoch-string",
+        ),
+        pytest.param(
+            "orm", {"historyMembershipRevision": -1}, False, id="epoch-negative"
+        ),
+        pytest.param(
+            "cas", {"historyMembershipRevision": 2**63}, False, id="epoch-unsigned"
+        ),
+        pytest.param(
+            "orm",
+            {"historyMembershipTrackedRevision": None},
+            False,
+            id="tracked-json-null",
+        ),
+        pytest.param(
+            "cas",
+            {"historyMembershipRevisions": {"mysql-auth-fixture": MAX_REVISION - 1}},
+            False,
+            id="name-exhausted",
+        ),
+        pytest.param(
+            "orm",
+            {"historyMembershipRevisions": {"mysql-auth-fixture": True}},
+            False,
+            id="name-boolean",
+        ),
+        pytest.param(
+            "cas", {"historyMembershipRevisions": []}, False, id="name-map-array"
+        ),
+        pytest.param(
+            "orm",
+            {
+                "historyMembershipRevision": MAX_REVISION - 2,
+                "historyMembershipTrackedRevision": MAX_REVISION - 3,
+                "historyMembershipRevisions": {"mysql-auth-fixture": MAX_REVISION - 2},
+            },
+            True,
+            id="last-legal-increment",
+        ),
+    ],
+)
+def test_mysql_history_version_guards_preserve_atomic_parent_writes(
+    context, writer, patch, accepted
+):
+    from app.services.plugin_kind_revision import replace_installed_kind
+    from app.services.plugin_write_coordination import acquire_plugin_write_lock
+
+    original_name = "mysql-auth-fixture"
+    new_name = f"history-guard-{uuid.uuid4().hex}"
+    with context.sessions() as db:
+        state = lock_plugin_sync_state(db, context.user_id)
+        metadata = deepcopy(state.json)
+        metadata["spec"].update(patch)
+        db.query(Kind).filter(Kind.id == state.id).update(
+            {Kind.json: metadata}, synchronize_session=False
+        )
+        row = db.get(Kind, context.plugin_id)
+        before = deepcopy(row.json)
+        db.commit()
+    with context.sessions() as db:
+        acquire_plugin_write_lock(db, context.user_id, installed_id=context.plugin_id)
+        row = db.get(Kind, context.plugin_id)
+        payload = deepcopy(row.json)
+        payload["spec"].update({"enabled": False, "updatePolicy": "manual"})
+        if writer == "orm":
+            row.name, row.json = new_name, payload
+        else:
+            replace_installed_kind(db, row, payload, name=new_name)
+        if accepted:
+            db.commit()
+        else:
+            with pytest.raises(PluginWriteError, match="plugin_write_conflict"):
+                db.commit()
+            db.rollback()
+    with context.sessions() as db:
+        row = db.get(Kind, context.plugin_id)
+        state = lock_plugin_sync_state(db, context.user_id)
+        if accepted:
+            assert row.name == new_name and row.json["spec"]["enabled"] is False
+            assert row.json["spec"]["updatePolicy"] == "manual"
+            assert state.json["spec"]["historyMembershipRevision"] == MAX_REVISION - 1
+            assert (
+                state.json["spec"]["historyMembershipTrackedRevision"]
+                == MAX_REVISION - 2
+            )
+            assert (
+                state.json["spec"]["historyMembershipRevisions"][original_name]
+                == MAX_REVISION - 1
+            )
+        else:
+            assert row.name == original_name and row.json == before
+            assert state.json == metadata
+
+
+@pytest.mark.parametrize("revision", [MAX_REVISION - 2, MAX_REVISION - 1])
+def test_mysql_creation_revision_keeps_the_last_valid_value(context, revision):
+    from app.services.plugin_write_coordination import acquire_plugin_write_lock
+
+    name = f"creation-limit-{uuid.uuid4().hex}"
+    with context.sessions() as db:
+        state = lock_plugin_sync_state(db, context.user_id)
+        metadata = deepcopy(state.json)
+        metadata["spec"]["creationRevisions"] = {name: revision}
+        db.query(Kind).filter(Kind.id == state.id).update(
+            {Kind.json: metadata}, synchronize_session=False
+        )
+        db.commit()
+    with context.sessions() as db:
+        if revision == MAX_REVISION - 1:
+            with pytest.raises(PluginWriteError, match="plugin_write_conflict"):
+                acquire_plugin_write_lock(db, context.user_id, name=name)
+            db.rollback()
+        else:
+            acquire_plugin_write_lock(db, context.user_id, name=name)
+            db.add(
+                Kind(
+                    user_id=context.user_id,
+                    kind="InstalledPlugin",
+                    namespace="default",
+                    name=name,
+                    json={"spec": {"enabled": False, "updatePolicy": "manual"}},
+                    is_active=False,
+                )
+            )
+            db.commit()
+    with context.sessions() as db:
+        row = (
+            db.query(Kind)
+            .filter_by(
+                user_id=context.user_id,
+                kind="InstalledPlugin",
+                namespace="default",
+                name=name,
+            )
+            .one_or_none()
+        )
+        state = lock_plugin_sync_state(db, context.user_id)
+        if revision == MAX_REVISION - 1:
+            assert row is None and state.json == metadata
+        else:
+            assert row is not None and row.json["spec"]["updatePolicy"] == "manual"
+            assert state.json["spec"]["creationRevisions"][name] == MAX_REVISION - 1

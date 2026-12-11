@@ -1,0 +1,21 @@
+{
+  "revision": "6a21c9de5e74",
+  "parents": [
+    "e2f6c951a40b"
+  ],
+  "source": "20261211_6a21c9de5e74_prefix_oauth_registration_names.py",
+  "upgrade": [
+    {
+      "sql": [
+        "UPDATE kinds SET name = CONCAT(CONCAT('dcr:', JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.appId')), ':'), name) WHERE kind = 'ConnectorOAuthRegistration' AND namespace = 'system' AND user_id = 0 AND JSON_TYPE(JSON_EXTRACT(json, '$.spec.appId')) = 'INTEGER' AND CAST(JSON_EXTRACT(json, '$.spec.appId') AS SIGNED) > 0 AND name REGEXP '^[0-9a-f]{64}$'"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "UPDATE kinds SET name = RIGHT(name, 64) WHERE kind = 'ConnectorOAuthRegistration' AND namespace = 'system' AND user_id = 0 AND JSON_TYPE(JSON_EXTRACT(json, '$.spec.appId')) = 'INTEGER' AND CAST(JSON_EXTRACT(json, '$.spec.appId') AS SIGNED) > 0 AND name = CONCAT(CONCAT('dcr:', JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.appId')), ':'), RIGHT(name, 64)) AND RIGHT(name, 64) REGEXP '^[0-9a-f]{64}$'"
+      ]
+    }
+  ]
+}

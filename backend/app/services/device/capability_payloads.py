@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginRelease
+from app.schemas.device import DeviceType
+from app.services.device.plugin_targets import project_plugin_installs
 from app.services.plugin_device_identity import plugin_device_rows
 from app.services.plugin_device_installation_service import (
     plugin_device_installation_service,
@@ -70,6 +72,7 @@ class CapabilityPayloadResolver:
         user_id: int,
         device_id: str | None = None,
         only_ids: list[int] | None = None,
+        device_type: DeviceType | None = None,
     ) -> list[dict[str, Any]]:
         query = db.query(Kind).filter(
             and_(
@@ -80,23 +83,30 @@ class CapabilityPayloadResolver:
         )
         if only_ids is not None:
             query = query.filter(Kind.id.in_(only_ids))
-        rows = query.all()
-        installed_ids = [
-            row.id for row in rows if self._should_sync_installed_plugin(user_id, row)
-        ]
+        rows = project_plugin_installs(
+            db,
+            user_id=user_id,
+            device_id=device_id,
+            device_type=device_type,
+            installed_rows=[
+                row
+                for row in query.all()
+                if self._should_sync_installed_plugin(user_id, row)
+            ],
+        )
         release_overrides = self._device_release_overrides(
             db,
             user_id=user_id,
             device_id=device_id,
             installed_rows=rows,
+            device_type=device_type,
         )
-        return self._resolve_plugin_payloads(
-            db,
-            user_id=user_id,
-            installed_plugin_ids=installed_ids,
-            release_overrides=release_overrides,
-            strict=True,
-        )
+        return [
+            self._plugin_payload(
+                db, row, release_id_override=release_overrides.get(row.id)
+            )
+            for row in rows
+        ]
 
     def _load_enabled_installed_mcps(
         self,
@@ -199,16 +209,28 @@ class CapabilityPayloadResolver:
         strict: bool = False,
         release_overrides: Optional[dict[int, int]] = None,
         device_id: str | None = None,
+        device_type: DeviceType | None = None,
     ) -> list[dict[str, Any]]:
         installed_rows: list[Kind] = []
-        seen_ids: set[int] = set()
-        for installed_id in installed_plugin_ids or []:
-            installed = self._get_user_kind(
-                db,
-                user_id=user_id,
-                kind="InstalledPlugin",
-                kind_id=installed_id,
-            )
+        ordered_ids = list(dict.fromkeys(installed_plugin_ids or []))
+        rows_by_id = (
+            {
+                row.id: row
+                for row in db.query(Kind)
+                .filter(
+                    Kind.id.in_(ordered_ids),
+                    Kind.user_id == user_id,
+                    Kind.namespace == "default",
+                    Kind.kind == "InstalledPlugin",
+                    Kind.is_active.is_(True),
+                )
+                .all()
+            }
+            if ordered_ids
+            else {}
+        )
+        for installed_id in ordered_ids:
+            installed = rows_by_id.get(installed_id)
             if not installed:
                 logger.warning(
                     "InstalledPlugin id not found while resolving sync payload: user_id=%s installed_id=%s",
@@ -221,15 +243,23 @@ class CapabilityPayloadResolver:
                         404,
                     )
                 continue
-            if installed.id in seen_ids:
-                continue
             installed_rows.append(installed)
-            seen_ids.add(installed.id)
+        installed_rows = project_plugin_installs(
+            db,
+            user_id=user_id,
+            device_id=device_id,
+            device_type=device_type,
+            installed_rows=installed_rows,
+        )
         overrides = (
             release_overrides
             if release_overrides is not None
             else self._device_release_overrides(
-                db, user_id=user_id, device_id=device_id, installed_rows=installed_rows
+                db,
+                user_id=user_id,
+                device_id=device_id,
+                installed_rows=installed_rows,
+                device_type=device_type,
             )
         )
         return [
@@ -450,10 +480,17 @@ class CapabilityPayloadResolver:
         user_id: int,
         device_id: str | None,
         installed_rows: list[Kind],
+        device_type: DeviceType | None = None,
     ) -> dict[int, int]:
         if not device_id or not installed_rows:
             return {}
-        rows_by_installed_id = plugin_device_rows(db, user_id, device_id)
+        rows_by_installed_id = plugin_device_rows(
+            db,
+            user_id,
+            device_id,
+            installed_ids=[row.id for row in installed_rows],
+            persisted=device_type is not None and device_type != DeviceType.APP,
+        )
         overrides: dict[int, int] = {}
         for installed in installed_rows:
             release_id = installed.json.get("spec", {}).get("releaseId")

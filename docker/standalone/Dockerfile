@@ -82,9 +82,13 @@ COPY shared/assets ./shared/assets
 COPY shared/protocol ./shared/protocol
 COPY shared/data ./shared/data
 COPY wework ./wework
+COPY docs ./docs
+COPY scripts/stage-cloud-builtin-plugins.mjs ./scripts/stage-cloud-builtin-plugins.mjs
+ARG WEWORK_SOURCE_SHA
+ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
+RUN node scripts/stage-cloud-builtin-plugins.mjs
 
 ARG WEWORK_APP_BASE_PATH="/wework"
-ARG WEWORK_SOURCE_SHA
 ENV VITE_APP_BASE_PATH=${WEWORK_APP_BASE_PATH}
 ENV WEWORK_SOURCE_SHA=${WEWORK_SOURCE_SHA}
 ENV HUSKY=0
@@ -188,6 +192,7 @@ RUN cd /app/executor && APP_VERSION="${APP_VERSION}" cargo build --release --loc
 
 COPY backend-rs /app/backend-rs
 COPY shared/data/builtin-connector-apps.json /app/shared/data/builtin-connector-apps.json
+COPY wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json /app/wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json
 RUN cd /app/backend-rs && cargo build --release --locked --bin wegent-backend-rs
 
 # ========== Stage 5: Runtime ==========
@@ -251,6 +256,7 @@ COPY docker/standalone/nginx.conf /etc/nginx/conf.d/default.conf
 
 # Copy init_data directory with default resources and skills
 COPY backend-rs/init_data /app/init_data
+COPY --from=wework-builder /app/backend-rs/init_data/bundled-plugins /app/init_data/bundled-plugins
 
 # Copy startup script
 COPY docker/standalone/start.sh /app/start.sh

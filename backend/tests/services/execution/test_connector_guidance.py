@@ -13,6 +13,7 @@ from app.models.user import User
 from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
+from app.services.connector_oauth_registrations import save_registration
 from app.services.execution import connector_guidance
 from app.services.execution.provider_guidance import (
     GUIDANCE_START,
@@ -46,17 +47,29 @@ def _create_app(
     )
 
 
-def _connect(db: Session, slug: str, user_id: int) -> None:
+def _connect(
+    db: Session,
+    slug: str,
+    user_id: int,
+    *,
+    refresh_token: str | None = None,
+    expires_at: datetime | None = None,
+) -> None:
+    app = connector_app_service.get_app_by_slug(db, slug)
+    registration = save_registration(
+        db, app, slug, {"client_id": slug, "resource": app.mcp_url}
+    )
     connector_connection_service.save_oauth_connection(
         db,
         slug=slug,
         user_id=user_id,
         access_token="token",
-        refresh_token=None,
+        refresh_token=refresh_token,
         token_type="bearer",
         granted_scopes=[],
         external_account_name=None,
-        expires_at=None,
+        expires_at=expires_at,
+        oauth_registration_id=registration["registration_id"],
     )
 
 
@@ -107,15 +120,11 @@ def test_expired_grant_with_a_refresh_token_is_not_flagged_for_authorization(
 ) -> None:
     """The runtime renews it, so the turn must not ask the user to authorize."""
     _create_app(test_db, test_admin_user, slug="refreshable-app")
-    connector_connection_service.save_oauth_connection(
+    _connect(
         test_db,
-        slug="refreshable-app",
-        user_id=test_user.id,
-        access_token="stale",
+        "refreshable-app",
+        test_user.id,
         refresh_token="refresh-me",
-        token_type="bearer",
-        granted_scopes=[],
-        external_account_name=None,
         expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(seconds=1),
     )

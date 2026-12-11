@@ -9,12 +9,14 @@
 //! discovery result is written afterwards. Writing a document captured before
 //! the rotation would restore the previous access/refresh token.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::connection::ConnectorConnection;
 use super::db::{self, UserRow};
 use super::refresh::{self, DiscoveryState};
 use super::service::{self, ConnectorApp};
@@ -155,14 +157,17 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
 }
 
 async fn connect(address: &str) -> (MysqlService, MysqlService, String) {
+    static NEXT_DATABASE: AtomicUsize = AtomicUsize::new(0);
     let url = |database: &str| format!("mysql://root@{address}/{database}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
     let name = format!(
-        "connector_refresh_{}",
+        "connector_refresh_{}_{}_{}",
+        std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed),
     );
     admin
         .execute(format!("CREATE DATABASE {name}"), ())
@@ -206,6 +211,7 @@ async fn seed_expired_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,
@@ -239,6 +245,7 @@ async fn rotate_grant(mysql: &MysqlService, expires_at: &str) {
         "metadata": {"name": SLUG, "namespace": "system"},
         "spec": {
             "connectorAppSlug": SLUG,
+            "oauthRegistrationId": 9002,
             "status": "connected",
             "grantedScopes": ["mcp.read"],
             "expiresAt": expires_at,
@@ -294,6 +301,13 @@ fn oauth_app_at(url: &str) -> ConnectorApp {
         kinds_created_at: chrono::NaiveDateTime::default(),
         kinds_updated_at: chrono::NaiveDateTime::default(),
     })
+}
+
+async fn bind_current_app(mysql: &MysqlService, url: &str) -> ConnectorApp {
+    let mut app = oauth_app_at(url);
+    app.id = 9001;
+    concurrency::bind_registration(mysql, &app, "https://provider.example.test/token").await;
+    app
 }
 
 fn user() -> UserRow {
@@ -573,6 +587,7 @@ async fn a_stale_renewal_keeps_a_newer_grant() {
                 &stale_document,
                 "old-refresh",
                 "",
+                None,
             )
             .await
             .unwrap();
@@ -664,9 +679,16 @@ async fn a_disconnect_during_refresh_is_not_revived() {
                 }
             });
             assert_eq!(
-                refresh::write_json_if_grant(&mysql, stale.kinds_id, &renewed, "old-refresh", "",)
-                    .await
-                    .unwrap(),
+                refresh::write_json_if_grant(
+                    &mysql,
+                    stale.kinds_id,
+                    &renewed,
+                    "old-refresh",
+                    "",
+                    None
+                )
+                .await
+                .unwrap(),
                 0
             );
             assert_eq!(
@@ -742,6 +764,7 @@ async fn a_rejection_committed_first_still_keeps_the_rotation() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -799,6 +822,7 @@ async fn a_delayed_rotation_does_not_replace_a_reauthorized_grant() {
                     &rotated,
                     "old-refresh",
                     "old-access",
+                    None,
                 )
                 .await
                 .unwrap(),
@@ -842,8 +866,9 @@ async fn a_late_tool_rejection_does_not_expire_a_newer_grant() {
                 )
                 .await
                 .unwrap();
+            let app = bind_current_app(&mysql, &oauth_app().mcp_url).await;
             let (headers, attempted_access) =
-                service::session_headers(&mysql, &oauth_app(), &user())
+                service::session_headers(&mysql, &app, &user())
                     .await
                     .unwrap();
             assert!(headers.contains(&(

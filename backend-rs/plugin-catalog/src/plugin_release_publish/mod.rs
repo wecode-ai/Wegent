@@ -37,6 +37,64 @@ use wegent_storage::s3_signing::hex_sha256;
 
 use metadata::{MAX_PLUGIN_PACKAGE_SIZE_BYTES, PluginReleaseMetadata};
 
+/// A package whose parsing, source-tree checks, and digest computation are complete.
+pub struct PreparedBundledPlugin {
+    package: Vec<u8>,
+    parsed: package::UploadInfo,
+    security_report: Value,
+    digest: String,
+}
+
+/// Run package parsing and security checks on a blocking worker before publication.
+pub fn prepare_bundled_official(package: Vec<u8>) -> Result<PreparedBundledPlugin, FastApiError> {
+    let (parsed, security_report) = marketplace::analyze_package(&package)?;
+    artifact::release_source_tree(&package, true)?;
+    let digest = hex_sha256(&package);
+    Ok(PreparedBundledPlugin {
+        package,
+        parsed,
+        security_report,
+        digest,
+    })
+}
+
+/// Publish trusted bundled resources in process, without exposing an HTTP upload entry point.
+pub async fn publish_bundled_official(
+    mysql: &brz_mysql::MysqlService,
+    slug: &str,
+    prepared: PreparedBundledPlugin,
+    source_revision: &str,
+    source_hash: &str,
+) -> Result<(), FastApiError> {
+    let source_revision = metadata::normalize_commit_sha(source_revision).ok_or_else(|| {
+        unprocessable("Bundled plugin source revision must be 40-64 hexadecimal characters")
+    })?;
+    crate::transaction_outcome::run(
+        mysql,
+        async |transaction| {
+            marketplace::publish_prepared_catalog_release(
+                transaction,
+                "wework-official",
+                slug,
+                &prepared.package,
+                "plugin",
+                "public",
+                0,
+                0,
+                &source_revision,
+                json!({"kind": "bundled", "sourceRevision": source_revision, "sourceHash": source_hash}),
+                &prepared.parsed,
+                prepared.security_report,
+                &prepared.digest,
+            )
+            .await?;
+            Ok(crate::transaction_outcome::Completion::Commit(()))
+        },
+        FastApiError::unhandled,
+    )
+    .await
+}
+
 /// `PluginReleasePublishResponse` (`app.schemas.plugin_publication`), rendered
 /// with the pydantic declaration order and the `catalogNamespace` default.
 #[derive(Debug, Serialize)]
