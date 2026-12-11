@@ -32,10 +32,13 @@ import {
   filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
   getPrunableRemoteHostRetention,
+  hasOtherKnownCloudAccountScope,
   hasUnknownRemoteRuntimeWork,
   haveDevicesChangedForRuntimeWork,
+  isRemoteRuntimeWorkspace,
   nowMs,
   readCachedDeviceList,
+  recordKnownCloudAccountScope,
   resolveDeviceListWithCache,
   selectAuthoritativeCloudDevices,
   selectCloudWorkStatus,
@@ -129,26 +132,141 @@ export function createWorkbenchDataRefreshSource(
   }
   const currentLocalDevices = (fallbackDevices: DeviceInfo[]) =>
     rawLocalDevices ?? localDeviceSnapshot(fallbackDevices)
-  const knownCloudHostIds = collectKnownRemoteDeviceIds(readCachedDeviceList(cacheScope))
+  let latestKnownCloudHostIds = collectKnownRemoteDeviceIds(readCachedDeviceList(cacheScope))
   const confirmedRemovedCloudHostIds = new Set<string>()
   let confirmedRemovedCloudHostIdsRevision = 0
-  const recordAuthoritativeCloudDevices = (cloudDevices: DeviceInfo[]) => {
+  let localWorkLoadedAtLeastOnce = false
+  let pendingBootstrapAuthoritativeIds: Set<string> | null = null
+  let accountScopeRecorded = false
+  if (transport.cloudBackgroundApi) {
+    recordKnownCloudAccountScope(cacheScope)
+    accountScopeRecorded = true
+  }
+
+  const collectRemoteHostsInWork = (
+    work: RuntimeWorkListResponse | null | undefined,
+    filter?: (workspace: { remoteAccountScope?: string | null }) => boolean
+  ): Set<string> => {
+    const hosts = new Set<string>()
+    if (!work) return hosts
+    const addWorkspace = (workspace: RuntimeWorkListResponse['chats'][number]) => {
+      if (!isRemoteRuntimeWorkspace(workspace)) return
+      if (filter && !filter(workspace)) return
+      const remoteHostId = workspace.remoteHostId?.trim()
+      const deviceId = workspace.deviceId?.trim()
+      if (remoteHostId) hosts.add(remoteHostId)
+      if (deviceId) hosts.add(deviceId)
+    }
+    for (const project of work.projects) {
+      for (const workspace of project.deviceWorkspaces) addWorkspace(workspace)
+    }
+    for (const chat of work.chats) addWorkspace(chat)
+    return hosts
+  }
+
+  const collectEligibleLocalRemoteHosts = (work: RuntimeWorkListResponse | null): Set<string> => {
+    let allowUnscopedLegacy: boolean | undefined
+    return collectRemoteHostsInWork(work, workspace => {
+      const scope = workspace.remoteAccountScope?.trim()
+      if (scope) return scope === cacheScope
+      if (allowUnscopedLegacy === undefined) {
+        allowUnscopedLegacy = !hasOtherKnownCloudAccountScope(cacheScope, work)
+      }
+      return allowUnscopedLegacy
+    })
+  }
+
+  const collectLiveCloudWorkHosts = (): Set<string> => {
+    const currentWork = cloudRuntimeState.current?.runtimeWork
+    const lastGoodWork = cloudRuntimeState.lastGood?.runtimeWork
+    const hosts = collectRemoteHostsInWork(currentWork)
+    if (lastGoodWork && lastGoodWork !== currentWork) {
+      for (const host of collectRemoteHostsInWork(lastGoodWork)) {
+        hosts.add(host)
+      }
+    }
+    return hosts
+  }
+
+  const pruneConfirmedRemovedHostsToLocalWork = (work: RuntimeWorkListResponse | null) => {
+    if (!work || confirmedRemovedCloudHostIds.size === 0) return
+    const presentLocalRemoteHosts = collectRemoteHostsInWork(work)
+    let changed = false
+    for (const hostId of [...confirmedRemovedCloudHostIds]) {
+      if (!presentLocalRemoteHosts.has(hostId)) {
+        confirmedRemovedCloudHostIds.delete(hostId)
+        changed = true
+      }
+    }
+    if (changed) confirmedRemovedCloudHostIdsRevision++
+  }
+
+  const captureDeviceFetchBaseline = (isBootstrap: boolean) => ({
+    knownHosts: new Set(latestKnownCloudHostIds),
+    localHosts: collectEligibleLocalRemoteHosts(localRuntimeWork),
+    localWorkWasLoaded: localWorkLoadedAtLeastOnce,
+    isBootstrap,
+  })
+
+  const recordAuthoritativeCloudDevices = (
+    cloudDevices: DeviceInfo[],
+    baseline: ReturnType<typeof captureDeviceFetchBaseline>
+  ) => {
     const nextKnownIds = collectKnownRemoteDeviceIds(cloudDevices)
+    const liveCloudHosts = collectLiveCloudWorkHosts()
     let removedChanged = false
-    for (const id of knownCloudHostIds) {
-      if (!nextKnownIds.has(id) && !confirmedRemovedCloudHostIds.has(id)) {
+    const checkCandidate = (id: string) => {
+      if (
+        !nextKnownIds.has(id) &&
+        !liveCloudHosts.has(id) &&
+        !confirmedRemovedCloudHostIds.has(id)
+      ) {
         confirmedRemovedCloudHostIds.add(id)
         removedChanged = true
       }
     }
-    for (const id of nextKnownIds) {
-      knownCloudHostIds.add(id)
-      if (confirmedRemovedCloudHostIds.delete(id)) {
-        removedChanged = true
-      }
+    for (const id of baseline.knownHosts) checkCandidate(id)
+    for (const id of baseline.localHosts) checkCandidate(id)
+    if (baseline.isBootstrap && !baseline.localWorkWasLoaded) {
+      pendingBootstrapAuthoritativeIds = new Set(nextKnownIds)
+    } else {
+      pendingBootstrapAuthoritativeIds = null
     }
+    for (const id of nextKnownIds) {
+      if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
+    }
+    for (const id of liveCloudHosts) {
+      if (confirmedRemovedCloudHostIds.delete(id)) removedChanged = true
+    }
+    // Replace rather than accumulate so known host aliases remain bounded to current devices.
+    latestKnownCloudHostIds = nextKnownIds
     if (removedChanged) confirmedRemovedCloudHostIdsRevision++
+    if (localWorkLoadedAtLeastOnce) {
+      pruneConfirmedRemovedHostsToLocalWork(localRuntimeWork)
+    }
     return nextKnownIds
+  }
+
+  const reconcileLocalWorkWithPendingBootstrapDevices = (work: RuntimeWorkListResponse) => {
+    localWorkLoadedAtLeastOnce = true
+    if (pendingBootstrapAuthoritativeIds) {
+      const authoritativeIds = pendingBootstrapAuthoritativeIds
+      pendingBootstrapAuthoritativeIds = null
+      const liveCloudHosts = collectLiveCloudWorkHosts()
+      let removedChanged = false
+      for (const id of collectEligibleLocalRemoteHosts(work)) {
+        if (
+          !authoritativeIds.has(id) &&
+          !liveCloudHosts.has(id) &&
+          !confirmedRemovedCloudHostIds.has(id)
+        ) {
+          confirmedRemovedCloudHostIds.add(id)
+          removedChanged = true
+        }
+      }
+      if (removedChanged) confirmedRemovedCloudHostIdsRevision++
+    }
+    pruneConfirmedRemovedHostsToLocalWork(work)
   }
   let cloudRuntimeState: CloudRuntimeState = transport.cloudBackgroundApi
     ? createCloudRuntimeStateWithCache(cachedRemoteRuntimeWork.runtimeWork)
@@ -328,6 +446,9 @@ export function createWorkbenchDataRefreshSource(
         setDeviceInventory('syncing')
       }
       const inventoryRevision = cloudDeviceRevision
+      const deviceFetchBaseline = listCloudDevices
+        ? captureDeviceFetchBaseline(options?.trigger === 'bootstrap')
+        : null
       const devicesRequest = listCloudDevices
         ? readCloudDevices(listCloudDevices, controller.signal)
         : Promise.resolve(undefined)
@@ -365,7 +486,10 @@ export function createWorkbenchDataRefreshSource(
           const previousCloudDevices = selectAuthoritativeCloudDevices(cloudRuntimeState)
           const previousHadAuthoritative = canPruneUnknownRemoteHosts(cloudRuntimeState)
           const previousKnownIds = collectKnownRemoteDeviceIds(previousCloudDevices)
-          const nextKnownIds = recordAuthoritativeCloudDevices(loadedDevices.value)
+          const nextKnownIds = recordAuthoritativeCloudDevices(
+            loadedDevices.value,
+            deviceFetchBaseline ?? captureDeviceFetchBaseline(options?.trigger === 'bootstrap')
+          )
           const removedHosts = diffRemovedRemoteHostIds(previousKnownIds, nextKnownIds)
           const nextCloudState = updateCloudRuntimeDevices(
             cloudRuntimeState,
@@ -551,6 +675,7 @@ export function createWorkbenchDataRefreshSource(
     }
     const runtimeWork = applyRuntimeTaskOverrides(result.value, latest, supervisorRevision)
     localRuntimeWork = runtimeWork
+    reconcileLocalWorkWithPendingBootstrapDevices(runtimeWork)
     if (latest && !transport.cloudBackgroundApi?.listRuntimeWork)
       releaseConfirmedArchivedRuntimeTasks(runtimeWork)
     dispatch({
@@ -761,6 +886,7 @@ export function createWorkbenchDataRefreshSource(
     const controller = new AbortController()
     cloudDeviceRefresh = controller
     setDeviceInventory('syncing')
+    const deviceFetchBaseline = captureDeviceFetchBaseline(false)
     const result = await readCloudDevices(list, controller.signal)
     if (cloudDeviceRefresh === controller) cloudDeviceRefresh = null
     if (!isCurrent() || revision !== cloudDeviceRevision) return
@@ -772,7 +898,7 @@ export function createWorkbenchDataRefreshSource(
     let nextCloudState = applyCloudDeviceInventory(cloudRuntimeState, result)
     let needsUnknownPrune = false
     if (result.status === 'fulfilled') {
-      const nextKnownIds = recordAuthoritativeCloudDevices(result.value)
+      const nextKnownIds = recordAuthoritativeCloudDevices(result.value, deviceFetchBaseline)
       const removedHostIds = diffRemovedRemoteHostIds(previousKnownIds, nextKnownIds)
       needsUnknownPrune = !previousHadAuthoritative || removedHostIds.length > 0
       if (needsUnknownPrune) {
@@ -1059,10 +1185,17 @@ export function createWorkbenchDataRefreshSource(
   }
   const getRemoteAccountScope = (): string | undefined =>
     transport.cloudBackgroundApi ? cacheScope : undefined
+  const getAuthorizedRemoteHostIds = (): ReadonlySet<string> | undefined =>
+    isActive() &&
+    Boolean(transport.cloudBackgroundApi) &&
+    canPruneUnknownRemoteHosts(cloudRuntimeState)
+      ? latestKnownCloudHostIds
+      : undefined
   const commands = {
     getRuntimeWorkSnapshot,
     getRemoteHostRetention,
     getRemoteAccountScope,
+    getAuthorizedRemoteHostIds,
     updateRuntimeProject,
     markRuntimeTasksArchived,
     markRuntimeProjectRemoved,
@@ -1102,6 +1235,10 @@ export function createWorkbenchDataRefreshSource(
       transport = {
         executorClient: next.executorClient,
         cloudBackgroundApi: next.services.cloudBackgroundApi,
+      }
+      if (transport.cloudBackgroundApi && !accountScopeRecorded) {
+        recordKnownCloudAccountScope(cacheScope)
+        accountScopeRecorded = true
       }
       if (changed) invalidateRequests()
       if (!started || changed) {

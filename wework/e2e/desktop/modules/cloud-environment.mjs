@@ -608,7 +608,12 @@ class RealCloudEnvironment {
       )
     )
 
-    const backendRsBinary = await resolveBackendRsBinary()
+    await this.startRustGateway(rustLogDirectory)
+  }
+
+  async startRustGateway(rustLogDirectory = join(resultDir, 'backend-rs-logs')) {
+    await mkdir(rustLogDirectory, { recursive: true })
+    const backendRsBinary = (this.backendRsBinary ??= await resolveBackendRsBinary())
     this.rustBackend = spawn(backendRsBinary, [], {
       cwd: join(repoDir, 'backend-rs'),
       env: {
@@ -643,6 +648,11 @@ class RealCloudEnvironment {
     )
   }
 
+  async stopRustGateway() {
+    await stopProcessGroup(this.rustBackend)
+    this.rustBackend = null
+  }
+
   async configurePublicSandboxRestart() {
     assert.ok(this.usePublicSandboxController)
     const response = await fetch(
@@ -657,9 +667,8 @@ class RealCloudEnvironment {
   }
 
   async stopBackend() {
-    await stopProcessGroup(this.rustBackend)
+    await this.stopRustGateway()
     await stopProcessGroup(this.pythonBackend)
-    this.rustBackend = null
     this.pythonBackend = null
   }
 

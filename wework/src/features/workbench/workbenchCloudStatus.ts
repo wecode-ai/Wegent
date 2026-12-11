@@ -356,6 +356,21 @@ export function getPrunableRemoteHostRetention(
   const matchingRemovedHostIds = new Set<string>()
   let actionable = false
 
+  const recordConfirmedRemoval = (
+    remoteHostId: string | undefined,
+    deviceId: string | undefined
+  ) => {
+    if (!confirmedRemovedHostIds) return
+    if (remoteHostId && confirmedRemovedHostIds.has(remoteHostId)) {
+      matchingRemovedHostIds.add(remoteHostId)
+      actionable = true
+    }
+    if (deviceId && confirmedRemovedHostIds.has(deviceId)) {
+      matchingRemovedHostIds.add(deviceId)
+      actionable = true
+    }
+  }
+
   const inspectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
     if (!isRemoteRuntimeWorkspace(workspace)) return
     const remoteHostId = workspace.remoteHostId?.trim()
@@ -370,20 +385,10 @@ export function getPrunableRemoteHostRetention(
       actionable = true
       return
     }
-    if (workspaceScope === accountScope) {
-      actionable = true
+    if (workspaceScope && workspaceScope !== accountScope) {
       return
     }
-    if (!workspaceScope && confirmedRemovedHostIds) {
-      if (remoteHostId && confirmedRemovedHostIds.has(remoteHostId)) {
-        matchingRemovedHostIds.add(remoteHostId)
-        actionable = true
-      }
-      if (deviceId && confirmedRemovedHostIds.has(deviceId)) {
-        matchingRemovedHostIds.add(deviceId)
-        actionable = true
-      }
-    }
+    recordConfirmedRemoval(remoteHostId, deviceId)
   }
 
   for (const project of runtimeWork.projects) {
@@ -391,19 +396,12 @@ export function getPrunableRemoteHostRetention(
       if (!isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds)) {
         if (!accountScope) {
           actionable = true
-        } else if (confirmedRemovedHostIds) {
+        } else {
           const ownerDeviceId = project.project.ownerDeviceId?.trim()
           const sidebarHostId = parseRuntimeRemoteProjectStateId(
             project.project.sidebarStateKey || project.project.key || ''
           )?.hostId
-          if (ownerDeviceId && confirmedRemovedHostIds.has(ownerDeviceId)) {
-            matchingRemovedHostIds.add(ownerDeviceId)
-            actionable = true
-          }
-          if (sidebarHostId && confirmedRemovedHostIds.has(sidebarHostId)) {
-            matchingRemovedHostIds.add(sidebarHostId)
-            actionable = true
-          }
+          recordConfirmedRemoval(sidebarHostId, ownerDeviceId)
         }
       }
       continue
@@ -805,6 +803,76 @@ export function filterDisconnectedRemoteRuntimeWork(
         0
       ) + countWorkspaceTasks(chats),
   }
+}
+
+const KNOWN_CLOUD_ACCOUNT_SCOPES_KEY = 'wework.workbench.knownCloudAccountScopes.v1'
+const REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX = 'wework.workbench.remoteRuntimeWork.v4.'
+const MAX_TRACKED_CLOUD_ACCOUNT_SCOPES = 32
+
+function readKnownCloudAccountScopes(): string[] {
+  try {
+    const raw = window.localStorage.getItem(KNOWN_CLOUD_ACCOUNT_SCOPES_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (value): value is string => typeof value === 'string' && Boolean(value.trim())
+    )
+  } catch {
+    return []
+  }
+}
+
+export function recordKnownCloudAccountScope(accountScope: string): void {
+  const normalized = accountScope.trim()
+  if (!normalized) return
+  try {
+    const existing = readKnownCloudAccountScopes()
+    if (existing[existing.length - 1] === normalized) return
+    const next = existing.filter(scope => scope !== normalized)
+    next.push(normalized)
+    if (next.length > MAX_TRACKED_CLOUD_ACCOUNT_SCOPES) {
+      next.splice(0, next.length - MAX_TRACKED_CLOUD_ACCOUNT_SCOPES)
+    }
+    window.localStorage.setItem(KNOWN_CLOUD_ACCOUNT_SCOPES_KEY, JSON.stringify(next))
+  } catch {
+    // Storage failures must not block cloud device synchronization.
+  }
+}
+
+export function hasOtherKnownCloudAccountScope(
+  currentScope: string,
+  runtimeWork?: RuntimeWorkListResponse | null
+): boolean {
+  const normalized = currentScope.trim()
+  if (!normalized) return true
+  if (runtimeWork) {
+    for (const project of runtimeWork.projects) {
+      for (const workspace of project.deviceWorkspaces) {
+        const scope = workspace.remoteAccountScope?.trim()
+        if (scope && scope !== normalized) return true
+      }
+    }
+    for (const chat of runtimeWork.chats) {
+      const scope = chat.remoteAccountScope?.trim()
+      if (scope && scope !== normalized) return true
+    }
+  }
+  if (readKnownCloudAccountScopes().some(scope => scope !== normalized)) {
+    return true
+  }
+  try {
+    const currentCacheKey = `${REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX}${encodeURIComponent(normalized)}`
+    for (let index = 0; index < window.localStorage.length; index++) {
+      const key = window.localStorage.key(index)
+      if (key && key.startsWith(REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX) && key !== currentCacheKey) {
+        return true
+      }
+    }
+  } catch {
+    return true
+  }
+  return false
 }
 
 function deviceListCacheKey(ownershipKey: string): string {

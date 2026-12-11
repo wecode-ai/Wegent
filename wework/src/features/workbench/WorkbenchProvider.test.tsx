@@ -12319,6 +12319,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12400,6 +12401,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12570,6 +12572,7 @@ describe('WorkbenchProvider runtime tasks', () => {
             roots: ['/srv/project-alpha'],
             aiSettings: null,
             defaultProjectSpace: null,
+            accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
           },
         ],
       },
@@ -12791,13 +12794,9 @@ describe('WorkbenchProvider runtime tasks', () => {
         {
           deviceId: 'local-device',
           accountScope: currentAccountScope,
-          projects: [
-            expect.objectContaining({
-              id: 'wegent-remote:cloud-offline:%2Fhome%2Fubuntu%2Fkept',
-              hostId: 'cloud-offline',
-            }),
-          ],
+          projects: [],
           retainedHostIds: ['cloud-offline'],
+          removedHostIds: ['cloud-deleted'],
         },
         { localSidebarIdentity: localIdentity }
       )
@@ -12828,6 +12827,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         accountScope: currentAccountScope,
         projects: [],
         retainedHostIds: [],
+        removedHostIds: ['cloud-offline'],
       },
       { localSidebarIdentity: localIdentity }
     )
@@ -12912,6 +12912,224 @@ describe('WorkbenchProvider runtime tasks', () => {
     for (const [payload] of runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls) {
       expect(payload).not.toHaveProperty('retainedHostIds')
     }
+  })
+
+  test('prunes a deleted device without resending unchanged projects or refetching cloud work, and retries when a queued prune is dropped by device failure', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    let localStoredProjects: RuntimeWorkListResponse['projects'] = [
+      {
+        project: {
+          id: 1,
+          key: '/home/ubuntu/keep',
+          sidebarStateKey: 'wegent-remote:cloud-keep:%2Fhome%2Fubuntu%2Fkeep',
+          name: 'Kept Cloud Project',
+          kind: 'remote',
+          source: 'remote_project',
+          stateDeviceId: 'local-device',
+        },
+        deviceWorkspaces: [
+          {
+            id: 10,
+            projectId: 1,
+            deviceId: 'cloud-keep',
+            remoteHostId: 'cloud-keep',
+            remoteAccountScope: currentAccountScope,
+            deviceName: 'Kept Cloud',
+            deviceStatus: 'online',
+            workspacePath: '/home/ubuntu/keep',
+            workspaceSource: 'remote',
+            available: true,
+            mapped: true,
+            tasks: [],
+          },
+        ],
+        totalTasks: 0,
+      },
+      {
+        project: {
+          id: 2,
+          key: '/home/ubuntu/remove',
+          sidebarStateKey: 'wegent-remote:cloud-remove:%2Fhome%2Fubuntu%2Fremove',
+          name: 'Removed Cloud Project',
+          kind: 'remote',
+          source: 'remote_project',
+          stateDeviceId: 'local-device',
+        },
+        deviceWorkspaces: [
+          {
+            id: 20,
+            projectId: 2,
+            deviceId: 'cloud-remove',
+            remoteHostId: 'cloud-remove',
+            remoteAccountScope: currentAccountScope,
+            deviceName: 'Removed Cloud',
+            deviceStatus: 'online',
+            workspacePath: '/home/ubuntu/remove',
+            workspaceSource: 'remote',
+            available: true,
+            mapped: true,
+            tasks: [],
+          },
+        ],
+        totalTasks: 0,
+      },
+    ]
+    let cloudDevices: DeviceInfo[] = [
+      createDevice({
+        id: 101,
+        device_id: 'cloud-keep',
+        name: 'Kept Cloud',
+        device_type: 'cloud',
+        status: 'online',
+        is_default: false,
+      }),
+      createDevice({
+        id: 102,
+        device_id: 'cloud-remove',
+        name: 'Removed Cloud',
+        device_type: 'cloud',
+        status: 'online',
+        is_default: false,
+      }),
+    ]
+    let failCloudDevices = false
+    let holdNextSync: ReturnType<typeof deferred<{ accepted: boolean; deviceId: string }>> | null =
+      null
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () =>
+          qualifyLocalRuntimeWork(
+            createRuntimeWork({ projects: localStoredProjects, totalTasks: 0 }),
+            localIdentity
+          )
+        ),
+      syncRuntimeRemoteProjects: vi.fn().mockImplementation(async request => {
+        if (holdNextSync) {
+          const pending = holdNextSync
+          holdNextSync = null
+          return pending.promise
+        }
+        if (request.removedHostIds?.length) {
+          const removed = new Set(request.removedHostIds)
+          localStoredProjects = localStoredProjects.filter(projectWork => {
+            const ws = projectWork.deviceWorkspaces[0]
+            if (ws?.workspaceSource !== 'remote') return true
+            return !removed.has(ws.remoteHostId ?? ws.deviceId)
+          })
+        }
+        return { accepted: true, deviceId: 'local-device' }
+      }),
+    })
+    const listCloudRuntimeWork = vi.fn().mockResolvedValue(createRuntimeWork({ projects: [] }))
+    const services = createWorkbenchServices({
+      getLocalRuntimeSidebarIdentity: createLocalSidebarIdentityMock(),
+      deviceApi: {
+        listDevices: vi
+          .fn()
+          .mockResolvedValue([createDevice({ device_id: 'local-device', device_type: 'local' })]),
+      } as Partial<WorkbenchServices['deviceApi']> as WorkbenchServices['deviceApi'],
+      runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
+      cloudBackgroundApi: {
+        listTeams: vi.fn().mockResolvedValue([]),
+        listDevices: vi.fn().mockImplementation(async () => {
+          if (failCloudDevices) throw new Error('cloud devices temporarily down')
+          return cloudDevices
+        }),
+        listRuntimeWork: listCloudRuntimeWork,
+      },
+    })
+
+    function Probe() {
+      const { state, refreshDevices } = useWorkbench()
+      return (
+        <div>
+          <span data-testid="visible-projects">
+            {(state.runtimeWork?.projects ?? []).map(item => item.project.name).join(',')}
+          </span>
+          <button type="button" onClick={() => void refreshDevices({ cloudOnly: true })}>
+            refresh cloud devices
+          </button>
+        </div>
+      )
+    }
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <Probe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId('visible-projects')).toHaveTextContent(
+        'Kept Cloud Project,Removed Cloud Project'
+      )
+    )
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(1))
+    // Wait for initial post-sync cloud refresh to settle before measuring prune behavior.
+    await waitFor(() => expect(listCloudRuntimeWork.mock.calls.length).toBeGreaterThanOrEqual(2))
+    const cloudWorkCallsBeforePartialPrune = listCloudRuntimeWork.mock.calls.length
+
+    // Delete one device while the other active remote project stays mirrored:
+    // hold this prune in-flight to also test the queue race when a follow-up prune
+    // loses authoritative device inventory before dispatching.
+    const inFlightPartialPrune = deferred<{ accepted: boolean; deviceId: string }>()
+    holdNextSync = inFlightPartialPrune
+    cloudDevices = [cloudDevices[0]]
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [],
+        retainedHostIds: ['cloud-keep'],
+        removedHostIds: ['cloud-remove'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudWorkCallsBeforePartialPrune)
+
+    // While the partial prune holds the queue, delete cloud-keep so a second prune queues behind it,
+    // then fail device discovery before the first prune resolves.
+    cloudDevices = []
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await waitFor(() => expect(screen.getByTestId('visible-projects')).toHaveTextContent(/^$/))
+
+    failCloudDevices = true
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await act(async () => {
+      localStoredProjects = localStoredProjects.filter(item => item.project.id !== 2)
+      inFlightPartialPrune.resolve({ accepted: true, deviceId: 'local-device' })
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    // The queued prune saw currentRetention === undefined and skipped IPC without marking done.
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2)
+    expect(listCloudRuntimeWork).toHaveBeenCalledTimes(cloudWorkCallsBeforePartialPrune)
+
+    // Recover device discovery: the dropped prune must NOT have been marked completed and must now execute.
+    failCloudDevices = false
+    await userEvent.click(screen.getByText('refresh cloud devices'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(3))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [],
+        retainedHostIds: [],
+        removedHostIds: ['cloud-keep'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
   })
 
   test('archives a worktree task with executor-owned snapshot cleanup', async () => {

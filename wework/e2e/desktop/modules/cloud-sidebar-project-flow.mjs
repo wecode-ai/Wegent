@@ -2,6 +2,7 @@ import { basename } from 'node:path'
 import {
   assert,
   CLOUD_DEVICE_ID,
+  COMPOSER_READY_STABILITY_MS,
   DEFAULT_STEP_TIMEOUT_MS,
   REMOTE_DOCKER_DEVICE_ID,
   commandOutput,
@@ -11,6 +12,7 @@ import {
   readFile,
   runChecked,
   WORKBENCH_READY_TIMEOUT_MS,
+  writeFile,
 } from './shared.mjs'
 import { waitForControlValue } from './workspace-flows.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
@@ -246,6 +248,31 @@ function hasText(text, needle) {
   return typeof text === 'string' && text.includes(needle)
 }
 
+async function findProjectIdByRowText(control, label) {
+  const snapshot = JSON.parse(await control.command('snapshot', 'body'))
+  const rowIds = snapshot.testIds
+    .filter(testId => testId.startsWith('project-row-'))
+    .map(testId => testId.slice('project-row-'.length))
+  for (const projectId of rowIds) {
+    const text = await control
+      .command('getText', `[data-testid="project-row-${projectId}"]`)
+      .catch(() => '')
+    if (text.includes(label)) return projectId
+  }
+  return null
+}
+
+async function runTimedStage(stage, fn) {
+  const startedAt = Date.now()
+  try {
+    return await fn()
+  } finally {
+    console.log(
+      `[cloud-deleted-device-project-pruning] stage=${stage} elapsedMs=${Date.now() - startedAt}`
+    )
+  }
+}
+
 export async function verifyDeletedCloudDeviceProjectPruning(
   control,
   cloud,
@@ -257,6 +284,9 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   const samePathLocalName = 'Same Path Local Workspace'
   const offlineProjectName = 'offline-kept-remote-project'
   const deletedProjectName = 'Cloud edited project'
+  const legacyProjectName = 'Legacy Pre-Upgrade Project'
+  const legacyHostId = 'legacy-deleted-cloud-host'
+  const legacyMirrorId = `wegent-remote:${legacyHostId}:%2Fsrv%2Flegacy-pre-upgrade`
   const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
     headers: { Authorization: `Bearer ${cloud.authToken}` },
   })
@@ -267,246 +297,425 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   )
   assert.equal(rows.length, 1, 'Expected one active cloud device before deletion verification')
 
-  await control.command('navigate', 'body', { value: '/' })
+  const initialState = await runTimedStage('setup-and-pin', async () => {
+    await control.command('navigate', 'body', { value: '/' })
+    await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
+    await control.command('click', '[data-testid="project-create-remote-option"]')
+    await control.command('waitFor', '[data-testid="standalone-remote-device-select"]')
+    await control.command('select', '[data-testid="standalone-remote-device-select"]', {
+      value: REMOTE_DOCKER_DEVICE_ID,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="remote-project-source-blank"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForControlValue(
+      control,
+      '[data-testid="device-folder-path-input"]',
+      cloud.remoteDockerExecutorEnv.HOME,
+      'The blank remote project picker did not load the offline-candidate executor home'
+    )
+    await control.command('fill', '[data-testid="device-folder-name-input"]', {
+      value: offlineProjectName,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
+    await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
+      text: offlineProjectName,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
 
-  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
-  await control.command('click', '[data-testid="project-create-remote-option"]')
-  await control.command('waitFor', '[data-testid="standalone-remote-device-select"]')
-  await control.command('select', '[data-testid="standalone-remote-device-select"]', {
-    value: REMOTE_DOCKER_DEVICE_ID,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="remote-project-source-blank"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await waitForControlValue(
-    control,
-    '[data-testid="device-folder-path-input"]',
-    cloud.remoteDockerExecutorEnv.HOME,
-    'The blank remote project picker did not load the offline-candidate executor home'
-  )
-  await control.command('fill', '[data-testid="device-folder-name-input"]', {
-    value: offlineProjectName,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
-  await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
-    text: offlineProjectName,
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
+    // Establish real pinned + active + selected state for the cloud project before pruning.
+    const deletedProjectId = await waitForE2ECondition(
+      async () => {
+        const id = await findProjectIdByRowText(control, deletedProjectName)
+        return id ? { ok: true, value: id } : { ok: false, detail: 'project row not found' }
+      },
+      DEFAULT_STEP_TIMEOUT_MS,
+      `Could not find sidebar row for ${deletedProjectName}`
+    )
+    await control.command('click', `[data-testid="project-row-${deletedProjectId}"]`)
+    await control.command('click', `[data-testid="project-menu-${deletedProjectId}"]`)
+    await control.command(
+      'waitFor',
+      `[data-testid="project-menu-${deletedProjectId}"][aria-expanded="true"]`,
+      { stableMs: COMPOSER_READY_STABILITY_MS }
+    )
+    await control.command('clickWhenEnabled', `[data-testid="pin-project-${deletedProjectId}"]`)
 
-  const initialState = await waitForE2ECondition(
-    async () => {
-      const state = await readCodexGlobalState(codexHome).catch(() => null)
-      const remoteProjects = state?.['remote-projects'] ?? []
-      const cloudMirrors = remoteProjects.filter(project => project.hostId === CLOUD_DEVICE_ID)
-      const offlineMirrors = remoteProjects.filter(
-        project =>
-          project.hostId === REMOTE_DOCKER_DEVICE_ID &&
-          (project.label === offlineProjectName ||
-            project.remotePath?.endsWith(`/${offlineProjectName}`))
-      )
-      const localProject = Object.values(state?.['local-projects'] ?? {}).find(
-        project => project.name === samePathLocalName
-      )
-      if (
-        cloudMirrors.length > 0 &&
-        cloudMirrors.every(project => Boolean(project.accountScope)) &&
-        offlineMirrors.length > 0 &&
-        offlineMirrors.every(project => Boolean(project.accountScope)) &&
-        localProject
-      ) {
-        return { ok: true, value: { cloudMirrors, offlineMirrors, localProject } }
-      }
-      return {
-        ok: false,
-        detail: `cloudMirrors=${cloudMirrors.length} offlineMirrors=${offlineMirrors.length} localProject=${Boolean(localProject)}`,
-      }
-    },
-    WORKBENCH_READY_TIMEOUT_MS,
-    'Expected scoped cloud mirrors, offline device mirror, and same-path local workspace in Codex global state'
-  )
+    return waitForE2ECondition(
+      async () => {
+        const state = await readCodexGlobalState(codexHome).catch(() => null)
+        const remoteProjects = state?.['remote-projects'] ?? []
+        const cloudMirrors = remoteProjects.filter(project => project.hostId === CLOUD_DEVICE_ID)
+        const editedCloudMirror = cloudMirrors.find(project => project.label === deletedProjectName)
+        const offlineMirrors = remoteProjects.filter(
+          project =>
+            project.hostId === REMOTE_DOCKER_DEVICE_ID &&
+            (project.label === offlineProjectName ||
+              project.remotePath?.endsWith(`/${offlineProjectName}`))
+        )
+        const localProject = Object.values(state?.['local-projects'] ?? {}).find(
+          project => project.name === samePathLocalName
+        )
+        const pinned = state?.['pinned-project-ids'] ?? []
+        const isPinned = Boolean(editedCloudMirror && pinned.includes(editedCloudMirror.id))
+        const isActive = Boolean(
+          editedCloudMirror && state?.['active-remote-project-id'] === editedCloudMirror.id
+        )
+        const isSelected = state?.['selected-remote-host-id'] === CLOUD_DEVICE_ID
+        if (
+          cloudMirrors.length > 0 &&
+          cloudMirrors.every(project => Boolean(project.accountScope)) &&
+          editedCloudMirror &&
+          isPinned &&
+          isActive &&
+          isSelected &&
+          offlineMirrors.length > 0 &&
+          offlineMirrors.every(project => Boolean(project.accountScope)) &&
+          localProject
+        ) {
+          return {
+            ok: true,
+            value: {
+              cloudMirrors,
+              editedCloudMirror,
+              offlineMirrors,
+              localProject,
+            },
+          }
+        }
+        return {
+          ok: false,
+          detail: `cloudMirrors=${cloudMirrors.length} offlineMirrors=${offlineMirrors.length} isPinned=${isPinned} isActive=${isActive} isSelected=${isSelected} localProject=${Boolean(localProject)}`,
+        }
+      },
+      WORKBENCH_READY_TIMEOUT_MS,
+      'Expected scoped cloud mirrors with established pin/active/selected state, offline mirror, and same-path local workspace'
+    )
+  })
   const deletedMirrorIds = new Set(initialState.cloudMirrors.map(project => project.id))
   const offlineMirrorIds = initialState.offlineMirrors.map(project => project.id)
+  const offlineAccountScope = initialState.offlineMirrors[0].accountScope
+
+  // Provision a second user before stopping the gateway so account-switch verification needs no extra waits.
+  const otherUserName = `deleted-device-switch-${process.pid}`
+  const otherPassword = 'deleted-device-switch-e2e'
+  const otherUser = await fetchJson(`${cloud.backendUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cloud.authToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      user_name: otherUserName,
+      password: otherPassword,
+      role: 'user',
+      auth_source: 'password',
+    }),
+  })
+  const otherLogin = await fetchJson(`${cloud.backendUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ user_name: otherUserName, password: otherPassword }),
+  })
+  assert.ok(otherLogin.access_token, 'Second user login did not return an access token')
 
   let remoteDockerStopped = false
   try {
-    await cloud.stopRemoteDockerExecutorAndWaitOffline()
+    await runTimedStage('stop-offline-device', () => cloud.stopRemoteDockerExecutorAndWaitOffline())
     remoteDockerStopped = true
 
     await cloud.restartCloudExecutor({
       beforeSpawn: async () => {
-        let backendStopped = false
+        let gatewayStopped = false
         let cloudDeviceDeactivated = false
         try {
-          await cloud.stopBackend()
-          backendStopped = true
+          await runTimedStage('device-discovery-failure', async () => {
+            // Stop only the fast Rust HTTP gateway (~2s restart vs ~35s Python/Celery restart).
+            await cloud.stopRustGateway()
+            gatewayStopped = true
 
-          await restartDesktopApp()
-          await waitForE2ECondition(
-            async () => {
-              const snapshot = await readWorkbenchDebugSnapshot(control)
-              const status = snapshot.workbench?.cloudWorkStatus?.deviceInventory
-              return status === 'unavailable'
-                ? { ok: true, value: snapshot }
-                : { ok: false, detail: `deviceInventory=${status ?? 'missing'}` }
-            },
-            WORKBENCH_READY_TIMEOUT_MS,
-            'Device discovery failure did not transition deviceInventory to unavailable'
-          )
+            // Inject a pre-upgrade unscoped legacy mirror (no accountScope, no device cache)
+            // while Electron and the local Executor are stopped cleanly.
+            await restartDesktopApp({
+              afterStop: async () => {
+                const statePath = join(codexHome, '.codex-global-state.json')
+                const state = JSON.parse(await readFile(statePath, 'utf8'))
+                state['remote-projects'] = [
+                  ...(state['remote-projects'] ?? []),
+                  {
+                    id: legacyMirrorId,
+                    hostId: legacyHostId,
+                    remotePath: '/srv/legacy-pre-upgrade',
+                    label: legacyProjectName,
+                    roots: ['/srv/legacy-pre-upgrade'],
+                  },
+                ]
+                state['project-order'] = [
+                  legacyMirrorId,
+                  ...(state['project-order'] ?? []).filter(id => id !== legacyMirrorId),
+                ]
+                state['pinned-project-ids'] = [
+                  legacyMirrorId,
+                  ...(state['pinned-project-ids'] ?? []).filter(id => id !== legacyMirrorId),
+                ]
+                await writeFile(statePath, JSON.stringify(state, null, 2))
+              },
+            })
+            await waitForE2ECondition(
+              async () => {
+                const snapshot = await readWorkbenchDebugSnapshot(control)
+                const status = snapshot.workbench?.cloudWorkStatus?.deviceInventory
+                return status === 'unavailable'
+                  ? { ok: true, value: snapshot }
+                  : { ok: false, detail: `deviceInventory=${status ?? 'missing'}` }
+              },
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Device discovery failure did not transition deviceInventory to unavailable'
+            )
 
-          await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
-            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-          })
-          const failedSidebarText = await control.command(
-            'getText',
-            '[data-testid="runtime-project-sortable-list"]'
-          )
-          assert.equal(
-            hasText(failedSidebarText, deletedProjectName),
-            true,
-            'Device discovery failure hid the cloud device project from the sidebar'
-          )
-          assert.equal(
-            hasText(failedSidebarText, offlineProjectName),
-            true,
-            'Device discovery failure hid the registered offline device project from the sidebar'
-          )
-          assert.equal(
-            hasText(failedSidebarText, samePathLocalName),
-            true,
-            'Device discovery failure hid the same-path local workspace'
-          )
-          const stateDuringFailure = await readCodexGlobalState(codexHome)
-          assert.ok(
-            (stateDuringFailure['remote-projects'] ?? []).some(
-              project => project.hostId === CLOUD_DEVICE_ID
-            ),
-            'Device discovery failure pruned cloud mirrors from Codex global state'
-          )
-          assert.ok(
-            (stateDuringFailure['remote-projects'] ?? []).some(
-              project => project.hostId === REMOTE_DOCKER_DEVICE_ID
-            ),
-            'Device discovery failure pruned offline device mirrors from Codex global state'
-          )
-
-          await cloud.launchBackend()
-          backendStopped = false
-          await cloud.executeDatabase(
-            "UPDATE kinds SET is_active=0 WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s",
-            deletedDeviceIdentity
-          )
-          cloudDeviceDeactivated = true
-          assert.equal(
-            await cloud.device(CLOUD_DEVICE_ID),
-            null,
-            'The cloud device remained visible after cross-device deletion'
-          )
-          assert.equal(
-            (await cloud.device(REMOTE_DOCKER_DEVICE_ID))?.status,
-            'offline',
-            'The registered offline device must remain offline during pruning'
-          )
-
-          await control.command('navigate', 'body', { value: '/cloud-work' })
-          await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
-            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-          })
-          await control.command('clickWhenEnabled', '[data-testid="cloud-work-devices-retry"]')
-          await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
-            visible: false,
-            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-          })
-          // Return to the native workbench route so the live debug snapshot publisher is active.
-          await control.command('navigate', 'body', { value: '/' })
-
-          await waitForE2ECondition(
-            async () => {
-              const snapshot = await readWorkbenchDebugSnapshot(control)
-              const inventory = snapshot.workbench?.cloudWorkStatus?.deviceInventory
-              const devices = snapshot.workbench?.devices ?? []
-              const deletedStillInDevices = devices.some(
-                device => device.device_id === CLOUD_DEVICE_ID
-              )
-              const offlineStillInDevices = devices.some(
-                device => device.device_id === REMOTE_DOCKER_DEVICE_ID
-              )
-              if (inventory === 'available' && !deletedStillInDevices && offlineStillInDevices) {
-                return { ok: true, value: snapshot }
-              }
-              return {
-                ok: false,
-                detail: `inventory=${inventory} deletedInDevices=${deletedStillInDevices} offlineInDevices=${offlineStillInDevices}`,
-              }
-            },
-            WORKBENCH_READY_TIMEOUT_MS,
-            'Cloud device retry did not refresh authoritative device inventory after deletion'
-          )
-
-          await waitForE2ECondition(
-            async () => {
-              const state = await readCodexGlobalState(codexHome)
-              const remoteProjects = state['remote-projects'] ?? []
-              const deletedRemains = remoteProjects.some(
+            await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+            const failedSidebarText = await control.command(
+              'getText',
+              '[data-testid="runtime-project-sortable-list"]'
+            )
+            assert.equal(
+              hasText(failedSidebarText, deletedProjectName),
+              true,
+              'Device discovery failure hid the cloud device project from the sidebar'
+            )
+            assert.equal(
+              hasText(failedSidebarText, legacyProjectName),
+              true,
+              'Device discovery failure hid the pre-upgrade legacy mirror from the sidebar'
+            )
+            assert.equal(
+              hasText(failedSidebarText, offlineProjectName),
+              true,
+              'Device discovery failure hid the registered offline device project from the sidebar'
+            )
+            assert.equal(
+              hasText(failedSidebarText, samePathLocalName),
+              true,
+              'Device discovery failure hid the same-path local workspace'
+            )
+            const stateDuringFailure = await readCodexGlobalState(codexHome)
+            assert.ok(
+              (stateDuringFailure['remote-projects'] ?? []).some(
                 project => project.hostId === CLOUD_DEVICE_ID
-              )
-              const order = state['project-order'] ?? []
-              const pinned = state['pinned-project-ids'] ?? []
-              const deletedOrderRemains = order.some(id => deletedMirrorIds.has(id))
-              const deletedPinRemains = pinned.some(id => deletedMirrorIds.has(id))
-              const activeDeleted = deletedMirrorIds.has(state['active-remote-project-id'])
-              const selectedDeleted = state['selected-remote-host-id'] === CLOUD_DEVICE_ID
-              const offlineKept = offlineMirrorIds.every(id =>
-                remoteProjects.some(project => project.id === id)
-              )
-              const localKept = Boolean(
-                state['local-projects']?.[initialState.localProject.id] &&
-                (state['project-writable-roots']?.[initialState.localProject.id] ?? []).some(
-                  root => root.path === homePath
-                )
-              )
-              if (
-                !deletedRemains &&
-                !deletedOrderRemains &&
-                !deletedPinRemains &&
-                !activeDeleted &&
-                !selectedDeleted &&
-                offlineKept &&
-                localKept
-              ) {
-                return { ok: true, value: state }
-              }
-              return {
-                ok: false,
-                detail: `deletedRemains=${deletedRemains} orderRemains=${deletedOrderRemains} offlineKept=${offlineKept} localKept=${localKept}`,
-              }
-            },
-            DEFAULT_STEP_TIMEOUT_MS,
-            'Codex global state did not prune deleted cloud device mirrors while preserving offline device and same-path local workspace'
-          )
+              ),
+              'Device discovery failure pruned cloud mirrors from Codex global state'
+            )
+            assert.ok(
+              (stateDuringFailure['remote-projects'] ?? []).some(
+                project => project.id === legacyMirrorId
+              ),
+              'Device discovery failure pruned legacy unscoped mirror from Codex global state'
+            )
+            assert.ok(
+              (stateDuringFailure['remote-projects'] ?? []).some(
+                project => project.hostId === REMOTE_DOCKER_DEVICE_ID
+              ),
+              'Device discovery failure pruned offline device mirrors from Codex global state'
+            )
+          })
 
-          await waitForE2ECondition(
-            async () => {
-              const sidebarText = await control.command(
-                'getText',
-                '[data-testid="runtime-project-sortable-list"]'
+          await runTimedStage('cross-device-and-legacy-prune', async () => {
+            await cloud.startRustGateway()
+            gatewayStopped = false
+            await cloud.executeDatabase(
+              "UPDATE kinds SET is_active=0 WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s",
+              deletedDeviceIdentity
+            )
+            cloudDeviceDeactivated = true
+            assert.equal(
+              await cloud.device(CLOUD_DEVICE_ID),
+              null,
+              'The cloud device remained visible after cross-device deletion'
+            )
+            assert.equal(
+              (await cloud.device(REMOTE_DOCKER_DEVICE_ID))?.status,
+              'offline',
+              'The registered offline device must remain offline during pruning'
+            )
+
+            await control.command('navigate', 'body', { value: '/cloud-work' })
+            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+            await control.command('clickWhenEnabled', '[data-testid="cloud-work-devices-retry"]')
+            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+              visible: false,
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+            await control.command('navigate', 'body', { value: '/' })
+
+            await waitForE2ECondition(
+              async () => {
+                const snapshot = await readWorkbenchDebugSnapshot(control)
+                const inventory = snapshot.workbench?.cloudWorkStatus?.deviceInventory
+                const devices = snapshot.workbench?.devices ?? []
+                const deletedStillInDevices = devices.some(
+                  device => device.device_id === CLOUD_DEVICE_ID
+                )
+                const offlineStillInDevices = devices.some(
+                  device => device.device_id === REMOTE_DOCKER_DEVICE_ID
+                )
+                if (inventory === 'available' && !deletedStillInDevices && offlineStillInDevices) {
+                  return { ok: true, value: snapshot }
+                }
+                return {
+                  ok: false,
+                  detail: `inventory=${inventory} deletedInDevices=${deletedStillInDevices} offlineInDevices=${offlineStillInDevices}`,
+                }
+              },
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Cloud device retry did not refresh authoritative device inventory after deletion'
+            )
+
+            await waitForE2ECondition(
+              async () => {
+                const state = await readCodexGlobalState(codexHome)
+                const remoteProjects = state['remote-projects'] ?? []
+                const deletedRemains = remoteProjects.some(
+                  project => project.hostId === CLOUD_DEVICE_ID || project.id === legacyMirrorId
+                )
+                const order = state['project-order'] ?? []
+                const pinned = state['pinned-project-ids'] ?? []
+                const deletedOrderRemains = order.some(
+                  id => deletedMirrorIds.has(id) || id === legacyMirrorId
+                )
+                const deletedPinRemains = pinned.some(
+                  id => deletedMirrorIds.has(id) || id === legacyMirrorId
+                )
+                const activeDeleted = deletedMirrorIds.has(state['active-remote-project-id'])
+                const selectedDeleted = state['selected-remote-host-id'] === CLOUD_DEVICE_ID
+                const offlineKept = offlineMirrorIds.every(id =>
+                  remoteProjects.some(
+                    project => project.id === id && project.accountScope === offlineAccountScope
+                  )
+                )
+                const localKept = Boolean(
+                  state['local-projects']?.[initialState.localProject.id] &&
+                  (state['project-writable-roots']?.[initialState.localProject.id] ?? []).some(
+                    root => root.path === homePath
+                  )
+                )
+                if (
+                  !deletedRemains &&
+                  !deletedOrderRemains &&
+                  !deletedPinRemains &&
+                  !activeDeleted &&
+                  !selectedDeleted &&
+                  offlineKept &&
+                  localKept
+                ) {
+                  return { ok: true, value: state }
+                }
+                return {
+                  ok: false,
+                  detail: `deletedRemains=${deletedRemains} orderRemains=${deletedOrderRemains} pinRemains=${deletedPinRemains} activeDeleted=${activeDeleted} selectedDeleted=${selectedDeleted} offlineKept=${offlineKept} localKept=${localKept}`,
+                }
+              },
+              DEFAULT_STEP_TIMEOUT_MS,
+              'Codex global state did not prune deleted cloud & legacy mirrors while preserving offline device and same-path local workspace'
+            )
+
+            await waitForE2ECondition(
+              async () => {
+                const sidebarText = await control.command(
+                  'getText',
+                  '[data-testid="runtime-project-sortable-list"]'
+                )
+                const deletedVisible = hasText(sidebarText, deletedProjectName)
+                const legacyVisible = hasText(sidebarText, legacyProjectName)
+                const offlineVisible = hasText(sidebarText, offlineProjectName)
+                const localVisible = hasText(sidebarText, samePathLocalName)
+                if (!deletedVisible && !legacyVisible && offlineVisible && localVisible) {
+                  return { ok: true, value: sidebarText }
+                }
+                return {
+                  ok: false,
+                  detail: `deletedVisible=${deletedVisible} legacyVisible=${legacyVisible} offlineVisible=${offlineVisible} localVisible=${localVisible}`,
+                }
+              },
+              DEFAULT_STEP_TIMEOUT_MS,
+              'Sidebar DOM did not reflect pruned deleted & legacy devices while keeping offline device and same-path local workspace'
+            )
+          })
+
+          await runTimedStage('account-switch-isolation', async () => {
+            await control.command('click', '[data-testid="settings-button"]')
+            await control.command('waitFor', '[data-testid="logout-menu-button"]')
+            await control.command('click', '[data-testid="logout-menu-button"]')
+            await restartDesktopApp({
+              appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: otherLogin.access_token },
+            })
+            await control.command('waitFor', '[data-testid="settings-button"]', {
+              text: otherUser.user_name,
+              timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+            })
+            await waitForE2ECondition(
+              async () => {
+                const snapshot = await readWorkbenchDebugSnapshot(control)
+                const inventory = snapshot.workbench?.cloudWorkStatus?.deviceInventory
+                if (inventory === 'empty' || inventory === 'available') {
+                  return { ok: true, value: snapshot }
+                }
+                return { ok: false, detail: `otherUser deviceInventory=${inventory ?? 'missing'}` }
+              },
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Switched account did not finish authoritative cloud device discovery'
+            )
+
+            const otherSidebarText = await control.command(
+              'getText',
+              '[data-testid="runtime-project-sortable-list"]'
+            )
+            assert.equal(
+              hasText(otherSidebarText, offlineProjectName),
+              false,
+              'Previous account remote project leaked into the switched account sidebar'
+            )
+            assert.equal(
+              hasText(otherSidebarText, legacyProjectName),
+              false,
+              'Pruned legacy mirror reappeared after switching accounts'
+            )
+            assert.equal(
+              hasText(otherSidebarText, samePathLocalName),
+              true,
+              'Local workspace disappeared after switching accounts'
+            )
+
+            const stateAfterSwitch = await readCodexGlobalState(codexHome)
+            const preservedOffline = (stateAfterSwitch['remote-projects'] ?? []).filter(project =>
+              offlineMirrorIds.includes(project.id)
+            )
+            assert.equal(
+              preservedOffline.length,
+              offlineMirrorIds.length,
+              'Switching accounts pruned the previous account registered offline device mirror'
+            )
+            for (const mirror of preservedOffline) {
+              assert.equal(
+                mirror.accountScope,
+                offlineAccountScope,
+                'Switching accounts overwrote the previous account ownership scope'
               )
-              const deletedVisible = hasText(sidebarText, deletedProjectName)
-              const offlineVisible = hasText(sidebarText, offlineProjectName)
-              const localVisible = hasText(sidebarText, samePathLocalName)
-              if (!deletedVisible && offlineVisible && localVisible) {
-                return { ok: true, value: sidebarText }
-              }
-              return {
-                ok: false,
-                detail: `deletedVisible=${deletedVisible} offlineVisible=${offlineVisible} localVisible=${localVisible}`,
-              }
-            },
-            DEFAULT_STEP_TIMEOUT_MS,
-            'Sidebar DOM did not reflect pruned deleted device while keeping offline device and same-path local workspace'
-          )
+            }
+            assert.equal(
+              (stateAfterSwitch['remote-projects'] ?? []).some(
+                project => project.id === legacyMirrorId
+              ),
+              false,
+              'Pruned legacy mirror was not durably removed from Codex global state'
+            )
+          })
         } finally {
-          if (backendStopped) {
-            await cloud.launchBackend()
+          if (gatewayStopped) {
+            await cloud.startRustGateway()
           }
           if (cloudDeviceDeactivated) {
             await cloud.executeDatabase(
@@ -519,7 +728,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
     })
   } finally {
     if (remoteDockerStopped) {
-      await cloud.resumeRemoteDockerExecutor()
+      await runTimedStage('resume-offline-device', () => cloud.resumeRemoteDockerExecutor())
     }
   }
 }

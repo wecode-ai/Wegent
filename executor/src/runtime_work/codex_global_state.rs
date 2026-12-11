@@ -412,6 +412,15 @@ pub(crate) fn sync_codex_global_remote_projects(
     removed_host_ids: &[String],
 ) -> Result<(), String> {
     let account_scope = account_scope.and_then(clean_text);
+    let retained_host_ids = retained_host_ids.map(|host_ids| {
+        host_ids
+            .iter()
+            .filter_map(|host_id| clean_text(host_id))
+            .collect::<Vec<_>>()
+    });
+    let retained_host_set = retained_host_ids
+        .as_ref()
+        .map(|host_ids| host_ids.iter().map(String::as_str).collect::<HashSet<_>>());
     let remote_projects = projects
         .iter()
         .filter_map(|project| {
@@ -421,6 +430,17 @@ pub(crate) fn sync_codex_global_remote_projects(
             if remote_path.is_empty() {
                 return None;
             }
+            let verified_scope = project
+                .account_scope
+                .as_deref()
+                .and_then(clean_text)
+                .or_else(|| {
+                    retained_host_set
+                        .as_ref()
+                        .is_some_and(|hosts| hosts.contains(host_id.as_str()))
+                        .then(|| account_scope.clone())
+                        .flatten()
+                });
             Some(CodexGlobalRemoteProject {
                 id,
                 host_id,
@@ -434,20 +454,10 @@ pub(crate) fn sync_codex_global_remote_projects(
                 },
                 default_project_space: project.default_project_space.clone(),
                 ai_settings: project.ai_settings.clone(),
-                account_scope: project
-                    .account_scope
-                    .as_deref()
-                    .and_then(clean_text)
-                    .or_else(|| account_scope.clone()),
+                account_scope: verified_scope,
             })
         })
         .collect::<Vec<_>>();
-    let retained_host_ids = retained_host_ids.map(|host_ids| {
-        host_ids
-            .iter()
-            .filter_map(|host_id| clean_text(host_id))
-            .collect::<Vec<_>>()
-    });
     let removed_host_ids = removed_host_ids
         .iter()
         .filter_map(|host_id| clean_text(host_id))
@@ -786,23 +796,52 @@ struct StateFileStamp {
     path: PathBuf,
     len: u64,
     modified: Option<SystemTime>,
+    readonly: bool,
     #[cfg(unix)]
     ino: u64,
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    uid: u32,
+    #[cfg(unix)]
+    gid: u32,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
 }
 
 fn state_file_stamp(path: &Path) -> Option<StateFileStamp> {
     let metadata = fs::metadata(path).ok()?;
     #[cfg(unix)]
-    let ino = {
+    let (ino, mode, uid, gid, ctime, ctime_nsec) = {
         use std::os::unix::fs::MetadataExt;
-        metadata.ino()
+        (
+            metadata.ino(),
+            metadata.mode(),
+            metadata.uid(),
+            metadata.gid(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
     };
     Some(StateFileStamp {
         path: path.to_path_buf(),
         len: metadata.len(),
         modified: metadata.modified().ok(),
+        readonly: metadata.permissions().readonly(),
         #[cfg(unix)]
         ino,
+        #[cfg(unix)]
+        mode,
+        #[cfg(unix)]
+        uid,
+        #[cfg(unix)]
+        gid,
+        #[cfg(unix)]
+        ctime,
+        #[cfg(unix)]
+        ctime_nsec,
     })
 }
 
@@ -839,11 +878,11 @@ fn flush_codex_global_state_oplog_if_idle() -> Result<bool, String> {
     if !oplog_path.exists() {
         return Ok(false);
     }
-    if !codex_global_state_oplog_should_flush() {
-        return Ok(false);
-    }
     let state_path = codex_global_state_path();
     if is_unchanged_failed_state_file(&state_path) {
+        return Ok(false);
+    }
+    if !codex_global_state_oplog_should_flush() {
         return Ok(false);
     }
     let _guard = diagnostics::trace("oplog_lock", || codex_global_state_oplog_io_lock().lock())
@@ -1064,9 +1103,13 @@ fn apply_codex_global_state_ops(
                             return false;
                         }
                         match (&op_scope, &item_scope) {
-                            (Some(scope), Some(existing_scope)) => existing_scope == scope,
+                            (Some(scope), Some(existing_scope)) => {
+                                existing_scope == scope && removed_hosts.contains(host_id)
+                            }
                             (Some(_), None) => removed_hosts.contains(host_id),
-                            (None, None) => true,
+                            (None, None) => {
+                                removed_hosts.is_empty() || removed_hosts.contains(host_id)
+                            }
                             (None, Some(_)) => false,
                         }
                     });
@@ -1121,37 +1164,62 @@ fn apply_codex_global_state_ops(
                     }
                 }
                 if let Some(retained_hosts) = retained_hosts {
-                    let remaining_hosts = payload
-                        .get(REMOTE_PROJECTS_KEY)
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|item| {
-                            item.get("hostId")
-                                .or_else(|| item.get("host_id"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|host_id| !host_id.is_empty())
-                                .map(str::to_owned)
-                        })
-                        .collect::<HashSet<_>>();
-                    if payload
+                    if let Some(selected_host_id) = payload
                         .get(SELECTED_REMOTE_HOST_ID_KEY)
                         .and_then(Value::as_str)
                         .map(str::trim)
                         .filter(|host_id| !host_id.is_empty())
-                        .is_some_and(|host_id| {
-                            !retained_hosts.contains(host_id)
-                                && !remaining_hosts.contains(host_id)
+                        .filter(|host_id| {
+                            !retained_hosts.contains(*host_id)
                                 && (op_scope.is_none()
-                                    || pruned_hosts.contains(host_id)
-                                    || removed_hosts.contains(host_id))
+                                    || pruned_hosts.contains(*host_id)
+                                    || removed_hosts.contains(*host_id))
                         })
                     {
-                        payload.remove(SELECTED_REMOTE_HOST_ID_KEY);
+                        let still_present = payload
+                            .get(REMOTE_PROJECTS_KEY)
+                            .and_then(Value::as_array)
+                            .is_some_and(|items| {
+                                items.iter().any(|item| {
+                                    item.get("hostId")
+                                        .or_else(|| item.get("host_id"))
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        == Some(selected_host_id)
+                                })
+                            });
+                        if !still_present {
+                            payload.remove(SELECTED_REMOTE_HOST_ID_KEY);
+                        }
                     }
                 }
+                let foreign_project_ids = if !op.remote_projects.is_empty() {
+                    if let Some(scope) = op_scope.as_deref() {
+                        payload
+                            .get(REMOTE_PROJECTS_KEY)
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|item| {
+                                let id = item.get("id")?.as_str()?.trim();
+                                let existing_scope = item
+                                    .get("accountScope")
+                                    .or_else(|| item.get("account_scope"))
+                                    .and_then(Value::as_str)
+                                    .and_then(clean_text)?;
+                                (!id.is_empty() && existing_scope != scope).then(|| id.to_owned())
+                            })
+                            .collect::<HashSet<_>>()
+                    } else {
+                        HashSet::new()
+                    }
+                } else {
+                    HashSet::new()
+                };
                 for project in &op.remote_projects {
+                    if foreign_project_ids.contains(&project.id) {
+                        continue;
+                    }
                     upsert_remote_project_payload(payload, project);
                     upsert_project_order(payload, &project.id);
                 }
@@ -2615,6 +2683,21 @@ mod tests {
             read_state_payload_for_write(&corrupt_path).unwrap(),
             payload(json!({"project-order": []}))
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perm_path = dir.join("perm.json");
+            fs::write(&perm_path, r#"{"project-order":[]}"#).unwrap();
+            fs::set_permissions(&perm_path, fs::Permissions::from_mode(0o000)).unwrap();
+            record_failed_state_file_stamp(&perm_path);
+            assert!(is_unchanged_failed_state_file(&perm_path));
+            fs::set_permissions(&perm_path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(!is_unchanged_failed_state_file(&perm_path));
+            assert_eq!(
+                read_state_payload_for_write(&perm_path).unwrap(),
+                payload(json!({"project-order": []}))
+            );
+        }
         clear_failed_state_file_stamp();
 
         let _ = fs::remove_dir_all(&dir);
@@ -2626,11 +2709,12 @@ mod tests {
             "remote-projects": [
                 {"id": "acct-a-kept", "hostId": "host-a", "remotePath": "/srv/a", "accountScope": "scope-a"},
                 {"id": "acct-b-deleted", "hostId": "host-b-dead", "remotePath": "/srv/b-dead", "accountScope": "scope-b"},
+                {"id": "acct-b-new", "hostId": "host-b-new", "remotePath": "/srv/b-new", "accountScope": "scope-b"},
                 {"id": "legacy-other", "hostId": "host-legacy-other", "remotePath": "/srv/legacy-other"},
                 {"id": "legacy-confirmed-dead", "hostId": "host-b-legacy-dead", "remotePath": "/srv/legacy-dead"},
                 {"id": "legacy-offline-b", "hostId": "host-b-offline", "remotePath": "/srv/b-offline"}
             ],
-            "project-order": ["acct-a-kept", "acct-b-deleted", "legacy-other", "legacy-confirmed-dead", "legacy-offline-b"],
+            "project-order": ["acct-a-kept", "acct-b-deleted", "acct-b-new", "legacy-other", "legacy-confirmed-dead", "legacy-offline-b"],
             "pinned-project-ids": ["acct-a-kept", "acct-b-deleted", "legacy-other"],
             "selected-remote-host-id": "host-a",
             "thread-project-assignments": {
@@ -2642,7 +2726,18 @@ mod tests {
             kind: OPLOG_KIND_UPSERT_REMOTE_PROJECTS.to_owned(),
             account_scope: Some("scope-b".to_owned()),
             retained_host_ids: Some(vec!["host-b-offline".to_owned()]),
-            removed_host_ids: vec!["host-b-legacy-dead".to_owned()],
+            removed_host_ids: vec!["host-b-dead".to_owned(), "host-b-legacy-dead".to_owned()],
+            remote_projects: vec![CodexGlobalRemoteProject {
+                id: "acct-a-kept".to_owned(),
+                host_id: "host-a".to_owned(),
+                remote_path: "/srv/a".to_owned(),
+                label: Some("Hijacked".to_owned()),
+                project_key: None,
+                roots: Vec::new(),
+                default_project_space: None,
+                ai_settings: None,
+                account_scope: Some("scope-b".to_owned()),
+            }],
             ..Default::default()
         };
 
@@ -2652,13 +2747,19 @@ mod tests {
             payload["remote-projects"],
             json!([
                 {"id": "acct-a-kept", "hostId": "host-a", "remotePath": "/srv/a", "accountScope": "scope-a"},
+                {"id": "acct-b-new", "hostId": "host-b-new", "remotePath": "/srv/b-new", "accountScope": "scope-b"},
                 {"id": "legacy-other", "hostId": "host-legacy-other", "remotePath": "/srv/legacy-other"},
                 {"id": "legacy-offline-b", "hostId": "host-b-offline", "remotePath": "/srv/b-offline", "accountScope": "scope-b"}
             ])
         );
         assert_eq!(
             payload["project-order"],
-            json!(["acct-a-kept", "legacy-other", "legacy-offline-b"])
+            json!([
+                "acct-a-kept",
+                "acct-b-new",
+                "legacy-other",
+                "legacy-offline-b"
+            ])
         );
         assert_eq!(
             payload["pinned-project-ids"],

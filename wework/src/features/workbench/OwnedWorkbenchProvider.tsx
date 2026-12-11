@@ -551,6 +551,7 @@ export function OwnedWorkbenchProvider({
     getRuntimeWorkSnapshot,
     getRemoteHostRetention,
     getRemoteAccountScope,
+    getAuthorizedRemoteHostIds,
     updateRuntimeProject,
     markRuntimeTasksArchived: markRuntimeTasksArchivedInView,
     markRuntimeProjectRemoved,
@@ -597,6 +598,8 @@ export function OwnedWorkbenchProvider({
     removedRemoteProjectsRef,
     getRuntimeWorkSnapshot,
     sidebarDevicesRef,
+    getRemoteAccountScope,
+    getAuthorizedRemoteHostIds,
   })
 
   const debugSnapshot =

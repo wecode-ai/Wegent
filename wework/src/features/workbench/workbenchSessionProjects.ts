@@ -27,9 +27,28 @@ export function createWorkbenchSessionProjects(owner: Owner) {
   let previousInput: WorkbenchSessionInput | null = null
   let previousRemote = false
   let previousRetention: RemoteHostRetentionPlan | undefined = undefined
+  let lastMirroredTargetKey = ''
+  let lastMirroredProjectsById = new Map<string, string>()
   let lastPrunedSignature = ''
   let remoteRead = 0
   let activationRead = 0
+  const buildRetentionSignature = (retention: RemoteHostRetentionPlan) =>
+    `${retention.accountScope ?? ''}\0${retention.retainedHostIds.join('\0')}\0${(retention.removedHostIds ?? []).join('\0')}`
+  const serializeProjectEntries = <T extends { id: string }>(projects: T[], targetKey: string) => {
+    const entries = projects.map(project => ({
+      id: project.id,
+      serialized: JSON.stringify(project),
+      project,
+    }))
+    const changedProjects =
+      lastMirroredTargetKey !== targetKey
+        ? projects
+        : entries
+            .filter(entry => lastMirroredProjectsById.get(entry.id) !== entry.serialized)
+            .map(entry => entry.project)
+    const projectsSignature = `${targetKey}\0[${entries.map(entry => entry.serialized).join(',')}]`
+    return { entries, changedProjects, projectsSignature }
+  }
   function restore() {
     const state = owner.state.getSnapshot().state
     if (
@@ -77,14 +96,25 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       const accountScope = retention?.accountScope ?? input.getRemoteAccountScope?.()
       if (!projects.length && !retention) {
         refs.remoteProjectSyncSignatureRef.current = ''
+        lastMirroredTargetKey = ''
+        lastMirroredProjectsById.clear()
         return
       }
-      const projectsSignature = JSON.stringify({ identity, accountScope, projects })
+      if (!refs.remoteProjectSyncSignatureRef.current) {
+        lastMirroredTargetKey = ''
+        lastMirroredProjectsById.clear()
+      }
+      const targetKey = JSON.stringify({ identity, accountScope })
+      const { changedProjects, projectsSignature } = serializeProjectEntries(projects, targetKey)
+      const needsMirror = changedProjects.length > 0
       if (retention) {
-        pruneSignature = `${projectsSignature}\0${retention.retainedHostIds.join('\0')}\0${(retention.removedHostIds ?? []).join('\0')}`
-        signature = pruneSignature
-        if (lastPrunedSignature === pruneSignature) return
+        pruneSignature = buildRetentionSignature(retention)
+        signature = needsMirror
+          ? `${projectsSignature}\0${pruneSignature}`
+          : `prune\0${pruneSignature}`
+        if (!needsMirror && lastPrunedSignature === pruneSignature) return
       } else {
+        if (!needsMirror) return
         signature = projectsSignature
         if (refs.remoteProjectSyncSignatureRef.current === signature) return
       }
@@ -113,14 +143,36 @@ export function createWorkbenchSessionProjects(owner: Owner) {
         assertLocalRuntimeSidebarIdentity(identity, await readIdentity())
         if (!current() || !attempt) return
         attempt.queued = false
-        const currentProjects = input.getRemoteProjectRegistrations(identity)
+        const currentProjects = input
+          .getRemoteProjectRegistrations(identity)
+          .sort((a, b) => a.id.localeCompare(b.id))
         const currentRetention = input.getRemoteHostRetention?.()
         const currentAccountScope =
           currentRetention?.accountScope ?? input.getRemoteAccountScope?.()
+        const currentTargetKey = JSON.stringify({ identity, accountScope: currentAccountScope })
+        const {
+          entries: currentEntries,
+          changedProjects: currentChangedProjects,
+          projectsSignature: currentProjectsSignature,
+        } = serializeProjectEntries(currentProjects, currentTargetKey)
+        const sendMirror = currentChangedProjects.length > 0
+        const sendPrune = Boolean(currentRetention)
+        if (!sendMirror && !sendPrune) {
+          return {
+            synced: false,
+            mirroredProjectCount: 0,
+            sentPruneSignature: '',
+            targetKey: '',
+            currentEntries: [] as Array<{ id: string; serialized: string }>,
+            currentProjectsSignature: '',
+          }
+        }
+        const projectsToSend = sendMirror ? currentChangedProjects : []
+        const sentPruneSignature = currentRetention ? buildRetentionSignature(currentRetention) : ''
         const response = await input.executorClient.runtime.syncRuntimeRemoteProjects(
           {
             deviceId: identity.deviceId,
-            projects: currentProjects,
+            projects: projectsToSend,
             ...(currentAccountScope ? { accountScope: currentAccountScope } : {}),
             ...(currentRetention ? { retainedHostIds: currentRetention.retainedHostIds } : {}),
             ...(currentRetention?.removedHostIds?.length
@@ -130,16 +182,41 @@ export function createWorkbenchSessionProjects(owner: Owner) {
           { localSidebarIdentity: identity }
         )
         if (!response.accepted) throw new Error(response.error || 'Failed to sync remote projects')
-        return { synced: true, mirroredProjectCount: currentProjects.length }
-      })
-      if (syncResult?.synced && owner.isHeld()) {
-        if (pruneSignature) {
-          lastPrunedSignature = pruneSignature
-          if (refs.remoteProjectSyncSignatureRef.current === signature) {
-            refs.remoteProjectSyncSignatureRef.current = projects.length ? projectsSignature : ''
-          }
+        return {
+          synced: true,
+          mirroredProjectCount: projectsToSend.length,
+          sentPruneSignature,
+          targetKey: currentTargetKey,
+          currentEntries: currentEntries.map(({ id, serialized }) => ({ id, serialized })),
+          currentProjectsSignature,
         }
-        if (pruneSignature && syncResult.mirroredProjectCount === 0) {
+      })
+      if (syncResult && owner.isHeld()) {
+        if (!syncResult.synced) {
+          if (refs.remoteProjectSyncSignatureRef.current === signature) {
+            refs.remoteProjectSyncSignatureRef.current = ''
+          }
+          return
+        }
+        lastMirroredTargetKey = syncResult.targetKey
+        lastMirroredProjectsById = new Map(
+          syncResult.currentEntries.map(({ id, serialized }) => [id, serialized])
+        )
+        const stableSignature = syncResult.currentEntries.length
+          ? syncResult.currentProjectsSignature
+          : ''
+        if (syncResult.sentPruneSignature) {
+          lastPrunedSignature = syncResult.sentPruneSignature
+        }
+        // Restore stable signature when this sync was current or a cancelled follow-up cleared the ref;
+        // if a prune was dropped before dispatch, lastPrunedSignature remains unset so recovery retries.
+        if (
+          refs.remoteProjectSyncSignatureRef.current === signature ||
+          refs.remoteProjectSyncSignatureRef.current === ''
+        ) {
+          refs.remoteProjectSyncSignatureRef.current = stableSignature
+        }
+        if (syncResult.mirroredProjectCount === 0) {
           await owner.operations.stableRefreshWorkLists({ refreshDevices: false, syncCloud: false })
         } else {
           await owner.operations.stableRefreshWorkLists()
@@ -254,6 +331,8 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       previousInput = null
       previousRemote = false
       previousRetention = undefined
+      lastMirroredTargetKey = ''
+      lastMirroredProjectsById.clear()
       lastPrunedSignature = ''
     },
   }
