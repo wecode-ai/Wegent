@@ -1166,6 +1166,13 @@ export function createLocalDeliveryApi(
           .map(localProject),
       }
     },
+    async getCloudProject(projectId: CloudProjectId) {
+      const project = await request<LocalLoopItemRecord>('projects.get', { project_id: projectId })
+      if (project.metadata.project_store === 'backend') {
+        throw new Error('Project was not found')
+      }
+      return localProject(project)
+    },
     async createCloudProject(data: {
       project_key?: string
       name: string
@@ -1382,8 +1389,8 @@ export function createLocalDeliveryApi(
         })),
       }
     },
-    async getLoopItem(itemId: string) {
-      const projectId = await resolveProjectId(itemId)
+    async getLoopItem(itemId: string, knownProjectId?: CloudProjectId) {
+      const projectId = knownProjectId ?? (await resolveProjectId(itemId))
       const record = await request<LocalLoopItemRecord>('todos.get', {
         project_id: projectId,
         task_id: itemId,

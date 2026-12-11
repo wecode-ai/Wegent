@@ -71,6 +71,10 @@ impl TaskRuntime {
             .await
     }
 
+    pub(crate) fn get_project(&self, project_id: &str) -> Result<LoopItem, TaskRuntimeError> {
+        self.local_store.get_project(project_id).map(mask_project)
+    }
+
     pub fn list_projects(&self) -> Result<Vec<LoopItem>, TaskRuntimeError> {
         self.local_store
             .list_projects()

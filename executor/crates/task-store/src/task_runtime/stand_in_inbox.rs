@@ -969,6 +969,18 @@ impl LocalTaskStore {
         message: &Value,
         work_id: Option<&str>,
     ) -> Result<Value, TaskRuntimeError> {
+        self.ingest_stand_in_message_with_record(user, role, source, message, work_id)
+            .map(|(work, _)| work)
+    }
+
+    pub fn ingest_stand_in_message_with_record(
+        &self,
+        user: i64,
+        role: &str,
+        source: &Value,
+        message: &Value,
+        work_id: Option<&str>,
+    ) -> Result<(Value, Value), TaskRuntimeError> {
         self.ingest_stand_in_message_record(
             user,
             role,
@@ -993,6 +1005,7 @@ impl LocalTaskStore {
             message,
             MessageGrouping::Uncertain(error),
         )
+        .map(|(work, _)| work)
     }
 
     fn ingest_stand_in_message_record(
@@ -1002,7 +1015,7 @@ impl LocalTaskStore {
         source: &Value,
         message: &Value,
         grouping: MessageGrouping<'_>,
-    ) -> Result<Value, TaskRuntimeError> {
+    ) -> Result<(Value, Value), TaskRuntimeError> {
         if source["delegated"] == true {
             return Err(TaskRuntimeError::Invalid(
                 "DingTalk delegation has been removed".into(),
@@ -1042,7 +1055,7 @@ impl LocalTaskStore {
             )?
             .ok_or(TaskRuntimeError::TaskNotFound)?;
             connection.commit()?;
-            return Ok(result);
+            return Ok((result, existing));
         }
         let mut work = if let Some(id) = work_id {
             read_record(&connection, id, "stand_in_work")?
@@ -1083,7 +1096,7 @@ impl LocalTaskStore {
         );
         refresh_work(&connection, &mut work, 1)?;
         connection.commit()?;
-        Ok(work)
+        Ok((work, record))
     }
 
     pub const STAND_IN_DISPATCH_FAILURE_LIMIT: u64 = 3;
