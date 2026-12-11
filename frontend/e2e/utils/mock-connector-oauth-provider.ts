@@ -39,6 +39,8 @@ interface ProviderState {
   rejectHttp: boolean
   issued: number
   refreshes: number
+  refreshAttempts: number
+  authenticatedMcpRequests: number
   authorizationRequests: number
   holdRegistrations: boolean
   registrationRequests: number
@@ -50,7 +52,7 @@ interface ProviderState {
   clients: Map<string, RegisteredClient>
   codes: Map<string, AuthorizationCode>
   accessTokens: Set<string>
-  refreshTokens: Set<string>
+  refreshTokens: Map<string, string>
 }
 
 const state: ProviderState = {
@@ -59,6 +61,8 @@ const state: ProviderState = {
   rejectHttp: false,
   issued: 0,
   refreshes: 0,
+  refreshAttempts: 0,
+  authenticatedMcpRequests: 0,
   authorizationRequests: 0,
   holdRegistrations: false,
   registrationRequests: 0,
@@ -70,7 +74,7 @@ const state: ProviderState = {
   clients: new Map(),
   codes: new Map(),
   accessTokens: new Set(),
-  refreshTokens: new Set(),
+  refreshTokens: new Map(),
 }
 
 /** Reset the provider between tests so counters start from zero. */
@@ -80,6 +84,8 @@ export function resetConnectorOAuthProvider(): void {
   state.rejectHttp = false
   state.issued = 0
   state.refreshes = 0
+  state.refreshAttempts = 0
+  state.authenticatedMcpRequests = 0
   state.authorizationRequests = 0
   state.holdRegistrations = false
   state.registrationRequests = 0
@@ -125,12 +131,12 @@ function sendEmpty(
   res.end()
 }
 
-function issueTokens(): Record<string, unknown> {
+function issueTokens(clientId: string): Record<string, unknown> {
   state.issued += 1
   const access = `connector-access-${state.issued}`
   const refresh = `connector-refresh-${state.issued}`
   state.accessTokens.add(access)
-  state.refreshTokens.add(refresh)
+  state.refreshTokens.set(refresh, clientId)
   return {
     access_token: access,
     refresh_token: refresh,
@@ -143,16 +149,21 @@ function issueTokens(): Record<string, unknown> {
 function tokenRequest(res: http.ServerResponse, body: string): void {
   const form = new URLSearchParams(body)
   const grant = form.get('grant_type') ?? ''
+  const clientId = form.get('client_id') ?? ''
   if (grant === 'refresh_token') {
+    state.refreshAttempts += 1
     const refreshToken = form.get('refresh_token') ?? ''
-    if (state.rejectRefresh || !state.refreshTokens.has(refreshToken)) {
-      state.refreshTokens.delete(refreshToken)
+    if (state.refreshTokens.get(refreshToken) !== clientId) {
       sendJson(res, 400, { error: 'invalid_grant' })
       return
     }
     state.refreshTokens.delete(refreshToken)
+    if (state.rejectRefresh) {
+      sendJson(res, 400, { error: 'invalid_grant' })
+      return
+    }
     state.refreshes += 1
-    sendJson(res, 200, issueTokens())
+    sendJson(res, 200, issueTokens(clientId))
     return
   }
   if (grant !== 'authorization_code') {
@@ -160,7 +171,7 @@ function tokenRequest(res: http.ServerResponse, body: string): void {
     return
   }
   const code = state.codes.get(form.get('code') ?? '')
-  if (!code) {
+  if (!code || code.clientId !== clientId) {
     sendJson(res, 400, { error: 'invalid_grant' })
     return
   }
@@ -169,7 +180,7 @@ function tokenRequest(res: http.ServerResponse, body: string): void {
     return
   }
   state.codes.delete(form.get('code') ?? '')
-  sendJson(res, 200, issueTokens())
+  sendJson(res, 200, issueTokens(clientId))
 }
 
 function authorize(res: http.ServerResponse, url: URL): void {
@@ -335,6 +346,8 @@ function snapshot(): Record<string, unknown> {
   return {
     issued: state.issued,
     refreshes: state.refreshes,
+    refreshAttempts: state.refreshAttempts,
+    authenticatedMcpRequests: state.authenticatedMcpRequests,
     authorizationRequests: state.authorizationRequests,
     registrationRequests: state.registrationRequests,
     pendingRegistrations: state.pendingRegistrations.size,
@@ -490,6 +503,7 @@ export function handleConnectorOAuthRequest(
       sendEmpty(res, 405)
       return true
     }
+    state.authenticatedMcpRequests += 1
     let message: Record<string, unknown>
     try {
       message = JSON.parse(body) as Record<string, unknown>

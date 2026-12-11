@@ -198,12 +198,17 @@ export async function verifyCommentAssignment(
     { visible: true, timeoutMs: uiTimeoutMs }
   )
 
-  // Story: an existing visible comment without @mentions can also seed a child and records a source reply.
+  // Story: an existing visible comment without @mentions can also seed a child with a custom title
+  // and records a source reply.
   const original = parentComments.find(comment => comment.body.includes(childBody))
+  const customChildTitle = `自定义子事项标题-${process.pid}`
   await control.command(
     'click',
     scoped(`[data-testid="issue-comment-create-child-${original.id}"]`)
   )
+  const titleInput = `[data-testid="issue-comment-child-title-${original.id}"]`
+  await control.command('waitFor', titleInput, { visible: true, timeoutMs: uiTimeoutMs })
+  await control.command('fill', titleInput, { value: customChildTitle })
   await control.command('click', `[data-testid="issue-comment-child-assignee-${original.id}"]`)
   await control.command(
     'click',
@@ -219,9 +224,9 @@ export async function verifyCommentAssignment(
   )
   const laterChildren = await request(`/api/v1/cloud-projects/${project.id}/loop-items`)
   const copied = laterChildren.items.find(
-    item => item.parent_id === issue.id && item.title === childBody && item.id !== createdChild.id
+    item => item.parent_id === issue.id && item.title === customChildTitle && item.id !== createdChild.id
   )
-  assert.ok(copied)
+  assert.ok(copied, 'Creating a child from a comment must persist the user-edited custom title')
   assert.equal(copied.security_level, 'related')
   await memberRequest(`/api/v1/loop-items/${copied.id}`, 404)
   assert.equal(String(copied.assignee_user_id), String(owner.id))
@@ -253,10 +258,12 @@ export async function verifyCommentAssignment(
     `/api/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`
   )
   assert.ok(
-    childComments.some(comment =>
-      comment.body.includes(`wework-issue://${project.id}/${copied.id}`)
+    childComments.some(
+      comment =>
+        comment.body.includes(`wework-issue://${project.id}/${copied.id}`) &&
+        comment.body.includes(customChildTitle)
     ),
-    'Creating from an existing comment must leave a linked discussion record'
+    'Creating from an existing comment must leave a linked discussion record with the custom title'
   )
 }
 

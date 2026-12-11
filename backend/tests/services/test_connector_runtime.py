@@ -11,10 +11,12 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
+from app.services import connector_oauth_registrations as registrations
 from app.services.connector_apps import (
     CONNECTOR_CONNECT_RETRIES,
     _encrypt_json,
@@ -92,6 +94,14 @@ def _create_app(
         ),
         admin,
     )
+
+
+def _registration_id(db: Session, slug: str) -> int:
+    app = connector_app_service.get_app_by_slug(db, slug)
+    assert app is not None
+    return registrations.save_registration(
+        db, app, slug, {"client_id": slug, "resource": app.mcp_url}
+    )["registration_id"]
 
 
 def test_json_safe_serializes_model_values() -> None:
@@ -250,6 +260,7 @@ async def test_expired_grant_stays_connected_while_it_can_be_refreshed(
         granted_scopes=[],
         external_account_name=None,
         expires_at=expired,
+        oauth_registration_id=_registration_id(test_db, "refreshable"),
     )
     connector_connection_service.save_oauth_connection(
         test_db,
@@ -310,6 +321,7 @@ async def test_tool_discovery_caches_last_known_tools_on_the_connection(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, app.slug),
     )
 
     class Tool:
@@ -376,6 +388,7 @@ async def test_fresh_tool_cache_skips_upstream_discovery(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "cached"),
     )
     connector_connection_service.save_tool_summaries(
         test_db,
@@ -426,6 +439,7 @@ async def test_stale_tool_cache_rediscovers(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "stale"),
     )
     connector_connection_service.save_tool_summaries(
         test_db, connection, [{"name": "stale__old", "rawToolName": "old"}]
@@ -476,6 +490,7 @@ async def test_tool_call_skips_listing_for_a_known_cached_tool(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "known"),
     )
     connector_connection_service.save_tool_summaries(
         test_db, connection, [{"name": "known__search", "rawToolName": "search"}]
@@ -588,6 +603,7 @@ async def test_call_tool_coerces_arguments_using_the_cached_schema(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "todo"),
     )
     connector_connection_service.save_tool_summaries(
         test_db,
@@ -653,6 +669,7 @@ async def test_discovery_failure_records_a_retryable_upstream_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "flaky"),
     )
     monkeypatch.setattr(
         ConnectorRuntimeService,
@@ -695,6 +712,7 @@ async def test_successful_discovery_clears_the_previous_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "recovered"),
     )
     connector_connection_service.record_tool_error(test_db, connection, "boom")
 
@@ -741,6 +759,7 @@ async def test_same_tool_set_refreshes_the_cache_and_clears_the_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "stable"),
     )
 
     class Tool:
@@ -954,6 +973,7 @@ async def test_oauth_server_config_uses_user_token_with_identity_headers(
         granted_scopes=["repo"],
         external_account_name="octocat",
         expires_at=None,
+        oauth_registration_id=42,
     )
 
     config, attempted = await ConnectorRuntimeService._server_config(
@@ -967,6 +987,125 @@ async def test_oauth_server_config_uses_user_token_with_identity_headers(
         "X-Wegent-Username": test_user.user_name,
         "X-Wegent-User-Id": str(test_user.id),
     }
+
+
+@pytest.mark.asyncio
+async def test_clear_client_blocks_cached_discovery_and_unexpired_grant(
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _create_app(
+        test_db, test_admin_user, slug="tickets", name="Tickets", auth_type="oauth2"
+    )
+    registration = registrations.save_registration(
+        test_db,
+        app,
+        "tickets-client",
+        {"client_id": "tickets", "resource": app.mcp_url},
+    )
+    grant = connector_connection_service.save_oauth_connection(
+        test_db,
+        slug=app.slug,
+        user_id=test_user.id,
+        access_token="still-valid",
+        refresh_token="old-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1),
+        oauth_registration_id=registration["registration_id"],
+    )
+    connector_connection_service.save_tool_summaries(
+        test_db, grant, [{"name": "tickets__search", "rawToolName": "search"}]
+    )
+    send = AsyncMock(side_effect=AssertionError("must not contact the provider"))
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    assert await ConnectorRuntimeService.list_tools(test_db, test_user)
+    connection = test_db.connection()
+    query_count = 0
+
+    def record_statement(*_args):
+        nonlocal query_count
+        query_count += 1
+
+    event.listen(connection, "before_cursor_execute", record_statement)
+    try:
+        config, _ = await ConnectorRuntimeService._server_config(
+            test_db, app, test_user
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", record_statement)
+
+    assert config["headers"]["Authorization"] == "Bearer still-valid"
+    assert query_count == 1
+
+    connector_app_service.update_app(
+        test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
+    )
+
+    assert await ConnectorRuntimeService.list_tools(test_db, test_user) == []
+    with pytest.raises(HTTPException) as failure:
+        await ConnectorRuntimeService._server_config(test_db, app, test_user)
+    assert failure.value.status_code == 401
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("binding_valid", "expected_status"), [(False, 401), (True, 503)]
+)
+async def test_expired_oauth_credential_reports_reauthorization_only_for_stale_binding(
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    binding_valid: bool,
+    expected_status: int,
+) -> None:
+    app = _create_app(
+        test_db, test_admin_user, slug="tickets", name="Tickets", auth_type="oauth2"
+    )
+    registration = registrations.save_registration(
+        test_db,
+        app,
+        "tickets-client",
+        {
+            "client_id": "tickets-client",
+            "resource": app.mcp_url,
+            "token_endpoint": "https://example.test/oauth/token",
+        },
+    )
+    connector_connection_service.save_oauth_connection(
+        test_db,
+        slug=app.slug,
+        user_id=test_user.id,
+        access_token="expired-access",
+        refresh_token="stored-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(seconds=1),
+        oauth_registration_id=registration["registration_id"],
+    )
+    if not binding_valid:
+        connector_app_service.update_app(
+            test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
+        )
+    send = AsyncMock(side_effect=httpx.ConnectError("provider temporarily unavailable"))
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+    with pytest.raises(HTTPException) as failure:
+        await ConnectorRuntimeService._server_config(test_db, app, test_user)
+
+    assert failure.value.status_code == expected_status
+    assert send.await_count == int(binding_valid)
+    grant = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_user.id
+    )
+    assert grant.refresh_token() == "stored-refresh"
 
 
 @pytest.mark.asyncio
@@ -1045,6 +1184,7 @@ async def test_call_tool_surfaces_upstream_auth_error_as_401(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "tickets"),
     )
     tool = SimpleNamespace(name="search")
     session = SimpleNamespace(
@@ -1080,7 +1220,9 @@ async def test_undecryptable_token_reports_configuration_error(
     test_user: User,
 ) -> None:
     """A token written under a different key is an environment fault."""
-    app = _app(slug="tickets", auth_type="oauth2")
+    app = _create_app(
+        test_db, test_admin_user, slug="tickets", name="Tickets", auth_type="oauth2"
+    )
     connection = connector_connection_service.save_oauth_connection(
         test_db,
         slug="tickets",
@@ -1091,6 +1233,7 @@ async def test_undecryptable_token_reports_configuration_error(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "tickets"),
     )
     stored = dict(connection.row.json)
     stored["spec"] = {
@@ -1128,6 +1271,7 @@ def test_undecryptable_refresh_token_is_treated_as_missing(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     assert connection.refresh_token() == "refresh-issued-here"
 
@@ -1172,6 +1316,7 @@ async def test_discovery_maps_transport_auth_error_to_401(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "tickets"),
     )
     request = httpx.Request("POST", "https://mcp.example.test/tickets")
     upstream_error = httpx.HTTPStatusError(
@@ -1373,6 +1518,7 @@ async def test_http_connector_auth_error_expires_the_used_grant(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=_registration_id(test_db, "ticket-api"),
     )
 
     async def send(
@@ -1420,6 +1566,7 @@ async def test_probe_app_records_a_failed_upstream_probe(
         granted_scopes=[],
         external_account_name=None,
         expires_at=None,
+        oauth_registration_id=42,
     )
     monkeypatch.setattr(
         ConnectorRuntimeService,

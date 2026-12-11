@@ -222,6 +222,8 @@ where
                 let (init, prompt, ack) = session.initialize(&input);
                 (init, prompt.to_owned(), ack)
             });
+            let writer_task_id = task_id.clone();
+            let writer_subtask_id = subtask_id.clone();
             tokio::spawn(async move {
                 if let Some((init, prompt, ack)) = startup {
                     child_stdin
@@ -240,9 +242,39 @@ where
                     child_stdin.write_all(input.as_bytes()).await?;
                 }
                 if interactive {
+                    let diagnose = std::env::var_os("WEWORK_E2E_CONTROL_URL").is_some();
                     while let Some(response) = session_rx.recv().await {
                         let line = format!("{response}\n");
-                        child_stdin.write_all(line.as_bytes()).await?;
+                        if !diagnose {
+                            child_stdin.write_all(line.as_bytes()).await?;
+                            continue;
+                        }
+                        // Only correlate opaque UUIDs and fixed event categories.
+                        // Control frame contents can contain private tool inputs.
+                        let id = response["response"]["request_id"]
+                            .as_str()
+                            .filter(|id| {
+                                id.len() == 36
+                                    && id
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                            })
+                            .unwrap_or("non_uuid");
+                        let kind = match response["response"]["response"]["behavior"].as_str() {
+                            Some("allow" | "deny") => "approval",
+                            _ => "other",
+                        };
+                        let mut fields = vec![
+                            ("task_id", writer_task_id.clone()),
+                            ("subtask_id", writer_subtask_id.clone()),
+                            ("request_id", id.to_owned()),
+                            ("kind", kind.to_owned()),
+                        ];
+                        log_executor_event("claude interactive response write started", &fields);
+                        let result = child_stdin.write_all(line.as_bytes()).await;
+                        fields.push(("ok", result.is_ok().to_string()));
+                        log_executor_event("claude interactive response write finished", &fields);
+                        result?;
                     }
                 }
                 Ok::<(), std::io::Error>(())

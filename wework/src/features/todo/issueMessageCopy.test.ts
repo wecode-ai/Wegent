@@ -35,14 +35,14 @@ describe('issueMessageMarkdownForCopy', () => {
     expect(issueMessageMarkdownForCopy({ ...agentReply, content: ' \n ' })).toBeNull()
   })
 
-  it('does not offer user comments or execution events', () => {
+  it('returns non-empty user comments and excludes execution events', () => {
     expect(
       issueMessageMarkdownForCopy({
         ...agentReply,
         sender: { ...agentReply.sender, type: 'user' },
         content: 'Question',
       })
-    ).toBeNull()
+    ).toBe('Question')
     expect(issueMessageMarkdownForCopy({ ...agentReply, content: 'Event' }, true)).toBeNull()
   })
 })

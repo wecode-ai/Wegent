@@ -595,6 +595,7 @@ test('archives only sampled regular build assets with matching hashes and existi
     await writeFile(join(assets, 'main-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, 'main-A1b2C3d4.js.map'), map)
     await writeFile(join(assets, 'secondary-A1b2C3d4.js'), javascript)
+    await writeFile(join(assets, 'long-frame-A1b2C3d4.js'), javascript)
     await writeFile(join(assets, '.env'), 'private-environment')
     const privateFile = join(root, 'private.js')
     await writeFile(privateFile, 'private-user-script')
@@ -612,6 +613,11 @@ test('archives only sampled regular build assets with matching hashes and existi
         cpuProfile: { nodes: names.map(asset => ({ callFrame: { asset } })) },
         allocations: { nodes: [{ callFrame: { asset: 'secondary-A1b2C3d4.js' } }] },
         traceEvents: [{ bundle: 'main-A1b2C3d4.js' }],
+        concurrentLongFrames: {
+          pending: [
+            { scripts: [{ source: 'long-frame-A1b2C3d4.js' }, { source: '../private.js' }] },
+          ],
+        },
       },
       {
         appBinary: join(root, 'WeWork.app/Contents/MacOS/WeWork'),
@@ -624,11 +630,13 @@ test('archives only sampled regular build assets with matching hashes and existi
     expect(manifest).toEqual({
       schemaVersion: 1,
       complete: false,
-      files: [javascript, map, javascript].map((content, index) => ({
-        name:
-          index === 2
-            ? 'assets/secondary-A1b2C3d4.js'
-            : 'assets/main-A1b2C3d4.js' + (index ? '.map' : ''),
+      files: [javascript, map, javascript, javascript].map((content, index) => ({
+        name: [
+          'assets/main-A1b2C3d4.js',
+          'assets/main-A1b2C3d4.js.map',
+          'assets/secondary-A1b2C3d4.js',
+          'assets/long-frame-A1b2C3d4.js',
+        ][index],
         bytes: Buffer.byteLength(content),
         sha256: createHash('sha256').update(content).digest('hex'),
       })),
@@ -639,10 +647,11 @@ test('archives only sampled regular build assets with matching hashes and existi
     })
     expect(result).toMatchObject({
       complete: false,
-      files: 3,
-      bytes: Buffer.byteLength(javascript + map + javascript),
+      files: 4,
+      bytes: Buffer.byteLength(javascript + map + javascript + javascript),
     })
     expect(await readdir(join(archived, 'assets'))).toEqual([
+      'long-frame-A1b2C3d4.js',
       'main-A1b2C3d4.js',
       'main-A1b2C3d4.js.map',
       'secondary-A1b2C3d4.js',

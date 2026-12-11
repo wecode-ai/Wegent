@@ -649,17 +649,18 @@ export function WeworkSharedProject({
             </ControlButton>
           ) : null}
           {personalIssue?.onOpenInProject ? (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="personal-home-open-in-project"
-              aria-label={t('personalHome.openInProject')}
-              title={t('personalHome.openInProject')}
-              onClick={personalIssue.onOpenInProject}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-secondary hover:bg-muted hover:text-text-primary"
-            >
-              <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
-            </ControlButton>
+            <Tooltip label={t('personalHome.openInProject')} side="bottom">
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="personal-home-open-in-project"
+                aria-label={t('personalHome.openInProject')}
+                onClick={personalIssue.onOpenInProject}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-secondary hover:bg-muted hover:text-text-primary"
+              >
+                <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
+              </ControlButton>
+            </Tooltip>
           ) : null}
         </>
       }
@@ -810,6 +811,10 @@ export function WeworkSharedProject({
                 {...personalIssue}
                 onClose={closeDrawers}
                 api={scopedApi}
+                locale={locale}
+                dialogOptions={projectHost.issueCreateDialog}
+                normalizePastedFiles={normalizeClipboardImageFiles}
+                onCreateError={message => notify(message, 'error')}
                 renderDetail={context => renderIssueEditor(context, closeDrawers)}
                 refreshKey={refreshProjectRequestKey}
                 onCreateTask={runtimePort ? issue => openNewTaskConversation(issue) : undefined}

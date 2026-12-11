@@ -22,7 +22,7 @@ import {
   LoaderCircle,
   Square,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { CollaborationTranslate } from "../i18n";
 import { Button as ControlButton } from "../markdown/Button";
 import { activityClassNames as cn } from "./activityClassNames";
@@ -36,6 +36,11 @@ import { CompositedSpinner } from "./CompositedSpinner";
 import { executionDisplayStatus, isExecutionTerminal } from "./executionStatus";
 import { IssueActivityContent } from "./IssueActivityContent";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
+import {
+  filterUncoveredMentions,
+  splitPlainTextMentions,
+  type CommentMentionTarget,
+} from "./issueCommentMentionHighlight";
 import {
   IssueActivityAvatar,
   IssueActivityMessage,
@@ -230,6 +235,7 @@ export function IssueChatMessage({
   executionAliasTestId,
   message,
   memberNames,
+  mentionTargets,
   mine,
   compact = false,
   plain = false,
@@ -256,6 +262,7 @@ export function IssueChatMessage({
   executionAliasTestId?: string;
   message: ProjectChatMessage;
   memberNames?: ReadonlyMap<string, string>;
+  mentionTargets?: readonly CommentMentionTarget[];
   mine: boolean;
   compact?: boolean;
   /** Render inside a parent comment card without the outer card border. */
@@ -327,6 +334,35 @@ export function IssueChatMessage({
     backendExecution?.taskId,
     binding?.task_user_id,
     binding?.device_id,
+  );
+  const extraMentions = useMemo<readonly CommentMentionTarget[] | undefined>(() => {
+    const raw = message.metadata.mentions;
+    if (!Array.isArray(raw) || !raw.length) return undefined;
+    const fromMessage: CommentMentionTarget[] = raw.flatMap((entry) => {
+      if (!entry || typeof entry !== "object") return [];
+      const label =
+        typeof (entry as { label?: unknown }).label === "string"
+          ? (entry as { label: string }).label.trim()
+          : "";
+      if (!label) return [];
+      const type =
+        (entry as { type?: unknown }).type === "agent" ? "agent" : "user";
+      const id =
+        typeof (entry as { id?: unknown }).id === "string" ||
+        typeof (entry as { id?: unknown }).id === "number"
+          ? String((entry as { id: string | number }).id)
+          : undefined;
+      return [{ type, id, label }];
+    });
+    const uncovered = filterUncoveredMentions(mentionTargets, fromMessage);
+    return uncovered.length ? uncovered : undefined;
+  }, [message.metadata.mentions, mentionTargets]);
+  const plainTextMentionParts = useMemo(
+    () =>
+      !plain && !isAgent && text
+        ? splitPlainTextMentions(text, mentionTargets, extraMentions)
+        : null,
+    [extraMentions, isAgent, mentionTargets, plain, text],
   );
   const openBackendExecution = backendExecution
     ? () => {
@@ -480,11 +516,27 @@ export function IssueChatMessage({
       <IssueActivityMarkdown
         content={text}
         isStreaming={isStreaming}
+        mentions={mentionTargets}
+        extraMentions={extraMentions}
         translate={t}
         onOpenAttachment={onOpenAttachment}
       />
     ) : (
-      <span className="whitespace-pre-wrap break-words">{text}</span>
+      <span className="whitespace-pre-wrap break-words">
+        {(plainTextMentionParts ?? [{ text }]).map((part, index) =>
+          part.mention ? (
+            <span
+              key={index}
+              className="issue-comment-mention"
+              data-mention-type={part.mention.type === "agent" ? "agent" : "user"}
+            >
+              {part.text}
+            </span>
+          ) : (
+            part.text
+          ),
+        )}
+      </span>
     );
   const body = (
     <>
@@ -655,6 +707,8 @@ export function IssueChatMessage({
                 <IssueActivityMarkdown
                   content={text}
                   isStreaming={isStreaming}
+                  mentions={mentionTargets}
+        extraMentions={extraMentions}
                   translate={t}
                   onOpenAttachment={onOpenAttachment}
                 />

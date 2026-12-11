@@ -70,6 +70,7 @@ from app.schemas.delivery import (
     LoopItemListResponse,
     LoopItemPageResponse,
     LoopItemRead,
+    LoopItemReadResponse,
     LoopItemReorder,
     LoopItemResponse,
     LoopItemRestoreResponse,
@@ -549,26 +550,31 @@ def get_loop_item(
     return response
 
 
-@router.post("/loop-items/{item_id}/read", response_model=LoopItemResponse)
+@router.post("/loop-items/{item_id}/read", response_model=LoopItemReadResponse)
 def mark_loop_item_read(
     item_id: str,
     values: LoopItemRead | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> LoopItemResponse:
+) -> LoopItemReadResponse:
     if external_loop_item_provider.is_external_item(db, item_id):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "External provider tasks do not support Wegent read state",
         )
-    item = loop_item_service.mark_read(
+    item, notifications_marked_read = loop_item_service.mark_read(
         db,
         item_id,
         current_user.id,
         activity_sequence=values.activity_sequence if values else None,
         observed_content_revision=values.content_revision if values else None,
     )
-    return _loop_item_response(db, item, current_user)
+    return LoopItemReadResponse.model_validate(
+        {
+            **loop_item_service.response_values(db, item, current_user.id),
+            "notifications_marked_read": notifications_marked_read,
+        }
+    )
 
 
 @router.patch(

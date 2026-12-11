@@ -11,16 +11,18 @@ export function IssueCollapsedActivity({
   lastSequence,
   label,
   onExpand,
+  testIdSuffix = '',
 }: {
   firstSequence?: number
   lastSequence?: number
   label: string
   onExpand(): void
+  testIdSuffix?: string
 }) {
   return (
     <div
       className="my-3 flex items-center gap-3"
-      data-testid="issue-collapsed-activity"
+      data-testid={`issue-collapsed-activity${testIdSuffix}`}
       data-activity-collapsed-first-sequence={firstSequence}
       data-activity-collapsed-last-sequence={lastSequence}
     >
@@ -28,7 +30,7 @@ export function IssueCollapsedActivity({
       <ControlButton
         variant="unstyled"
         type="button"
-        data-testid="issue-expand-activity"
+        data-testid={`issue-expand-activity${testIdSuffix}`}
         onClick={onExpand}
         className="min-h-11 shrink-0 rounded-lg border border-border px-3 text-sm text-text-secondary transition-colors hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/30 md:min-h-8"
       >
@@ -55,6 +57,8 @@ export function IssueActivityFeed({
   discussion = false,
   discussionTotal = count,
   discussionUnread = 0,
+  onMarkDiscussionRead,
+  markingDiscussionRead = false,
   showWhenEmpty = false,
   beforeComposer,
   composer,
@@ -74,6 +78,8 @@ export function IssueActivityFeed({
   discussion?: boolean;
   discussionTotal?: number;
   discussionUnread?: number;
+  onMarkDiscussionRead?: () => void;
+  markingDiscussionRead?: boolean;
   showWhenEmpty?: boolean;
   beforeComposer?: ReactNode;
   composer: ReactNode;
@@ -135,14 +141,28 @@ export function IssueActivityFeed({
             </span>
           </span>
           {compact && (discussion ? discussionTotal : count) > 0 ? (
-            <span className="text-sm text-text-secondary">
-              {t("activity.task_activity_count", undefined, { count: discussion ? discussionTotal : count })}
+            <span className="text-sm tabular-nums text-text-secondary">
+              {t("activity.task_activity_count", undefined, {
+                count: discussion ? discussionTotal : count,
+              })}
             </span>
           ) : null}
           {discussion && discussionUnread > 0 ? (
             <span className="shrink-0 text-xs text-focus">
               {t("activity.issue_discussion_unread_count", undefined, { count: discussionUnread })}
             </span>
+          ) : null}
+          {discussion && discussionUnread > 0 && onMarkDiscussionRead ? (
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="issue-discussion-mark-read"
+              disabled={markingDiscussionRead}
+              onClick={onMarkDiscussionRead}
+              className="inline-flex min-h-7 shrink-0 items-center rounded-md px-1.5 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary disabled:opacity-50 max-md:min-h-11"
+            >
+              {t("activity.issue_discussion_mark_read")}
+            </ControlButton>
           ) : null}
           <span className="flex-1" />
           {compact && !discussion ? (

@@ -25,6 +25,7 @@ interface Input {
   paused: boolean
 }
 const CLOUD_CATEGORIES: WeworkNotificationCategory[] = ['collaboration', 'general']
+const INBOX_PAGE_SIZE = 50
 /** One account owns inbox reads, preferences and request invalidation. */
 export function createNotificationCenterFeed(accountKey: string) {
   let snapshot: Snapshot = {
@@ -144,6 +145,29 @@ export function createNotificationCenterFeed(accountKey: string) {
     invalidateRequests()
     return refresh()
   }
+  const reloadAfterIssueRead = (issueId: string) => {
+    // The server consumed no notifications. Refresh if our local inbox may
+    // still contain an unread entry (including a read on a different device).
+    if (
+      pendingRefresh ||
+      CLOUD_CATEGORIES.some(category => {
+        const inbox = snapshot.inboxes[category]
+        if (!inbox || inbox.next_offset !== null || inbox.items.length > INBOX_PAGE_SIZE)
+          return true
+        let unread = 0
+        for (const item of inbox.items) {
+          if (item.read_at) continue
+          if (item.payload.itemId === issueId || item.payload.issueId === issueId) return true
+          unread += 1
+        }
+        // The list and count are separate queries and can disagree during a concurrent update.
+        return unread !== inbox.unread_count
+      })
+    ) {
+      return reload()
+    }
+    return Promise.resolve()
+  }
 
   const refreshPreferences = async () => {
     const expected = preferenceRequestId.current + 1
@@ -161,6 +185,7 @@ export function createNotificationCenterFeed(accountKey: string) {
     },
     refresh,
     reload,
+    reloadAfterIssueRead,
     refreshPreferences,
     setPreferences,
     setInboxes,
