@@ -4293,7 +4293,6 @@ class LoopItemExecutionService:
         workspace_id = (
             workspace_id_for_project(db, project_id) if executions_by_id else None
         )
-        workspace_id = workspace_id_for_project(db, project_id) if rows else None
         items = [
             {
                 "id": execution.id,
