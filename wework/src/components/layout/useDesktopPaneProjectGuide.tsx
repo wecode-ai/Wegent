@@ -9,11 +9,10 @@ import {
 } from '@/api/deliveries'
 import type { useDesktopPaneContext } from './useDesktopPaneContext'
 import type { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
-import type { DesktopPaneWorkspaceState } from './desktopPaneWorkspaceState'
 export function useDesktopPaneProjectGuide(
   paneContext: ReturnType<typeof useDesktopPaneContext>,
   openRightPanelTab: ReturnType<typeof useDesktopPanePanelActions>['openRightPanelTab'],
-  panelState: DesktopPaneWorkspaceState,
+  toggleBoundIssuePanel: () => void,
   detailsOpen: boolean
 ) {
   const taskOwnerKey = useRuntimeTaskOwnerKey(
@@ -89,19 +88,7 @@ export function useDesktopPaneProjectGuide(
         refreshKey={refreshKey}
         onOpen={item ? () => openRightPanelTab('work-item') : undefined}
         detailsOpen={detailsOpen}
-        onToggleDetails={
-          item
-            ? () => {
-                const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
-                if (rightPanelOpen && rightPanelView === 'work-item') {
-                  panelState.setRightPanelExpanded(false)
-                  panelState.setRightPanelOpen(false)
-                } else {
-                  openRightPanelTab('work-item')
-                }
-              }
-            : undefined
-        }
+        onToggleDetails={item ? toggleBoundIssuePanel : undefined}
         onOpenBoard={onOpenBoard}
       />
     )
@@ -117,7 +104,7 @@ export function useDesktopPaneProjectGuide(
     goalPresent,
     refreshKey,
     openRightPanelTab,
-    panelState,
+    toggleBoundIssuePanel,
     detailsOpen,
     onOpenBoard,
   ])

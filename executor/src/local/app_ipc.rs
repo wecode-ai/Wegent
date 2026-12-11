@@ -2330,6 +2330,14 @@ async fn handle_task_runtime_request(
                 .map_err(task_runtime_error)?;
             Ok(json!({}))
         }
+        "projects.get" => {
+            let project_id = required_task_string(&params, "project_id")?;
+            serialize_task_value(
+                runtime
+                    .get_project(project_id)
+                    .map_err(task_runtime_error)?,
+            )
+        }
         "projects.create" => {
             let input = serde_json::from_value::<ProjectCreate>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;

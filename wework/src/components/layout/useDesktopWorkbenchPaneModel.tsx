@@ -1,3 +1,4 @@
+import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
@@ -293,6 +294,26 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
   const [hasPreviousTurnReview, setHasPreviousTurnReview] = useState(false)
 
+  const issueScope = `${ownershipKey}|${paneContext.paneKey}`
+  const [issueSelection, setIssueSelection] = useState<{
+    scope: string
+    issue: CloudIssueAddress
+  } | null>(null)
+  const selectedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+  const { boundCloudProject, boundCloudItem, workItemContextAvailable } = paneContext
+  const referencedCloudIssue =
+    selectedCloudIssue &&
+    !(
+      workItemContextAvailable &&
+      boundCloudProject?.project_store === 'backend' &&
+      boundCloudProject.id === selectedCloudIssue.projectId &&
+      boundCloudItem?.id === selectedCloudIssue.issueId &&
+      boundCloudItem.can_view_detail !== false &&
+      !boundCloudItem.invited_only
+    )
+      ? selectedCloudIssue
+      : null
+
   const paneLayout = useDesktopPaneLayout({
     workbenchVisible: props.workbenchVisible,
     sidebarResizing: props.sidebarResizing ?? false,
@@ -304,7 +325,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     environmentInfoPinned: paneContext.environmentInfoPinned,
     environmentInfoOverlayOpen: paneContext.environmentInfoOverlayOpen,
     currentRuntimeTask: paneContext.currentRuntimeTask,
-    workItemContextAvailable: paneContext.workItemContextAvailable,
+    workItemContextAvailable: paneContext.workItemContextAvailable || Boolean(referencedCloudIssue),
     workspaceProject: paneContext.workspaceProject,
     workspaceTarget: paneContext.workspaceTarget,
     supervisorDialogScopeKey,
@@ -754,13 +775,44 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
+  const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
+  const openCloudIssue = useCallback(
+    (issue: CloudIssueAddress) => {
+      navigateRightWorkspace(() => {
+        setIssueSelection({ scope: issueScope, issue })
+        openRightPanelTab('work-item')
+      })
+    },
+    [issueScope, navigateRightWorkspace, openRightPanelTab, setIssueSelection]
+  )
+  const openBoundIssuePanel: typeof openRightPanelTab = useCallback(
+    tab => {
+      navigateRightWorkspace(() => {
+        setIssueSelection(null)
+        openRightPanelTab(tab)
+      })
+    },
+    [navigateRightWorkspace, openRightPanelTab, setIssueSelection]
+  )
+  const toggleBoundIssuePanel = useCallback(() => {
+    const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
+    if (!referencedCloudIssue && rightPanelOpen && rightPanelView === 'work-item') {
+      panelState.setRightPanelExpanded(false)
+      panelState.setRightPanelOpen(false)
+    } else {
+      openBoundIssuePanel('work-item')
+    }
+  }, [panelState, referencedCloudIssue, openBoundIssuePanel])
+
   const workspaceLaunchDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
   const workspaceLaunchPath = workspaceTargets.composerWorkspaceTarget?.path
   const projectSpaceContext = useDesktopPaneProjectGuide(
     paneContext,
-    panelActions.openRightPanelTab,
-    panelState,
-    panelSnapshot.rightPanelOpen && panelSnapshot.rightPanelView === 'work-item'
+    openBoundIssuePanel,
+    toggleBoundIssuePanel,
+    !referencedCloudIssue &&
+      panelSnapshot.rightPanelOpen &&
+      panelSnapshot.rightPanelView === 'work-item'
   )
   const fileActions = useDesktopPaneFileActions({
     captureScope: panelSession.captureScope,
@@ -881,6 +933,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     eventSubscriptionScope,
     ...paneLayout,
     ...panelActions,
+    closeRightPanelTab: (tab: Parameters<typeof closeRightPanelTab>[0]) => {
+      if (tab === 'work-item') setIssueSelection(null)
+      return closeRightPanelTab(tab)
+    },
+    openCloudIssue,
+    referencedCloudIssue,
     ...paneContext,
     ...conversationActions,
     ...panelSnapshot,
