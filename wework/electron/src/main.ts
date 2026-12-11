@@ -815,7 +815,12 @@ if (keepE2EWindowInBackground) {
   app.setActivationPolicy('prohibited')
 }
 
-if (!hasSingleInstanceLock) app.quit()
+if (!hasSingleInstanceLock) {
+  if (!pluginDevelopmentCommand) {
+    console.warn('[desktop-startup] Single-instance lock unavailable; exiting')
+  }
+  app.quit()
+}
 
 function focusStartupSplashIfActive(): boolean {
   const snapshot = startupSplash?.snapshot()
