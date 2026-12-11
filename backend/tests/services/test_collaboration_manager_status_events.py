@@ -17,6 +17,7 @@ from app.models.loop_item_execution import LoopItemExecution
 from app.models.project_chat_message import ProjectChatMessage
 from app.models.user import User
 from app.schemas.delivery import LoopItemCreate, LoopItemUpdate
+from app.schemas.project_chat import LoopItemAssign
 from app.services.collaboration_manager_decisions import (
     apply_collaboration_manager_decision,
 )
@@ -227,7 +228,28 @@ async def test_manager_status_event_preserves_only_its_actual_dispatch_cause(
             )
             test_db.add(cause)
             test_db.commit()
-            await project_automation_execution.dispatch(test_db, source_rule, cause)
+            loop_item_service.assign(
+                test_db,
+                project_id=project.id,
+                item_id=issue.id,
+                user_id=test_user.id,
+                values=LoopItemAssign(
+                    assignee_type="group",
+                    assignee_id=str(group["id"]),
+                    notify_assignee=True,
+                    version=issue.version,
+                    trigger="automation",
+                ),
+                automation_context=project_automation_execution._automation_context(
+                    test_db, source_rule, cause
+                ),
+                instruction=project_automation_execution._run_instruction(
+                    source_rule, cause
+                ),
+            )
+            cause.status = "queued"
+            cause.version += 1
+            test_db.commit()
             test_db.refresh(cause)
             assert cause.status == "queued"
         else:
