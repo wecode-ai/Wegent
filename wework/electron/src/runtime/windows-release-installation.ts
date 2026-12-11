@@ -87,8 +87,8 @@ export async function prepareWindowsInstallationProfile(
     }
     await atomicReleaseWrite(stagedMarker, active.id)
   }
-  const hasLegacy = await entryExists(legacy)
-  if (hasLegacy) await resumePendingProfileRelocation(legacy)
+  const [hasLegacy, hasLive] = await Promise.all([entryExists(legacy), entryExists(live)])
+  if (hasLegacy && !hasLive) await resumePendingProfileRelocation(legacy)
   const baseline = hasLegacy ? slotLegacy : legacy
   await selectReleaseProfile(dataDirectory, target, baseline)
 }

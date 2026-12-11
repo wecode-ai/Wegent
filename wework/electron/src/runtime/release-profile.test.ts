@@ -8,6 +8,7 @@ import {
   currentCoreProfile,
   profileRevision,
   relocateInternalProfileLinks,
+  resumePendingProfileRelocation,
   retainReleaseProfile,
   selectReleaseProfile,
 } from './release-profile.js'
@@ -331,4 +332,160 @@ test('preserves and resumes interrupted link relocation on transient failure or 
   expect(copiedSources).toEqual([join(chainRoot, 'real-dir', 'leaf.txt')])
   expect(await readFile(fileLink, 'utf8')).toBe('chain-file-data')
   expect(await readFile(join(chainRoot, 'dir-alias', 'leaf.txt'), 'utf8')).toBe('chain-file-data')
+})
+
+test('does not block healthy launches on failing baseline, preserves unknown backups, and enforces real-path boundaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-relocate-safety-'))
+  roots.push(root)
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+
+  // 1. Healthy already-selected profile and symlink-to-symlink switch must never be blocked
+  //    by a broken/failing baseline relocation journal; only missing pointer blocks on baseline.
+  const activeTarget = join(root, 'active-profile')
+  const nextTarget = join(root, 'next-profile')
+  const brokenBaseline = join(root, 'broken-baseline')
+  const live = currentCoreProfile(root)
+  await mkdir(activeTarget, { recursive: true })
+  await mkdir(nextTarget, { recursive: true })
+  await mkdir(brokenBaseline, { recursive: true })
+  await writeFile(join(activeTarget, 'package.json'), '{"version":"active"}')
+  await writeFile(join(nextTarget, 'package.json'), '{"version":"next"}')
+  await writeFile(
+    join(brokenBaseline, '.wework-profile-relocation.json'),
+    JSON.stringify({
+      version: 2,
+      oldRoots: [live],
+      target: join(root, 'other-unrelated-target'),
+      txDir: '.wework-profile-relocation-broken',
+    })
+  )
+  await mkdir(join(live, '..'), { recursive: true })
+  await symlink(activeTarget, live, linkType)
+  // Already selected -> succeeds without touching brokenBaseline.
+  await expect(selectReleaseProfile(root, activeTarget, brokenBaseline)).resolves.toBeUndefined()
+  // Symlink-to-symlink switch -> succeeds without touching brokenBaseline.
+  await expect(selectReleaseProfile(root, nextTarget, brokenBaseline)).resolves.toBeUndefined()
+  expect(await readFile(join(live, 'package.json'), 'utf8')).toContain('next')
+  // Missing pointer -> publishing depends on baseline recovery, so broken baseline blocks switch.
+  await rm(live, { force: true })
+  await expect(selectReleaseProfile(root, nextTarget, brokenBaseline)).rejects.toThrow(
+    /does not match/i
+  )
+
+  // 2. Unreadable or corrupt metadata and non-ENOENT lstat errors must preserve parked backups.
+  const backupProfile = join(root, 'backup-profile')
+  const oldRoot = join(root, 'old-root')
+  const backupTxName = '.wework-profile-relocation-backup-tx'
+  const backupTxDir = join(backupProfile, backupTxName)
+  await mkdir(join(backupProfile, 'real-dir'), { recursive: true })
+  await mkdir(backupTxDir, { recursive: true })
+  await writeFile(join(backupProfile, 'real-dir', 'data.txt'), 'ok')
+  const metaPath = join(backupTxDir, 'slot-1.meta')
+  const newPath = join(backupTxDir, 'slot-1.new')
+  const oldPath = join(backupTxDir, 'slot-1.old')
+  await writeFile(metaPath, '{corrupt-json')
+  await symlink(join(backupProfile, 'real-dir'), newPath, linkType)
+  await symlink(join(oldRoot, 'real-dir'), oldPath, linkType)
+
+  await expect(
+    relocateInternalProfileLinks(backupProfile, [oldRoot], backupProfile, {
+      txDir: backupTxName,
+    })
+  ).rejects.toThrow(/missing or invalid metadata/i)
+  expect((await lstat(oldPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(newPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(metaPath)).isFile()).toBe(true)
+
+  // Valid metadata, but readFile(metaPath) hits EACCES -> preserve all backups.
+  await writeFile(metaPath, JSON.stringify({ relPath: 'restored-alias' }))
+  await expect(
+    relocateInternalProfileLinks(backupProfile, [oldRoot], backupProfile, {
+      txDir: backupTxName,
+      ops: {
+        readFile: async (path, options) => {
+          if (String(path) === metaPath) {
+            throw Object.assign(new Error('EACCES: cannot read meta'), { code: 'EACCES' })
+          }
+          return fsPromises.readFile(path, options)
+        },
+      },
+    })
+  ).rejects.toMatchObject({ code: 'EACCES' })
+  expect((await lstat(oldPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(newPath)).isSymbolicLink()).toBe(true)
+
+  // Valid metadata, but lstat(originalPath) hits EACCES (not ENOENT) -> do not overwrite or delete.
+  await expect(
+    relocateInternalProfileLinks(backupProfile, [oldRoot], backupProfile, {
+      txDir: backupTxName,
+      ops: {
+        lstat: async path => {
+          if (String(path).endsWith('restored-alias')) {
+            throw Object.assign(new Error('EACCES: cannot stat original'), { code: 'EACCES' })
+          }
+          return fsPromises.lstat(path)
+        },
+      },
+    })
+  ).rejects.toMatchObject({ code: 'EACCES' })
+  expect((await lstat(oldPath)).isSymbolicLink()).toBe(true)
+  expect((await lstat(newPath)).isSymbolicLink()).toBe(true)
+
+  // 3. Real-path containment checks: mismatched journal target, symlinked txDir, and
+  //    intermediate junction/symlink parent in slot.meta must all be rejected before touching outside.
+  const outsideDir = join(root, 'outside-dir')
+  await mkdir(outsideDir, { recursive: true })
+  await writeFile(join(outsideDir, 'keep.txt'), 'outside-intact')
+
+  // 3a. Mismatched journal target does not touch txDir.
+  const foreignProfile = join(root, 'foreign-profile')
+  const foreignTx = join(foreignProfile, '.wework-profile-relocation-foreign')
+  await mkdir(foreignTx, { recursive: true })
+  await writeFile(join(foreignTx, 'keep.txt'), 'foreign-tx-intact')
+  await writeFile(
+    join(foreignProfile, '.wework-profile-relocation.json'),
+    JSON.stringify({
+      version: 2,
+      oldRoots: [oldRoot],
+      target: join(root, 'different-profile'),
+      txDir: '.wework-profile-relocation-foreign',
+    })
+  )
+  await expect(resumePendingProfileRelocation(foreignProfile)).rejects.toThrow(/does not match/i)
+  expect(await readFile(join(foreignTx, 'keep.txt'), 'utf8')).toBe('foreign-tx-intact')
+
+  // 3b. Symlinked txDir pointing outside must be rejected without touching outsideDir.
+  const symlinkTxProfile = join(root, 'symlink-tx-profile')
+  const symlinkTxName = '.wework-profile-relocation-escaped'
+  await mkdir(symlinkTxProfile, { recursive: true })
+  await symlink(outsideDir, join(symlinkTxProfile, symlinkTxName), linkType)
+  await expect(
+    relocateInternalProfileLinks(symlinkTxProfile, [oldRoot], symlinkTxProfile, {
+      txDir: symlinkTxName,
+    })
+  ).rejects.toThrow(/not a real directory/i)
+  expect(await readFile(join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside-intact')
+
+  // 3c. Intermediate junction/symlink parent in meta.relPath must be rejected without writing outside.
+  const escapeProfile = join(root, 'escape-profile')
+  const escapeTxName = '.wework-profile-relocation-escape-parent'
+  const escapeTxDir = join(escapeProfile, escapeTxName)
+  await mkdir(escapeTxDir, { recursive: true })
+  await symlink(outsideDir, join(escapeProfile, 'escape-parent'), linkType)
+  const escapeNew = join(escapeTxDir, 'slot-esc.new')
+  const escapeOld = join(escapeTxDir, 'slot-esc.old')
+  await writeFile(
+    join(escapeTxDir, 'slot-esc.meta'),
+    JSON.stringify({ relPath: 'escape-parent/victim-link' })
+  )
+  await symlink(escapeProfile, escapeNew, linkType)
+  await symlink(oldRoot, escapeOld, linkType)
+  await expect(
+    relocateInternalProfileLinks(escapeProfile, [oldRoot], escapeProfile, {
+      txDir: escapeTxName,
+    })
+  ).rejects.toThrow(/outside the physical profile tree/i)
+  await expect(lstat(join(outsideDir, 'victim-link'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect((await lstat(escapeOld)).isSymbolicLink()).toBe(true)
+  expect((await lstat(escapeNew)).isSymbolicLink()).toBe(true)
 })

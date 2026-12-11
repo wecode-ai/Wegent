@@ -73,6 +73,21 @@ const isValidTxDirName = (name: string): boolean =>
   !/[\\/]/.test(name) &&
   !name.includes('..')
 
+const comparePath = (value: string, platform: NodeJS.Platform): string =>
+  platform === 'win32' ? value.toLowerCase() : value
+
+const pathsEqual = (a: string, b: string, platform: NodeJS.Platform): boolean =>
+  comparePath(resolve(normalizeLocalPath(a)), platform) ===
+  comparePath(resolve(normalizeLocalPath(b)), platform)
+
+const isStrictlyInside = (root: string, candidate: string, platform: NodeJS.Platform): boolean => {
+  const rel = relative(
+    comparePath(resolve(normalizeLocalPath(root)), platform),
+    comparePath(resolve(normalizeLocalPath(candidate)), platform)
+  )
+  return Boolean(rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
 const normalizeLocalPath = (targetPath: string): string =>
   /^\\\\\?\\[A-Za-z]:[\\/]/.test(targetPath) ? targetPath.slice(4) : targetPath
 
@@ -249,6 +264,7 @@ export interface RelocateProfileLinkOps {
   opendir: typeof opendir
   readFile: typeof readFile
   readlink: typeof readlink
+  realpath: typeof realpath
   rename: typeof rename
   rm: typeof rm
   symlink: typeof symlink
@@ -263,6 +279,7 @@ const defaultRelocateOps = (): RelocateProfileLinkOps => ({
   opendir,
   readFile,
   readlink,
+  realpath,
   rename,
   rm,
   symlink,
@@ -270,12 +287,78 @@ const defaultRelocateOps = (): RelocateProfileLinkOps => ({
   writeFile,
 })
 
+async function statOptional(
+  path: string,
+  ops: Pick<RelocateProfileLinkOps, 'lstat'>
+): Promise<Awaited<ReturnType<typeof lstat>> | null> {
+  try {
+    return await ops.lstat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 async function unlinkIfPresent(path: string, ops: RelocateProfileLinkOps): Promise<void> {
   try {
     await ops.unlink(path)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
+}
+
+async function verifyTxDirWithinRoot(
+  realTargetRoot: string,
+  txDirName: string,
+  txDirPath: string,
+  ops: RelocateProfileLinkOps,
+  platform: NodeJS.Platform
+): Promise<boolean> {
+  const txStat = await statOptional(txDirPath, ops)
+  if (!txStat) return false
+  if (txStat.isSymbolicLink() || !txStat.isDirectory()) {
+    throw new Error('Relocation transaction directory is not a real directory')
+  }
+  const realTxDir = resolve(normalizeLocalPath(await ops.realpath(txDirPath)))
+  if (
+    !pathsEqual(dirname(realTxDir), realTargetRoot, platform) ||
+    comparePath(basename(realTxDir), platform) !== comparePath(txDirName, platform)
+  ) {
+    throw new Error('Relocation transaction directory resolves outside the profile root')
+  }
+  return true
+}
+
+async function resolvePhysicalPathWithinRoot(
+  realTargetRoot: string,
+  relPath: string,
+  txDirName: string,
+  ops: RelocateProfileLinkOps,
+  platform: NodeJS.Platform
+): Promise<string | null> {
+  if (!relPath || isAbsolute(normalizeLocalPath(relPath))) return null
+  const candidate = resolve(realTargetRoot, relPath)
+  if (!isStrictlyInside(realTargetRoot, candidate, platform)) return null
+  const rel = relative(realTargetRoot, candidate)
+  const segments = rel.split(/[\\/]+/).filter(Boolean)
+  if (segments.length === 0 || segments.some(segment => segment === '.' || segment === '..')) {
+    return null
+  }
+  if (comparePath(segments[0], platform) === comparePath(txDirName, platform)) return null
+  let current = realTargetRoot
+  for (let index = 0; index < segments.length - 1; index++) {
+    current = join(current, segments[index])
+    const segStat = await statOptional(current, ops)
+    if (!segStat || segStat.isSymbolicLink() || !segStat.isDirectory()) return null
+  }
+  const realParent = resolve(normalizeLocalPath(await ops.realpath(current)))
+  if (
+    !pathsEqual(realParent, realTargetRoot, platform) &&
+    !isStrictlyInside(realTargetRoot, realParent, platform)
+  ) {
+    return null
+  }
+  return join(realParent, segments[segments.length - 1])
 }
 
 async function replaceProfileLink(
@@ -363,11 +446,13 @@ async function replaceProfileLink(
 }
 
 async function recoverTransactionDir(
-  targetRoot: string,
+  realTargetRoot: string,
   txDirName: string,
   txDirPath: string,
-  ops: RelocateProfileLinkOps
+  ops: RelocateProfileLinkOps,
+  platform: NodeJS.Platform
 ): Promise<void> {
+  if (!(await verifyTxDirWithinRoot(realTargetRoot, txDirName, txDirPath, ops, platform))) return
   let dir: Awaited<ReturnType<typeof opendir>>
   try {
     dir = await ops.opendir(txDirPath)
@@ -396,39 +481,45 @@ async function recoverTransactionDir(
     const metaPath = join(txDirPath, `${slotId}.meta`)
     const newPath = join(txDirPath, `${slotId}.new`)
     const oldPath = join(txDirPath, `${slotId}.old`)
-    let originalPath: string | null = null
+    let relPath: string | null = null
     if (slot.hasMeta) {
+      let rawMeta: string | null = null
       try {
-        const parsed = JSON.parse(await ops.readFile(metaPath, 'utf8')) as { relPath?: unknown }
-        if (typeof parsed.relPath === 'string' && parsed.relPath.length > 0) {
-          const candidate = resolve(targetRoot, parsed.relPath)
-          const rel = relative(targetRoot, candidate)
-          if (
-            rel &&
-            rel !== '..' &&
-            !rel.startsWith(`..${sep}`) &&
-            !isAbsolute(rel) &&
-            rel !== txDirName &&
-            !rel.startsWith(`${txDirName}${sep}`)
-          ) {
-            originalPath = candidate
+        rawMeta = await ops.readFile(metaPath, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      if (rawMeta !== null) {
+        try {
+          const parsed = JSON.parse(rawMeta) as { relPath?: unknown }
+          if (typeof parsed.relPath === 'string' && parsed.relPath.length > 0) {
+            relPath = parsed.relPath
           }
+        } catch {
+          // Malformed metadata: preserve backups if an original link was already parked.
         }
-      } catch {
-        // Incomplete or invalid metadata means the crash happened before entryPath was moved.
       }
     }
-    if (!originalPath) {
+    if (!relPath) {
+      if (slot.hasOld) {
+        throw new Error('Cannot recover parked relocation backup with missing or invalid metadata')
+      }
       if (slot.hasNew) await unlinkIfPresent(newPath, ops)
-      if (slot.hasOld) await unlinkIfPresent(oldPath, ops)
       if (slot.hasMeta) await unlinkIfPresent(metaPath, ops)
       continue
     }
-    const hasOriginal = await ops.lstat(originalPath).then(
-      () => true,
-      () => false
+    const originalPath = await resolvePhysicalPathWithinRoot(
+      realTargetRoot,
+      relPath,
+      txDirName,
+      ops,
+      platform
     )
-    if (hasOriginal) {
+    if (!originalPath) {
+      throw new Error('Relocation backup target resolves outside the physical profile tree')
+    }
+    const existingOriginal = await statOptional(originalPath, ops)
+    if (existingOriginal) {
       if (slot.hasNew) await unlinkIfPresent(newPath, ops)
       if (slot.hasOld) await unlinkIfPresent(oldPath, ops)
       await unlinkIfPresent(metaPath, ops)
@@ -460,6 +551,7 @@ export async function relocateInternalProfileLinks(
   const ops: RelocateProfileLinkOps = { ...defaultRelocateOps(), ...options.ops }
   const platform = options.platform ?? process.platform
   const targetRoot = resolve(normalizeLocalPath(newRoot))
+  const realTargetRoot = resolve(normalizeLocalPath(await ops.realpath(targetRoot)))
   const sourceRoots = normalizeRoots(oldRoots, targetRoot)
   if (sourceRoots.length === 0) return
 
@@ -474,7 +566,12 @@ export async function relocateInternalProfileLinks(
   let txDirReady: Promise<void> | null = null
   const ensureTxDir = () => {
     if (!txDirReady) {
-      txDirReady = ops.mkdir(txDirPath, { recursive: true, mode: 0o700 }).then(() => {})
+      txDirReady = (async () => {
+        if (!(await verifyTxDirWithinRoot(realTargetRoot, txDirName, txDirPath, ops, platform))) {
+          await ops.mkdir(txDirPath, { recursive: true, mode: 0o700 })
+          await verifyTxDirWithinRoot(realTargetRoot, txDirName, txDirPath, ops, platform)
+        }
+      })()
     }
     return txDirReady
   }
@@ -623,7 +720,7 @@ export async function relocateInternalProfileLinks(
   }
 
   try {
-    await recoverTransactionDir(targetRoot, txDirName, txDirPath, ops)
+    await recoverTransactionDir(realTargetRoot, txDirName, txDirPath, ops, platform)
     await walk(directory, true)
   } catch (error) {
     if (firstError === null) firstError = error
@@ -631,7 +728,16 @@ export async function relocateInternalProfileLinks(
     await Promise.allSettled(inFlight)
     if (ownedProbe) await probe.close().catch(() => {})
     if (firstError === null) {
-      await ops.rm(txDirPath, { recursive: true, force: true }).catch(() => {})
+      const safeTxDir = await verifyTxDirWithinRoot(
+        realTargetRoot,
+        txDirName,
+        txDirPath,
+        ops,
+        platform
+      ).catch(() => false)
+      if (safeTxDir) {
+        await ops.rm(txDirPath, { recursive: true, force: true }).catch(() => {})
+      }
     }
   }
   if (firstError !== null) throw firstError
@@ -658,6 +764,12 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
   const journalPath = join(profileDir, RELOCATION_JOURNAL)
   const raw = await optionalText(journalPath)
   if (!raw) return
+  const ops = defaultRelocateOps()
+  const journalStat = await statOptional(journalPath, ops)
+  if (!journalStat) return
+  if (journalStat.isSymbolicLink() || !journalStat.isFile()) {
+    throw new Error('Relocation journal is not a regular file')
+  }
   let journal: RelocationJournal
   try {
     const parsed = JSON.parse(raw) as Partial<RelocationJournal>
@@ -668,7 +780,7 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
       typeof parsed.txDir !== 'string' ||
       !isValidTxDirName(parsed.txDir)
     ) {
-      await unlinkIfPresent(journalPath, defaultRelocateOps())
+      await unlinkIfPresent(journalPath, ops)
       return
     }
     journal = {
@@ -678,23 +790,41 @@ export async function resumePendingProfileRelocation(profileDir: string): Promis
       txDir: parsed.txDir,
     }
   } catch {
-    await unlinkIfPresent(journalPath, defaultRelocateOps())
+    await unlinkIfPresent(journalPath, ops)
     return
   }
+  const platform = process.platform
   const current = resolve(normalizeLocalPath(profileDir))
-  const realCurrent = resolve(
-    normalizeLocalPath(await realpath(profileDir).catch(() => profileDir))
+  const realCurrent = resolve(normalizeLocalPath(await realpath(profileDir)))
+  const oldSet = new Set(
+    journal.oldRoots.map(entry => comparePath(resolve(normalizeLocalPath(entry)), platform))
   )
-  const oldSet = new Set(journal.oldRoots.map(entry => resolve(normalizeLocalPath(entry))))
   // If profileDir is still at one of the pre-rename roots, the rename never happened.
-  if (oldSet.has(current) || oldSet.has(realCurrent)) {
-    await unlinkIfPresent(journalPath, defaultRelocateOps())
+  if (
+    oldSet.has(comparePath(current, platform)) ||
+    oldSet.has(comparePath(realCurrent, platform))
+  ) {
+    await unlinkIfPresent(journalPath, ops)
     return
+  }
+  // Verify the journal actually belongs to this profile directory before touching txDir or links.
+  const journalTarget = resolve(normalizeLocalPath(journal.target))
+  const realJournalTargetParent = await realpath(dirname(journalTarget)).catch(() => null)
+  const realJournalTarget = realJournalTargetParent
+    ? resolve(normalizeLocalPath(join(realJournalTargetParent, basename(journalTarget))))
+    : journalTarget
+  const matchesTarget =
+    pathsEqual(journalTarget, current, platform) ||
+    pathsEqual(journalTarget, realCurrent, platform) ||
+    pathsEqual(realJournalTarget, current, platform) ||
+    pathsEqual(realJournalTarget, realCurrent, platform)
+  if (!matchesTarget) {
+    throw new Error('Relocation journal target does not match the profile directory')
   }
   await relocateInternalProfileLinks(profileDir, journal.oldRoots, profileDir, {
     txDir: journal.txDir,
   })
-  await unlinkIfPresent(journalPath, defaultRelocateOps())
+  await unlinkIfPresent(journalPath, ops)
 }
 
 /** Preserve the running profile only after its writers have stopped. */
@@ -703,8 +833,8 @@ export async function retainReleaseProfile(dataDirectory: string, target: string
   const source = await realpath(pointer)
   await resumePendingProfileRelocation(source)
   const oldRoots = await collectOldProfileRoots(pointer, source)
-  await writeRelocationJournal(source, oldRoots, target)
   await mkdir(dirname(target), { recursive: true, mode: 0o700 })
+  await writeRelocationJournal(source, oldRoots, target)
   await rename(source, target)
   await resumePendingProfileRelocation(target)
   await selectReleaseProfile(dataDirectory, target, join(dirname(target), 'legacy-profile'))
@@ -716,14 +846,7 @@ export async function selectReleaseProfile(
   target: string,
   baseline: string
 ): Promise<void> {
-  if (resolve(baseline) !== resolve(target)) {
-    await Promise.all([
-      resumePendingProfileRelocation(target),
-      resumePendingProfileRelocation(baseline),
-    ])
-  } else {
-    await resumePendingProfileRelocation(target)
-  }
+  await resumePendingProfileRelocation(target)
   const pointer = currentCoreProfile(dataDirectory)
   if (resolve(pointer) === resolve(target)) return
   await readFile(join(target, 'package.json'))
@@ -738,6 +861,12 @@ export async function selectReleaseProfile(
     resolve(dirname(pointer), await readlink(pointer)) === resolve(target)
   )
     return
+  if (!metadata && resolve(baseline) !== resolve(target)) {
+    // Only block on baseline recovery when publishing pointer actually depends on a prior
+    // move into baseline (pointer is missing). Healthy already-selected profiles and
+    // symlink-to-symlink switches must never be blocked by an unrelated baseline directory.
+    await resumePendingProfileRelocation(baseline)
+  }
   const temporary = `${pointer}.${randomUUID()}.tmp`
   await mkdir(dirname(pointer), { recursive: true, mode: 0o700 })
   await symlink(target, temporary, process.platform === 'win32' ? 'junction' : 'dir')
@@ -745,8 +874,8 @@ export async function selectReleaseProfile(
     if (metadata && !metadata.isSymbolicLink()) {
       const physicalOld = await realpath(pointer).catch(() => pointer)
       await resumePendingProfileRelocation(physicalOld)
-      await writeRelocationJournal(pointer, [pointer, physicalOld], baseline)
       await mkdir(dirname(baseline), { recursive: true, mode: 0o700 })
+      await writeRelocationJournal(pointer, [pointer, physicalOld], baseline)
       await rename(pointer, baseline)
       await resumePendingProfileRelocation(baseline)
     } else if (process.platform === 'win32' && metadata?.isSymbolicLink()) {
