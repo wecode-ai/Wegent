@@ -27,6 +27,7 @@ import { createDesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession
 import { useLocalHarnessCatalog } from './useLocalHarnessCatalog'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopPaneWorkspaceStateForPane } from './desktopPaneWorkspaceState'
+import { useStartupLauncherViewRecovery } from './startupLauncherViewRecovery'
 import { useQuestionDiscussionPanels } from '@/features/notifications/questionDiscussion'
 import { useMcpAppPanels } from '@/features/mcp-apps/workspacePanels'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -196,11 +197,31 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
   })
   const mcpAppPanels = useMcpAppPanels(paneContext.currentRuntimeConversationSource)
+  const {
+    view: recoveredLauncher,
+    remember: rememberStartupLauncherView,
+    settle,
+  } = useStartupLauncherViewRecovery(
+    paneContext.currentRuntimeTask,
+    paneContext.paneVisible && props.workbenchVisible,
+    paneContext.devices,
+    paneContext.paneActive && paneContext.startupSurfaceReady && !paneContext.isBootstrapping
+  )
   const [panelState] = useState(() =>
     createDesktopPaneWorkspaceStateForPane(
       props.initialWorkspaceState,
-      initialBrowserWorkspaceState.states
+      initialBrowserWorkspaceState.states,
+      recoveredLauncher
     )
+  )
+  const rememberWorkspaceState = props.onWorkspaceStateChange
+  const onWorkspaceStateChange = useCallback<DesktopWorkbenchPaneProps['onWorkspaceStateChange']>(
+    (key, state) => {
+      // Consume the recovered view only when the new pane has actually committed.
+      settle()
+      rememberWorkspaceState(key, state)
+    },
+    [settle, rememberWorkspaceState]
   )
   const [panelSession] = useState(() =>
     createDesktopPaneWorkspaceSession(
@@ -277,7 +298,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     currentRuntimeTask: paneContext.currentRuntimeTask,
     loadRuntimeTranscriptForPane: paneContext.loadRuntimeTranscriptForPane,
     tChat: paneContext.tChat,
-    onWorkspaceStateChange: props.onWorkspaceStateChange,
+    onWorkspaceStateChange,
+    rememberStartupLauncherView,
     onPaneResourceRetained: props.onPaneResourceRetained,
     questionPanels: questionPanels.snapshot,
     mcpAppPanels: mcpAppPanels,

@@ -2,6 +2,7 @@ import { useTelemetryEnabled } from '@/telemetry/client'
 import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
 import { NotificationCenterViewProvider } from '@/features/notifications/NotificationCenterViewProvider'
+import { StartupLauncherViewProvider } from '@/components/layout/StartupLauncherViewProvider'
 import { RuntimeInteractionsProvider } from '@/features/notifications/RuntimeInteractionsProvider'
 import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeInteractionNotice'
 import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
@@ -63,7 +64,14 @@ export function AppShell() {
     <>
       {user && <RunnerSelectionHost key={key} />}
       <NotificationCenterViewProvider localUserId={user?.id ?? null}>
-        <AppShellContent />
+        <StartupLauncherViewProvider
+          localUserId={user?.id ?? null}
+          ownershipKey={key}
+          restoring={connection.status === 'restoring'}
+          connected={connection.isConnected}
+        >
+          <AppShellContent />
+        </StartupLauncherViewProvider>
       </NotificationCenterViewProvider>
     </>
   )

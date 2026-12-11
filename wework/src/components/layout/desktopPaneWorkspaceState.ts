@@ -156,13 +156,15 @@ export type DesktopPaneWorkspaceState = ReturnType<typeof createDesktopPaneWorks
 
 export function createDesktopPaneWorkspaceStateForPane(
   initialWorkspaceState: WorkbenchPaneWorkspaceState | undefined,
-  browserStates: DesktopPaneWorkspaceSnapshot['browserStates']
+  browserStates: DesktopPaneWorkspaceSnapshot['browserStates'],
+  recoveredLauncher?: { expanded: boolean }
 ) {
   return createDesktopPaneWorkspaceState({
     centralHarnessStarting: false,
     centralHarnessError: null,
-    rightPanelOpen: initialWorkspaceState?.rightPanelOpen ?? false,
-    rightPanelExpanded: initialWorkspaceState?.rightPanelExpanded ?? false,
+    rightPanelOpen: initialWorkspaceState?.rightPanelOpen ?? Boolean(recoveredLauncher),
+    rightPanelExpanded:
+      initialWorkspaceState?.rightPanelExpanded ?? recoveredLauncher?.expanded ?? false,
     rightPanelView: (() => {
       const restoredView = initialWorkspaceState?.rightPanelView ?? 'launcher'
       return normalizeRightWorkspacePanelView(
