@@ -2,6 +2,22 @@ import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import { expect, test, vi } from 'vitest'
 import { createTaskActivityState, type TaskActivityInput } from './taskActivityState'
 
+function terminalMessage(issueId: string, sequenceNumber: number): ProjectChatMessage {
+  return {
+    messageId: String(sequenceNumber),
+    sequenceNumber,
+    projectId: 'project',
+    taskId: issueId,
+    sender: { type: 'agent', id: 'agent', name: 'Agent' },
+    type: 'agent_status',
+    status: 'completed',
+    content: 'Progress',
+    metadata: {},
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  }
+}
+
 test('acknowledges the revision observed by the viewport before the next subscription commits', async () => {
   const task = { id: 'issue', version: 3, content_revision: 3, is_unread: true }
   let stored = {
@@ -57,19 +73,7 @@ test('refreshes execution facts once for a history batch and again for a new ter
     t: key => key,
     onRefreshExecutionArtifacts,
   }
-  const message = (sequenceNumber: number): ProjectChatMessage => ({
-    messageId: String(sequenceNumber),
-    sequenceNumber,
-    projectId: 'project',
-    taskId: task.id,
-    sender: { type: 'agent', id: 'agent', name: 'Agent' },
-    type: 'agent_status',
-    status: 'completed',
-    content: 'Progress',
-    metadata: {},
-    createdAt: '2026-12-01T00:00:00Z',
-    updatedAt: '2026-12-01T00:00:00Z',
-  })
+  const message = (sequenceNumber: number) => terminalMessage(task.id, sequenceNumber)
   const stop = source.subscribe(() => {}, input)
   try {
     source.receiveMessages([message(1), message(2), message(3)])
@@ -105,6 +109,79 @@ test('refreshes execution facts once for a history batch and again for a new ter
       reopened()
     }
   } finally {
+    stop()
+  }
+})
+
+test('keeps a failed terminal batch pending without restoring failures superseded by a newer refresh', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const updated = { ...task, version: 2 }
+  const newer = { ...task, version: 3 }
+  const getLoopItem = vi.fn(async () => updated).mockRejectedValueOnce(new Error('Offline'))
+  const onTaskUpdated = vi.fn()
+  const onRefreshExecutionArtifacts = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const source = createTaskActivityState(
+    undefined,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    task.id
+  )
+  const input: TaskActivityInput = {
+    task,
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onTaskUpdated,
+    onRefreshExecutionArtifacts,
+  }
+  let finishArtifacts!: () => void
+  const firstArtifacts = new Promise<void>(resolve => {
+    finishArtifacts = resolve
+  })
+  const artifactResubscribed = vi.fn()
+  onRefreshExecutionArtifacts.mockImplementationOnce(async () => {
+    await firstArtifacts
+    // Completing an artifact request changes bindings and resubscribes the view.
+    source.subscribe(() => {}, { ...input, bindings: [] })()
+    artifactResubscribed()
+  })
+  const stop = source.subscribe(() => {}, input)
+  let rejectOlder!: (reason: Error) => void
+  const older = new Promise<TaskActivityInput['task']>((_, reject) => {
+    rejectOlder = reject
+  })
+  try {
+    source.receiveMessages([terminalMessage(task.id, 1), terminalMessage(task.id, 2)])
+    await vi.waitFor(() => expect(source.getSnapshot().error).toBe('Offline'))
+    expect(getLoopItem).toHaveBeenCalledTimes(1)
+    finishArtifacts()
+    await vi.waitFor(() => expect(artifactResubscribed).toHaveBeenCalledOnce())
+    expect(getLoopItem).toHaveBeenCalledTimes(1)
+    expect(onRefreshExecutionArtifacts).toHaveBeenCalledTimes(1)
+
+    // A device-list change retries the same batch even with no new message.
+    source.subscribe(() => {}, { ...input, devices: [] })()
+    await vi.waitFor(() => expect(onTaskUpdated).toHaveBeenCalledWith(updated))
+    expect(getLoopItem).toHaveBeenCalledTimes(2)
+
+    getLoopItem.mockReturnValueOnce(older).mockResolvedValueOnce(newer)
+    source.receiveMessages([terminalMessage(task.id, 3)])
+    source.receiveMessages([terminalMessage(task.id, 4)])
+    await vi.waitFor(() => expect(onTaskUpdated).toHaveBeenCalledWith(newer))
+    rejectOlder(new Error('Stale failure'))
+    await older.catch(() => {})
+    await Promise.resolve()
+
+    source.subscribe(() => {}, input)()
+    expect(getLoopItem).toHaveBeenCalledTimes(4)
+    expect(source.getSnapshot().error).toBe('Offline')
+  } finally {
+    finishArtifacts()
+    rejectOlder(new Error('Test finished'))
+    await older.catch(() => {})
     stop()
   }
 })

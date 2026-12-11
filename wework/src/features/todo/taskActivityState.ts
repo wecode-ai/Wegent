@@ -68,6 +68,15 @@ export function createTaskActivityState(
   const pendingSends = new Set<object>()
   const seenTerminalMessages = new Set<string>()
   let pendingTerminalRefresh: ProjectChatMessage | undefined
+  let terminalRefreshAttempt = 0
+  let failedTerminalInput:
+    | {
+        generation: number
+        version: number
+        status: CloudLoopItem['status']
+        devices: TaskActivityInput['devices']
+      }
+    | undefined
   const requestedBindings = new Set<string>()
   const active = () => observers.size > 0
   const publish = (next: Partial<ActivitySnapshot>) => {
@@ -118,6 +127,7 @@ export function createTaskActivityState(
       ) {
         seenTerminalMessages.add(message.messageId)
         pendingTerminalRefresh = message
+        failedTerminalInput = undefined
       }
     }
   }
@@ -125,11 +135,25 @@ export function createTaskActivityState(
     const current = input
     if (!current || !active()) return
     const epoch = generation
-    if (api?.getLoopItem && current.task.status !== 'completed' && pendingTerminalRefresh) {
+    const canRetryTerminal =
+      !failedTerminalInput ||
+      failedTerminalInput.generation !== epoch ||
+      failedTerminalInput.version !== current.task.version ||
+      failedTerminalInput.status !== current.task.status ||
+      failedTerminalInput.devices !== current.devices
+    if (
+      api?.getLoopItem &&
+      current.task.status !== 'completed' &&
+      pendingTerminalRefresh &&
+      canRetryTerminal
+    ) {
       // The issue and artifact endpoints return the whole current state. A
       // history batch needs one refresh, even when several messages completed.
       const terminal = pendingTerminalRefresh
       pendingTerminalRefresh = undefined
+      failedTerminalInput = undefined
+      const attempt = ++terminalRefreshAttempt
+      const isCurrent = () => active() && generation === epoch && terminalRefreshAttempt === attempt
       console.info('[Wework] Task activity terminal AI message received; refreshing task', {
         taskId: issueId,
         messageId: terminal.messageId,
@@ -139,13 +163,26 @@ export function createTaskActivityState(
       })
       void Promise.all([
         api.getLoopItem(issueId).then(updated => {
-          if (active() && generation === epoch) input?.onTaskUpdated?.(updated)
+          if (isCurrent()) input?.onTaskUpdated?.(updated)
         }),
         Promise.resolve().then(() => {
-          if (active() && generation === epoch) return input?.onRefreshExecutionArtifacts?.()
+          if (isCurrent()) return input?.onRefreshExecutionArtifacts?.()
         }),
       ]).catch(cause => {
-        if (active() && generation === epoch)
+        // A newer whole-state refresh supersedes older failures. Binding and
+        // delivery refreshes can resubscribe on their own, so wait for a new
+        // terminal message or a changed task, device list or observation.
+        if (terminalRefreshAttempt !== attempt) return
+        if (!pendingTerminalRefresh) {
+          pendingTerminalRefresh = terminal
+          failedTerminalInput = {
+            generation: epoch,
+            version: current.task.version,
+            status: current.task.status,
+            devices: current.devices,
+          }
+        }
+        if (isCurrent())
           reportError(
             cause instanceof Error ? cause.message : current.t('workbench.project_chat_load_failed')
           )
