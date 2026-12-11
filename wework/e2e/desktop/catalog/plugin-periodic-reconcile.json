@@ -2,18 +2,18 @@
   "resourceBudget": {
     "mode": "observe",
     "mysqlStatements": {
-      "expected": 5022,
+      "expected": 6004,
       "max": 7533
     },
     "mysqlRowsExamined": {
-      "expected": 2800,
+      "expected": 3700,
       "max": 4200
     },
     "redisCommands": {
-      "expected": 26181,
+      "expected": 31620,
       "max": 39272
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Expected counts measured in the complete local packaged-Electron run on 2026-12-07, including background synchronization, seven initial official releases, four newer releases and one same-byte repeated publication, four idempotent reconciliation passes, automatic registration upgrades, user-state retention and zero desktop individual builtin sync requests. The original maxima from CI runs 46483107072 and 46487411607 remain unchanged."
   },
   "order": 122000,
   "scenario": "./scenarios/plugin-periodic-reconcile.scenario.mjs",

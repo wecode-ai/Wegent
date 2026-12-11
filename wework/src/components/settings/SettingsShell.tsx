@@ -61,7 +61,7 @@ export function SettingsShell({
         <aside
           id={sidebarId}
           className={cn(
-            'relative flex shrink-0 flex-col border-r border-border/70 px-1.5 pb-4 shadow-[inset_-1px_0_0_rgb(var(--color-border))]',
+            'relative flex shrink-0 select-none flex-col border-r border-border/70 px-1.5 pb-4 shadow-[inset_-1px_0_0_rgb(var(--color-border))]',
             background.imagePath && background.inSidebar
               ? 'bg-background/25'
               : 'bg-[rgb(var(--color-sidebar))] backdrop-blur-xl backdrop-saturate-150'
@@ -85,7 +85,7 @@ export function SettingsShell({
       ) : (
         <header
           data-testid="settings-mobile-toolbar"
-          className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-3"
+          className="flex min-h-14 shrink-0 select-none items-center gap-2 border-b border-border px-3"
         >
           {back}
           <Button

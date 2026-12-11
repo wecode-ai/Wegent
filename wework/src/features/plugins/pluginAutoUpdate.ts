@@ -258,6 +258,7 @@ function pluginSyncFailure(
 
 export function pendingPluginSyncTargets(items: PluginMarketplaceItem[]): PluginSyncTarget[] {
   return items.flatMap(item => {
+    if (item.builtinCloud === true) return []
     const retryRelease =
       hasFailedReleaseGap(item) && !marketplaceItemHasPausedPluginAutoUpdate(item)
     if (!marketplaceItemNeedsDeviceSync(item) && !retryRelease) {

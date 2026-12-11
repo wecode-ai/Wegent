@@ -10,10 +10,12 @@ import pytest
 from app.models.kind import Kind
 from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services.device.capability_sync_service import (
+    DeviceCapabilityResolutionError,
     DeviceCapabilitySyncError,
     DeviceCapabilitySyncService,
     capability_snapshot,
 )
+from app.services.device.plugin_change_sync import build_plugin_delta
 from app.services.device.runtime_route import RuntimeRoute
 from app.services.plugin_write_errors import PluginWriteError
 
@@ -237,6 +239,351 @@ async def test_build_desired_capabilities_keeps_disabled_plugins_installed(
     assert payload["mode"] == "replace"
 
 
+@pytest.mark.parametrize("device_type", ["cloud", "remote", "app", "local", None])
+def test_builtin_cloud_delivery_projects_complete_selected_and_delta_snapshots(
+    test_db, test_user, device_type
+):
+    builtin = _create_installed_plugin(
+        test_db, test_user.id, name="builtin", marketplace="wework", enabled=False
+    )
+    removed = _create_installed_plugin(
+        test_db, test_user.id, name="removed-builtin", active=False
+    )
+    ordinary = _create_installed_plugin(test_db, test_user.id, name="user-plugin")
+    for installed in (builtin, removed):
+        installed.json = {
+            **installed.json,
+            "spec": {
+                **installed.json["spec"],
+                "updatePolicy": "manual",
+                "sourcePayload": {"builtinCloud": True},
+            },
+        }
+    if device_type:
+        test_db.add(
+            Kind(
+                user_id=test_user.id,
+                kind="Device",
+                namespace="default",
+                name="target",
+                is_active=True,
+                json={"spec": {"deviceType": device_type}},
+            )
+        )
+    test_db.commit()
+    service = DeviceCapabilitySyncService()
+    expected = {ordinary.id}
+    if device_type in {"cloud", "remote"}:
+        expected.add(builtin.id)
+
+    complete = service.build_desired_plugins(
+        test_db, user_id=test_user.id, device_id="target"
+    )
+    selected = service.resolve_payload(
+        test_db,
+        user=test_user,
+        skill_ids=[],
+        installed_plugin_ids=[builtin.id, ordinary.id],
+        device_id="target",
+    )
+    delta = build_plugin_delta(
+        service,
+        test_db,
+        user_id=test_user.id,
+        device_id="target",
+        installed_plugin_ids=[builtin.id, removed.id, ordinary.id],
+    )
+
+    for payload in (complete, selected, delta):
+        assert {item["installed_plugin_id"] for item in payload["plugins"]} == expected
+        if builtin.id in expected:
+            assert (
+                next(
+                    item
+                    for item in payload["plugins"]
+                    if item["installed_plugin_id"] == builtin.id
+                )["enabled"]
+                is False
+            )
+    assert [item["installed_plugin_id"] for item in delta["removed_plugins"]] == (
+        [removed.id] if device_type in {"cloud", "remote"} else []
+    )
+    assert builtin.json["spec"]["updatePolicy"] == "manual"
+    assert removed.is_active is False
+
+
+def test_builtin_cloud_delivery_accepts_owned_runtime_aliases_only(test_db, test_user):
+    from app.services.device.plugin_targets import builtin_cloud_target_ids
+
+    test_db.add_all(
+        [
+            Kind(
+                user_id=test_user.id,
+                kind="Device",
+                namespace="default",
+                name="cloud-logical",
+                is_active=True,
+                json={
+                    "spec": {
+                        "deviceType": "cloud",
+                        "cloudConfig": {"deviceId": "cloud-runtime"},
+                    }
+                },
+            ),
+            Kind(
+                user_id=test_user.id,
+                kind="Device",
+                namespace="default",
+                name="local",
+                is_active=True,
+                json={"spec": {"deviceType": "local", "deviceId": "ambiguous"}},
+            ),
+            Kind(
+                user_id=test_user.id,
+                kind="Device",
+                namespace="default",
+                name="remote",
+                is_active=True,
+                json={"spec": {"deviceType": "remote", "deviceId": "ambiguous"}},
+            ),
+        ]
+    )
+    test_db.commit()
+
+    assert builtin_cloud_target_ids(
+        test_db,
+        user_id=test_user.id,
+        device_ids=["cloud-logical", "cloud-runtime", "ambiguous", "missing"],
+    ) == {"cloud-logical"}
+    assert (
+        builtin_cloud_target_ids(
+            test_db, user_id=test_user.id + 1, device_ids=["cloud-runtime"]
+        )
+        == set()
+    )
+    builtin = _create_installed_plugin(test_db, test_user.id, name="builtin-context")
+    builtin.json = {
+        **builtin.json,
+        "spec": {**builtin.json["spec"], "sourcePayload": {"builtinCloud": True}},
+    }
+    test_db.commit()
+    payload = DeviceCapabilitySyncService().build_desired_plugins(
+        test_db,
+        user_id=test_user.id,
+        device_id="cloud-runtime",
+        device_type=DeviceType.CLOUD,
+    )
+    assert [item["installed_plugin_id"] for item in payload["plugins"]] == [builtin.id]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("device_type", [DeviceType.CLOUD, DeviceType.APP])
+async def test_selected_builtin_keeps_owned_type_across_offline_alias_probe(
+    test_db, test_user, monkeypatch, device_type
+):
+    from app.services.device import capability_sync_service as sync_module
+    from app.services.device import runtime_route as route_module
+
+    installed = _create_installed_plugin(test_db, test_user.id, name="cloud-builtin")
+    installed.json = {
+        **installed.json,
+        "spec": {**installed.json["spec"], "sourcePayload": {"builtinCloud": True}},
+    }
+    test_db.add(
+        Kind(
+            user_id=test_user.id,
+            kind="Device",
+            name="logical-target",
+            namespace="default",
+            is_active=True,
+            json={
+                "spec": {
+                    "deviceType": device_type.value,
+                    "deviceId": "runtime-alias",
+                    "appDeviceId": "runtime-alias",
+                }
+            },
+        )
+    )
+    test_db.commit()
+    resolver = route_module.RuntimeRouteResolver(
+        session_factory=lambda: nullcontext(test_db)
+    )
+    monkeypatch.setattr(sync_module, "runtime_route_resolver", resolver)
+    monkeypatch.setattr(
+        route_module.device_service,
+        "get_device_online_info",
+        AsyncMock(side_effect=[None, {"socket_id": "socket-reconnected"}]),
+    )
+    expected_ids = [installed.id] if device_type == DeviceType.CLOUD else []
+    sio = FakeSio(
+        {
+            "success": True,
+            "plugins": [{"id": item, "status": "synced"} for item in expected_ids],
+        }
+    )
+    monkeypatch.setattr(sync_module, "get_sio", lambda: sio)
+    service = DeviceCapabilitySyncService(session_factory=lambda: nullcontext(test_db))
+
+    result = await service.sync_device_capabilities(
+        test_db,
+        user=test_user,
+        device_id="runtime-alias",
+        skill_ids=[],
+        installed_plugin_ids=[installed.id],
+        mode="replace",
+    )
+
+    assert result.success is True
+    assert len(sio.calls) == 1
+    payload = sio.calls[0]["payload"]
+    assert payload["mode"] == "replace"
+    assert [
+        item["installed_plugin_id"] for item in payload.get("plugins", [])
+    ] == expected_ids
+
+
+def test_builtin_cloud_projection_queries_do_not_grow_per_plugin(test_db, test_user):
+    from sqlalchemy import event
+
+    test_db.add(
+        Kind(
+            user_id=test_user.id,
+            kind="Device",
+            namespace="default",
+            name="cloud",
+            is_active=True,
+            json={"spec": {"deviceType": "cloud"}},
+        )
+    )
+    test_db.commit()
+    user_id = test_user.id
+    service = DeviceCapabilitySyncService()
+    counts = []
+    installed_ids = []
+    for size in (1, 7):
+        for index in range(1 if size == 7 else 0, size):
+            installed = _create_installed_plugin(
+                test_db, user_id, name=f"builtin-{index}"
+            )
+            installed.json = {
+                **installed.json,
+                "spec": {
+                    **installed.json["spec"],
+                    "sourcePayload": {"builtinCloud": True},
+                },
+            }
+            test_db.commit()
+            installed_ids.append(installed.id)
+        statements = []
+
+        def record(_connection, _cursor, statement, _parameters, _context, _many):
+            statements.append(statement)
+
+        event.listen(test_db.bind, "before_cursor_execute", record)
+        try:
+            payload = service.build_desired_plugins(
+                test_db, user_id=user_id, device_id="cloud"
+            )
+            requested = [*reversed(installed_ids), installed_ids[0]]
+            selected = service.resolve_payload(
+                test_db,
+                user=test_user,
+                device_id="cloud",
+                skill_ids=[],
+                installed_plugin_ids=requested,
+            )
+        finally:
+            event.remove(test_db.bind, "before_cursor_execute", record)
+        assert len(payload["plugins"]) == size
+        assert [item["installed_plugin_id"] for item in selected["plugins"]] == list(
+            dict.fromkeys(requested)
+        )
+        counts.append(len(statements))
+    assert counts[0] == counts[1]
+
+
+def test_builtin_target_lookup_reads_only_requested_devices_and_reuses_context(
+    test_db, test_user
+):
+    from sqlalchemy import event
+
+    from app.services.device.plugin_targets import (
+        builtin_cloud_target_ids,
+        project_plugin_installs,
+    )
+
+    user_id = test_user.id
+    installed = _create_installed_plugin(test_db, user_id, name="cloud-only")
+    installed.json = {
+        **installed.json,
+        "spec": {**installed.json["spec"], "sourcePayload": {"builtinCloud": True}},
+    }
+    test_db.commit()
+    installed_id = installed.id
+    for size in (1, 128):
+        test_db.add_all(
+            [
+                Kind(
+                    user_id=user_id,
+                    kind="Device",
+                    namespace="default",
+                    name=f"cloud-{index}",
+                    is_active=True,
+                    json={"spec": {"deviceType": "cloud"}},
+                )
+                for index in range(1 if size == 128 else 0, size)
+            ]
+        )
+        test_db.commit()
+        test_db.expunge_all()
+        installed = test_db.get(Kind, installed_id)
+        loaded = []
+
+        def record(row, _context):
+            if row.kind == "Device":
+                loaded.append(row.name)
+
+        event.listen(Kind, "load", record)
+        try:
+            assert builtin_cloud_target_ids(
+                test_db, user_id=user_id, device_ids=["cloud-0"]
+            ) == {"cloud-0"}
+            assert project_plugin_installs(
+                test_db,
+                user_id=user_id,
+                device_id="runtime-alias",
+                device_type=DeviceType.CLOUD,
+                installed_rows=[installed],
+            ) == [installed]
+        finally:
+            event.remove(Kind, "load", record)
+        assert loaded == ["cloud-0"]
+
+
+@pytest.mark.parametrize("invalid_scope", ["inactive", "namespace", "owner"])
+def test_selected_plugin_batch_preserves_strict_owned_active_default_scope(
+    test_db, test_user, invalid_scope
+):
+    valid = _create_installed_plugin(test_db, test_user.id, name="valid")
+    invalid = _create_installed_plugin(test_db, test_user.id, name="invalid")
+    if invalid_scope == "inactive":
+        invalid.is_active = False
+    elif invalid_scope == "namespace":
+        invalid.namespace = "other"
+    else:
+        invalid.user_id = test_user.id + 1
+    test_db.commit()
+
+    with pytest.raises(DeviceCapabilityResolutionError, match=str(invalid.id)):
+        DeviceCapabilitySyncService().resolve_payload(
+            test_db,
+            user=test_user,
+            skill_ids=[],
+            installed_plugin_ids=[valid.id, invalid.id],
+        )
+
+
 def test_deferred_plugins_merge_skills_and_mcps_without_resolving_plugins(
     test_db, test_user, monkeypatch
 ):
@@ -315,7 +662,8 @@ async def test_sync_user_global_capabilities_replaces_all_online_devices(
     async def fake_online_devices(db, user_id):
         return [{"device_id": "device-a"}, {"device_id": "device-b"}]
 
-    async def resolve_route(*, user_id, submitted_device_id):
+    async def resolve_route(*, user_id, submitted_device_id, persisted=False):
+        assert persisted
         return _runtime_route(logical_device_id=submitted_device_id)
 
     monkeypatch.setattr(
@@ -357,10 +705,12 @@ async def test_sync_user_global_capabilities_uses_cloud_socket_device_id(
     async def fake_online_devices(db, user_id):
         return [{"device_id": "sandbox-1", "socket_device_id": "executor-device-1"}]
 
-    async def resolve_route(*, user_id, submitted_device_id):
-        assert submitted_device_id == "executor-device-1"
+    async def resolve_route(*, user_id, submitted_device_id, persisted=False):
+        assert persisted
+        assert submitted_device_id == "sandbox-1"
         return _runtime_route(
             logical_device_id=submitted_device_id,
+            runtime_device_id="executor-device-1",
             socket_id="socket-cloud",
         )
 
@@ -386,6 +736,7 @@ async def test_sync_user_global_capabilities_uses_cloud_socket_device_id(
 
     assert result.synced == 1
     assert fake_sio.calls[0]["to"] == "socket-cloud"
+    assert fake_sio.calls[0]["payload"]["device_id"] == "executor-device-1"
 
 
 @pytest.mark.anyio

@@ -20,6 +20,8 @@ use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 mod snapshot;
 pub use snapshot::DeviceIdentitySnapshot;
+mod binding;
+pub use binding::DeviceBinding;
 
 /// `lock_device_owner` (`identity.lock_device_owner`): the owner row lock that
 /// serializes registration against deletion. Shared by the delete endpoint and
@@ -184,7 +186,11 @@ pub fn device_connection_route_id(device: &DeviceKindRow) -> String {
 
 /// Source `app/services/device/identity.py::record_route_id`.
 pub fn record_route_id(device: &DeviceKindRow) -> String {
-    if DeviceType::from_spec(&device.spec()) == DeviceType::App {
+    record_route_id_with_type(device, DeviceType::from_spec(&device.spec()))
+}
+
+fn record_route_id_with_type(device: &DeviceKindRow, device_type: DeviceType) -> String {
+    if device_type == DeviceType::App {
         format!("{RECORD_ROUTE_PREFIX}{}", device.id)
     } else {
         device.name.clone()
@@ -194,8 +200,16 @@ pub fn record_route_id(device: &DeviceKindRow) -> String {
 /// Source `app/services/device/identity.py::device_identity_ids`.
 pub fn device_identity_ids(device: &DeviceKindRow) -> Vec<String> {
     let spec = device.spec();
+    device_identity_ids_with_spec(device, &spec, DeviceType::from_spec(&spec))
+}
+
+fn device_identity_ids_with_spec(
+    device: &DeviceKindRow,
+    spec: &DeviceSpec,
+    device_type: DeviceType,
+) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
-    let route = record_route_id(device);
+    let route = record_route_id_with_type(device, device_type);
     if !route.is_empty() {
         candidates.push(route);
     }
@@ -223,6 +237,47 @@ pub fn resolve_device_alias<'a>(
     devices: &'a [DeviceKindRow],
     device_id: &str,
 ) -> Option<&'a DeviceKindRow> {
+    resolve_device_target(devices, device_id, DeviceAliasMode::Logical)
+}
+
+#[derive(Clone, Copy)]
+enum DeviceAliasMode {
+    Logical,
+    PluginRoute,
+}
+
+#[derive(Default)]
+struct DeviceCandidates<'a> {
+    total: usize,
+    any: Option<&'a DeviceKindRow>,
+    apps: usize,
+    app: Option<&'a DeviceKindRow>,
+}
+
+impl<'a> DeviceCandidates<'a> {
+    fn add(&mut self, device: &'a DeviceKindRow, device_type: DeviceType) {
+        self.total += 1;
+        self.any = Some(device);
+        if device_type == DeviceType::App {
+            self.apps += 1;
+            self.app = Some(device);
+        }
+    }
+
+    fn preferred(self) -> Option<&'a DeviceKindRow> {
+        match (self.total, self.apps) {
+            (1, _) => self.any,
+            (_, 1) => self.app,
+            _ => None,
+        }
+    }
+}
+
+fn resolve_device_target<'a>(
+    devices: &'a [DeviceKindRow],
+    device_id: &str,
+    mode: DeviceAliasMode,
+) -> Option<&'a DeviceKindRow> {
     let submitted = device_id.trim();
     if submitted.is_empty() {
         return None;
@@ -232,18 +287,31 @@ pub fn resolve_device_alias<'a>(
             device.id == record_id && DeviceType::from_spec(&device.spec()) == DeviceType::App
         });
     }
-    let matches: Vec<_> = devices
-        .iter()
-        .filter(|device| device_identity_ids(device).iter().any(|id| id == submitted))
-        .collect();
-    if matches.len() == 1 {
-        return Some(matches[0]);
+    let mut logical = DeviceCandidates::default();
+    let mut connections = DeviceCandidates::default();
+    for device in devices {
+        let spec = device.spec();
+        let device_type = DeviceType::from_spec(&spec);
+        if device_identity_ids_with_spec(device, &spec, device_type)
+            .iter()
+            .any(|id| id == submitted)
+        {
+            logical.add(device, device_type);
+        }
+        if matches!(mode, DeviceAliasMode::PluginRoute)
+            && device_type == DeviceType::Cloud
+            && runtime_device_id_with_spec(device, &spec, device_type) == submitted
+        {
+            connections.add(device, device_type);
+        }
     }
-    let app_matches: Vec<_> = matches
-        .into_iter()
-        .filter(|device| DeviceType::from_spec(&device.spec()) == DeviceType::App)
-        .collect();
-    (app_matches.len() == 1).then(|| app_matches[0])
+    if logical.total > 0 {
+        return logical.preferred();
+    }
+    match connections.total {
+        1 => connections.any,
+        _ => None,
+    }
 }
 
 /// Source `app/services/device/identity.py::resolve_owned_device_alias`.
@@ -289,6 +357,22 @@ where
     }
     let all: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
     Ok(resolve_device_alias(&all, submitted).cloned())
+}
+
+/// Resolve fresh plugin dispatch targets without widening general logical aliases.
+/// Logical candidates retain their existing App preference and ambiguity rules;
+/// only their absence admits one uniquely owned registered cloud route.
+pub async fn resolve_owned_plugin_route_on<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    let submitted = device_id.trim();
+    if submitted.is_empty() || record_id_from_route(submitted).is_some() {
+        return resolve_owned_device_alias_on(query, user_id, submitted).await;
+    }
+    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    Ok(resolve_device_target(&devices, submitted, DeviceAliasMode::PluginRoute).cloned())
 }
 
 /// Resolve dispatch addresses by transport route, then by their logical aliases.
@@ -471,10 +555,18 @@ fn runtime_instance_id(device: &DeviceKindRow) -> Option<String> {
 
 /// Source `app/services/device/runtime_route.py::_runtime_device_id`.
 pub fn runtime_device_id(device: &DeviceKindRow) -> String {
-    if DeviceType::from_spec(&device.spec()) == DeviceType::App {
-        return record_route_id(device);
-    }
     let spec = device.spec();
+    runtime_device_id_with_spec(device, &spec, DeviceType::from_spec(&spec))
+}
+
+fn runtime_device_id_with_spec(
+    device: &DeviceKindRow,
+    spec: &DeviceSpec,
+    device_type: DeviceType,
+) -> String {
+    if device_type == DeviceType::App {
+        return record_route_id_with_type(device, device_type);
+    }
     spec.device_id
         .as_deref()
         .map(str::trim)
@@ -495,16 +587,13 @@ pub fn runtime_device_id(device: &DeviceKindRow) -> String {
 /// Source `app/services/plugin_device_identity.py::resolve_plugin_runtime_device_id`:
 /// resolve an owned plugin target, including registered cloud socket aliases.
 ///
-/// The leading read lists the owner's active devices to detect a cloud route;
-/// the identity then resolves through `resolve_runtime_route_identity` exactly
-/// like the source's second read.
-/// `resolve_plugin_runtime_device_id` on a borrowed session handle: the shared
-/// pool for read-only callers, or the request-session transaction.
-pub async fn resolve_plugin_runtime_device_id_on<Q>(
+/// Reuse the owner's active Device rows to return a binding rather than a name
+/// that could be reinterpreted as another Device's alias during snapshot work.
+pub async fn resolve_plugin_runtime_binding_on<Q>(
     query: &mut Q,
     user_id: i64,
     device_id: &str,
-) -> MysqlResult<Option<String>>
+) -> MysqlResult<Option<DeviceBinding>>
 where
     Q: MysqlQuery,
 {
@@ -518,8 +607,8 @@ where
         })
         .collect();
     if cloud_matches.is_empty() {
-        let identity = resolve_runtime_route_identity_on(query, user_id, submitted).await?;
-        return Ok(identity.map(|identity| identity.logical_device_id));
+        return Ok(resolve_device_alias(&devices, submitted)
+            .and_then(|device| DeviceBinding::from_owned_record(user_id, device)));
     }
     let mut matches: HashSet<i64> = devices
         .iter()
@@ -530,17 +619,7 @@ where
     if matches.len() != 1 {
         return Ok(None);
     }
-    let identity =
-        resolve_runtime_route_identity_on(query, user_id, cloud_matches[0].name.as_str()).await?;
-    match identity {
-        Some(identity)
-            if identity.device_type == DeviceType::Cloud
-                && identity.runtime_device_id == submitted =>
-        {
-            Ok(Some(identity.logical_device_id))
-        }
-        _ => Ok(None),
-    }
+    Ok(DeviceBinding::from_owned_record(user_id, cloud_matches[0]))
 }
 
 /// Source `app/services/device/runtime_route.py::_identity_from_device` plus

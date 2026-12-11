@@ -13,27 +13,38 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.constants import PLUGIN_AUTO_UPDATE_FAILURE_LIMIT
+from app.db.mysql_errors import is_mysql_deadlock
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
 from app.schemas.device import (
     DeviceCapabilityItemResult,
     DeviceCapabilitySyncResponse,
     DeviceCapabilitySyncResult,
+    DeviceType,
 )
 from app.schemas.installed_plugin import PluginDeviceReportItem
+from app.services.device.identity import owned_device_target_id
 from app.services.device.plugin_sync_protocol import lock_plugin_sync_state
+from app.services.device.plugin_targets import (
+    builtin_cloud_target_ids,
+    is_builtin_cloud_install,
+    project_plugin_installs,
+)
 from app.services.device_service import device_service
 from app.services.plugin_device_identity import (
+    persisted_plugin_device_id,
     plugin_device_id,
     reconcile_plugin_device_rows,
+    sync_result_device_id,
 )
+from app.services.plugin_device_snapshot import PluginDeviceSnapshot
 from app.services.plugin_kind_revision import kind_revision
 from app.services.plugin_personal_source import owns_personal_plugin
 from app.services.plugin_write_coordination import (
     acquire_plugin_write_lock,
     acquire_plugin_write_locks,
 )
-from app.services.plugin_write_errors import PluginWriteError, is_mysql_deadlock
+from app.services.plugin_write_errors import PluginWriteError
 from app.services.plugin_write_operations import run_plugin_operation
 from shared.telemetry.decorators import trace_sync
 
@@ -64,10 +75,13 @@ class PluginDeviceInstallationService:
         ]
         if exclude_device_id:
             excluded = plugin_device_id(db, user_id, exclude_device_id)
+            targets = PluginDeviceSnapshot.load(
+                db, ((user_id, item) for item in device_ids)
+            )
             device_ids = [
                 target
                 for target in device_ids
-                if plugin_device_id(db, user_id, target) != excluded
+                if targets.resolve_persisted(user_id, target) != excluded
             ]
         # Enumeration must not leave a request transaction open during the write.
         db.close()
@@ -119,11 +133,22 @@ class PluginDeviceInstallationService:
         if current_release_id != desired_release_id:
             db.commit()
             return
+        if is_builtin_cloud_install(installed):
+            eligible = builtin_cloud_target_ids(
+                db, user_id=user_id, device_ids=device_ids
+            )
+            device_ids = [target for target in device_ids if target in eligible]
+            if not device_ids:
+                db.commit()
+                return
         reconcile_plugin_device_rows(db, user_id, installed_ids=[installed_kind_id])
         reconciled = time.monotonic()
+        devices = PluginDeviceSnapshot.load(
+            db, ((user_id, item) for item in device_ids)
+        )
         seen_device_ids: set[str] = set()
         for submitted_device_id in device_ids:
-            device_id = plugin_device_id(db, user_id, submitted_device_id)
+            device_id = devices.resolve_persisted(user_id, submitted_device_id)
             if not device_id or device_id in seen_device_ids:
                 continue
             seen_device_ids.add(device_id)
@@ -338,7 +363,7 @@ class PluginDeviceInstallationService:
             return
         for result in response.results:
             result = result.model_copy(
-                update={"device_id": plugin_device_id(db, user_id, result.device_id)}
+                update={"device_id": sync_result_device_id(db, user_id, result)}
             )
             item_result = next(
                 (
@@ -466,7 +491,7 @@ class PluginDeviceInstallationService:
             acquire_plugin_write_locks(db, ((user_id, item) for item in installed_ids))
             reconcile_plugin_device_rows(db, user_id, installed_ids=installed_ids)
         result = result.model_copy(
-            update={"device_id": plugin_device_id(db, user_id, result.device_id)}
+            update={"device_id": sync_result_device_id(db, user_id, result)}
         )
         snapshot = result.desired_plugin_snapshot
         if snapshot is not None and snapshot.get("plugin_sync"):
@@ -675,16 +700,25 @@ class PluginDeviceInstallationService:
         user_id: int,
         device_id: str,
         manual_retry: bool = False,
+        device_type: DeviceType | None = None,
     ) -> int:
         """Ensure account desired plugins are pending on one device until synced.
 
         Creates missing rows and retries failed updates until their per-release
         circuit breaker opens. Manual retries reset that breaker.
         """
-        scopes = [item.id for item in self._desired_installs(db, user_id)]
+        installs = project_plugin_installs(
+            db,
+            user_id=user_id,
+            device_id=device_id,
+            installed_rows=self._desired_installs(db, user_id),
+            device_type=device_type,
+        )
+        scopes = [item.id for item in installs]
         if not scopes:
             db.commit()
             return 0
+        builtin_cloud_allowed = any(is_builtin_cloud_install(item) for item in installs)
         # A blocked device row must not hold the lease for a different plugin.
         return sum(
             self.ensure_plugin_pending_for_device(
@@ -693,6 +727,7 @@ class PluginDeviceInstallationService:
                 device_id=device_id,
                 installed_kind_id=installed_id,
                 manual_retry=manual_retry,
+                builtin_cloud_allowed=builtin_cloud_allowed,
             )
             for installed_id in scopes
         )
@@ -705,13 +740,23 @@ class PluginDeviceInstallationService:
         device_id: str,
         installed_kind_id: int,
         manual_retry: bool = False,
+        builtin_cloud_allowed: bool | None = None,
     ) -> int:
         """Prepare one plugin device row without changing unrelated plugins."""
         scope = [installed_kind_id]
         acquire_plugin_write_lock(db, user_id, installed_id=installed_kind_id)
         reconcile_plugin_device_rows(db, user_id, installed_ids=scope)
-        normalized_device_id = plugin_device_id(db, user_id, device_id)
+        normalized_device_id = persisted_plugin_device_id(db, user_id, device_id)
         installs = self._desired_installs(db, user_id, installed_ids=scope)
+        if builtin_cloud_allowed is None:
+            installs = project_plugin_installs(
+                db,
+                user_id=user_id,
+                device_id=device_id,
+                installed_rows=installs,
+            )
+        elif not builtin_cloud_allowed:
+            installs = [item for item in installs if not is_builtin_cloud_install(item)]
         if not normalized_device_id or not installs:
             db.commit()
             return 0
@@ -840,11 +885,7 @@ class PluginDeviceInstallationService:
         )
 
     def _device_id(self, device: dict) -> str | None:
-        for key in ("device_id", "deviceId", "id"):
-            value = device.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return None
+        return owned_device_target_id(device)
 
     def _response_scopes(
         self,

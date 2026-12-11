@@ -43,6 +43,33 @@ const POLICY_QUERY: &str = "SELECT id, json, is_active FROM kinds WHERE user_id 
     'ConnectorAuthPolicy' AND namespace = 'plugin-auth' AND name = \
     'account' LIMIT 2";
 
+pub(super) fn log_write_stage_error(
+    error: &MysqlError,
+    user_id: i64,
+    operation: &'static str,
+    stage: &'static str,
+    started: Instant,
+    deadline: Option<Instant>,
+) {
+    let elapsed = started.elapsed();
+    let remaining = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+    // Fast contention is retried by the caller; never log each lease poll.
+    if elapsed < Duration::from_millis(500)
+        && remaining.is_none_or(|remaining| remaining > Duration::from_millis(100))
+    {
+        return;
+    }
+    tracing::warn!(
+        %error,
+        user_id,
+        operation,
+        stage,
+        elapsed_ms = elapsed.as_millis() as u64,
+        remaining_ms = ?remaining.map(|value| value.as_millis() as u64),
+        "Plugin write coordination stage failed"
+    );
+}
+
 pub struct PluginWriteLease<'a, R: Redis> {
     redis: &'a R,
     key: String,
@@ -188,7 +215,15 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
                 }
                 Ok(Ok(false)) => {}
                 Ok(Err(_)) => return Err(coordination_error("plugin_write_unavailable")),
-                Err(_) => return Err(coordination_error("plugin_write_busy")),
+                Err(_) => {
+                    tracing::warn!(
+                        user_id,
+                        plugin_scope = name,
+                        outcome = "redis_reply_unknown",
+                        "Plugin write SET did not complete before its acquisition deadline"
+                    );
+                    return Err(coordination_error("plugin_write_busy"));
+                }
             }
             if one_attempt {
                 return Err(coordination_error("plugin_write_busy"));
