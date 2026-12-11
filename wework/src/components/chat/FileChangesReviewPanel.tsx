@@ -750,13 +750,15 @@ function FileDiffSection({
           data-testid="file-changes-review-open-source-button"
           title={section.path}
           onClick={event => {
-            const selection = window.getSelection()
-            if (
-              selection?.toString() &&
-              ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
-                (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
-            ) {
-              return
+            if (event.detail > 0) {
+              const selection = window.getSelection()
+              if (
+                selection?.toString() &&
+                ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
+                  (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
+              ) {
+                return
+              }
             }
             onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)
           }}
