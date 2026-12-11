@@ -10,12 +10,21 @@ export type NotificationCenterView =
 
 export function createNotificationCenterViewStore(
   accountKey: string,
-  initialView: NotificationCenterView = 'closed'
+  initialView: NotificationCenterView = 'closed',
+  restoring = false,
+  initialHistory = false
 ) {
   let view = initialView
+  let history = initialHistory
   const listeners = new Set<() => void>()
   return {
     accountKey,
+    restoring,
+    getInteractionHistory: () => history,
+    observeInteractionHistory(visible: boolean) {
+      // Capture the active page during startup, then consume the recovered view once.
+      history = restoring && visible
+    },
     getSnapshot: () => view,
     subscribe(listener: () => void) {
       listeners.add(listener)

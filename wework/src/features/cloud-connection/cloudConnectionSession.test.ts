@@ -944,6 +944,7 @@ describe('createCloudConnectionSession', () => {
       )
       try {
         expect(session.getSnapshot().status).toBe('restoring')
+        expect(session.getSnapshot().desktopRestorePending).toBe(true)
         expect(session.getSnapshot().isConnected).toBe(false)
         expect(readStoredCloudConnection()).toBeNull()
         await vi.waitFor(() =>
@@ -954,6 +955,7 @@ describe('createCloudConnectionSession', () => {
         if (failure === 'absent preference') markerRead.resolve(null)
         else markerRead.reject(new Error('Disk unreadable'))
         await vi.waitFor(() => expect(localStorage.getItem('wework.cloudConnection')).toBeNull())
+        await vi.waitFor(() => expect(session.getSnapshot().desktopRestorePending).toBe(false))
         expect(session.getSnapshot().status).toBe(
           failure === 'absent preference' ? 'disconnected' : 'error'
         )
@@ -986,10 +988,17 @@ describe('createCloudConnectionSession', () => {
       .mockReturnValueOnce(recovered.promise)
     invokeDesktopHostMock.mockReturnValueOnce(initialMarker.promise).mockResolvedValue(null)
     const session = createCloudConnectionSession(translate)
-    const listener = () => {}
+    const readyOwners: Array<number | undefined> = []
+    const listener = () => {
+      const connection = session.getSnapshot()
+      if (!connection.desktopRestorePending && connection.status !== 'restoring') {
+        readyOwners.push(connection.user?.id)
+      }
+    }
     let unsubscribe = session.subscribe(listener, translate, 'loading')
     try {
       await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
+      expect(session.getSnapshot().desktopRestorePending).toBe(true)
       expect(session.getSnapshot().user).toBeNull()
       expect(readStoredCloudConnection()).toBeNull()
 
@@ -998,14 +1007,21 @@ describe('createCloudConnectionSession', () => {
       session.resume()
       // The profile failed fast but its sibling marker read is still outstanding.
       expect(session.getSnapshot().status).toBe('error')
+      expect(session.getSnapshot().desktopRestorePending).toBe(true)
       expect(getAppPreferencesMock).toHaveBeenCalledTimes(1)
       initialMarker.resolve(null)
       await vi.waitFor(() => expect(getAppPreferencesMock).toHaveBeenCalledTimes(2))
       expect(session.getSnapshot().status).toBe('restoring')
+      expect(session.getSnapshot().desktopRestorePending).toBe(true)
       expect(session.getSnapshot().isConnected).toBe(false)
       expect(readStoredCloudConnection()).toBeNull()
       recovered.resolve({ cloudConnection: profile })
-      await vi.waitFor(() => expect(session.getSnapshot().isConnected).toBe(true))
+      await vi.waitFor(() => {
+        expect(session.getSnapshot().isConnected).toBe(true)
+        expect(session.getSnapshot().desktopRestorePending).toBe(false)
+      })
+      expect(readyOwners).not.toHaveLength(0)
+      expect(readyOwners.every(owner => owner === TEST_USER.id)).toBe(true)
       expect(session.getSnapshot().user).toEqual(TEST_USER)
       expect(session.getSnapshot().token).toBe('recovered-token')
       expect(

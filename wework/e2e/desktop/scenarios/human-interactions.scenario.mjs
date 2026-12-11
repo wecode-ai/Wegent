@@ -794,8 +794,13 @@ export function createDesktopScenario({
           text: QUESTION,
         })
         await control.command('click', '[data-testid="wework-notifications-pending"]')
+        // Navigation first brings the owning comment into view. A reader then scrolls
+        // to the reply composer, releasing the notification's reading-position lock.
+        await control.command('waitFor', `${page} [data-located-comment-id="${execution.id}"]`, {
+          visible: true,
+        })
         await control.command('waitFor', `${submit}:not(:disabled)`)
-        await control.command('scrollIntoView', submit)
+        await control.command('scrollIntoViewAsUser', submit)
         await control.command('waitFor', `${submit}:not(:disabled)`, { visible: true })
         assert.equal(await control.command('getValue', input), ANSWER)
         await captureScreenshot(control, '06b-return-to-container-with-draft.png')

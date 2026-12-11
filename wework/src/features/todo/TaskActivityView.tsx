@@ -91,6 +91,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     executionBinding,
     executionDetail,
     flashedCommentId,
+    locatedCommentId,
     revealedCommentId,
     unreadReveal,
     humanDispatchForCard,
@@ -322,6 +323,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         testId={`cloud-task-activity-${task.id}`}
         listTestId="cloud-task-activity-list"
         listRef={listRef}
+        locatedCommentId={locatedCommentId}
         translate={activityTranslate}
         count={issueTimeline ? discussion.entries.length : threadMessages.length}
         discussionTotal={discussion.total}

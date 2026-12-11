@@ -762,7 +762,16 @@ test('keeps the notification anchor readable when content above it grows in a fi
     expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(820)
     expect(located).toHaveBeenCalledTimes(1)
 
-    container.dispatchEvent(new WheelEvent('wheel'))
+    // Programmatic positioning during layout does not signal that the reader moved on.
+    container.scrollTop += 640
+    resizeContent!(content)
+    flushFrame()
+    expect(target.getBoundingClientRect().top).toBeGreaterThanOrEqual(200)
+
+    const composer = document.createElement('footer')
+    content.appendChild(composer)
+    composer.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+    container.scrollTop += 640
     const readerScrollTop = container.scrollTop
     anchorTop += 192
     resizeContent!(content)

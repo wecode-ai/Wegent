@@ -490,7 +490,7 @@ export function useTaskActivityController({
       ? notificationFocus.commentId
       : null
     : undefined
-  const flashedCommentId = useFocusedComment(
+  const { flashedCommentId, locatedCommentId } = useFocusedComment(
     listRef,
     threadMessages,
     notificationCommentId !== undefined ? notificationCommentId : focusedCommentId,
@@ -1061,6 +1061,7 @@ export function useTaskActivityController({
     executionBinding,
     executionDetail,
     flashedCommentId,
+    locatedCommentId,
     revealedCommentId: notificationCommentId ?? focusedCommentId,
     unreadReveal,
     humanDispatchForCard,

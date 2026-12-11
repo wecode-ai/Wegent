@@ -13,6 +13,8 @@ export type OpenCloudAuthorizationUrl = (
 
 export interface CloudConnectionContextValue extends CloudConnectionSnapshot {
   isConnected: boolean
+  /** Native restoration can still be pending after an error is reported. */
+  readonly desktopRestorePending?: boolean
   serviceKey: string
   getTokenForAccount?: (apiBaseUrl: string | undefined, userId: number | undefined) => string | null
   connectWithAuthorization: (

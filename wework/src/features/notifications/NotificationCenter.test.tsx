@@ -15,6 +15,7 @@ import { NotificationCenterViewProvider } from './NotificationCenterViewProvider
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
+import { RuntimeInteractionsPage } from './RuntimeInteractionsPage'
 import { defaultNotificationPreferences } from './notificationPreferences'
 
 const button = () => screen.getByTestId('wework-notifications-button')
@@ -24,11 +25,22 @@ const collaboration = 'wework-notifications-category-collaboration'
 const inbox = 'wework-notifications-collaboration-list'
 const settings = 'wework-notifications-settings-panel'
 
-function center(userId?: number, connected = userId !== undefined) {
+function center(
+  userId?: number,
+  connected = userId !== undefined,
+  {
+    startup = false,
+    interactions = false,
+    recoveryError = false,
+  }: { startup?: boolean; interactions?: boolean; recoveryError?: boolean } = {}
+) {
   const connection: CloudConnectionContextValue = {
     ...DISCONNECTED_STATE,
     ...(userId === undefined
-      ? {}
+      ? {
+          status: recoveryError ? 'error' : startup ? 'restoring' : 'disconnected',
+          desktopRestorePending: startup || recoveryError,
+        }
       : {
           status: connected ? 'connected' : 'restoring',
           apiBaseUrl: 'https://cloud.example/api',
@@ -56,6 +68,7 @@ function center(userId?: number, connected = userId !== undefined) {
             >
               <RuntimeInteractionsProvider accountKey={key}>
                 <ChromeTitlebar showWorkspacePortals={false} />
+                {interactions && <RuntimeInteractionsPage />}
               </RuntimeInteractionsProvider>
             </WorkspaceTabsProvider>
           </NotificationTaskSourceProvider>
@@ -157,4 +170,58 @@ test('closes and isolates notification content when a known account changes or s
 
   rendered.rerender(center())
   expect(screen.queryByTestId(popover)).not.toBeInTheDocument()
+})
+
+test.each([false, true])(
+  'keeps history across startup ownership recovery (profile first: %s)',
+  profileFirst => {
+    const interactions = { interactions: true }
+    const localHistory = `wework.interactions:${JSON.stringify(['', LOCAL_USER.id])}:history`
+    const cloudHistory = `wework.interactions:${JSON.stringify(['https://cloud.example/api', 1])}:history`
+    const archived = {
+      id: 'dismissed-question',
+      address: { deviceId: 'device', taskId: 'task' },
+      title: 'Archived topic',
+      answeredAt: 1000,
+      dismissed: true,
+    }
+    localStorage.setItem(localHistory, JSON.stringify([{ ...archived, question: 'Local history' }]))
+    localStorage.setItem(cloudHistory, JSON.stringify([{ ...archived, question: 'Cloud history' }]))
+    const rendered = render(center(undefined, false, { ...interactions, startup: true }))
+    try {
+      fireEvent.click(screen.getByTestId('interactions-history'))
+      const history = screen.getByTestId('interactions-history-count')
+      expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('Local history')
+
+      rendered.rerender(center(undefined, false, { ...interactions, recoveryError: true }))
+      expect(screen.getByTestId('interactions-history-count')).toBe(history)
+
+      if (profileFirst) {
+        rendered.rerender(center(1, false, interactions))
+        expect(screen.getByTestId('interactions-history-count')).toBe(history)
+      }
+      rendered.rerender(center(1, true, interactions))
+      expect(history).not.toBeInTheDocument()
+      expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('Cloud history')
+      expect(screen.queryByText('Local history')).not.toBeInTheDocument()
+
+      rendered.rerender(center(2, true, interactions))
+      expect(screen.getByTestId('interactions-pending-count')).toBeVisible()
+      expect(screen.queryByTestId('interactions-history-count')).not.toBeInTheDocument()
+      expect(screen.queryByText('Cloud history')).not.toBeInTheDocument()
+    } finally {
+      localStorage.removeItem(localHistory)
+      localStorage.removeItem(cloudHistory)
+    }
+  }
+)
+
+test('does not carry history over to a newly connected account after local use', () => {
+  const interactions = { interactions: true }
+  const rendered = render(center(undefined, false, interactions))
+  fireEvent.click(screen.getByTestId('interactions-history'))
+  expect(screen.getByTestId('interactions-history-count')).toBeVisible()
+
+  rendered.rerender(center(1, true, interactions))
+  expect(screen.getByTestId('interactions-pending-count')).toBeVisible()
 })

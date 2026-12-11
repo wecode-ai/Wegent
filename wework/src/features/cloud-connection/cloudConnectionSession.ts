@@ -745,8 +745,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         if (restoreLifetime !== lifetime || desktopRestoreStatus !== 'pending') return
         const retry = failed && isCurrent() && desktopRestoreRetryRequested
         desktopRestoreRetryRequested = false
-        setDesktopRestoreStatus(failed && isCurrent() ? 'failed' : 'complete')
-        if (retry) restoreDesktop()
+        // A queued retry continues restoration without exposing an intermediate settled owner.
+        batch(() => {
+          setDesktopRestoreStatus(failed && isCurrent() ? 'failed' : 'complete')
+          if (retry) restoreDesktop()
+        })
       })
   }
   const retryDesktopRestore = () => {
@@ -918,6 +921,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     return {
       ...effectiveSnapshot,
       isConnected,
+      desktopRestorePending: desktop && !desktopRestoreSettled(),
       serviceKey: isConnected
         ? `${effectiveSnapshot.apiBaseUrl ?? ''}:${effectiveSnapshot.tokenExpiresAt ?? ''}:${effectiveSnapshot.user?.id ?? ''}`
         : effectiveSnapshot.status,

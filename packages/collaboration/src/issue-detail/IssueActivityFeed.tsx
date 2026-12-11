@@ -45,6 +45,7 @@ export function IssueActivityFeed({
   testId,
   listTestId,
   listRef,
+  locatedCommentId,
   translate: t,
   count,
   loading,
@@ -64,6 +65,7 @@ export function IssueActivityFeed({
   testId: string;
   listTestId: string;
   listRef?: Ref<HTMLDivElement>;
+  locatedCommentId?: string | null;
   translate: CollaborationTranslate;
   count: number;
   loading: boolean;
@@ -103,6 +105,7 @@ export function IssueActivityFeed({
       <section
         hidden={hideDiscussion}
         data-testid={testId}
+        data-located-comment-id={locatedCommentId ?? undefined}
         className={cn(
           rail && "flex h-full min-h-0 flex-col max-md:block",
           linear && "task-detail-comments",

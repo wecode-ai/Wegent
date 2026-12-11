@@ -67,7 +67,7 @@ export function AppShell() {
         <StartupLauncherViewProvider
           localUserId={user?.id ?? null}
           ownershipKey={key}
-          restoring={connection.status === 'restoring'}
+          restoring={Boolean(connection.desktopRestorePending || connection.status === 'restoring')}
           connected={connection.isConnected}
         >
           <AppShellContent />

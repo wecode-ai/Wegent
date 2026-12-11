@@ -5,7 +5,7 @@ import {
   NotificationCenterViewContext,
 } from './notificationCenterViewContext'
 
-/** Keep only the window's notification view above the account-owned workbench subtree. */
+/** Keep the window's notification views above the account-owned workbench subtree. */
 export function NotificationCenterViewProvider({
   children,
   localUserId,
@@ -15,18 +15,32 @@ export function NotificationCenterViewProvider({
 }) {
   const connection = useContext(CloudConnectionContext)
   const accountKey = `${connection?.apiBaseUrl ?? ''}:${connection?.user?.id ?? ''}`
+  const restoring = Boolean(connection?.desktopRestorePending || connection?.status === 'restoring')
   const [owner, setOwner] = useState(() => ({
     localUserId,
-    store: createNotificationCenterViewStore(accountKey),
+    store: createNotificationCenterViewStore(accountKey, 'closed', restoring),
   }))
-  if (owner.store.accountKey !== accountKey || owner.localUserId !== localUserId) {
+  if (
+    owner.store.accountKey !== accountKey ||
+    owner.localUserId !== localUserId ||
+    owner.store.restoring !== restoring
+  ) {
+    const sameLocalUser = owner.localUserId === localUserId
+    const sameAccount = owner.store.accountKey === accountKey
+    const recovering = owner.store.accountKey === ':' || sameAccount
     // A recovered profile can change the workbench owner after the user opened the bell.
     // Retain its view, but close whenever a known account or the local user changes.
-    const view =
-      owner.store.accountKey === ':' && owner.localUserId === localUserId
-        ? owner.store.getSnapshot()
-        : 'closed'
-    setOwner({ localUserId, store: createNotificationCenterViewStore(accountKey, view) })
+    const view = recovering && sameLocalUser ? owner.store.getSnapshot() : 'closed'
+    const history =
+      owner.store.restoring &&
+      recovering &&
+      sameLocalUser &&
+      (restoring || connection?.isConnected) &&
+      owner.store.getInteractionHistory()
+    setOwner({
+      localUserId,
+      store: createNotificationCenterViewStore(accountKey, view, restoring, history),
+    })
   }
   return (
     <NotificationCenterViewContext.Provider value={owner.store}>

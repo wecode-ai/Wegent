@@ -1,6 +1,7 @@
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
 import type { WorkbenchPaneIdentity } from '@/components/layout/workbenchPaneIdentity'
 import { dismissPopoutWindow, openPopoutTaskInMain } from '@/desktop/popoutWindow'
+import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { SystemDragBridge } from '@/features/system-drag/SystemDragBridge'
 import { isElectronRuntime } from '@/lib/runtime-environment'
@@ -18,6 +19,7 @@ import { createPopoutWindowSource } from './popoutWindowSource'
 
 export function PopoutWorkbenchPage() {
   const { t } = useTranslation('common')
+  const { status: cloudStatus, desktopRestorePending } = useCloudConnection()
   const { state, selectProject, selectStandaloneDevice, setWorkbenchError, startNewChat } =
     useWorkbench()
   const activePane = useMemo<WorkbenchPaneIdentity>(
@@ -75,7 +77,10 @@ export function PopoutWorkbenchPage() {
         !expanded && 'popout-window-compact'
       )}
     >
-      {ready && isElectronRuntime() && <SystemDragBridge />}
+      {/* The host retains pending drops until the initial account and workspace are ready. */}
+      {ready && !desktopRestorePending && cloudStatus !== 'restoring' && isElectronRuntime() && (
+        <SystemDragBridge />
+      )}
       {expanded ? (
         <header
           data-testid="popout-window-header"

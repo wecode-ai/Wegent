@@ -20,6 +20,7 @@ interface PageView {
   selectedId?: string | null
   twoPanes: boolean
   interactions: RuntimeInteractionsValue | null
+  observeHistory?: (history: boolean) => void
 }
 interface PageObservation {
   getSnapshot(): PageState
@@ -55,10 +56,11 @@ function projectState(state: PageState, view: PageView): PageState {
 /** A page owns one selected request lease and the project count it actually displays. */
 export function createRuntimeInteractionsPageState(
   selectedId: string | null | undefined,
-  twoPanes: boolean
+  twoPanes: boolean,
+  initialHistory = false
 ) {
   let state: PageState = {
-    history: false,
+    history: !selectedId && initialHistory,
     selected: selectedId ?? null,
     showList: !selectedId,
     twoPanes,
@@ -93,8 +95,11 @@ export function createRuntimeInteractionsPageState(
     }
   }
   const change = (patch: Partial<PageState>) => {
+    const previousHistory = state.history
     state = { ...state, ...patch }
     if (current) state = projectState(state, current)
+    if (current?.active && previousHistory !== state.history)
+      current.observeHistory?.(state.history)
     synchronize()
     listeners.forEach(listener => listener())
   }
@@ -107,7 +112,14 @@ export function createRuntimeInteractionsPageState(
   }
   return {
     observe(view: PageView): PageObservation {
-      const keys: (keyof PageView)[] = ['owner', 'active', 'selectedId', 'twoPanes', 'interactions']
+      const keys: (keyof PageView)[] = [
+        'owner',
+        'active',
+        'selectedId',
+        'twoPanes',
+        'interactions',
+        'observeHistory',
+      ]
       if (observation && keys.every(key => observation!.view[key] === view[key]))
         return observation.binding
       let base = state
@@ -128,6 +140,7 @@ export function createRuntimeInteractionsPageState(
           projected = state
           current = view
           listeners.add(listener)
+          if (view.active) view.observeHistory?.(state.history)
           synchronize()
           if (
             view.active &&
