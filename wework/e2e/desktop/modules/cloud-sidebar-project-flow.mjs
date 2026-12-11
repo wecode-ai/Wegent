@@ -412,6 +412,12 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
           })
           await control.command('clickWhenEnabled', '[data-testid="cloud-work-devices-retry"]')
+          await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+            visible: false,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+          // Return to the native workbench route so the live debug snapshot publisher is active.
+          await control.command('navigate', 'body', { value: '/' })
 
           await waitForE2ECondition(
             async () => {
@@ -478,7 +484,6 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             'Codex global state did not prune deleted cloud device mirrors while preserving offline device and same-path local workspace'
           )
 
-          await control.command('navigate', 'body', { value: '/' })
           await waitForE2ECondition(
             async () => {
               const sidebarText = await control.command(
