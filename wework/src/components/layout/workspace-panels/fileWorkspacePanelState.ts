@@ -256,7 +256,10 @@ export function createFileWorkspacePanelState(
     if (isDirty() || saving) {
       pendingNavigation = action
       if (isDirty() && !saving) void saveFile()
-    } else action()
+    } else {
+      pendingNavigation = null
+      action()
+    }
   }
   async function openFile(entry: WorkspaceFileEntry, options?: FileReadOptions): Promise<void> {
     if (!stableTarget || entry.isDirectory || !listeners.size || !callbacks) return

@@ -1,5 +1,6 @@
 import {
   getRuntimeTaskLifecycleKey,
+  RuntimeTaskKeySet,
   useRuntimeTaskLifecycleReadStore,
   type RuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
@@ -17,12 +18,13 @@ export interface RuntimeSidebarProjectStatus {
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set()
+const EMPTY_RUNNING_KEYS = new RuntimeTaskKeySet()
 const EMPTY_PROJECTS: RuntimeProjectWork[] = []
 const EMPTY_STATUS: RuntimeSidebarProjectStatus = {
   activeCount: 0,
   waitingCount: 0,
   unreadCount: 0,
-  runningTaskKeys: EMPTY_KEYS,
+  runningTaskKeys: EMPTY_RUNNING_KEYS,
 }
 
 interface ProjectEntry {
@@ -30,7 +32,7 @@ interface ProjectEntry {
   activeCount: number
   waitingCount: number
   unreadCount: number
-  running: Set<string>
+  running: RuntimeTaskKeySet
   snapshot: RuntimeSidebarProjectStatus
 }
 
@@ -41,6 +43,7 @@ interface TaskMultiplicity {
 
 interface KeyMembership extends TaskMultiplicity {
   entry: ProjectEntry
+  order: number
 }
 
 interface IndexedKey {
@@ -75,15 +78,12 @@ function getProjectInventory(project: RuntimeProjectWork) {
   return inventory
 }
 
-function projectSnapshot(
-  entry: ProjectEntry,
-  runningChanged: boolean
-): RuntimeSidebarProjectStatus {
+function projectSnapshot(entry: ProjectEntry): RuntimeSidebarProjectStatus {
   return {
     activeCount: entry.activeCount,
     waitingCount: entry.waitingCount,
     unreadCount: entry.unreadCount,
-    runningTaskKeys: runningChanged ? new Set(entry.running) : entry.snapshot.runningTaskKeys,
+    runningTaskKeys: entry.running,
   }
 }
 
@@ -110,10 +110,11 @@ export function createRuntimeSidebarProjectStatusSource(
       activeCount: 0,
       waitingCount: listedWaitingCount,
       unreadCount: 0,
-      running: new Set(),
+      running: EMPTY_RUNNING_KEYS,
       snapshot: EMPTY_STATUS,
     }
     entries.set(project, entry)
+    let order = 0
     for (const [key, multiplicity] of counts) {
       const indexed = index.get(key) ?? {
         memberships: [],
@@ -122,21 +123,22 @@ export function createRuntimeSidebarProjectStatusSource(
         unread: observedUnread.has(key),
       }
       index.set(key, indexed)
-      indexed.memberships.push({ entry, ...multiplicity })
+      indexed.memberships.push({ entry, ...multiplicity, order })
       if (indexed.running) {
-        entry.running.add(key)
+        entry.running = entry.running.withMembership(key, order)
         if (!indexed.waiting) entry.activeCount += multiplicity.nonWaitingCount
       }
       if (indexed.waiting) entry.waitingCount += multiplicity.nonWaitingCount
       if (indexed.unread) entry.unreadCount += multiplicity.count
+      order++
     }
-    entry.snapshot = projectSnapshot(entry, true)
+    entry.snapshot = projectSnapshot(entry)
   }
 
   function refresh(keys: Iterable<string>) {
     const lifecycle = lifecycleStore.getSidebarSnapshot()
     const unread = unreadKeySource?.getSnapshot() ?? EMPTY_KEYS
-    const affected = new Map<ProjectEntry, boolean>()
+    const affected = new Set<ProjectEntry>()
     for (const key of keys) {
       const indexed = index.get(key)
       if (!indexed) continue
@@ -151,23 +153,21 @@ export function createRuntimeSidebarProjectStatusSource(
       indexed.running = running
       indexed.waiting = waiting
       indexed.unread = visibleUnread
-      for (const { entry, count, nonWaitingCount } of indexed.memberships) {
+      for (const { entry, count, nonWaitingCount, order } of indexed.memberships) {
         entry.activeCount += activeDelta * nonWaitingCount
         entry.waitingCount += waitingDelta * nonWaitingCount
         entry.unreadCount += unreadDelta * count
         if (runningDelta) {
-          if (running) entry.running.add(key)
-          else entry.running.delete(key)
+          entry.running = entry.running.withMembership(key, running ? order : undefined)
         }
-        if (runningDelta || waitingDelta * nonWaitingCount || unreadDelta)
-          affected.set(entry, Boolean(runningDelta) || (affected.get(entry) ?? false))
+        if (runningDelta || waitingDelta * nonWaitingCount || unreadDelta) affected.add(entry)
       }
     }
     observedLifecycle = lifecycle
     observedUnread = unread
     if (!affected.size) return
-    for (const [entry, runningChanged] of affected) {
-      entry.snapshot = projectSnapshot(entry, runningChanged)
+    for (const entry of affected) {
+      entry.snapshot = projectSnapshot(entry)
     }
     version++
     listeners.forEach(listener => listener())

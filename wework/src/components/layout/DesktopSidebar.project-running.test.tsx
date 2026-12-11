@@ -185,7 +185,9 @@ describe('DesktopSidebar running projects', () => {
     try {
       const initial = source.getStatus(main)
       expect(initial).toMatchObject({ activeCount: 0, waitingCount: 1, unreadCount: 0 })
-      expect(source.getStatus(other).activeCount).toBe(300)
+      const previousOther = source.getStatus(other)
+      expect(previousOther.activeCount).toBe(300)
+      expect(previousOther.runningTaskKeys.size).toBe(300)
       historyReads = 0
       const otherAddress = { deviceId: workspace.deviceId, taskId: otherTasks[0].taskId }
       store.syncRuntimeTask(otherAddress, {
@@ -194,9 +196,15 @@ describe('DesktopSidebar running projects', () => {
         status: 'done',
         updatedAt: '2026-09-16T15:08:35Z',
       })
-      expect(source.getStatus(other).activeCount).toBe(299)
+      const settledOther = source.getStatus(other)
+      expect(settledOther.activeCount).toBe(299)
+      expect(settledOther.runningTaskKeys.size).toBe(299)
+      expect(settledOther.runningTaskKeys.has('local-device\0other-0')).toBe(false)
+      expect(previousOther.runningTaskKeys.size).toBe(300)
+      expect(previousOther.runningTaskKeys.has('local-device\0other-0')).toBe(true)
       changeUnread('local-device\0other-0', true)
       expect(source.getStatus(other).unreadCount).toBe(1)
+      expect(source.getStatus(other).runningTaskKeys).toBe(settledOther.runningTaskKeys)
       expect(source.getStatus(main)).toBe(initial)
       expect(historyReads).toBe(0)
 
@@ -208,9 +216,10 @@ describe('DesktopSidebar running projects', () => {
       })
       const active = source.getStatus(main)
       expect(active.activeCount).toBe(1)
-      expect(active.runningTaskKeys).toEqual(new Set(['local-device\0first']))
+      expect([...active.runningTaskKeys]).toEqual(['local-device\0first'])
       store.userInputRequested(address)
       expect(source.getStatus(main)).toMatchObject({ activeCount: 0, waitingCount: 2 })
+      expect(source.getStatus(main).runningTaskKeys).toBe(active.runningTaskKeys)
       store.userInputResponded(address)
       expect(source.getStatus(main)).toMatchObject({ activeCount: 1, waitingCount: 1 })
       changeUnread('local-device\0first', true)
@@ -230,6 +239,9 @@ describe('DesktopSidebar running projects', () => {
         unreadSource
       )
       expect(nextSource.getStatus(main)).toEqual(source.getStatus(main))
+      expect([...nextSource.getStatus(main).runningTaskKeys]).toEqual([
+        ...source.getStatus(main).runningTaskKeys,
+      ])
       expect(historyReads).toBe(0)
     } finally {
       stop()
