@@ -12,7 +12,10 @@ import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
-import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  waitForArchivedRuntimeTasks,
+} from '../modules/runtime-task-evidence.mjs'
 import {
   selectRiskyCommandApproval,
   verifyShellCommandResult,
@@ -22,11 +25,16 @@ import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
-import { openStoryPrimary, STORY_CHAT } from '../modules/stand-in-source-story-evidence.mjs'
+import {
+  openStoryPrimary,
+  STORY_CHAT,
+  verifyAssistantDelivery,
+} from '../modules/stand-in-source-story-evidence.mjs'
 import {
   currentRuntimeTaskFromDebugSnapshot,
   reloadMainWindow,
-  waitForWorkbenchDebugState,
+  reopenRuntimeConversation,
+  stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
 
 const PROVIDER = 'antigravity'
@@ -224,8 +232,8 @@ export function createDesktopScenario({
       const stopPendingResponse = approvalCard + ' ' + testId('request-user-input-pause-response')
       const cancelApproval = approvalCard + ' ' + testId('request-user-input-ignore-button')
       await control.command('waitFor', cancelApproval + ':enabled', { visible: true })
-      await control.command('clickWhenEnabled', stopPendingResponse, { visible: true })
-      await control.command('waitFor', testId('assistant-stopped-notice'), {
+      await stopRuntimeResponse(control, {
+        button: stopPendingResponse,
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('waitFor', APPROVAL, { visible: false })
@@ -233,15 +241,11 @@ export function createDesktopScenario({
 
       const reply = `ANTIGRAVITY_RESUME_${nonce}`
       await restartDesktopApp()
-      await control.command('clickWhenEnabled', testId(`runtime-local-task-open-${taskId}`))
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot =>
-          snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
-          snapshot.pane?.currentRuntimeTask?.taskId === taskId,
-        'The original Antigravity task did not reopen in the active pane',
-        uiTimeoutMs
-      )
+      await reopenRuntimeConversation(control, {
+        taskId,
+        row: testId(`runtime-local-task-open-${taskId}`),
+        timeoutMs: uiTimeoutMs,
+      })
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
@@ -255,10 +259,9 @@ export function createDesktopScenario({
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId('runtime-local-task-archive-' + taskId))
       await control.command('waitFor', row, { visible: false })
-      await until(
+      await waitForArchivedRuntimeTasks(
         () => rpc('runtime.archived_conversations.list'),
-        page => page.items.some(item => item.taskId === taskId),
-        'The original Antigravity task was not durably archived',
+        [taskId],
         uiTimeoutMs
       )
 
@@ -360,15 +363,16 @@ export function createDesktopScenario({
         `${STORY_CHAT} ${testId('send-message-button')}`,
         replyPrompt(assistantReply)
       )
-      await control.command('waitFor', `${STORY_CHAT} ${ASSISTANT}`, {
+      const assistantTask = await verifyAssistantDelivery(control, {
         text: assistantReply,
         timeoutMs: modelResponseTimeoutMs,
+        resolveTaskId: async () =>
+          (await rpc('runtime.stand_in.conversation', { userId, resolveOnly: true }))
+            .conversationTaskId,
+        readTask: taskId => rpc('runtime.tasks.get', { taskId }),
+        runtime: 'acp',
       })
-      const address = await rpc('runtime.stand_in.conversation', {
-        userId,
-        resolveOnly: true,
-      })
-      const assistantHandle = readHandle(address.conversationTaskId)
+      const assistantHandle = readHandle(assistantTask.taskId)
       assert.equal(assistantHandle?.providerInstanceId, PROVIDER)
       assert.ok(assistantHandle?.executorSession?.sessionId)
       await capture('antigravity-04-assistant.png')
