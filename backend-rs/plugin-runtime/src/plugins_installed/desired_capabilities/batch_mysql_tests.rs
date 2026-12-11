@@ -2,6 +2,7 @@
 //! Compare pooled single projections with the full-sync batched projection.
 use super::*;
 use crate::plugins_installed::test_support::{ObservedMysql, seed, with_database};
+use brz_mysql::Mysql;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; invoked by Rust CI"]
@@ -125,7 +126,7 @@ async fn registration_snapshot_reads_are_independent_of_installation_count() {
         }
         let observed = ObservedMysql::new(mysql);
         for count in [20, 1] {
-            let snapshot = build_desired_capabilities(&observed, 7, "host-1", "replace").await.unwrap();
+            let snapshot = build_desired_capabilities_on(&mut &observed, 7, "host-1", "replace",None).await.unwrap();
             assert_eq!(snapshot["skills"].as_array().unwrap().len(), 1);
             for field in ["plugins", "mcps"] {
                 assert_eq!(snapshot[field].as_array().unwrap().len(), count);

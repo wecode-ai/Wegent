@@ -303,6 +303,11 @@ async fn failed_intents_fence_old_commands_and_allow_same_generation_retry() {
         .await
         .unwrap();
     assert_eq!(failed["plugins"][0]["status"], "failed");
+    assert!(failed["plugins"][0].get("version").is_none());
+    assert_eq!(
+        handler.store.manifest.load().unwrap()["plugins"]["alpha@wework"]["version"],
+        "1.0.0"
+    );
     assert_eq!(
         handler.store.manifest.load().unwrap()["plugin_sync"]["entries"]["alpha@wework"]["pending"],
         true
@@ -324,12 +329,15 @@ async fn failed_intents_fence_old_commands_and_allow_same_generation_retry() {
         "superseded"
     );
     handler.package_provider.fail.store(false, Ordering::SeqCst);
+    let applied = handler
+        .apply_sync(delta(3, vec![updated], vec![]))
+        .await
+        .unwrap();
+    assert_eq!(applied["plugins"][0]["status"], "synced");
+    assert_eq!(applied["plugins"][0]["version"], "2.0.0");
     assert_eq!(
-        handler
-            .apply_sync(delta(3, vec![updated], vec![]))
-            .await
-            .unwrap()["plugins"][0]["status"],
-        "synced"
+        applied["plugins"][0]["checksum"],
+        handler.store.manifest.load().unwrap()["plugins"]["alpha@wework"]["checksum"]
     );
     assert_eq!(
         handler.store.manifest.load().unwrap()["plugin_sync"]["entries"]["alpha@wework"]["pending"],

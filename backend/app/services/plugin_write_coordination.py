@@ -37,9 +37,11 @@ from app.services.plugin_write_resources import redis_client as _redis_client
 from app.services.plugin_write_revision import (
     PluginWriteRevision,
     advance_creation_revision,
+    advance_history_membership,
     advance_plugin_revision,
     read_creation_revision,
     read_plugin_revisions,
+    remember_history_membership,
     write_revision,
 )
 
@@ -56,6 +58,7 @@ _REVISIONS = "plugin_installation_write_revisions"
 _NEW_INSTALLS = "plugin_new_installations"
 _CREATIONS = "plugin_creation_revisions"
 _DESIRED_CHANGED = "plugin_desired_changed"
+_HISTORY_CHANGED = "plugin_history_membership_changed"
 
 
 def configure_plugin_session(db: Session) -> None:
@@ -314,6 +317,15 @@ def _restore_policy_revision(db: Session, previous: SessionTransaction) -> None:
             lease.policy.revision = revision
     frame = db.info.get("plugin_coordination_savepoints", {}).pop(previous, None)
     if frame is not None:
+        from sqlalchemy.orm.util import identity_key
+
+        current = db.info.get(_REVISIONS, {})
+        for row_id, expected in (frame.get(_REVISIONS) or {}).items():
+            if row_id in current and current[row_id].name != expected.name:
+                row = db.identity_map.get(identity_key(Kind, (row_id,)))
+                if row is not None:
+                    # Core CAS updates bypass SQLAlchemy's savepoint expiration.
+                    db.expire(row)
         for key, value in frame.items():
             if value is None:
                 db.info.pop(key, None)
@@ -351,6 +363,7 @@ def _remember_savepoint(db: Session, transaction: SessionTransaction) -> None:
         _REVISIONS,
         _CREATIONS,
         _DESIRED_CHANGED,
+        _HISTORY_CHANGED,
         "plugin_auth_policy_fences",
         "plugin_sync_expected_revisions",
         "plugin_sync_original_documents",
@@ -417,6 +430,8 @@ def _guard_flush(db: Session, _context: Any, _instances: Any) -> None:
         )
         if updated != 1:
             raise PluginWriteError("plugin_write_conflict")
+        if expected.name != row.name:
+            remember_history_membership(db, row.user_id, expected.name, row.name)
         expected.name = row.name
         for attribute in ("json", "name", "is_active"):
             set_committed_value(row, attribute, getattr(row, attribute))
@@ -438,7 +453,11 @@ def _remember_created_installations(db: Session, _context: Any) -> None:
 @event.listens_for(Session, "before_commit")
 def _guard_commit(db: Session) -> None:
     leases: dict[tuple[int, str], _Lease] = db.info.get(_LEASES, {})
-    if not leases or db.in_nested_transaction():
+    if db.in_nested_transaction():
+        return
+    if not leases:
+        for user_id, names in sorted(db.info.pop(_HISTORY_CHANGED, {}).items()):
+            advance_history_membership(db, user_id, names)
         return
     _recapture_revisions(db)
     db.flush()
@@ -450,15 +469,18 @@ def _guard_commit(db: Session) -> None:
             read_plugin_revisions(db, row.user_id, row.name)
         )
         creations.add((row.user_id, row.name))
+        remember_history_membership(db, row.user_id, row.name)
     for _, lease in sorted(leases.items()):
         lease.check()
+    for expected in db.info.get(_REVISIONS, {}).values():
+        advance_plugin_revision(db, expected)
     for identity in sorted(creations):
         expected = db.info.get(_CREATIONS, {}).get(identity)
         if expected is None:
             raise PluginWriteError("plugin_write_conflict")
         advance_creation_revision(db, expected)
-    for expected in db.info.get(_REVISIONS, {}).values():
-        advance_plugin_revision(db, expected)
+    for user_id, names in sorted(db.info.pop(_HISTORY_CHANGED, {}).items()):
+        advance_history_membership(db, user_id, names)
     if db.info.pop(_DESIRED_CHANGED, False):
         from copy import deepcopy
 
@@ -484,6 +506,7 @@ def _release_transaction(db: Session, transaction: SessionTransaction) -> None:
     db.info.pop(_NEW_INSTALLS, None)
     db.info.pop(_CREATIONS, None)
     db.info.pop(_DESIRED_CHANGED, None)
+    db.info.pop(_HISTORY_CHANGED, None)
     db.info.pop("plugin_auth_policy_fences", None)
     from app.services.plugin_sync_revision import clear_sync_revisions
 

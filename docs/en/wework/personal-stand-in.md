@@ -28,6 +28,10 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 ## Stand-in chat and desktop notifications
 
+<a id="assistant-execution-mentions"></a>
+
+Type `@` in an assistant conversation and open **Device projects** to browse projects or search by name. Each project shows its device. Open **Online devices** and select a device to choose **Use this device** or browse its projects. Your selection inserts a reference chip in the draft. Project chips also show the device name. When the same message asks to create a task, the assistant uses the selected device and project. If the project binding fails, the assistant reports why. You can then ask it to create a task using only the directory.
+
 From **Collaboration → My work**, the right-hand **Stand-in** tab lists work by role. Select work to continue its original task conversation inline. The home only lists Issue-related work and exposes **Assistant settings**. Select **Chat** to talk with the stand-in about collaboration. Board connection guidance remains until an enabled identity connects an accessible board. The home keeps the assistant tab and one Issue detail tab; opening another Issue replaces the current detail, while reopening preserves drafts and private chat is not automatically published to Issues.
 
 Keep sending requests when the previous reply ends or a background result starts another reply. Messages are delivered into the original conversation according to the current turn state.

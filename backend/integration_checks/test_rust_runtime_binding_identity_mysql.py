@@ -6,10 +6,6 @@ from pathlib import Path
 import pytest
 import sqlalchemy as sa
 
-from integration_checks.test_collaboration_permission_mysql import (  # noqa: F401
-    mysql_url,
-)
-
 SQL = (
     Path(__file__).parents[2]
     / "backend-rs/project-coordination/src/loop_tasks/cloud_context_binding.sql"

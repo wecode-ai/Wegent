@@ -420,8 +420,11 @@ pub async fn call_socketio_event(
     // earlier calls this process issued and still awaits. Register the exact
     // identity and this call's own acknowledgement budget at the allocation
     // point, so the sequencer waits for it only as long as the call itself can
-    // still be acknowledged, never for a guessed missing id.
-    if event != RUNTIME_RPC_EVENT || !is_role_verification_method(&method) {
+    // still be acknowledged, never for a guessed missing id. Capability sync
+    // callbacks are unordered and must not leave entries in this registry.
+    if event != "device:sync_capabilities"
+        && (event != RUNTIME_RPC_EVENT || !is_role_verification_method(&method))
+    {
         rpc.in_flight().register(
             crate::socketio_emit::host_id(),
             namespace,

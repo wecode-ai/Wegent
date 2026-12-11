@@ -111,10 +111,21 @@ export function mergeMarketplaceCatalog(
   }
 
   const merged = new Map<string, PluginMarketplaceItem>()
+  const localBuiltinNames = new Set(
+    localItems.filter(isBundledMarketplacePlugin).map(item => item.name)
+  )
   const cloudNames = new Set<string>()
   const cloudKeysByCatalogId = new Map<string, string>()
   const ownedPersonalCloudKeysByName = new Map<string, string>()
   for (const item of cloudItems) {
+    // A desktop's bundled source owns this capability; cloud delivery has its own version.
+    if (
+      item.ownerUserId === 0 &&
+      item.visibility === 'public' &&
+      item.manifest.weworkBuiltin === true &&
+      localBuiltinNames.has(item.name)
+    )
+      continue
     const localInstall = localPublishedInstalls.get(String(item.id))
     const cloudInstall = localInstall ? undefined : cloudManagedInstalls.get(String(item.id))
     const matchedInstall = localInstall ?? cloudInstall

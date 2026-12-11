@@ -81,10 +81,16 @@ where
     let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
     arguments.extend(id_arguments);
     let installs: Vec<InstalledKindRow> = session.fetch_all(&statement, arguments).await?;
-    let current =
-        load_installed_plugins_for_ids_with_devices(session, user_id, device_id, &ids, devices)
-            .await
-            .map_err(build_failure)?;
+    let current = load_installed_plugins_for_ids_with_devices(
+        session,
+        user_id,
+        device_id,
+        &ids,
+        devices,
+        result.device_binding.as_ref(),
+    )
+    .await
+    .map_err(build_failure)?;
     let current: HashMap<i64, Value> = current
         .into_iter()
         .filter_map(|item| {

@@ -12,11 +12,12 @@
 use serde_json::Value;
 
 use crate::PluginState;
-use crate::device_identity::DeviceKindRow;
+use crate::device_identity::{DeviceBinding, DeviceKindRow};
 use crate::http_compat::FastApiError;
 
 /// A resolved, online Runtime route.
 pub(crate) struct OnlineRoute {
+    pub binding: crate::device_identity::DeviceBinding,
     /// Record-scoped route the executor registry addresses
     /// (`runtime_route.runtime_device_route_id`).
     pub runtime_device_id: String,
@@ -42,18 +43,52 @@ pub(super) async fn resolve_online_route(
     user_id: i64,
     device_id: &str,
 ) -> Result<OnlineRouteResolution, FastApiError> {
-    let device =
-        crate::device_identity::resolve_owned_device_alias(&state.mysql, user_id, device_id)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, user_id, "runtime route identity read failed");
-                FastApiError::unhandled()
-            })?;
+    let device = crate::device_identity::resolve_owned_plugin_route_on(
+        &mut &state.mysql,
+        user_id,
+        device_id,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(%error, user_id, "runtime route identity read failed");
+        FastApiError::unhandled()
+    })?;
     let Some(device) = device else {
         return Ok(OnlineRouteResolution::Unavailable(
             "device not found or access denied",
         ));
     };
+    from_device(state, user_id, device).await
+}
+
+/// A deferred job already selected an owned record; its canonical name is not an alias.
+pub(super) async fn resolve_bound_online_route(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+) -> Result<OnlineRouteResolution, FastApiError> {
+    let device: Option<DeviceKindRow> = state.mysql.fetch_optional(
+        "SELECT id AS kinds_id,name AS kinds_name,json AS kinds_json FROM kinds WHERE id=? AND user_id=? AND kind='Device' AND namespace='default' AND is_active=true",
+        (binding.record_id(), user_id),
+    ).await.map_err(|error| {
+        tracing::error!(%error, user_id, "bound runtime route identity read failed");
+        FastApiError::unhandled()
+    })?;
+    let Some(device) = device.filter(|device| {
+        DeviceBinding::from_owned_record(user_id, device).as_ref() == Some(binding)
+    }) else {
+        return Ok(OnlineRouteResolution::Unavailable(
+            "Device binding changed; retry synchronization",
+        ));
+    };
+    from_device(state, user_id, device).await
+}
+
+async fn from_device(
+    state: &PluginState,
+    user_id: i64,
+    device: DeviceKindRow,
+) -> Result<OnlineRouteResolution, FastApiError> {
     let runtime_device_id = runtime_device_route_id(&device);
     if runtime_device_id.is_empty() {
         return Ok(OnlineRouteResolution::Unavailable(
@@ -82,6 +117,8 @@ pub(super) async fn resolve_online_route(
         return Ok(OnlineRouteResolution::Unavailable("device is offline"));
     }
     Ok(OnlineRouteResolution::Ready(OnlineRoute {
+        binding: crate::device_identity::DeviceBinding::from_owned_record(user_id, &device)
+            .expect("a routed Device has a Runtime identity"),
         runtime_device_id,
         runtime_instance_id: runtime_instance_id(&device).map(str::to_owned),
         socket_id: socket_id.to_owned(),

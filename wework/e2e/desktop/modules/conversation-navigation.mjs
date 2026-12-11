@@ -1074,6 +1074,12 @@ async function verifyEnvironmentPanelScrollStability(control) {
   const scrollerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-workbench-content"]`
   const environmentPanelSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="environment-info-panel-container"]`
   const environmentButtonSelector = '[data-testid="environment-info-button"]'
+  // Native resize completion precedes the renderer's ResizeObserver update.
+  // Wait for docking before deciding whether its automatically pinned panel is open.
+  await control.command('waitFor', `${environmentPanelSelector}[data-docked="true"]`, {
+    stableMs: COMPOSER_READY_STABILITY_MS,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
   if (
     Number(
       await control.command(
@@ -1669,8 +1675,9 @@ async function verifyPausedQueueLifecycle(options) {
     )
     await waitForWorkbenchDebugState(
       control,
-      snapshot => (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)
-        ?.taskId === backgroundTask.taskId,
+      snapshot =>
+        (snapshot.pane?.currentRuntimeTask ?? snapshot.workbench?.currentRuntimeTask)?.taskId ===
+        backgroundTask.taskId,
       'The drained cloud task did not become active after reopening'
     )
     const restored = await options.verifySubmittedTask()

@@ -210,6 +210,11 @@ class RuntimeWorkspaceListing:
     label: Optional[str] = None
     workspace_source: Optional[str] = None
     remote_host_id: Optional[str] = None
+    workspace_kind: Optional[str] = None
+
+
+# A named project owns its tasks even if another project uses the same directory.
+RuntimeWorkspaceListingKey = tuple[str, str, Optional[str]]
 
 
 async def call_runtime_worktree_rpc(
@@ -404,7 +409,7 @@ async def list_runtime_work(
     conversations: list[RuntimeDeviceWorkspace] = []
     total_tasks = 0
 
-    for (device_id, workspace_path), workspace_listing in sorted(
+    for (device_id, workspace_path, owner_project_key), workspace_listing in sorted(
         runtime_workspaces.items(),
         key=lambda item: _runtime_workspace_order_key(item, device_order),
     ):
@@ -414,6 +419,7 @@ async def list_runtime_work(
         workspace_kind_fields = _runtime_workspace_kind_fields_from_tasks(
             workspace_path,
             tasks,
+            workspace_listing.workspace_kind,
         )
         workspace = RuntimeDeviceWorkspace(
             id=None,
@@ -437,6 +443,7 @@ async def list_runtime_work(
             device_id,
             workspace_path,
             label=workspace_listing.label,
+            owner_project_key=owner_project_key,
         )
         projects.append(
             RuntimeProjectWork(
@@ -3363,7 +3370,7 @@ async def _list_online_runtime_workspaces(
     user_id: int,
     devices: list[dict[str, Any]],
     pending_only: bool = False,
-) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
+) -> dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     online_devices = [
         device
@@ -3381,7 +3388,9 @@ async def _list_online_runtime_workspaces(
         return_exceptions=True,
     )
 
-    grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
+    grouped: dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing] = {}
+    owner_locations: set[tuple[str, str]] = set()
+    projections: set[RuntimeWorkspaceListingKey] = set()
     for result in results:
         if isinstance(result, Exception):
             if pending_only:
@@ -3396,12 +3405,18 @@ async def _list_online_runtime_workspaces(
             )
             continue
         for key, listing in result.items():
+            owner_device_id, workspace_path, _ = key
             existing = grouped.get(key)
-            if existing is None or _runtime_workspace_listing_rank(
-                key,
-                listing,
-            ) >= _runtime_workspace_listing_rank(key, existing):
+            if listing.reporting_device_id == owner_device_id:
+                owner_locations.add((owner_device_id, workspace_path))
                 grouped[key] = listing
+                projections.discard(key)
+            elif existing is None or existing.reporting_device_id != owner_device_id:
+                grouped[key] = listing
+                projections.add(key)
+    for key in projections:
+        if (key[0], key[1]) in owner_locations:
+            del grouped[key]
 
     logger.info(
         "[RuntimeWork] Listed runtime workspaces: user_id=%s online_devices=%s workspace_count=%s task_count=%s elapsed_ms=%s",
@@ -3420,7 +3435,7 @@ async def _list_runtime_workspaces_for_device(
     user_id: int,
     device: dict[str, Any],
     pending_only: bool = False,
-) -> dict[tuple[str, str], RuntimeWorkspaceListing]:
+) -> dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing]:
     started_at = time.perf_counter()
     device_id = str(device.get("device_id") or "")
     if not device_id:
@@ -3448,7 +3463,7 @@ async def _list_runtime_workspaces_for_device(
 
     if pending_only:
         _raise_runtime_rpc_failure(result)
-    grouped: dict[tuple[str, str], RuntimeWorkspaceListing] = {}
+    grouped: dict[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing] = {}
     for order_index, workspace in enumerate(_iter_runtime_workspaces(result)):
         workspace_path = normalize_workspace_path(workspace["workspacePath"])
         workspace_source = _runtime_workspace_source(workspace)
@@ -3476,13 +3491,21 @@ async def _list_runtime_workspaces_for_device(
             for task in workspace["tasks"]
             if isinstance(task, dict)
         ]
-        grouped[(owner_device_id, workspace_path)] = RuntimeWorkspaceListing(
-            reporting_device_id=device_id,
-            local_tasks=tasks,
-            order_index=order_index,
-            label=_runtime_workspace_label(workspace),
-            workspace_source=workspace_source,
-            remote_host_id=remote_host_id,
+        owner_project_key = (
+            workspace["projectKey"]
+            if owner_device_id == device_id and workspace_source != "remote"
+            else None
+        )
+        grouped[(owner_device_id, workspace_path, owner_project_key)] = (
+            RuntimeWorkspaceListing(
+                reporting_device_id=device_id,
+                local_tasks=tasks,
+                order_index=order_index,
+                label=_runtime_workspace_label(workspace),
+                workspace_source=workspace_source,
+                remote_host_id=remote_host_id,
+                workspace_kind=workspace["workspaceKind"],
+            )
         )
 
     logger.info(
@@ -3505,14 +3528,6 @@ def _runtime_workspace_owner_device_id(
     if workspace_source == "remote" and remote_host_id:
         return remote_host_id
     return reporting_device_id
-
-
-def _runtime_workspace_listing_rank(
-    key: tuple[str, str],
-    listing: RuntimeWorkspaceListing,
-) -> int:
-    owner_device_id, _ = key
-    return int(listing.reporting_device_id == owner_device_id)
 
 
 def _archived_list_payload(
@@ -3801,10 +3816,10 @@ def _runtime_device_type_rank(device: dict[str, Any]) -> int:
 
 
 def _runtime_workspace_order_key(
-    item: tuple[tuple[str, str], RuntimeWorkspaceListing],
+    item: tuple[RuntimeWorkspaceListingKey, RuntimeWorkspaceListing],
     device_order: dict[str, int],
 ) -> tuple[int, int, str]:
-    (device_id, workspace_path), listing = item
+    (device_id, workspace_path, _), listing = item
     return (
         device_order.get(device_id, len(device_order)),
         listing.order_index,
@@ -3840,7 +3855,12 @@ def _runtime_search_items_from_result(
         local_task_id = str(raw_item.get("taskId") or "").strip()
         if not workspace_path or not local_task_id:
             continue
-        project = _runtime_search_project_ref(device_id, workspace_path)
+        project = _runtime_search_project_ref(
+            device_id,
+            workspace_path,
+            _runtime_project_key(raw_item),
+            raw_item.get("projectName"),
+        )
         if project_id is not None and (project is None or project.id != project_id):
             continue
         items.append(
@@ -3870,10 +3890,14 @@ def _runtime_search_items_from_result(
 def _runtime_search_project_ref(
     device_id: str,
     workspace_path: str,
+    owner_project_key: Optional[str],
+    label: Optional[str],
 ) -> Optional[RuntimeWorkSearchProjectRef]:
-    if _runtime_workspace_kind_fields(workspace_path)["workspaceKind"] == "chat":
+    if not owner_project_key and _is_runtime_chat_workspace_path(workspace_path):
         return None
-    project = _runtime_project_ref_from_workspace(device_id, workspace_path)
+    project = _runtime_project_ref_from_workspace(
+        device_id, workspace_path, label=label, owner_project_key=owner_project_key
+    )
     return RuntimeWorkSearchProjectRef(
         id=_runtime_project_ui_id(project),
         name=project.name,
@@ -3910,12 +3934,20 @@ def _iter_runtime_workspaces(result: dict[str, Any]) -> list[dict[str, Any]]:
             {
                 "workspacePath": path,
                 "tasks": raw_tasks,
+                "workspaceKind": item.get("workspaceKind")
+                or item.get("workspace_kind"),
+                "projectKey": _runtime_project_key(item),
                 "label": _runtime_workspace_label(item),
                 "workspaceSource": _runtime_workspace_source(item),
                 "remoteHostId": _runtime_workspace_remote_host_id(item),
             }
         )
     return normalized
+
+
+def _runtime_project_key(item: dict[str, Any]) -> Optional[str]:
+    key = item.get("projectKey")
+    return key.strip() if isinstance(key, str) and key.strip() else None
 
 
 def _runtime_workspace_label(workspace: dict[str, Any]) -> Optional[str]:
@@ -3985,8 +4017,13 @@ def _runtime_task_kind_fields(
 def _runtime_workspace_kind_fields_from_tasks(
     workspace_path: str,
     local_tasks: list[LocalTaskSummary],
+    workspace_kind: Optional[str],
 ) -> dict[str, Optional[str]]:
-    if any(task.workspace_kind == "chat" for task in local_tasks):
+    if workspace_kind == "workspace":
+        return {"workspaceKind": "workspace", "worktreeId": None}
+    if workspace_kind == "chat" or any(
+        task.workspace_kind == "chat" for task in local_tasks
+    ):
         return {"workspaceKind": "chat", "worktreeId": None}
     worktree_task = next(
         (task for task in local_tasks if task.workspace_kind == "worktree"),
@@ -4029,6 +4066,7 @@ def _runtime_project_ref_from_workspace(
     workspace_path: str,
     *,
     label: Optional[str] = None,
+    owner_project_key: Optional[str] = None,
 ) -> RuntimeProjectRef:
     normalized_path = normalize_workspace_path(workspace_path)
     display_name = (
@@ -4037,10 +4075,15 @@ def _runtime_project_ref_from_workspace(
         else _path_basename(normalized_path) or normalized_path
     )
     return RuntimeProjectRef(
-        key=_runtime_workspace_key(device_id, normalized_path),
+        key=(
+            f"{device_id}:project:{owner_project_key}"
+            if owner_project_key
+            else _runtime_workspace_key(device_id, normalized_path)
+        ),
         name=display_name,
         description=normalized_path,
         color=None,
+        ownerProjectKey=owner_project_key,
     )
 
 

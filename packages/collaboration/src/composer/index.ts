@@ -25,6 +25,13 @@ export {
 export { applyComposerReferenceInsertion, materializeComposerReferences } from './composerReferenceInsertion'
 export * from './ComposerProjectSelector'
 export * from './ComposerContextButton'
+export { createComposerExecutionMentionCatalog } from './composerExecutionMentions'
+export { parseComposerReferences } from './composerReference'
+export type {
+  ComposerExecutionMentionCatalog,
+  ComposerMentionDevice,
+  ComposerMentionProject,
+} from './composerExecutionMentions'
 
 export {
   createComposerAutocompleteState,

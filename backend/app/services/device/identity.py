@@ -26,6 +26,28 @@ class RuntimeInstanceMismatchError(DeviceIdentityConflictError):
 RECORD_ROUTE_PREFIX = "app-record-"
 
 
+def owned_device_target_id(device: dict[str, Any]) -> str | None:
+    """Keep provider-owned logical targets separate from their socket aliases."""
+    target = device.get("execution_target_id")
+    if not target and device.get("device_type") == DeviceType.APP.value:
+        record_id = device.get("id")
+        target = (
+            f"{RECORD_ROUTE_PREFIX}{record_id}"
+            if type(record_id) is int and record_id > 0
+            else device.get("socket_device_id")
+        )
+    target = (
+        target
+        or device.get("device_id")
+        or device.get("deviceId")
+        or device.get("socket_device_id")
+        or device.get("runtime_device_id")
+        or device.get("name")
+        or (device.get("id") if isinstance(device.get("id"), str) else None)
+    )
+    return str(target).strip() if target else None
+
+
 def device_kind_type(device: Kind) -> DeviceType:
     """Read the persisted device type with a stable default."""
 
@@ -92,6 +114,18 @@ def _unambiguous_device(matches: list[Kind]) -> Kind | None:
     return None
 
 
+def unambiguous_runtime_device(devices: list[Kind], route_id: str) -> Kind | None:
+    """A transport address must not identify multiple owned device records."""
+    matches = {
+        device.id: device
+        for device in devices
+        if route_id in device_identity_ids(device)
+        or (device.json.get("spec", {}).get("cloudConfig") or {}).get("deviceId")
+        == route_id
+    }
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def resolve_device_alias(devices: list[Kind], device_id: str) -> Kind | None:
     """Apply the same installation identity rules to one owned device snapshot."""
     submitted = device_id.strip()
@@ -137,6 +171,23 @@ def resolve_owned_device_alias(
         device = query.filter_by(id=record_id).one_or_none()
         return resolve_device_alias([device] if device is not None else [], submitted)
     return resolve_device_alias(query.all(), submitted)
+
+
+def resolve_owned_persisted_device(
+    db: Session, *, user_id: int, device_id: str
+) -> Kind | None:
+    """Read a canonical target before interpreting legacy transport aliases."""
+    submitted = device_id.strip()
+    if not submitted or record_id_from_route(submitted) is not None:
+        return resolve_owned_device_alias(db, user_id=user_id, device_id=submitted)
+    canonical = [
+        device
+        for device in _owned_devices_query(db, user_id).filter_by(name=submitted).all()
+        if device_kind_type(device) != DeviceType.APP
+    ]
+    if canonical:
+        return canonical[0] if len(canonical) == 1 else None
+    return resolve_owned_device_alias(db, user_id=user_id, device_id=submitted)
 
 
 def active_device_connection(

@@ -104,7 +104,7 @@ def enrich_plugin_installations(
             ((row.user_id, device_id) for row in rows if device_id),
         ),
     )
-    selected = coalesce_plugin_device_rows_resolved(rows, snapshot.resolve)
+    selected = coalesce_plugin_device_rows_resolved(rows, snapshot.resolve_persisted)
     rows_by_install = {}
     for (_, canonical), row in selected.items():
         item = installed.get(row.installed_kind_id)

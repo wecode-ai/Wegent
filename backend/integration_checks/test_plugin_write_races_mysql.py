@@ -50,6 +50,9 @@ from integration_checks.plugin_auth_fixtures import (
 )
 from integration_checks.plugin_install_identity_mysql import (
     test_http_reinstall_uses_existing_identity_with_real_mysql_and_redis,
+    test_mysql_creation_revision_keeps_the_last_valid_value,
+    test_mysql_history_version_guards_preserve_atomic_parent_writes,
+    test_mysql_history_versions_preserve_legacy_delta,
     test_private_restore_and_delete_use_one_lock_order,
 )
 

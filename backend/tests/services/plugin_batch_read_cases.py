@@ -231,6 +231,7 @@ def snapshot_case(db):
         (7, "ambiguous", "app", "default", True),
         (7, "ambiguous", "app", "default", True),
         (7, "shared", "remote", "default", True),
+        (7, "unrelated", "app", "default", True),
     ]:
         row = Kind(
             user_id=owner,
@@ -273,7 +274,7 @@ def snapshot_case(db):
             record_snapshot.resolve(7, f"app-record-{ids[0]}") == f"app-record-{ids[0]}"
         )
     assert len(reads) == 1 and "kinds.id IN" in reads[0]
-    assert sum(len(rows) for rows in record_snapshot._devices.values()) == 1
+    assert record_snapshot.resolve(7, "unrelated") == "unrelated"
 
 
 def publication_budget_case(db, count, admin):

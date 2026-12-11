@@ -34,6 +34,18 @@ const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const testId = name => `[data-testid="${name}"]`
 
+async function waitForMemoryReviewRun(rpc, automationId, runId, timeoutMs) {
+  return until(
+    async () =>
+      (await rpc('runtime.automation_runs.list', { automationId })).items.find(
+        item => item.id === runId
+      ),
+    item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
+    'The owner memory review run must finish before checking its result',
+    timeoutMs
+  )
+}
+
 async function verifyLearningModelDismissal(control, timeoutMs) {
   const panel = testId('stand-in-profile-panel')
   const backdrop = testId('stand-in-profile-backdrop')
@@ -390,13 +402,10 @@ export function createDesktopScenario(options) {
           options.modelResponseTimeoutMs
         )
         assert.equal(pending.training.cases.length, DEMONSTRATIONS.length)
-        const finished = await until(
-          async () =>
-            (
-              await rpc('runtime.automation_runs.list', { automationId: arrangement.id })
-            ).items.find(item => item.id === run.run.id),
-          item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
-          'The background memory review must finish before checking for alerts',
+        const finished = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          run.run.id,
           options.modelResponseTimeoutMs
         )
         assert.equal(finished.status, 'succeeded', JSON.stringify(finished))
@@ -548,7 +557,19 @@ export function createDesktopScenario(options) {
         // With another owner demonstration, learning must preserve previously validated behavior.
         model = createTrainingModel([NEW_CASE], regressionReply)
         await publishHistory(history, true, [NEW_CASE])
-        await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const reviewDeadline =
+          Date.now() + options.modelResponseTimeoutMs * (DEMONSTRATIONS.length + 1)
+        const remainingReviewTime = () => Math.max(1, reviewDeadline - Date.now())
+        const nextRun = await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        assert.ok(nextRun.run.id)
+        // Arrangement completion starts a separate multi-case Ghost evaluation.
+        const reviewed = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          nextRun.run.id,
+          remainingReviewTime()
+        )
+        assert.equal(reviewed.status, 'succeeded', JSON.stringify(reviewed))
         const newCase = await until(
           async () =>
             (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
@@ -556,7 +577,7 @@ export function createDesktopScenario(options) {
             ),
           Boolean,
           'The second review must collect the new demonstration',
-          options.modelResponseTimeoutMs
+          remainingReviewTime()
         )
         const report = await until(
           () =>
@@ -567,7 +588,7 @@ export function createDesktopScenario(options) {
             }),
           result => result?.iterations === 2,
           'Evaluate the new format request alongside a historical triage incident',
-          options.modelResponseTimeoutMs
+          remainingReviewTime()
         )
         const judged = report.latest.judgments.filter(row => row.round === 'initial')
         const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
