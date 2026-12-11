@@ -27,6 +27,7 @@ import {
   CLOUD_ONLY,
   selectE2EModel,
 } from '../modules/shared.mjs'
+import { waitForSettledRuntimeSequence } from '../modules/runtime-task-evidence.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
@@ -292,12 +293,7 @@ export function createDesktopScenario({ captureScreenshot, resultDir, workspaceP
       snapshot => snapshot.pane?.status?.isBusy === false,
       'The final queued message did not settle'
     )
-    const complete = await waitForValue(
-      get,
-      snapshot => snapshot.steps.length === 0,
-      'The executor did not commit the final message queue settlement',
-      6_000
-    )
+    const complete = await waitForSettledRuntimeSequence(get, address.taskId, 6_000)
     assert.equal(complete.stopReason, null)
     assert.deepEqual(complete.steps, [])
     assert.equal(lastSentBeforeGoal, false)

@@ -21,7 +21,10 @@ import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.m
 import { createProjectStateMigration } from '../modules/project-state-migration.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
-import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  findRuntimeWorkTask,
+  waitForArchivedRuntimeTasks,
+} from '../modules/runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
 import { openStandInSettings } from '../modules/stand-in-profile-navigation.mjs'
 import {
@@ -32,6 +35,8 @@ import {
 import {
   currentRuntimeTaskFromDebugSnapshot,
   reloadMainWindow,
+  reopenRuntimeConversation,
+  stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
 
 const CLI_DIR = fileURLToPath(
@@ -654,7 +659,7 @@ export async function createDesktopScenario({
       await restartDesktopApp()
       await control.command('clickWhenEnabled', testId('new-chat-button'))
       await projectMigration?.verifyRestart(control, migratedProjectId, capture)
-      await control.command('clickWhenEnabled', row)
+      await reopenRuntimeConversation(control, { taskId: task.taskId, row, timeoutMs: uiTimeoutMs })
       await control.command('waitFor', ASSISTANT, { text: INITIAL_REPLY })
       assert.deepEqual(
         storedMessages(),
@@ -751,8 +756,7 @@ export async function createDesktopScenario({
         text: 'The ACP model is streaming.',
         timeoutMs: modelResponseTimeoutMs,
       })
-      await control.command('clickWhenEnabled', testId('pause-response-button'))
-      await control.command('waitFor', testId('assistant-stopped-notice'))
+      await stopRuntimeResponse(control, { timeoutMs: uiTimeoutMs })
       await until(
         () => stoppedStream?.closed === true,
         Boolean,
@@ -769,10 +773,9 @@ export async function createDesktopScenario({
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId(`runtime-local-task-archive-${task.taskId}`))
       await control.command('waitFor', row, { visible: false })
-      await until(
+      await waitForArchivedRuntimeTasks(
         () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
-        archived => archived.items.some(item => item.taskId === task.taskId),
-        'The archived ACP conversation did not reach the durable archive',
+        [task.taskId],
         uiTimeoutMs
       )
     },
